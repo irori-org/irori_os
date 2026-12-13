@@ -637,6 +637,7 @@ fn arm_stop(mut global: watch::Receiver<bool>) -> (watch::Sender<bool>, watch::R
     (removed_tx, local_rx)
 }
 
+#[derive(Debug)]
 enum Outcome {
     /// We told it to stop.
     Stopped,
@@ -1653,15 +1654,15 @@ async fn supervise_package(
                 stdout,
                 mut group,
             } = proc;
-            let mut outgoing = Outgoing::Process(stdin);
+            let mut stdin = stdin;
             let incoming = Incoming::Process(Reader::spawn(stdout));
-            if let Err(reason) = outgoing
-                .deliver(ToExt::Hello {
-                    settings: started_with.clone(),
-                    pings: true,
-                })
-                .await
-            {
+            // The hello is written here, so a process that can't take it fails now; what follows
+            // goes through the writer's queue.
+            let hello = ToExt::Hello {
+                settings: started_with.clone(),
+                pings: true,
+            };
+            if let Err(reason) = ExtProcess::send_on(&mut stdin, &hello).await {
                 tracing::error!(%extension, %reason, "can't talk to extension");
                 group.kill();
                 let _ = child.start_kill();
@@ -1683,7 +1684,7 @@ async fn supervise_package(
             }
             (
                 Link {
-                    outgoing,
+                    outgoing: Outgoing::Process(writer(stdin)),
                     incoming,
                     child: Some(child),
                     group: Some(group),
@@ -1760,7 +1761,7 @@ async fn supervise_package(
         core.set_available_actions(&extension, Vec::new());
         // The pump already asked a process to stop, and may have killed it. Say it once more
         // on the way out. A program that dialed in only hears it here: there is nothing to kill.
-        let _ = link.outgoing.deliver(ToExt::Stop).await;
+        link.outgoing.stop().await;
         // The whole group, whether the extension is still running, was killed, or exited by
         // itself: a crash leaves what it started running, holding a dongle or a port the
         // restarted extension needs (issue #101).
@@ -1838,9 +1839,30 @@ async fn supervise_package(
 }
 
 /// Words the host sends, whether they go down a process's stdin or out to a program that dialed in.
+/// Both are queues: a process's words are written by a task of their own ([`writer`]), so a
+/// process that has stopped reading holds up that task, not the loop that hears it.
 enum Outgoing {
-    Process(ChildStdin),
+    Process(mpsc::Sender<ToExt>),
     Inbound(mpsc::Sender<ToExt>),
+}
+
+/// Words waiting to be written to a process. Full, a write from `drive` waits for room, under
+/// the same deadline a write to the pipe itself had; the queue never grows past this.
+const WRITES_WAITING: usize = 64;
+
+/// Writes what is queued to a process's stdin, in order, until the queue closes or a write
+/// fails. A write that waits on a full pipe holds up only this task.
+fn writer(mut stdin: ChildStdin) -> mpsc::Sender<ToExt> {
+    let (tx, mut rx) = mpsc::channel::<ToExt>(WRITES_WAITING);
+    tokio::spawn(async move {
+        while let Some(message) = rx.recv().await {
+            if let Err(reason) = ExtProcess::send_on(&mut stdin, &message).await {
+                tracing::debug!(%reason, "stopped writing to an extension");
+                return;
+            }
+        }
+    });
+    tx
 }
 
 /// Words the extension sends back.
@@ -1939,20 +1961,43 @@ struct Link {
 impl Outgoing {
     async fn deliver(&mut self, message: ToExt) -> Result<(), String> {
         match self {
-            Self::Process(stdin) => ExtProcess::send_on(stdin, &message).await,
+            Self::Process(outgoing) => outgoing
+                .send(message)
+                .await
+                .map_err(|_| "the extension stopped taking its input".to_owned()),
             Self::Inbound(outgoing) => outgoing
                 .send(message)
                 .await
                 .map_err(|_| "the program hung up".to_owned()),
         }
     }
+
+    /// Queues `message` for a process if there is room, and never waits: what is said while it
+    /// is being stopped or killed. A hung process with a full pipe would otherwise hold up its
+    /// own stop (issue #172); its grace period ends it either way.
+    fn offer(&self, message: ToExt) {
+        let (Self::Process(outgoing) | Self::Inbound(outgoing)) = self;
+        let _ = outgoing.try_send(message);
+    }
+
+    /// Says `stop`: queued without waiting to a process, which is killed if it doesn't go, and
+    /// sent as before to a program that dialed in, for which it is the only word that it's over.
+    async fn stop(&mut self) {
+        match self {
+            Self::Process(_) => self.offer(ToExt::Stop),
+            Self::Inbound(_) => {
+                let _ = self.deliver(ToExt::Stop).await;
+            }
+        }
+    }
 }
 
 /// Writes `message` to the extension from `drive`, waiting at most `within` when it's set.
 ///
-/// A process that has stopped reading fills its pipe, and a write with no deadline would then
-/// wait for good: `drive` would hear nothing more and never get to the ping that notices the
-/// hang (issue #98). A write that waits out its deadline ends the process as hung.
+/// A process that has stopped reading fills its pipe and then its writer's queue, and a write
+/// with no deadline would then wait for good: `drive` would hear nothing more and never get to
+/// the check that notices the hang (issue #98). A write that waits out its deadline ends the
+/// process as hung. Until the queue is full, a write doesn't wait at all.
 async fn send(
     outgoing: &mut Outgoing,
     group: &mut Option<ProcessGroup>,
@@ -2005,14 +2050,14 @@ fn write_deadline(
 ) -> Option<Duration> {
     // Only for one that said it answers pings: the others behave as before.
     let timing = timing.filter(|_| answers_pings)?;
-    // What's left of its quiet window: the loop hears nothing while a write waits, so this is
-    // the same "nothing from it for `quiet_for`" the ping checks. But never less than
-    // `ping_every`: a write is taken for a hang only once it has itself waited, on a process
-    // that read nothing in that time. How long the process has been quiet is the ping's to
-    // judge, and a write that met a briefly full pipe the moment the window ran out would
-    // otherwise end a process that was still reading. A hung process with a full pipe is then
-    // ended at most two `ping_every` after its window: the ping's own tick can come up to one
-    // late, and a write started just before it waits one more.
+    // What's left of its quiet window: the loop hears nothing while a write waits for room in
+    // the queue, so this is the same "nothing from it for `quiet_for`" the loop checks. But
+    // never less than `ping_every`: a write is taken for a hang only once it has itself waited,
+    // on a process that read nothing in that time. How long the process has been quiet is the
+    // loop's to judge, and a write that met a briefly full queue the moment the window ran out
+    // would otherwise end a process that was still reading. A hung process is so ended
+    // `quiet_for` after it last spoke, or, when a write is waiting on its full queue as the window
+    // ends, at most `ping_every` later.
     Some(
         timing
             .quiet_for
@@ -2246,6 +2291,7 @@ async fn drive(
     let mut answers_pings = false;
     let mut heard_at = Instant::now();
     let ping_every = timing.map_or(Timing::MAX, |timing| timing.ping_every);
+    let quiet_for = timing.map_or(Timing::MAX, |timing| timing.quiet_for);
     let mut ping = tokio::time::interval_at(Instant::now() + ping_every, ping_every);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // After anything is written, the next turn is the extension's: what it has said is read
@@ -2277,25 +2323,26 @@ async fn drive(
             () = async {
                 let _ = disabled.wait_for(|disabled| disabled.contains(extension)).await;
             } => break Outcome::Disabled,
-            // Before the writes: a timer, it can't hold them up, and below them a steady stream
-            // of changes would keep it from ever running.
+            // Before the writes: timers, they can't hold them up, and below them a steady stream
+            // of changes would keep them from ever running.
+            //
+            // Hung is nothing heard for `quiet_for`, to the moment. Not stale: the turn before
+            // this one read whatever it had said.
+            () = tokio::time::sleep_until(heard_at + quiet_for), if answers_pings && timing.is_some() && !listen => {
+                return end_hung(&mut link.group, child, format!(
+                    "the extension stopped answering: nothing from it for {} s",
+                    quiet_for.as_secs()
+                ));
+            }
             _ = ping.tick(), if answers_pings && !listen => {
                 let Some(timing) = timing else { continue };
-                let quiet = heard_at.elapsed();
                 // One that has spoken lately has shown it's there; only a quiet one is asked.
-                if quiet < timing.ping_every {
+                if heard_at.elapsed() < timing.ping_every {
                     continue;
                 }
-                // Not stale: the turn before this one read whatever it had said.
-                if quiet >= timing.quiet_for {
-                    return end_hung(&mut link.group, child, format!(
-                        "the extension stopped answering: nothing from it for {} s",
-                        timing.quiet_for.as_secs()
-                    ));
-                }
                 listen = true;
-                // A hung process stops reading too: the deadline keeps a full pipe from
-                // holding this write for good.
+                // Queued for the writer, so it waits only when the queue is full: a process
+                // that stopped reading holds up its writer, not this loop.
                 if let Err(outcome) = send(
                     &mut link.outgoing, &mut link.group, child, ToExt::Ping {}, write_deadline(Some(timing), answers_pings, heard_at),
                 ).await {
@@ -2424,7 +2471,9 @@ async fn drive(
     let (Some(child), Some(timing)) = (child.as_mut(), timing) else {
         return why;
     };
-    let _ = link.outgoing.deliver(ToExt::Stop).await;
+    // Never waits: a hung process with a full pipe would otherwise hold up turning it off or
+    // changing its settings for good. The grace period ends it either way.
+    link.outgoing.stop().await;
     let grace = tokio::time::sleep(timing.stop_grace);
     tokio::pin!(grace);
     // Once the output fails it stays failed: asking again would answer at once, every time.
@@ -2459,7 +2508,7 @@ async fn drive(
                         &mut pending_actions, &mut live_feeds, &mut talk_lines,
                     ).await
                 {
-                    let _ = link.outgoing.deliver(reply).await;
+                    link.outgoing.offer(reply);
                 }
             }
         }
@@ -2855,6 +2904,227 @@ mod tests {
             BufReader::new(&b"{\"type\":\"app_answer\",\"id\":1,\"error\":\"\xff\"}\n"[..]);
         let error = read_message(&mut stdout).await.expect_err("not UTF-8");
         assert!(error.starts_with("invalid message"), "{error}");
+    }
+
+    /// A protocol for `drive` to run against a pretend extension.
+    const PRETEND: &str = r#"
+        [extension]
+        id = "pretend"
+        name = "Pretend"
+        version = "0.1.0"
+        irori = ">=0.0.0"
+
+        [[contributes.protocol]]
+        iot_class = "local_push"
+        entity_kinds = ["switch"]
+        run = { command = "bin/pretend" }
+    "#;
+
+    /// Runs `drive` against a pretend extension: `pretend` gets what `drive` sends (`queue`
+    /// waiting at most, the first already taken by a ping when `full`), a sender for what the
+    /// extension says, and the stop switch. Gives back how `drive` ended and how long it ran.
+    async fn drive_against<Pretend>(
+        timing: Timing,
+        queue: usize,
+        full: bool,
+        child: Option<Child>,
+        pretend: impl FnOnce(
+            mpsc::Receiver<ToExt>,
+            mpsc::Sender<FromExt>,
+            watch::Sender<bool>,
+        ) -> Pretend,
+    ) -> (Outcome, Duration)
+    where
+        Pretend: std::future::Future<Output = ()>,
+    {
+        let core = Core::new(Arc::new(crate::SystemClock));
+        let manifest = irori_protocol::parse_manifest(PRETEND).expect("a manifest");
+        let mut engine = EngineLink::new(&manifest);
+        let extension = ExtensionId::try_from("pretend").expect("an id");
+        let protocol = ProtocolId::try_from("pretend").expect("an id");
+        let (_calls_tx, mut calls) = mpsc::channel(1);
+        let (_actions_tx, mut actions) = mpsc::channel(1);
+        let (stop_tx, mut stop) = watch::channel(false);
+        let (_settings_tx, mut settings) = watch::channel(ExtensionSettings::default());
+        let (_disabled_tx, mut disabled) = watch::channel(BTreeSet::new());
+        let started_with = ExtensionSettings::default().of(&extension);
+        let (to_ext_tx, to_ext) = mpsc::channel(queue);
+        if full {
+            to_ext_tx.try_send(ToExt::Ping {}).expect("room");
+        }
+        let (from_ext_tx, from_ext) = mpsc::channel(8);
+        let mut link = Link {
+            outgoing: Outgoing::Process(to_ext_tx),
+            incoming: Incoming::Inbound(from_ext),
+            child,
+            group: None,
+            reading: None,
+        };
+        let mut live = Live {
+            core: &core,
+            extension: &extension,
+            protocol: &protocol,
+            kinds: &[],
+            engine: &mut engine,
+            calls: &mut calls,
+            actions: &mut actions,
+        };
+        let started = Instant::now();
+        let driving = async {
+            let outcome = drive(
+                &mut live,
+                &mut stop,
+                &mut settings,
+                &mut disabled,
+                &started_with,
+                &mut link,
+                Some(timing),
+            )
+            .await;
+            (outcome, started.elapsed())
+        };
+        tokio::select! {
+            ended = driving => ended,
+            () = pretend(to_ext, from_ext_tx, stop_tx) => panic!("the pretend extension ended first"),
+        }
+    }
+
+    fn ended(outcome: &Outcome) -> &str {
+        match outcome {
+            Outcome::Ended(reason) => reason,
+            other => panic!("not ended: {other:?}"),
+        }
+    }
+
+    /// A process that keeps talking is never pinged; once it goes quiet, the ping goes after
+    /// `ping_every` of quiet, and before two.
+    #[tokio::test(start_paused = true)]
+    async fn a_ping_goes_only_after_ping_every_of_quiet() {
+        let timing = Timing::default();
+        let (outcome, _) = drive_against(
+            timing,
+            WRITES_WAITING,
+            false,
+            None,
+            |mut to_ext, from_ext, stop| async move {
+                from_ext.send(FromExt::Pong {}).await.expect("heard");
+                for _ in 0..5 {
+                    tokio::time::sleep(timing.ping_every * 2 / 3).await;
+                    from_ext.send(FromExt::Pong {}).await.expect("heard");
+                    assert!(to_ext.try_recv().is_err(), "pinged while it was talking");
+                }
+                let last = Instant::now();
+                let ping = to_ext.recv().await.expect("a ping");
+                assert!(matches!(ping, ToExt::Ping {}), "{ping:?}");
+                let quiet = last.elapsed();
+                assert!(
+                    quiet >= timing.ping_every && quiet <= timing.ping_every * 2,
+                    "pinged after {quiet:?} of quiet"
+                );
+                stop.send(true).expect("stopped");
+                std::future::pending::<()>().await;
+            },
+        )
+        .await;
+        assert!(matches!(outcome, Outcome::Stopped), "{outcome:?}");
+    }
+
+    /// A process that answers pings and then says nothing more, while it still takes what it's
+    /// sent, is taken for hung `quiet_for` after it last spoke: not at the next ping's tick.
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_process_is_hung_exactly_quiet_for_after_it_last_spoke() {
+        let timing = Timing::default();
+        let spoke = Duration::from_secs(5);
+        let (outcome, ran) = tokio::time::timeout(
+            timing.quiet_for * 3,
+            drive_against(
+                timing,
+                WRITES_WAITING,
+                false,
+                None,
+                |mut to_ext, from_ext, stop| async move {
+                    let _stop = stop;
+                    tokio::time::sleep(spoke).await;
+                    from_ext.send(FromExt::Pong {}).await.expect("heard");
+                    while to_ext.recv().await.is_some() {}
+                    std::future::pending::<()>().await;
+                },
+            ),
+        )
+        .await
+        .expect("taken for hung, not left running");
+        assert!(ended(&outcome).contains("stopped answering"), "{outcome:?}");
+        let quiet = ran - spoke;
+        assert!(
+            quiet >= timing.quiet_for && quiet <= timing.quiet_for + Duration::from_millis(1),
+            "taken for hung after {quiet:?} of quiet"
+        );
+    }
+
+    /// A process that has stopped reading as well: once its queue is full, a write waits for
+    /// room, and the process is taken for hung at most `ping_every` after its quiet window.
+    #[tokio::test(start_paused = true)]
+    async fn a_process_that_stops_reading_is_hung_at_most_ping_every_after_its_window() {
+        let timing = Timing::default();
+        let spoke = Duration::from_secs(5);
+        let (outcome, ran) = tokio::time::timeout(
+            timing.quiet_for * 3,
+            drive_against(
+                timing,
+                1,
+                false,
+                None,
+                |to_ext, from_ext, stop| async move {
+                    let _stop = stop;
+                    let _to_ext = to_ext;
+                    tokio::time::sleep(spoke).await;
+                    from_ext.send(FromExt::Pong {}).await.expect("heard");
+                    std::future::pending::<()>().await;
+                },
+            ),
+        )
+        .await
+        .expect("taken for hung, not left running");
+        let quiet = ran - spoke;
+        assert!(
+            quiet >= timing.quiet_for && quiet <= timing.quiet_for + timing.ping_every,
+            "taken for hung after {quiet:?} of quiet: {outcome:?}"
+        );
+        ended(&outcome);
+    }
+
+    /// Turning off a process whose queue is full doesn't wait to say `stop`: it gets its grace
+    /// period and is ended (issue #172).
+    #[tokio::test]
+    async fn a_process_that_isnt_reading_is_stopped_within_its_grace() {
+        let timing = Timing {
+            ping_every: Duration::from_secs(5),
+            quiet_for: Duration::from_secs(30),
+            stop_grace: Duration::from_millis(200),
+            ..Timing::default()
+        };
+        let child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .expect("a child");
+        let stopping = drive_against(
+            timing,
+            1,
+            true,
+            Some(child),
+            |to_ext, from_ext, stop| async move {
+                let _to_ext = to_ext;
+                from_ext.send(FromExt::Pong {}).await.expect("heard");
+                stop.send(true).expect("stopped");
+                std::future::pending::<()>().await;
+            },
+        );
+        let (outcome, ran) = tokio::time::timeout(Duration::from_secs(5), stopping)
+            .await
+            .expect("stopped in time, not held up saying stop");
+        assert!(matches!(outcome, Outcome::Stopped), "{outcome:?}");
+        assert!(ran < Duration::from_secs(2), "{ran:?}");
     }
 
     /// However long a process that answers pings has been quiet, a write to it gets at least
