@@ -561,10 +561,11 @@ async fn a_reading_sent_in_clear_text_is_never_believed() {
                 .is_some_and(|w| w.len() == 1 && w[0].reason.contains("rejected its local key"))
         })
         .await;
-    let log = world.log.lock().expect("log");
-    assert!(log.devices.is_empty(), "{log:?}");
-    assert!(log.stored.is_empty(), "nothing remembered: {log:?}");
-    drop(log);
+    {
+        let log = world.log.lock().expect("log");
+        assert!(log.devices.is_empty(), "{log:?}");
+        assert!(log.stored.is_empty(), "nothing remembered: {log:?}");
+    }
     world.shutdown().await;
 }
 
