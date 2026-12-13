@@ -192,10 +192,11 @@ impl Home {
     pub fn texts(&self, entity: &EntityId) -> Vec<String> {
         // A sensor that lists what it can say needs no guessing from its history.
         let declared = self.entities.with_untracked(|entities| {
-            entities
-                .iter()
-                .find(|e| &e.id == entity)
-                .and_then(|e| e.capabilities.text_options().map(<[String]>::to_vec))
+            entities.iter().find(|e| &e.id == entity).and_then(|e| {
+                e.capabilities
+                    .text_options()
+                    .map(|options| options.to_vec())
+            })
         });
         if let Some(mut options) = declared {
             // A new "changes to" or "is" starts on the first of these. Playing is the one

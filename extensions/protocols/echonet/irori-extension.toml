@@ -1,0 +1,28 @@
+[extension]
+id = "echonet"
+name = "ECHONET Lite"
+version = "0.1.0"
+# 1.9.0 lets a water heater name its own modes (entity format 29): an ECHONET Lite heater is set
+# to `auto`, `manual_heating` or `manual_no_heating`, none of which an older core accepts.
+irori = ">=1.9.0"
+description = "ECHONET Lite home energy equipment on the local network, discovered without an account: electric water heaters with their settings, distribution board meters and solar power meters."
+icon = "icon.svg"
+config_schema = "config.schema.json"
+
+[[contributes.protocol]]
+iot_class = "local_polling"
+entity_kinds = ["sensor", "binary_sensor", "water_heater", "number", "select", "switch"]
+run = { command = "bin/irori-ext-echonet" }
+missing_hint = "A device on Wi-Fi may not answer the network search. If one is missing, add its IP address to Known hosts in the settings."
+
+# Searches the network each time its "+ Add device" page opens. It has no button.
+[[contributes.protocol.actions]]
+id = "search"
+label = "Search the network"
+on_open = true
+
+# ECHONET Lite over UDP port 3610 on the local network: a multicast search on 224.0.23.0, then
+# requests to each device that answered. Nothing leaves the local network, and no account is
+# needed. Only a frame from a local address is read.
+[permissions]
+lan = true

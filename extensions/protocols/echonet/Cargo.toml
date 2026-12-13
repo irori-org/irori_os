@@ -1,0 +1,29 @@
+[package]
+name = "irori-protocol-echonet"
+description = "ECHONET Lite home energy equipment on the local network: water heaters, distribution boards and solar meters."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+irori-types.workspace = true
+irori-protocol.workspace = true
+
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Binding UDP 3610 and choosing which interface multicast leaves by, which tokio's socket
+# doesn't expose. Already in the tree through tokio and hyper.
+socket2 = "0.6.5"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[[bin]]
+name = "irori-ext-echonet"
+path = "src/main.rs"
+
+[lints]
+workspace = true

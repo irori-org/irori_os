@@ -37,6 +37,8 @@ pub fn describe(
     .filter_map(|(bit, mode)| has(bit).then_some(mode))
     .collect();
     Ok(EntityDescription {
+        table: None,
+        description: None,
         unique_id: entity_id(device, EntityKind::AlarmControlPanel, entity.key)?,
         name: Some(Name::try_from(entity.name.as_str())?),
         device_unique_id: Some(device.clone()),

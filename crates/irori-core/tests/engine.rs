@@ -47,6 +47,8 @@ async fn describe_lamp(ctx: &ProtocolContext) -> Result<(), ProtocolError> {
     })
     .await?;
     ctx.describe_entity(EntityDescription {
+        table: None,
+        description: None,
         unique_id: uid("lamp-light"),
         name: None,
         device_unique_id: Some(uid("lamp")),
@@ -309,6 +311,8 @@ impl Protocol for DiagnosticLamp {
         })
         .await?;
         ctx.describe_entity(EntityDescription {
+            table: None,
+            description: None,
             unique_id: uid("lamp-light"),
             name: None,
             device_unique_id: Some(uid("lamp")),

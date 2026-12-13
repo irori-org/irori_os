@@ -60,6 +60,8 @@ fn binary(entity: &str, on: bool, at: i64) -> EntityState {
 
 fn entity(entity: &str, capabilities: Capabilities) -> Entity {
     Entity {
+        table: None,
+        description: None,
         id: id(entity),
         protocol: "demo".parse().expect("valid"),
         unique_id: UniqueId::try_from(entity.replace('.', "-")).expect("valid"),

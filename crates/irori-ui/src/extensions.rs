@@ -19,6 +19,27 @@ pub fn Extensions() -> impl IntoView {
     let filter = RwSignal::new("all".to_owned());
     // Which extension's settings form is open, if any — at most one at a time.
     let settings_open = RwSignal::new(None::<String>);
+    // `/extensions?settings=echonet` opens that extension's settings once the catalog is in: the
+    // "+ Add device" screen's way here when a device isn't found.
+    {
+        let asked =
+            leptos_router::hooks::use_query_map().with_untracked(|query| query.get("settings"));
+        let done = StoredValue::new(asked.is_none());
+        Effect::new(move |_| {
+            if done.get_value() {
+                return;
+            }
+            let Some(asked) = asked.clone() else { return };
+            if catalog.with(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| entry.id == asked && entry.config_schema.is_some())
+            }) {
+                done.set_value(true);
+                settings_open.set(Some(asked));
+            }
+        });
+    }
     // And which one's log window, same rule.
     let log_open = RwSignal::new(None::<String>);
     // An extension with full access to the machine doesn't install on the first click. This is

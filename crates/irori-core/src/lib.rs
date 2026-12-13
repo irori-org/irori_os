@@ -222,6 +222,9 @@ pub struct ExtensionInfo {
     /// manifest's `unpairs`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unpairs: bool,
+    /// What to check when a device isn't found (the manifest's `missing_hint`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_hint: Option<String>,
     /// Whether it can read the history the system it bridges kept before Irori did (the
     /// manifest's `history`). Not sent: the history pages say where a stretch came from.
     #[serde(skip)]

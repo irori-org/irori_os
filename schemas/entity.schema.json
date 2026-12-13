@@ -18,6 +18,15 @@
     "capabilities": {
       "$ref": "#/$defs/Capabilities"
     },
+    "description": {
+      "description": "What it is or does, in a sentence or two, for a page to show beside its name: what a\nsetting changes, or how a reading is counted. 1 to 300 characters.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 300,
+      "minLength": 1
+    },
     "device_id": {
       "anyOf": [
         {
@@ -48,6 +57,17 @@
     },
     "protocol": {
       "$ref": "#/$defs/ProtocolId"
+    },
+    "table": {
+      "description": "Where it sits in a table of its device's entities. A page draws the entities that share\na table's title as one grid instead of a row each.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TableCell"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "unique_id": {
       "description": "The protocol's stable id for this entity. Survives renames of `id`.",
@@ -2558,6 +2578,33 @@
         "switch"
       ]
     },
+    "TableCell": {
+      "description": "A place in a table of a device's entities: its title, and the row and column the entity's\nvalue is in. Each 1 to 60 characters. Rows and columns are drawn in the order their entities\ncome.",
+      "type": "object",
+      "properties": {
+        "column": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1
+        },
+        "row": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "row",
+        "column"
+      ]
+    },
     "TextMode": {
       "type": "string",
       "enum": [
@@ -2611,17 +2658,10 @@
       ]
     },
     "WaterHeaterMode": {
-      "description": "Home Assistant's operation modes.",
+      "description": "One of Home Assistant's modes (off, eco, electric, gas, heat_pump, high_demand, performance), or a device-specific mode: lowercase letters, digits and `_`, starting with a letter.",
       "type": "string",
-      "enum": [
-        "off",
-        "eco",
-        "electric",
-        "gas",
-        "heat_pump",
-        "high_demand",
-        "performance"
-      ]
+      "maxLength": 48,
+      "pattern": "^[a-z][a-z0-9_]*$"
     }
   }
 }

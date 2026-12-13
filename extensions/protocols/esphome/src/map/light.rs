@@ -47,6 +47,8 @@ pub fn describe(
     let modes = &entity.supported_color_modes;
     let color_temp = modes.iter().any(|m| color_mode::has_color_temp(*m));
     Ok(EntityDescription {
+        table: None,
+        description: None,
         unique_id: entity_id(device, EntityKind::Light, entity.key)?,
         name: Some(Name::try_from(entity.name.as_str())?),
         device_unique_id: Some(device.clone()),

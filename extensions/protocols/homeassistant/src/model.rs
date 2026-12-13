@@ -636,6 +636,8 @@ fn describe_entity(
         return None;
     }
     let description = EntityDescription {
+        table: None,
+        description: None,
         unique_id,
         name: label,
         device_unique_id,
@@ -974,7 +976,8 @@ pub fn capabilities(domain: &str, a: &Map<String, Value>) -> Result<Capabilities
             let listed = text_list(a.get("operation_list"));
             let modes: Vec<&str> = listed
                 .iter()
-                .filter_map(|mode| irori_types::WaterHeaterMode::parse(mode).map(|m| m.as_str()))
+                .filter(|mode| irori_types::WaterHeaterMode::parse(mode).is_some())
+                .map(String::as_str)
                 .collect();
             if modes.is_empty() {
                 return Err(Some(if listed.is_empty() {
@@ -2016,6 +2019,8 @@ mod tests {
     fn bridged(entity_id: &str, caps: Capabilities) -> Bridged {
         Bridged {
             description: EntityDescription {
+                table: None,
+                description: None,
                 unique_id: UniqueId::try_from("x").expect("id"),
                 name: name("X"),
                 device_unique_id: None,

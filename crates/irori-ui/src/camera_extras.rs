@@ -199,6 +199,8 @@ mod tests {
 
     fn entity(id: &str, unique: &str, device: &str, capabilities: Capabilities) -> Entity {
         Entity {
+            table: None,
+            description: None,
             id: EntityId::try_from(id).expect("an id"),
             protocol: ProtocolId::try_from("onvif").expect("a protocol"),
             unique_id: UniqueId::try_from(unique).expect("a unique id"),

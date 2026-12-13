@@ -2103,6 +2103,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "irori-protocol-echonet"
+version = "0.0.0"
+dependencies = [
+ "irori-protocol",
+ "irori-types",
+ "schemars",
+ "serde",
+ "serde_json",
+ "socket2 0.6.5",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "irori-protocol-esphome"
 version = "0.0.0"
 dependencies = [
@@ -5324,6 +5339,7 @@ dependencies = [
  "irori-protocol-airgradient",
  "irori-protocol-bambu",
  "irori-protocol-cast",
+ "irori-protocol-echonet",
  "irori-protocol-homeassistant",
  "irori-protocol-matter",
  "irori-protocol-mqtt",

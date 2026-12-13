@@ -1564,6 +1564,8 @@ mod tests {
 
     fn part(id: &str, device: &str, capabilities: Capabilities) -> irori_types::Entity {
         irori_types::Entity {
+            table: None,
+            description: None,
             id: id.parse().expect("valid"),
             protocol: "zigbee".parse().expect("valid"),
             unique_id: id.replace('.', "-").parse().expect("valid"),

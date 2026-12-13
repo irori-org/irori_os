@@ -109,6 +109,7 @@ A physical or virtual thing a protocol talks to. It has one or more entities.
 | `unique_id` | `UniqueId` | yes | Unique within `protocol` |
 | `name` | `Name` | yes | Its one name: a person's, else what the protocol reports. Never two side by side |
 | `description` | `Description` | no | What it's for, in a person's words |
+| `table` | `{title, row, column}`, each 1–60 characters | no | Its place in a table of its device's entities: pages draw the entities that share a title as one grid, rows and columns in the order the entities come. Set by the protocol; entity format 30 |
 | `manufacturer`, `model`, `sw_version`, `hw_version`, `serial_number` | string | no | As reported; informational only |
 | `area_id` | `AreaId` | no | |
 | `suggested_area` | `Name` | no | The room the device says it's in; used only while no one has placed it ([config.md](config.md) §5) |
@@ -134,6 +135,7 @@ motion sensor are three entities.
 | `area_id` | `AreaId` | no | **Overrides** the device's area. Effective area = `entity.area_id` ?? `device.area_id` |
 | `capabilities` | object tagged by `kind` | yes | What it can do; see below |
 | `entity_category` | `config` \| `diagnostic` | no | One of the device's settings (a motion sensor's timeout) or diagnostics (its signal strength) rather than what it's for. Pages list these after the device's other entities. Home Assistant's names; set by the protocol |
+| `description` | string, 1–300 characters | no | What it is or does, in a sentence or two: what a setting changes, or how a reading is counted. Pages show it beside the name. Set by the protocol; entity format 30 |
 
 **Kinds:** `light`, `switch`, `sensor`, `binary_sensor`, `number`, `select`, `text`, `button`,
 `event`, `cover`, `lock`, `fan`, `valve`, `siren`, `climate`, `water_heater`, `humidifier`,
@@ -219,7 +221,7 @@ what automations compare (`on()`, `num()`, `text()`, a state trigger's `to`, [ru
 | | `target_temperature_range` | bool | `false` | Takes a range: heats below `target_temp_low`, cools above `target_temp_high` |
 | | `target_humidity` | `{ min, max }` in % | absent | Takes a target humidity in this range |
 | | `fan_modes`, `swing_modes`, `preset_modes` | up to 256 distinct strings each | `[]` | E.g. `auto`/`low`/`high`; `off`/`vertical`; `eco`/`away`/`boost` |
-| `water_heater` | `operation_modes` | 1 or more of `off` \| `eco` \| `electric` \| `gas` \| `heat_pump` \| `high_demand` \| `performance` | **required** | The modes it can be put in |
+| `water_heater` | `operation_modes` | 1 or more of `off` \| `eco` \| `electric` \| `gas` \| `heat_pump` \| `high_demand` \| `performance`, or a mode the device names itself (lowercase letters, digits and `_`, starting with a letter, at most 48 characters, such as an ECHONET Lite heater's `manual_heating`) | **required** | The modes it can be put in. A device whose modes aren't Home Assistant's names its own rather than borrow a name that misdescribes it |
 | | `min_temp`, `max_temp`, `temp_step` | °C, as a climate entity's | **required** | |
 | | `target_temperature` | bool | `false` | Takes a target |
 | | `on_off` | bool | `false` | Has its own on and off apart from its modes. While switched off its mode reads `off`, even if `off` isn't among its modes |

@@ -899,6 +899,8 @@ impl World {
                 continue;
             }
             let description = EntityDescription {
+                table: None,
+                description: None,
                 unique_id: entity_id(&known.listed.id, entity.key)?,
                 name: entity.name.and_then(|name| Name::try_from(name).ok()),
                 device_unique_id: Some(device_id.clone()),

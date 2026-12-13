@@ -548,6 +548,8 @@ pub fn describe(fabric: u64, node: &Node, updates: bool) -> Described {
             };
             Mapped {
                 description: EntityDescription {
+                    table: None,
+                    description: None,
                     unique_id: UniqueId::try_from(format!("{device}-{endpoint}-{key}"))
                         .expect("built from valid parts"),
                     name: name.map(|name| Name::try_from(name).expect("a short name")),

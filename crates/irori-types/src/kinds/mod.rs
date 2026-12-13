@@ -47,12 +47,13 @@ pub(crate) mod weather;
 use crate::{Capabilities, EntityKind, InvariantError, Service, ServiceName, State};
 
 use self::alarm_control_panel::ALARM_STATES;
+use std::borrow::Cow;
+
 use self::climate::CLIMATE_MODES;
 use self::lock::LOCK_STATES;
 use self::media_player::PLAYBACK_STATES;
 use self::opening::{OPEN_STATES, OpeningCommand};
 use self::sensor::SensorValueType;
-use self::water_heater::OPERATION_MODES;
 
 /// Reads a device class (or another name-only enum) by its Home Assistant name, which is also
 /// Irori's spelling. `None` for a name Irori doesn't have, which a protocol leaves absent rather
@@ -64,9 +65,9 @@ pub(crate) fn from_ha<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
 /// The mode `turn_on` puts something with `modes` in: the one it was in `last` if that wasn't
 /// `off` and it still has it, otherwise its first mode that isn't `off`. `None` when every mode is
 /// `off`. A thermostat's and a water heater's, for the core and for protocols that remember.
-pub fn mode_to_turn_on<M: Copy + PartialEq>(modes: &[M], off: M, last: Option<M>) -> Option<M> {
+pub fn mode_to_turn_on<M: Clone + PartialEq>(modes: &[M], off: M, last: Option<M>) -> Option<M> {
     last.filter(|mode| *mode != off && modes.contains(mode))
-        .or_else(|| modes.iter().copied().find(|mode| *mode != off))
+        .or_else(|| modes.iter().find(|mode| **mode != off).cloned())
 }
 
 /// An entity's value the way automations see it: what `on()`, `num()` and `text()` read, and
@@ -300,24 +301,26 @@ impl Capabilities {
 
     /// Every text its primary value can be, when that's a fixed list. Rules check the text
     /// they compare against it, and the editor offers it.
-    pub fn text_options(&self) -> Option<&[String]> {
-        match self {
-            Self::Sensor(sensor) if !sensor.options.is_empty() => Some(&sensor.options),
-            Self::Select(select) => Some(&select.options),
-            Self::Event(event) => Some(&event.event_types),
-            Self::Cover(_) | Self::Valve(_) => Some(&OPEN_STATES),
-            Self::Lock(_) => Some(&LOCK_STATES),
-            Self::Climate(_) => Some(&CLIMATE_MODES),
-            Self::WaterHeater(_) => Some(&OPERATION_MODES),
-            Self::MediaPlayer(_) => Some(&PLAYBACK_STATES),
-            Self::AlarmControlPanel(_) => Some(&ALARM_STATES),
-            Self::Timer(_) => Some(&timer::STATUSES),
-            Self::LawnMower(_) => Some(&lawn_mower::ACTIVITIES),
-            Self::Vacuum(_) => Some(&vacuum::ACTIVITIES),
-            Self::Camera(_) => Some(&camera::CAMERA_STATES),
-            Self::Weather(_) => Some(&weather::CONDITIONS),
-            _ => None,
-        }
+    pub fn text_options(&self) -> Option<Cow<'_, [String]>> {
+        let fixed: &[String] = match self {
+            Self::Sensor(sensor) if !sensor.options.is_empty() => &sensor.options,
+            Self::Select(select) => &select.options,
+            Self::Event(event) => &event.event_types,
+            Self::Cover(_) | Self::Valve(_) => &OPEN_STATES,
+            Self::Lock(_) => &LOCK_STATES,
+            Self::Climate(_) => &CLIMATE_MODES,
+            // Home Assistant's modes, and any of the heater's own.
+            Self::WaterHeater(caps) => return Some(water_heater::text_options(caps)),
+            Self::MediaPlayer(_) => &PLAYBACK_STATES,
+            Self::AlarmControlPanel(_) => &ALARM_STATES,
+            Self::Timer(_) => &timer::STATUSES,
+            Self::LawnMower(_) => &lawn_mower::ACTIVITIES,
+            Self::Vacuum(_) => &vacuum::ACTIVITIES,
+            Self::Camera(_) => &camera::CAMERA_STATES,
+            Self::Weather(_) => &weather::CONDITIONS,
+            _ => return None,
+        };
+        Some(Cow::Borrowed(fixed))
     }
 
     /// The values this entity has beside its primary one, by name. A field is listed when the
