@@ -1,7 +1,7 @@
 [extension]
 id = "matter"
 name = "Matter"
-version = "0.2.7"
+version = "0.3.0"
 irori = ">=1.5.0"
 # 1.5.0 is the first core whose actions have ways with fields and settings (the pairing code,
 # and Wi-Fi for a new device) and can say how long they take to answer, and the first whose
@@ -12,7 +12,7 @@ icon = "icon.svg"
 
 [[contributes.protocol]]
 iot_class = "local_push"
-entity_kinds = ["light", "switch", "sensor", "binary_sensor", "lock", "cover", "climate", "fan", "select", "update"]
+entity_kinds = ["light", "switch", "sensor", "binary_sensor", "event", "lock", "cover", "climate", "fan", "select", "update"]
 # Removing a Matter device takes Irori's fabric off it. Other controllers it belongs to keep it.
 unpairs = true
 run = { command = "bin/irori-ext-matter" }
