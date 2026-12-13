@@ -11,23 +11,21 @@
   <a href="dev/README.md"><b>Try it on a Mac</b></a>
 </p>
 
+> An irori is the sunken hearth at the center of a traditional Japanese home: one small fire the
+> whole household gathers around. Irori wants to be that for the smart home.
+
 ## What it does today
 
-- **Devices:** a registry with live state, and a Devices page that shows everything and switches it.
-  Devices come from extensions, such as ESPHome, which finds devices on your network and connects to
-  them, sensors and all.
-- **Floorplan:** a page that draws the home (walls, doors and windows) with the devices live on it.
-- **Automations:** an extension you install. Flows are drawn on a canvas, every run is traced,
-  near-misses are kept, and you get dry runs and a 24-hour backtest
-  ([flows](docs/specs/flows.md)).
-- **People and rooms:** the first run asks who you are, with a password that locks the home to
-  you, and the home's time zone ([config §3.10](docs/specs/config.md)). Give a person only some
-  rooms and the rest of the home doesn't exist for them, on every page and address. A regular user
-  can write automations that stay inside their rooms, and an owner-only activity log records every
-  change and every refusal ([access](docs/specs/access.md)).
-- **API and command line:** other programs use scoped tokens, and the page hears changes over
-  `/api/ws` ([API](docs/specs/api.md)). The same binary talks to a running Irori
-  ([CLI](docs/specs/cli.md)).
+- **Devices:** everything in the home on one page, live, and switchable. Extensions bring the
+  devices; ESPHome ones are found on your network by themselves.
+- **Floorplan:** the home drawn with its walls, doors and windows, and the devices live on it.
+- **Automations:** flows drawn on a canvas. Every run is traced, near-misses are kept, and a flow
+  can be dry-run or tested against the last 24 hours ([flows](docs/specs/flows.md)).
+- **People and rooms:** give a person some rooms and the rest of the home doesn't exist for
+  them. An owner-only log records every change and every refusal
+  ([access](docs/specs/access.md)).
+- **API and command line:** programs use scoped tokens ([API](docs/specs/api.md)), and the same
+  binary talks to a running Irori ([CLI](docs/specs/cli.md)).
 
 ## Install
 
@@ -35,18 +33,13 @@
 curl -fsSL https://github.com/nicosandller/irori_os/releases/latest/download/install.sh | bash
 ```
 
-The installer picks the [release](https://github.com/nicosandller/irori_os/releases) for your OS
-and CPU, checks its SHA-256 against the release's `SHA256SUMS`, installs `irori` in
-`~/.irori/bin` and adds that folder to your shell config. Open a new shell to pick it up.
-Releases are built for `linux-x64` and `linux-arm64` (both static musl), `darwin-x64` and
-`darwin-arm64`.
-
-Installer options, a system-wide install and uninstalling are in
+This checks the download against the [release](https://github.com/nicosandller/irori_os/releases)'s
+`SHA256SUMS` and installs `irori` in `~/.irori/bin`. Open a new shell to pick it up. Linux and
+macOS, x64 and arm64. Other ways to install are in
 [the guide](docs/guide.md#installer-options).
 
-Already running Home Assistant? [docs/beside-home-assistant.md](docs/beside-home-assistant.md)
-installs Irori on the same machine, next to Home Assistant Container or Core, and connects the
-two with no address to type.
+Already running Home Assistant? Irori can
+[run beside it](docs/beside-home-assistant.md) on the same machine.
 
 ## First run
 
@@ -54,39 +47,35 @@ two with no address to type.
 irori run                                  # http://127.0.0.1:8480
 ```
 
-Open the page. The welcome asks first for the setup code Irori prints as it starts (it also keeps
-it in `setup.code` in its data directory; under systemd, `journalctl -u irori` shows it), then
-who you are and for a password; from then on Irori asks who is there before it shows anything.
-Until that owner is set up the home is open to whoever has the code, so Irori listens only on
-`127.0.0.1`. To reach it from another device, such as your phone, pass both
-`--bind 0.0.0.0:8480` and `--allow-unauthenticated-lan`: the first makes Irori listen beyond
-this machine, and the second says you accept that while the home is open. Add `--tls` to serve
-https so the password travels encrypted: Irori makes its own certificate the first time (your
-browser asks about it once), or uses `tls/cert.pem` and `tls/key.pem` from the data directory.
+Open the page. It asks for the setup code Irori printed as it started (also in `setup.code` in
+its data directory, or `journalctl -u irori` under systemd), then who you are and a password.
+From then on Irori asks who is there before it shows anything.
 
-## Using it
+Until that owner exists, Irori listens only on `127.0.0.1`. To set it up from another device,
+such as your phone:
 
-[The guide](docs/guide.md) covers running Irori (its options, `irori.toml`, ports, the command
-line and the HTTP API) and the web page: adding devices, ESPHome, names and rooms, helpers and
-the config files.
+```sh
+irori run --bind 0.0.0.0:8480 --allow-unauthenticated-lan --tls
+```
 
-## Development
+`--allow-unauthenticated-lan` says you accept that the home is open to whoever has the code
+until the owner is set up. `--tls` serves https, so the password travels encrypted: Irori makes
+its own certificate the first time (your browser asks about it once), or uses `tls/cert.pem`
+and `tls/key.pem` from the data directory.
 
-Building from source, the checks CI runs and the repository layout are in
-[CONTRIBUTING.md](CONTRIBUTING.md). To try Irori, or a pull request, in a Raspberry Pi-like
-container, see [dev/README.md](dev/README.md).
+## Learn more
+
+- [The guide](docs/guide.md): running Irori, adding devices, rooms, helpers and the config files.
+- [CONTRIBUTING.md](CONTRIBUTING.md): building from source, the checks, and how changes are
+  reviewed. [dev/README.md](dev/README.md) runs Irori, or a pull request, in a Raspberry Pi-like
+  container.
+- [SECURITY.md](SECURITY.md): reporting a vulnerability.
 
 ## Maintainers
 
-- [@nicosandller](https://github.com/nicosandller)
-- [@superflyer11](https://github.com/superflyer11)
-
-Maintainers review and merge pull requests, triage issues and set milestones.
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md): one change per pull request, the checks before
-review, and how AI-assisted work is handled. Vulnerabilities go through [SECURITY.md](SECURITY.md).
+[@nicosandller](https://github.com/nicosandller) and
+[@superflyer11](https://github.com/superflyer11) review and merge pull requests, triage issues
+and set milestones.
 
 ## License
 
