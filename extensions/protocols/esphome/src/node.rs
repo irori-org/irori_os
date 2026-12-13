@@ -750,7 +750,9 @@ fn report(
             if let Some(State::WaterHeater(heater)) = &state
                 && heater.operation_mode != WaterHeaterMode::Off
             {
-                known.heater_last_on.insert(s.key, heater.operation_mode);
+                known
+                    .heater_last_on
+                    .insert(s.key, heater.operation_mode.clone());
             }
             (s.key, state)
         }
@@ -927,7 +929,7 @@ async fn command(
                 _ => None,
             };
             let on_mode =
-                caps.and_then(|caps| caps.mode_to_turn_on(known.heater_last_on.get(&key).copied()));
+                caps.and_then(|caps| caps.mode_to_turn_on(known.heater_last_on.get(&key).cloned()));
             let unit = known.units.temperature_of(key);
             write(
                 client,

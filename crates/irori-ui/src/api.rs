@@ -177,6 +177,9 @@ pub struct Extension {
     /// so it has to join again to come back (Zigbee).
     #[serde(default)]
     pub unpairs: bool,
+    /// What to check when a device isn't found, with a button to its settings.
+    #[serde(default)]
+    pub missing_hint: Option<String>,
     /// Its own page, with an entry in the sidebar (`docs/specs/automations.md` §B3).
     #[serde(default)]
     pub app: Option<AppInfo>,
@@ -292,6 +295,9 @@ pub struct ProtocolActionInfo {
     /// Where its button is: "+ Add device", or the network map (Zigbee's scan).
     #[serde(default)]
     pub place: irori_types::ActionPlace,
+    /// Run once when this protocol's "+ Add device" page opens (a search), with no button.
+    #[serde(default)]
+    pub on_open: bool,
 }
 
 /// The header only Irori's own page sends. Once somebody has a password, every change has to

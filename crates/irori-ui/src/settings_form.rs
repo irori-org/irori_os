@@ -43,6 +43,9 @@ struct Field {
     /// A secret's `x-irori-secret-for`: the setting it belongs to. The server clears the secret
     /// when that setting changes, so the form says so.
     secret_for: Option<String>,
+    /// Shown in an empty text box: the schema's first `examples` entry, or for a list how to
+    /// separate its entries.
+    placeholder: Option<String>,
 }
 
 /// What a secret tied to a setting needs saying, if anything: the setting's label, what it opened
@@ -125,6 +128,9 @@ enum FieldKind {
     /// A fixed set of values, from the schema's `enum` — a list to pick from, not a text box
     /// where a typo becomes a settings error nobody can read.
     Choice(Vec<String>),
+    /// A list of strings (`type: "array"` of strings), such as `known_hosts`: one text box,
+    /// entries separated by commas, sent as a JSON array.
+    List,
 }
 
 /// The schema keyword that puts a field in a section with others: `"x-irori-group": "Wi-Fi"`.
@@ -328,6 +334,7 @@ fn fields_from_schema(schema: &serde_json::Value) -> Vec<Field> {
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned),
                 required: required.contains(&key.as_str()),
+                placeholder: placeholder(field_schema, &kind),
                 serial_port: field_schema
                     .get("format")
                     .and_then(serde_json::Value::as_str)
@@ -438,6 +445,9 @@ fn classify(field_schema: &serde_json::Value, root: &serde_json::Value) -> Field
             }
         }
     }
+    if is_string_list(field_schema) {
+        return FieldKind::List;
+    }
     let type_name = match field_schema.get("type") {
         Some(serde_json::Value::String(s)) => Some(s.as_str()),
         Some(serde_json::Value::Array(items)) => items
@@ -452,6 +462,50 @@ fn classify(field_schema: &serde_json::Value, root: &serde_json::Value) -> Field
         Some("number") => FieldKind::Number,
         _ => FieldKind::Text,
     }
+}
+
+/// `type: "array"` (or `["array", "null"]`) whose items are strings.
+fn is_string_list(field_schema: &serde_json::Value) -> bool {
+    let is_array = match field_schema.get("type") {
+        Some(serde_json::Value::String(s)) => s == "array",
+        Some(serde_json::Value::Array(items)) => items.iter().any(|t| t == "array"),
+        _ => false,
+    };
+    is_array
+        && field_schema
+            .get("items")
+            .and_then(|items| items.get("type"))
+            .and_then(serde_json::Value::as_str)
+            == Some("string")
+}
+
+/// The text an empty box shows: the schema's first example, a list's entries joined by commas.
+fn placeholder(field_schema: &serde_json::Value, kind: &FieldKind) -> Option<String> {
+    let example = field_schema
+        .get("examples")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|examples| examples.first())
+        .and_then(|example| match example {
+            serde_json::Value::String(s) => Some(s.clone()),
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            serde_json::Value::Array(items) => Some(join_list(items)),
+            _ => None,
+        });
+    match (example, kind) {
+        (Some(example), FieldKind::List) => Some(format!("Comma-separated, e.g. {example}")),
+        (Some(example), _) => Some(format!("e.g. {example}")),
+        (None, FieldKind::List) => Some("Comma-separated".to_owned()),
+        (None, _) => None,
+    }
+}
+
+/// A list's strings as one line: `a, b, c`.
+fn join_list(items: &[serde_json::Value]) -> String {
+    items
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn resolve_ref<'a>(
@@ -497,12 +551,21 @@ fn parse_field(kind: &FieldKind, text: &str) -> Result<serde_json::Value, String
         FieldKind::Text | FieldKind::Secret | FieldKind::Choice(_) => {
             Ok(serde_json::Value::String(text.to_owned()))
         }
+        // Commas or line breaks separate entries; blanks between them are dropped.
+        FieldKind::List => Ok(serde_json::Value::Array(
+            text.split([',', '\n'])
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(|entry| serde_json::Value::String(entry.to_owned()))
+                .collect(),
+        )),
     }
 }
 
 fn default_value(field_schema: &serde_json::Value) -> Option<String> {
     match field_schema.get("default")? {
         serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Array(items) => Some(join_list(items)),
         serde_json::Value::Bool(b) => Some(b.to_string()),
         serde_json::Value::Number(n) => Some(n.to_string()),
         _ => None,
@@ -524,6 +587,7 @@ fn current_value(
         serde_json::Value::String(s) => Some(s.clone()),
         serde_json::Value::Bool(b) => Some(b.to_string()),
         serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Array(items) if field.kind == FieldKind::List => Some(join_list(items)),
         // Null is how a setting says "unset"; anything else has no text box shape.
         _ => None,
     }
@@ -925,7 +989,8 @@ fn field_row(
             <SerialPortField label=label required=required value=value touched=touched note=note key=field.key.clone() />
         }
         .into_any(),
-        FieldKind::Text => {
+        FieldKind::Text | FieldKind::List => {
+            let placeholder = field.placeholder.clone().unwrap_or_default();
             let warning = field.warning.clone();
             let warned = move || {
                 let warning = warning.clone()?;
@@ -938,6 +1003,7 @@ fn field_row(
                     <span>{label}{required}</span>
                     <input
                         type="text"
+                        placeholder=placeholder
                         prop:value=value
                         on:input:target=move |ev| {
                             value.set(ev.target().value());
@@ -1338,5 +1404,46 @@ mod tests {
         assert!(has_secrets(&with));
         let without = serde_json::json!({"properties": {"port": {"type": "integer"}}});
         assert!(!has_secrets(&without));
+    }
+
+    /// A list setting (`known_hosts`) is one comma-separated box: shown joined, sent as an array,
+    /// with the schema's example as its placeholder.
+    #[test]
+    fn a_list_setting_is_entered_comma_separated() {
+        let schema = serde_json::json!({
+            "properties": {
+                "known_hosts": {
+                    "type": "array", "default": [], "items": {"type": "string"},
+                    "examples": [["192.168.1.40", "192.168.1.41"]]
+                },
+                "plain": {"type": "array", "items": {"type": "string"}},
+            },
+        });
+        let fields = fields_from_schema(&schema);
+        let hosts = fields
+            .iter()
+            .find(|f| f.key == "known_hosts")
+            .expect("field");
+        assert_eq!(hosts.kind, FieldKind::List);
+        assert_eq!(
+            hosts.placeholder.as_deref(),
+            Some("Comma-separated, e.g. 192.168.1.40, 192.168.1.41")
+        );
+        let plain = fields.iter().find(|f| f.key == "plain").expect("field");
+        assert_eq!(plain.placeholder.as_deref(), Some("Comma-separated"));
+
+        let current = serde_json::json!({"known_hosts": ["10.0.0.5", "10.0.0.6"]});
+        assert_eq!(
+            current_value(current.as_object().expect("object"), hosts).as_deref(),
+            Some("10.0.0.5, 10.0.0.6")
+        );
+        assert_eq!(
+            parse_field(&FieldKind::List, " 10.0.0.5,10.0.0.6 , ,\n10.0.0.7 "),
+            Ok(serde_json::json!(["10.0.0.5", "10.0.0.6", "10.0.0.7"]))
+        );
+        assert_eq!(
+            parse_field(&FieldKind::List, "  "),
+            Ok(serde_json::json!([]))
+        );
     }
 }

@@ -684,6 +684,8 @@ mod tests {
 
     fn entity(id: &str, capabilities: Capabilities) -> Entity {
         Entity {
+            table: None,
+            description: None,
             id: id.parse().expect("a valid entity id"),
             protocol: "demo".parse().expect("a valid protocol id"),
             unique_id: id.replace('.', "-").parse().expect("a valid unique id"),

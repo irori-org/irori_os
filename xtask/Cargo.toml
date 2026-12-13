@@ -13,6 +13,7 @@ irori-rules.workspace = true
 irori-flow-types.workspace = true
 irori-protocol.workspace = true
 irori-protocol-airgradient.workspace = true
+irori-protocol-echonet.workspace = true
 irori-protocol-onvif.workspace = true
 irori-protocol-bambu.workspace = true
 irori-protocol-cast.workspace = true

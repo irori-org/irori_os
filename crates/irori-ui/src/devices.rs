@@ -776,6 +776,7 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
         })
     };
     let open_now = move || closing.with(|closing| !closing.is_empty());
+    let missing = move || extension.with(|e| e.as_ref().is_some_and(|e| e.missing_hint.is_some()));
     let unpairs = move || extension.with(|e| e.as_ref().is_some_and(|e| e.unpairs));
     // The found device being unpaired, while its window is up.
     let unpairing = RwSignal::new(None::<crate::api::HeldDevice>);
@@ -785,6 +786,33 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
     // nearby, as SwitchBot does over Bluetooth: known once the catalog answers, and asked again
     // whenever the extension restarts, which is what saving its settings does.
     let account = RwSignal::new(true);
+    // An action the protocol wants run when this page opens (ECHONET Lite's search): once, as
+    // soon as the protocol says it's usable.
+    {
+        let id = id.clone();
+        let fired = StoredValue::new(false);
+        Effect::new(move |_| {
+            if fired.get_value() {
+                return;
+            }
+            let Some(action_id) = extension.with(|e| {
+                e.as_ref().and_then(|e| {
+                    e.actions
+                        .iter()
+                        .find(|a| a.on_open && e.available_actions.contains(&a.id))
+                        .map(|a| a.id.clone())
+                })
+            }) else {
+                return;
+            };
+            fired.set_value(true);
+            let id = id.clone();
+            spawn_local(async move {
+                // Nothing to show if it fails: the button is still there to press.
+                let _ = crate::api::trigger_action(&id, &action_id).await;
+            });
+        });
+    }
     let cloud_class =
         move || extension.with(|e| e.as_ref().is_some_and(|e| is_cloud(&e.iot_class)));
     let restarts = Memo::new(move |_| {
@@ -1106,6 +1134,23 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
                 </div>
                 <crate::layout_offer::LayoutOffer extension=id.clone() />
                 <crate::waiting::WaitingFor extension=id.clone() />
+                {
+                    let id = id.clone();
+                    move || {
+                        let hint = extension.with(|e| e.as_ref().and_then(|e| e.missing_hint.clone()))?;
+                        Some(view! {
+                            <div class="missing-hint">
+                                <p class="muted small">{hint}</p>
+                                <A
+                                    href=format!("/extensions?settings={id}")
+                                    attr:class="quiet-button"
+                                >
+                                    "Open settings"
+                                </A>
+                            </div>
+                        })
+                    }
+                }
                 {move || {
                     let nothing = drawn.with(Vec::is_empty) && {
                         let waiting = extension.with(|e| e.as_ref().is_some_and(|e| !e.waiting.is_empty()));
@@ -1133,6 +1178,9 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
                                         "Devices in the account show up here once it answers. "
                                     } else if nearby() {
                                         "Anything it hears nearby shows up here within a few seconds. "
+                                    } else if missing() {
+                                        // Its own note, below, says what to check.
+                                        ""
                                     } else {
                                         "Anything it finds shows up here within a few seconds of joining. "
                                     }}
@@ -1413,11 +1461,11 @@ fn ProtocolActions(
     let trouble = RwSignal::new(None::<String>);
     let live = expect_context::<crate::Live>();
 
-    // The network map's buttons are on the map, not here.
+    // The network map's buttons are on the map, not here; one run on opening has no button.
     let actions: Vec<_> = extension
         .actions
         .iter()
-        .filter(|action| action.place != irori_types::ActionPlace::Network)
+        .filter(|action| action.place != irori_types::ActionPlace::Network && !action.on_open)
         .cloned()
         .collect();
     if actions.is_empty() {

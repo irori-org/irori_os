@@ -28,6 +28,7 @@ members = [
     "extensions/protocols/tplink",
     "extensions/protocols/tuya",
     "extensions/protocols/airgradient",
+    "extensions/protocols/echonet",
     "extensions/protocols/zigbee",
     "extras/irori-assist",
     "xtask",
@@ -70,6 +71,7 @@ irori-protocol-zigbee = { path = "extensions/protocols/zigbee" }
 irori-protocol-tplink = { path = "extensions/protocols/tplink" }
 irori-protocol-tuya = { path = "extensions/protocols/tuya" }
 irori-protocol-airgradient = { path = "extensions/protocols/airgradient" }
+irori-protocol-echonet = { path = "extensions/protocols/echonet" }
 irori-protocol-matter = { path = "extensions/protocols/matter" }
 irori-protocol-bambu = { path = "extensions/protocols/bambu" }
 irori-protocol-switchbot = { path = "extensions/protocols/switchbot" }

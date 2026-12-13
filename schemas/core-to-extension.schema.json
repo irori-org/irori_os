@@ -6157,17 +6157,10 @@
       ]
     },
     "WaterHeaterMode": {
-      "description": "Home Assistant's operation modes.",
+      "description": "One of Home Assistant's modes (off, eco, electric, gas, heat_pump, high_demand, performance), or a device-specific mode: lowercase letters, digits and `_`, starting with a letter.",
       "type": "string",
-      "enum": [
-        "off",
-        "eco",
-        "electric",
-        "gas",
-        "heat_pump",
-        "high_demand",
-        "performance"
-      ]
+      "maxLength": 48,
+      "pattern": "^[a-z][a-z0-9_]*$"
     },
     "WaterHeaterOperationMode": {
       "description": "Data for `water_heater.set_operation_mode`.",

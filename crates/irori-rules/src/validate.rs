@@ -1217,6 +1217,8 @@ mod tests {
     fn entity(id: &str, capabilities: Capabilities) -> Entity {
         let id: EntityId = id.parse().unwrap();
         Entity {
+            table: None,
+            description: None,
             id: id.clone(),
             protocol: "demo".parse().unwrap(),
             unique_id: UniqueId::try_from(id.as_str().replace('.', "-")).unwrap(),

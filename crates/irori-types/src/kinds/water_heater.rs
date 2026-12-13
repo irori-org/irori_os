@@ -53,9 +53,13 @@ impl WaterHeaterCapabilities {
     }
 }
 
-/// Home Assistant's operation modes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+/// An operation mode: one of Home Assistant's, or one the device names itself.
+///
+/// Home Assistant's list doesn't fit every heater. A Japanese electric water heater (ECHONET
+/// Lite) is set to `auto`, `manual_heating` or `manual_no_heating`, and none of those is `eco` or
+/// `high_demand`: such a device says its own modes rather than borrow names that misdescribe
+/// them. Written the same on the wire either way: the mode's name, `off` or `manual_heating`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum WaterHeaterMode {
     Off,
     Eco,
@@ -64,9 +68,66 @@ pub enum WaterHeaterMode {
     HeatPump,
     HighDemand,
     Performance,
+    /// A mode the device names itself. Built with [`WaterHeaterMode::named`], which gives one of
+    /// the modes above for their names, so a mode is never spelled two ways.
+    Own(OwnMode),
 }
 
-/// Every text a water heater's primary value can be, for rules to check against.
+/// The name of a mode a device names itself: lowercase ASCII letters, digits and `_`, starting
+/// with a letter, at most [`OwnMode::MAX_LEN`] characters, and none of Home Assistant's.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OwnMode(String);
+
+impl OwnMode {
+    pub const MAX_LEN: usize = 48;
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn is_mode_name(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && text.len() <= OwnMode::MAX_LEN
+}
+
+impl Serialize for WaterHeaterMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for WaterHeaterMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
+        Self::named(&text).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "a water heater mode must start with a letter, contain only lowercase letters, digits and `_`, and be at most {} characters long",
+                OwnMode::MAX_LEN
+            ))
+        })
+    }
+}
+
+impl JsonSchema for WaterHeaterMode {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "WaterHeaterMode".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "description": "One of Home Assistant's modes (off, eco, electric, gas, heat_pump, high_demand, performance), or a device-specific mode: lowercase letters, digits and `_`, starting with a letter.",
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "maxLength": OwnMode::MAX_LEN,
+        })
+    }
+}
+
+/// Every text a water heater's primary value can be with only Home Assistant's modes, for rules
+/// to check against. One with modes of its own adds them ([`text_options`]).
 pub(crate) static OPERATION_MODES: std::sync::LazyLock<Vec<String>> =
     std::sync::LazyLock::new(|| {
         WATER_HEATER_MODES
@@ -86,7 +147,7 @@ const WATER_HEATER_MODES: [WaterHeaterMode; 7] = [
 ];
 
 impl WaterHeaterMode {
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &str {
         match self {
             Self::Off => "off",
             Self::Eco => "eco",
@@ -95,12 +156,47 @@ impl WaterHeaterMode {
             Self::HeatPump => "heat_pump",
             Self::HighDemand => "high_demand",
             Self::Performance => "performance",
+            Self::Own(own) => own.as_str(),
         }
     }
 
+    /// One of Home Assistant's modes, by its name. `None` for any other name: what a bridge
+    /// from a Home Assistant style list reads with.
     pub fn parse(text: &str) -> Option<Self> {
-        super::from_ha(text)
+        WATER_HEATER_MODES
+            .iter()
+            .find(|mode| mode.as_str() == text)
+            .cloned()
     }
+
+    /// The mode with this name: Home Assistant's when it is one of theirs, otherwise a mode of the
+    /// device's own. `None` when the name isn't one a mode can have.
+    pub fn named(text: &str) -> Option<Self> {
+        if let Some(mode) = Self::parse(text) {
+            return Some(mode);
+        }
+        is_mode_name(text).then(|| Self::Own(OwnMode(text.to_owned())))
+    }
+
+    /// Whether this is a mode the device names itself, which a reader older than entity format
+    /// 29 can't parse.
+    pub fn is_own(&self) -> bool {
+        matches!(self, Self::Own(_))
+    }
+}
+
+/// Every text this water heater's primary value can be: Home Assistant's modes, and its own.
+pub(crate) fn text_options(caps: &WaterHeaterCapabilities) -> std::borrow::Cow<'_, [String]> {
+    let own: Vec<String> = caps
+        .operation_modes
+        .iter()
+        .filter(|mode| mode.is_own())
+        .map(|mode| mode.as_str().to_owned())
+        .collect();
+    if own.is_empty() {
+        return std::borrow::Cow::Borrowed(OPERATION_MODES.as_slice());
+    }
+    std::borrow::Cow::Owned(OPERATION_MODES.iter().cloned().chain(own).collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -148,9 +244,9 @@ pub struct WaterHeaterOperationMode {
 
 pub(crate) fn supports_mode(
     caps: &WaterHeaterCapabilities,
-    mode: WaterHeaterMode,
+    mode: &WaterHeaterMode,
 ) -> Result<(), String> {
-    if caps.operation_modes.contains(&mode) {
+    if caps.operation_modes.contains(mode) {
         Ok(())
     } else {
         Err(format!(
@@ -172,7 +268,7 @@ pub(crate) fn supports_temperature(
     if !caps.target_temperature {
         return Err("has no target temperature".into());
     }
-    if let Some(mode) = data.operation_mode {
+    if let Some(mode) = &data.operation_mode {
         supports_mode(caps, mode)?;
     }
     if (caps.min_temp..=caps.max_temp).contains(&data.temperature) {
@@ -189,7 +285,7 @@ pub(crate) fn supports_turn_off(caps: &WaterHeaterCapabilities) -> Result<(), St
     if caps.on_off {
         return Ok(());
     }
-    supports_mode(caps, WaterHeaterMode::Off).map_err(|_| "can't be turned off".into())
+    supports_mode(caps, &WaterHeaterMode::Off).map_err(|_| "can't be turned off".into())
 }
 
 pub(crate) fn supports_turn_on(caps: &WaterHeaterCapabilities) -> Result<(), String> {
@@ -204,7 +300,7 @@ pub(crate) fn fits(caps: &WaterHeaterCapabilities, state: &WaterHeaterState) -> 
     if caps.on_off && state.operation_mode == WaterHeaterMode::Off {
         return Ok(());
     }
-    supports_mode(caps, state.operation_mode).map_err(|what| format!("it {what}"))
+    supports_mode(caps, &state.operation_mode).map_err(|what| format!("it {what}"))
 }
 
 /// What a water heater has beside its mode.
@@ -234,7 +330,7 @@ pub(crate) fn with_primary(
     value: &Typed,
 ) -> Option<WaterHeaterState> {
     let operation_mode = match value {
-        Typed::Text(text) => WaterHeaterMode::parse(text)?,
+        Typed::Text(text) => WaterHeaterMode::named(text)?,
         _ => return None,
     };
     Some(match previous {
@@ -253,7 +349,7 @@ pub(crate) fn with_primary(
 /// Turns it off when it's in any mode but off, on otherwise.
 pub(crate) fn toggle(current: Option<&Typed>) -> ServiceName {
     match current {
-        Some(Typed::Text(text)) if WaterHeaterMode::parse(text) != Some(WaterHeaterMode::Off) => {
+        Some(Typed::Text(text)) if WaterHeaterMode::named(text) != Some(WaterHeaterMode::Off) => {
             ServiceName::WaterHeaterTurnOff
         }
         _ => ServiceName::WaterHeaterTurnOn,
@@ -293,7 +389,7 @@ pub(crate) fn asks_for(service: &Service) -> Option<Typed> {
         | Service::WaterHeaterSetTemperature(WaterHeaterSetTemperature {
             operation_mode: Some(operation_mode),
             ..
-        }) => *operation_mode,
+        }) => operation_mode.clone(),
         Service::WaterHeaterTurnOff => WaterHeaterMode::Off,
         _ => return None,
     };
@@ -306,7 +402,7 @@ pub(crate) fn supports_service(
 ) -> Result<(), String> {
     match service {
         Service::WaterHeaterSetTemperature(data) => supports_temperature(caps, data),
-        Service::WaterHeaterSetOperationMode(data) => supports_mode(caps, data.operation_mode),
+        Service::WaterHeaterSetOperationMode(data) => supports_mode(caps, &data.operation_mode),
         Service::WaterHeaterTurnOn => supports_turn_on(caps),
         Service::WaterHeaterTurnOff => supports_turn_off(caps),
         _ => Ok(()),
@@ -337,7 +433,7 @@ mod tests {
             operation_mode: None,
         };
         assert!(supports_temperature(&tank, &scalding).is_err());
-        assert!(supports_mode(&tank, WaterHeaterMode::Gas).is_err());
+        assert!(supports_mode(&tank, &WaterHeaterMode::Gas).is_err());
         assert_eq!(tank.mode_to_turn_on(None), Some(WaterHeaterMode::Eco));
         assert_eq!(
             WaterHeaterMode::parse("heat_pump"),
@@ -355,5 +451,44 @@ mod tests {
             target_temperature: None,
         };
         assert!(fits(&switched, &off).is_ok(), "off by its own switch");
+    }
+
+    #[test]
+    fn a_device_can_name_its_own_modes() {
+        let heating = WaterHeaterMode::named("manual_heating").expect("a mode name");
+        assert!(heating.is_own());
+        assert_eq!(heating.as_str(), "manual_heating");
+        // Home Assistant's names stay theirs: a mode is never spelled two ways.
+        assert_eq!(WaterHeaterMode::named("eco"), Some(WaterHeaterMode::Eco));
+        assert_eq!(WaterHeaterMode::parse("manual_heating"), None);
+        for bad in ["", "Auto", "1st", "heat now", "heat-now", &"a".repeat(49)] {
+            assert_eq!(WaterHeaterMode::named(bad), None, "{bad:?}");
+            assert!(serde_json::from_value::<WaterHeaterMode>(bad.into()).is_err());
+        }
+        let read: WaterHeaterMode = serde_json::from_value("manual_heating".into()).expect("own");
+        assert_eq!(read, heating);
+        assert_eq!(serde_json::to_value(&read).expect("ser"), "manual_heating");
+
+        let tank = WaterHeaterCapabilities {
+            operation_modes: vec![
+                WaterHeaterMode::named("auto").expect("mode"),
+                heating.clone(),
+                WaterHeaterMode::named("manual_no_heating").expect("mode"),
+            ],
+            min_temp: 0.0,
+            max_temp: 100.0,
+            temp_step: 1.0,
+            target_temperature: false,
+            on_off: false,
+        };
+        assert!(supports_mode(&tank, &heating).is_ok());
+        assert!(supports_mode(&tank, &WaterHeaterMode::Eco).is_err());
+        assert!(supports_turn_off(&tank).is_err(), "no off among its modes");
+        let options = text_options(&tank);
+        assert!(options.iter().any(|o| o == "manual_no_heating"));
+        assert!(options.iter().any(|o| o == "off"));
+        // Automations set it by the mode's name.
+        let set = with_primary(None, &Typed::Text("manual_heating".into())).expect("own mode");
+        assert_eq!(set.operation_mode, heating);
     }
 }

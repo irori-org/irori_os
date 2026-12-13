@@ -109,15 +109,17 @@ pub(crate) fn decode(
         let operation_mode = match (&said_mode, previous) {
             (Some(text), _) => WaterHeaterMode::parse(text)
                 .ok_or_else(|| format!("{text:?} isn't a mode this water heater has"))?,
-            (None, Some(old)) => old.operation_mode,
+            (None, Some(old)) => old.operation_mode.clone(),
             // One with no mode topic never says its mode: it's in the first it has.
-            (None, None) if state_of(heater.mode.as_ref()).is_none() => {
-                *heater.modes.first().unwrap_or(&WaterHeaterMode::Off)
-            }
+            (None, None) if state_of(heater.mode.as_ref()).is_none() => heater
+                .modes
+                .first()
+                .cloned()
+                .unwrap_or(WaterHeaterMode::Off),
             (None, None) => return Err("it hasn't said its mode yet".to_owned()),
         };
         let mut state = previous.cloned().unwrap_or(WaterHeaterState {
-            operation_mode,
+            operation_mode: operation_mode.clone(),
             current_temperature: None,
             target_temperature: None,
         });
@@ -141,7 +143,7 @@ pub(crate) fn encode(
     service: &Service,
     last_on: Option<&State>,
 ) -> Result<Vec<Publish>, String> {
-    let mode = |mode: WaterHeaterMode| -> Result<Publish, String> {
+    let mode = |mode: &WaterHeaterMode| -> Result<Publish, String> {
         let setting = heater
             .mode
             .as_ref()
@@ -149,10 +151,10 @@ pub(crate) fn encode(
         Ok(setting.publish(mode.as_str()))
     };
     match service {
-        Service::WaterHeaterSetOperationMode(data) => Ok(vec![mode(data.operation_mode)?]),
+        Service::WaterHeaterSetOperationMode(data) => Ok(vec![mode(&data.operation_mode)?]),
         Service::WaterHeaterSetTemperature(data) => {
             let mut messages = Vec::new();
-            if let Some(operation_mode) = data.operation_mode {
+            if let Some(operation_mode) = &data.operation_mode {
                 messages.push(mode(operation_mode)?);
             }
             let setting = heater
@@ -163,15 +165,15 @@ pub(crate) fn encode(
             Ok(messages)
         }
         Service::WaterHeaterTurnOff => {
-            switch_or_mode(heater.power.as_ref(), false, || mode(WaterHeaterMode::Off))
+            switch_or_mode(heater.power.as_ref(), false, || mode(&WaterHeaterMode::Off))
         }
         Service::WaterHeaterTurnOn => switch_or_mode(heater.power.as_ref(), true, || {
             let last = match last_on {
-                Some(State::WaterHeater(state)) => Some(state.operation_mode),
+                Some(State::WaterHeater(state)) => Some(state.operation_mode.clone()),
                 _ => None,
             };
             mode(
-                mode_to_turn_on(&heater.modes, WaterHeaterMode::Off, last)
+                &mode_to_turn_on(&heater.modes, WaterHeaterMode::Off, last)
                     .ok_or("this water heater has no mode to turn on to")?,
             )
         }),

@@ -129,7 +129,7 @@ pub use protocol::{
     Connection, ConnectionKind, DeviceDescription, EntityDescription, SecretRequest, Service,
     ServiceCall, ServiceName, StateReport, Unmodeled, UsernameRequest, Waiting, normalized_address,
 };
-pub use registry::{Area, Capabilities, Device, Entity, EntityCategory, Floor};
+pub use registry::{Area, Capabilities, Device, Entity, EntityCategory, Floor, TableCell};
 pub use schema::{SchemaDoc, schemas};
 pub use service_fields::{FieldShape, ServiceField};
 pub use settings::{
