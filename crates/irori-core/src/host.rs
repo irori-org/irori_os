@@ -895,6 +895,7 @@ async fn supervise(
             config_schema: Some(builtin.config_schema.clone()),
             actions: contribution.actions.clone(),
             unpairs: contribution.unpairs,
+            missing_hint: contribution.missing_hint.clone(),
             history: contribution.history,
             app: None,
             engine: false,
@@ -1428,6 +1429,7 @@ async fn supervise_package(
                 config_schema: None,
                 actions: Vec::new(),
                 unpairs: false,
+                missing_hint: None,
                 history: false,
                 app,
                 engine: false,
@@ -1507,6 +1509,7 @@ async fn supervise_package(
                 .map(|contribution| contribution.actions.clone())
                 .unwrap_or_default(),
             unpairs: contribution.is_some_and(|contribution| contribution.unpairs),
+            missing_hint: contribution.and_then(|contribution| contribution.missing_hint.clone()),
             history: contribution.is_some_and(|contribution| contribution.history),
             app: app.clone(),
             engine: manifest.is_engine(),

@@ -97,6 +97,10 @@ fn extension_config_schemas() -> Vec<(&'static str, schemars::Schema)> {
             schemars::schema_for!(irori_protocol_airgradient::settings::Settings),
         ),
         (
+            "extensions/protocols/echonet",
+            schemars::schema_for!(irori_protocol_echonet::settings::Settings),
+        ),
+        (
             "extensions/protocols/tplink",
             schemars::schema_for!(irori_protocol_tplink::settings::Settings),
         ),

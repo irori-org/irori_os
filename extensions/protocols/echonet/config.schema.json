@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "interface": {
+      "description": "IPv4 address of the local network interface used for the multicast search, for hosts with\nseveral interfaces. Must be a private or link-local address. Default: chosen by the\noperating system.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "ipv4",
+      "default": null
+    },
+    "known_hosts": {
+      "description": "IPv4 addresses of devices to query directly, in addition to the search. Maximum 32. Each\nmust be a private, loopback or link-local address. Use this for devices on another subnet\nor VLAN, which the multicast search does not reach. Ports, host names, IPv6 addresses and\npublic addresses are rejected.",
+      "type": "array",
+      "default": [],
+      "examples": [
+        [
+          "192.168.1.40",
+          "192.168.1.41"
+        ]
+      ],
+      "items": {
+        "type": "string",
+        "format": "ipv4"
+      },
+      "maxItems": 32
+    },
+    "poll_seconds": {
+      "description": "Polling interval for each device, in seconds. Range 10–3600. Default: 30.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "default": null,
+      "maximum": 3600,
+      "minimum": 10
+    },
+    "search": {
+      "description": "Discover devices on the local network with an ECHONET Lite multicast search. Default:\non. When off, only `known_hosts` are queried.",
+      "type": "boolean",
+      "default": true
+    }
+  },
+  "additionalProperties": false
+}

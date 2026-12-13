@@ -96,6 +96,8 @@ fn sensor(
     capabilities: SensorCapabilities,
 ) -> Result<EntityDescription, String> {
     Ok(EntityDescription {
+        table: None,
+        description: None,
         unique_id: id(unique_id)?,
         name: label.map(name).transpose()?,
         device_unique_id: Some(device.clone()),

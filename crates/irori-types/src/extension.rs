@@ -326,6 +326,12 @@ pub struct ProtocolContribution {
     /// first, and the device is gone rather than back among what was found.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unpairs: bool,
+    /// What to check when a device isn't found, shown on its "+ Add device" screen with a
+    /// button to its settings: "A device on Wi-Fi may not answer the search. Add its IP address
+    /// to Known hosts.", say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 300))]
+    pub missing_hint: Option<String>,
     /// Whether it can read the history the system it bridges kept before Irori did
     /// (`docs/specs/protocols.md` §5.7). With this set, a page or an engine asking for an
     /// entity's history from before Irori began recording it is sent `past_history`. Nothing
@@ -373,6 +379,12 @@ impl ProtocolContribution {
                 )));
             }
             check_ways(action)?;
+            if action.on_open && !action.ways.is_empty() {
+                return Err(InvariantError(format!(
+                    "contributes.protocol.actions: action `{}` can't be on_open and have ways",
+                    action.id
+                )));
+            }
             if action
                 .answer_within_seconds
                 .is_some_and(|seconds| seconds == 0 || seconds > MAX_ACTION_ANSWER_SECONDS)
@@ -431,6 +443,10 @@ pub struct ProtocolAction {
     /// that's about the network rather than adding to it (Zigbee's scan).
     #[serde(default, skip_serializing_if = "ActionPlace::is_add_device")]
     pub place: ActionPlace,
+    /// Run once each time this protocol's "+ Add device" page opens, with no button: a search
+    /// for devices, say. Only for a plain action (no `ways`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_open: bool,
 }
 
 /// Where an action's button is.
@@ -1422,6 +1438,16 @@ mod tests {
             .expect_err("out of range");
             assert!(too.to_string().contains("answer_within_seconds"), "{too}");
         }
+        let searching = manifest(serde_json::json!({
+            "id": "search", "label": "Search again", "on_open": true
+        }))
+        .expect("a plain button can run on open");
+        assert!(searching.contributes.protocol[0].actions[0].on_open);
+        let asks_first = manifest(serde_json::json!({
+            "id": "add_device", "label": "Add", "ways": [new], "on_open": true
+        }))
+        .expect_err("a form can't run on open");
+        assert!(asks_first.to_string().contains("on_open"), "{asks_first}");
 
         let validator = validator::<ProtocolAction>();
         assert!(validator.is_valid(&serde_json::json!({

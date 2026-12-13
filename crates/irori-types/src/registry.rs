@@ -141,6 +141,47 @@ pub struct Entity {
     /// Pages list these after the device's main entities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity_category: Option<EntityCategory>,
+    /// What it is or does, in a sentence or two, for a page to show beside its name: what a
+    /// setting changes, or how a reading is counted. 1 to 300 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 300))]
+    pub description: Option<String>,
+    /// Where it sits in a table of its device's entities. A page draws the entities that share
+    /// a table's title as one grid instead of a row each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<TableCell>,
+}
+
+/// A place in a table of a device's entities: its title, and the row and column the entity's
+/// value is in. Each 1 to 60 characters. Rows and columns are drawn in the order their entities
+/// come.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TableCell {
+    #[schemars(length(min = 1, max = 60))]
+    pub title: String,
+    #[schemars(length(min = 1, max = 60))]
+    pub row: String,
+    #[schemars(length(min = 1, max = 60))]
+    pub column: String,
+}
+
+impl TableCell {
+    pub fn validate(&self, entity: &str) -> Result<(), InvariantError> {
+        for (field, text) in [
+            ("title", &self.title),
+            ("row", &self.row),
+            ("column", &self.column),
+        ] {
+            let count = text.chars().count();
+            if count == 0 || count > 60 {
+                return Err(InvariantError(format!(
+                    "entity `{entity}`: its table {field} must be 1 to 60 characters"
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What an entity is to its device, when it isn't what the device is for: a light's power-on
@@ -171,6 +212,10 @@ struct RawEntity {
     capabilities: Capabilities,
     #[serde(default)]
     entity_category: Option<EntityCategory>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    table: Option<TableCell>,
 }
 
 impl<'de> Deserialize<'de> for Entity {
@@ -192,6 +237,8 @@ impl TryFrom<RawEntity> for Entity {
             area_id: raw.area_id,
             capabilities: raw.capabilities,
             entity_category: raw.entity_category,
+            description: raw.description,
+            table: raw.table,
         };
         entity.validate()?;
         Ok(entity)
@@ -209,7 +256,27 @@ impl Entity {
                 self.id
             )));
         }
+        check_description(self.id.as_ref(), self.description.as_deref())?;
+        if let Some(table) = &self.table {
+            table.validate(self.id.as_ref())?;
+        }
         self.capabilities.validate()
+    }
+}
+
+/// An entity's description: 1 to 300 characters.
+pub(crate) fn check_description(
+    entity: &str,
+    description: Option<&str>,
+) -> Result<(), InvariantError> {
+    match description.map(|text| text.chars().count()) {
+        Some(0) => Err(InvariantError(format!(
+            "entity `{entity}` has an empty description"
+        ))),
+        Some(count) if count > 300 => Err(InvariantError(format!(
+            "entity `{entity}` has a description over 300 characters"
+        ))),
+        _ => Ok(()),
     }
 }
 

@@ -405,6 +405,8 @@ impl Made {
         let unique = UniqueId::try_from(format!("{what}-{id}"))?;
         Ok(Self {
             description: EntityDescription {
+                table: None,
+                description: None,
                 unique_id: unique.clone(),
                 name: Some(name.clone()),
                 device_unique_id: None,

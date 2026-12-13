@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use irori_protocol::{FromExt, ToExt};
-use irori_types::{ApiScope, Context, EntityId, ExtensionId, ExtensionManifest, Origin, format};
+use irori_types::{
+    ApiScope, Context, EntityId, EntityState, ExtensionId, ExtensionManifest, Origin, format,
+};
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -92,7 +94,7 @@ impl EngineLink {
                 }
                 event = next_event(&mut self.events) => match event {
                     Ok(event) => {
-                        if let Some(message) = self.forward(event) {
+                        if let Some(message) = self.forward(core, event) {
                             return Some(message);
                         }
                     }
@@ -115,13 +117,33 @@ impl EngineLink {
         }
     }
 
-    fn forward(&self, event: Event) -> Option<ToExt> {
+    /// Whether this engine is never sent the entity or its states (`format::hides`).
+    fn hidden(&self, core: &Core, entity_id: &EntityId) -> bool {
+        self.format < irori_types::format::ENTITY_FORMAT
+            && core
+                .entity(entity_id)
+                .is_some_and(|entity| format::hides(self.format, &entity.capabilities))
+    }
+
+    /// A state this engine can read: what `GetStates` would send it.
+    fn readable_state(&self, state: &EntityState) -> bool {
+        format::state_for(self.format, state).is_some()
+    }
+
+    fn forward(&self, core: &Core, event: Event) -> Option<ToExt> {
         match event {
             Event::StateChanged {
                 entity_id,
                 old_state,
                 new_state,
-            } if self.states && format::readable(self.format, entity_id.kind()) => {
+            } if self.states
+                && format::readable(self.format, entity_id.kind())
+                // The same gate as `GetStates`: a state in a value the engine's format lacks (a
+                // water heater's own mode, format 29) would stop an older engine's parser.
+                && self.readable_state(&new_state)
+                && old_state.as_deref().is_none_or(|old| self.readable_state(old))
+                && !self.hidden(core, &entity_id) =>
+            {
                 Some(ToExt::StateChanged {
                     entity_id,
                     old_state,
@@ -193,6 +215,7 @@ impl EngineLink {
                     json!(
                         core.states()
                             .iter()
+                            .filter(|state| !self.hidden(core, &state.entity_id))
                             .filter_map(|state| format::state_for(self.format, state))
                             .collect::<Vec<_>>()
                     )
@@ -211,7 +234,9 @@ impl EngineLink {
                 // An entity the engine can't read has no history it could read either.
                 let entities: Vec<EntityId> = entities
                     .into_iter()
-                    .filter(|entity| format::readable(self.format, entity.kind()))
+                    .filter(|entity| {
+                        format::readable(self.format, entity.kind()) && !self.hidden(core, entity)
+                    })
                     .collect();
                 // A bridged entity's history from before Irori recorded it is asked of its
                 // protocol, which takes a moment: the answer goes out when it's in, and this
@@ -475,17 +500,73 @@ mod tests {
     use super::*;
 
     fn engine() -> EngineLink {
-        let manifest = irori_protocol::parse_manifest(
+        engine_reading(1)
+    }
+
+    fn engine_reading(entity_format: u32) -> EngineLink {
+        let manifest = irori_protocol::parse_manifest(&format!(
             r#"
             [extension]
             id = "rules"
             name = "Rules"
             version = "0.1.0"
             irori = ">=0.0.0"
-            "#,
-        )
+            entity_format = {entity_format}
+            "#
+        ))
         .expect("a manifest");
         EngineLink::new(&manifest)
+    }
+
+    fn heater_state(mode: &str) -> Box<EntityState> {
+        Box::new(
+            serde_json::from_value(json!({
+                "entity_id": "water_heater.tank", "availability": "available",
+                "state": {"kind": "water_heater", "operation_mode": mode},
+                "last_changed": "2026-11-01T08:21:54Z", "last_updated": "2026-11-01T08:21:54Z",
+                "last_reported": "2026-11-01T08:21:54Z",
+                "context": {"id": "01K5B2Q7M0N1P2Q3R4S5T6V7W8",
+                            "origin": {"type": "device", "protocol": "echonet"}}
+            }))
+            .expect("a state"),
+        )
+    }
+
+    /// A water heater in a mode of its own (format 29) is never pushed to an engine that reads an
+    /// older format: its parser would fail on the mode and stop the engine.
+    #[test]
+    fn a_heater_in_its_own_mode_is_not_pushed_to_an_older_engine() {
+        let core = Core::new(std::sync::Arc::new(crate::SystemClock));
+        let change = |old: Option<&str>, new: &str| Event::StateChanged {
+            entity_id: EntityId::try_from("water_heater.tank").expect("id"),
+            old_state: old.map(heater_state),
+            new_state: heater_state(new),
+        };
+        let mut older = engine_reading(28);
+        older.states = true;
+        assert!(
+            older
+                .forward(&core, change(None, "manual_heating"))
+                .is_none()
+        );
+        assert!(
+            older
+                .forward(&core, change(Some("manual_heating"), "eco"))
+                .is_none(),
+            "nor one leaving it"
+        );
+        assert!(
+            older
+                .forward(&core, change(Some("eco"), "electric"))
+                .is_some()
+        );
+
+        let mut current = engine_reading(format::ENTITY_FORMAT);
+        current.states = true;
+        assert!(matches!(
+            current.forward(&core, change(None, "manual_heating")),
+            Some(ToExt::StateChanged { .. })
+        ));
     }
 
     /// An engine that fell behind the home's events is told to read the home again, and how
