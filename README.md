@@ -11,6 +11,12 @@
   <a href="dev/README.md"><b>Try it on a Mac</b></a>
 </p>
 
+https://github.com/user-attachments/assets/f5341386-8b1c-4a1f-be13-fae26bd660b2
+
+<p align="center"><sub>A 90-second tour of the Demo extension's house, recorded live, with no hardware:
+the floorplan, adding devices, history charts, an automation running with its trace and backtest,
+the network map, extensions, the assistant, light theme, and the phone layout.</sub></p>
+
 ## What it does today
 
 - **Devices:** a registry with live state, and a Devices page that shows everything and switches it.
