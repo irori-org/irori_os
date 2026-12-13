@@ -139,7 +139,7 @@ made earlier in the run:
    it with `error` ("too many steps"), a guard against fan-out, since cycles can't exist.
 6. `restart` supersedes a run (outcome `superseded`); disabling, editing or removing the flow
    aborts it (`aborted`, with `disabled`, `changed` or `removed`); `cancel` from the page aborts it
-   with `cancelled`.
+   with `cancelled`. A run that is waiting carries on across a restart (§6.1).
 
 Tokens run in a deterministic order: by time, then by the order they were created.
 
@@ -264,12 +264,61 @@ Ordinary non-matching changes (`on → off` for a `to: true` trigger) aren't nea
 the "why didn't it fire?" timeline, which the page builds from the watched entities' history.
 
 The extension keeps the last **200 runs** and **100 near-misses** per flow, as JSON Lines in its
-private state directory, plus the runs in progress in memory. A run still going when the extension
-stops is recorded as `aborted` with reason `shutdown`. The runs in progress are also kept in
-`running.json` there, rewritten whenever one starts or ends, so a stop that gives no warning (a
-crash, a kill, the power going) doesn't lose them: at the next start each is recorded as `aborted`
-with reason `interrupted`, as far as it had got when last kept. Neither kind is resumed; a run's
-waits and delays end with it.
+private state directory. The runs in progress are kept there too, in `running.json` (§6.1).
+
+### 6.1 Across a restart
+
+A run that is waiting (at a `delay`, a `wait` or a `join`) carries on after Irori or
+the extension restarts: an update, Settings → Restart, the supervisor bringing a crashed
+extension back, or the power coming back.
+
+- **Kept as it goes.** `running.json` holds each run in progress: its record so far, where each
+  path is, its variables, and the moments it waits for, as wall-clock times. It's rewritten
+  whenever a run starts, ends or takes a step, not when a wait only reads the home again, and
+  before a call goes out. It's synced to the disk (the file, then its folder) only when a run
+  in it is waiting, or waited and is now calling, so flows that never wait never sync; each
+  sync costs a write to an SD card, so a home whose waits take a step every few seconds writes
+  that often. If the file can't be written, a call from a run kept waiting isn't sent: the step
+  fails, saying the progress couldn't be saved, since the file still shows the run before the
+  call and a restart would make it again. No run in progress, no file. Nothing is written to
+  `irori.db`, and nothing is written at a start until the runs kept are taken back.
+- **A stop.** A stop with warning ends only the runs with a call under way (`aborted`,
+  `shutdown`); the rest stay in the file. A stop without warning leaves the file as last kept.
+- **The next start** takes the runs back after arming the flows and before `startup` triggers
+  fire. In this order:
+  1. The flow has to be there, on and at the same version. Otherwise the run ends `aborted` as
+     `removed`, `disabled` or `changed`, and the step it was on says the flow changed while
+     Irori was stopped. A flow that is the same but can't arm yet (an owner's access or the
+     home not read yet) is waited for with the home, below; if it still can't arm after 2
+     minutes, the run ends `interrupted`, naming why.
+  2. A run caught with a call under way ends `interrupted`. Whether the call happened can't be
+     known, and **a step that ran is never run again**.
+  3. A run whose earliest deadline passed more than **1 hour** before the start ends `aborted`
+     as `overdue`. Its step says what was due, when, and how late it would have been.
+  4. Every other run goes on with the same run id and record. Each step it was on says
+     "resumed after a restart". A delay ends at the moment it always would have. A `wait`'s
+     `for` counts again from the start, as a trigger's `for` does (§3): whether it held while
+     Irori was stopped can't be known.
+- **Late, but not into an empty home.** Irori brings the home back unavailable and the
+  extensions describe it again one by one (entities.md §4.6). A resumed run waits, at most
+  **2 minutes**, for every entity its flow names to be available. Then a `wait` looks at the
+  home once more, so what it waits for wins over a timeout that ran out while Irori was stopped,
+  and whatever fell due goes on, its step stamped with when it really did. The 1-hour limit is
+  checked again when a resumed step falls due: a board with no battery clock can start with
+  the wrong time and only learn the right one later, and a step that turns out more than an
+  hour late then ends the run `overdue` too.
+- **One run per restart.** A firing that only the restart caused doesn't start a new run while
+  a resumed run of the same flow is in progress, whatever the flow's mode: a `startup` trigger,
+  and a trigger's `for` that counted again because its entity came back with the value it had
+  (§3). It's recorded as a near miss instead. Otherwise "the door open for 5 minutes turns the
+  light on, and off when it closes" would, in `restart` mode, replace the resumed run with one
+  that turns the light on again, and in `parallel` or `queued` mode run twice. A real change
+  of value starts a run as usual.
+- A file from before runs could be resumed holds the records alone: those runs end `interrupted`.
+  A file that doesn't read is set aside as `running.json.unreadable`, and the extension starts
+  without it.
+- Not kept: firings waiting their turn in a `queued` flow, and a trigger's `for` (it starts again
+  when its entity comes back, §3).
 
 ---
 

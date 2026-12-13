@@ -68,8 +68,8 @@ shell on the machine (`ssh`) and `sudo`.
    ssh -L 8480:127.0.0.1:8480 you@your-home-assistant-machine
    ```
 
-   The welcome asks who you are, with a password. From then on Irori asks who is there before it
-   shows anything.
+   The welcome asks for the setup code, which `sudo journalctl -u irori` shows, then who you are,
+   with a password. From then on Irori asks who is there before it shows anything.
 
 4. Connect Home Assistant. Install the **Home Assistant** extension from the Extensions page, and in
    its settings:
@@ -144,9 +144,10 @@ docker compose up -d
 ```
 
 It listens on `127.0.0.1:8480` like the service above, so steps 3 and 4 are the same: a tunnel the
-first time, then the Home Assistant extension with the address left empty. To reach it without a
-tunnel, add the same three variables under `environment:` in the compose file. The image's
-health check follows whatever address and scheme Irori ends up on.
+first time, then the Home Assistant extension with the address left empty; the setup code is in
+`docker compose logs irori`. To reach it without a tunnel, add the same three variables under
+`environment:` in the compose file. The image's health check follows whatever address and scheme
+Irori ends up on.
 
 To update, change the version in the compose file's `image:` line to a newer release, then:
 
