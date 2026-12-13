@@ -1,12 +1,14 @@
 //! AirGradient air monitors on the local network.
 //!
-//! Each monitor listed in the settings is asked for its current readings over its own local HTTP
-//! API, and shows as one device with a sensor per reading it gives. Nothing talks to
-//! AirGradient's cloud.
+//! Each monitor listed in the settings is asked for its current readings and its settings over
+//! its own local HTTP API, and shows as one device with a sensor per reading it gives. Nothing
+//! talks to AirGradient's cloud.
 //!
-//! **Read-only.** A monitor's own settings (its LED bar, its display, calibration) are never
-//! changed: nothing is ever sent to a monitor but the request for its readings.
+//! Four of a monitor's settings can be changed: the LED bar's mode and brightness, the display's
+//! brightness, and posting to AirGradient. Nothing else is ever sent to a monitor: no
+//! calibration, no test, no other setting.
 
+mod config;
 mod http;
 mod map;
 mod measures;
@@ -25,12 +27,14 @@ use irori_protocol::{
     AvailabilityTarget, Health, IncomingCall, Protocol, ProtocolContext, ProtocolError,
     ServiceError,
 };
-use irori_types::{Availability, State, StateReport, UniqueId};
+use irori_types::{Availability, ContextId, State, StateReport, UniqueId};
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 
+use crate::config::Config;
 use crate::map::Described;
 use crate::measures::Reading;
-use crate::monitor::{Event, Target};
+use crate::monitor::{Command, Event, Target};
 use crate::settings::Settings;
 
 /// The AirGradient protocol.
@@ -56,9 +60,17 @@ impl Protocol for AirGradient {
 }
 
 const EVENTS: usize = 64;
-
-/// Sensors take no commands; anything sent is refused.
-const READ_ONLY: &str = "the AirGradient extension only reads monitors";
+/// Changes waiting for one monitor at most. More are refused rather than queued.
+const COMMANDS: usize = 4;
+/// How long a change may take, waiting included: less than the core waits for an answer.
+const COMMAND_BUDGET: Duration = Duration::from_secs(8);
+/// A reading is a sensor: it takes no commands.
+const NOT_A_SETTING: &str =
+    "an AirGradient reading can't be changed; only the monitor's settings can";
+const NO_SUCH_SETTING: &str = "no AirGradient monitor here has that setting";
+const SILENT: &str = "the AirGradient monitor isn't answering; nothing was sent to it";
+const CLOUD_ONLY: &str = "this AirGradient monitor takes its settings only from AirGradient's cloud, so it refuses a change made here; nothing was sent to it. Allow local changes in AirGradient's dashboard first";
+const BUSY: &str = "the AirGradient monitor has too many changes waiting; nothing was sent to it";
 
 /// Shown while the settings list no monitor: there is no search to wait for.
 const NO_HOSTS: &str =
@@ -86,8 +98,10 @@ struct Monitor {
     /// reached it goes quiet.
     host: usize,
     online: bool,
-    /// Every reading it has given since the extension started.
+    /// Every reading and setting it has given since the extension started.
     seen: BTreeSet<&'static str>,
+    /// Its settings, as it last gave them.
+    config: Option<Config>,
     described: Option<Described>,
     states: BTreeMap<UniqueId, Option<State>>,
 }
@@ -122,13 +136,16 @@ pub(crate) async fn drive(
 ) -> Result<(), ProtocolError> {
     let (events_tx, mut events) = mpsc::channel(EVENTS);
     let mut monitors = Monitors::default();
+    let mut commands = Vec::new();
     let handles: Vec<_> = targets
         .into_iter()
         .take(settings::MAX_HOSTS)
         .enumerate()
         .map(|(host, target)| {
             monitors.hosts.push(Host::default());
-            monitor::spawn(host, target, poll, events_tx.clone())
+            let (commands_tx, commands_rx) = mpsc::channel(COMMANDS);
+            commands.push(commands_tx);
+            monitor::spawn(host, target, poll, events_tx.clone(), commands_rx)
         })
         .collect();
     let mut health = monitors.health();
@@ -138,7 +155,7 @@ pub(crate) async fn drive(
         tokio::select! {
             call = ctx.next_call() => {
                 let Some(call) = call else { break Ok(()) };
-                refuse(call);
+                command(call, &monitors, &commands);
             }
             event = events.recv() => match event {
                 Some(event) => apply(&ctx, &mut monitors, event).await,
@@ -161,13 +178,62 @@ pub(crate) async fn drive(
     outcome
 }
 
-fn refuse(call: IncomingCall) {
-    call.reply(Err(ServiceError::failed(READ_ONLY)));
+/// Passes a change to the task of the monitor it's for, or refuses it here when it can't be sent.
+fn command(call: IncomingCall, monitors: &Monitors, commands: &[mpsc::Sender<Command>]) {
+    let refuse = |call: IncomingCall, error: ServiceError| call.reply(Err(error));
+    let Some((serial, setting)) = map::setting_of(&call.call.unique_id) else {
+        return refuse(call, ServiceError::failed(NOT_A_SETTING));
+    };
+    let serial = serial.to_owned();
+    let Some(monitor) = monitors
+        .by_serial
+        .get(&serial)
+        .filter(|monitor| monitor.seen.contains(setting.suffix))
+    else {
+        return refuse(call, ServiceError::failed(NO_SUCH_SETTING));
+    };
+    if !monitor.online {
+        return refuse(call, ServiceError::unavailable(SILENT));
+    }
+    if monitor
+        .config
+        .as_ref()
+        .is_some_and(|config| config.cloud_only)
+    {
+        return refuse(call, ServiceError::failed(CLOUD_ONLY));
+    }
+    let change = match config::change(setting, &call.call.service) {
+        Ok(change) => change,
+        Err(why) => return refuse(call, ServiceError::failed(why)),
+    };
+    let Some(sender) = commands.get(monitor.host) else {
+        return refuse(call, ServiceError::unavailable(SILENT));
+    };
+    let command = Command {
+        call,
+        change,
+        serial,
+        deadline: tokio::time::Instant::now() + COMMAND_BUDGET,
+    };
+    if let Err(TrySendError::Full(command) | TrySendError::Closed(command)) =
+        sender.try_send(command)
+    {
+        command.call.reply(Err(ServiceError::unavailable(BUSY)));
+    }
 }
 
 async fn apply(ctx: &ProtocolContext, monitors: &mut Monitors, event: Event) {
     match event {
-        Event::Read { host, reading } => read(ctx, monitors, host, &reading).await,
+        Event::Read {
+            host,
+            reading,
+            config,
+        } => read(ctx, monitors, host, &reading, config).await,
+        Event::Changed {
+            serial,
+            config,
+            answers,
+        } => changed(ctx, monitors, &serial, config, answers),
         Event::Silent { host } => {
             let Some(entry) = monitors.hosts.get_mut(host) else {
                 return;
@@ -199,7 +265,13 @@ async fn leave(ctx: &ProtocolContext, monitors: &mut Monitors, host: usize, seri
     }
 }
 
-async fn read(ctx: &ProtocolContext, monitors: &mut Monitors, host: usize, reading: &Reading) {
+async fn read(
+    ctx: &ProtocolContext,
+    monitors: &mut Monitors,
+    host: usize,
+    reading: &Reading,
+    config: Option<Config>,
+) {
     let Some(entry) = monitors.hosts.get_mut(host) else {
         return;
     };
@@ -231,11 +303,17 @@ async fn read(ctx: &ProtocolContext, monitors: &mut Monitors, host: usize, readi
             host,
             online: false,
             seen: BTreeSet::new(),
+            config: None,
             described: None,
             states: BTreeMap::new(),
         });
     monitor.host = host;
     monitor.seen.extend(reading.values.keys().copied());
+    if let Some(config) = &config {
+        monitor
+            .seen
+            .extend(map::offered(config, reading.model.as_deref()));
+    }
 
     let described = match map::describe(reading, &monitor.seen) {
         Ok(described) => described,
@@ -264,15 +342,65 @@ async fn read(ctx: &ProtocolContext, monitors: &mut Monitors, host: usize, readi
             return;
         }
     };
+    report(ctx, monitor, states, None);
+    // Settings the monitor didn't give this time keep the state they had.
+    if let Some(config) = config {
+        settings_read(ctx, monitor, &reading.serial, config, None);
+    }
+}
+
+/// What a monitor said its settings were after it took a change. The changed setting is reported
+/// even when it didn't change: that is the answer to the call.
+fn changed(
+    ctx: &ProtocolContext,
+    monitors: &mut Monitors,
+    serial: &str,
+    config: Config,
+    answers: (UniqueId, ContextId),
+) {
+    let Some(monitor) = monitors.by_serial.get_mut(serial) else {
+        return;
+    };
+    if monitor.described.is_none() {
+        return;
+    }
+    settings_read(ctx, monitor, serial, config, Some(answers));
+}
+
+fn settings_read(
+    ctx: &ProtocolContext,
+    monitor: &mut Monitor,
+    serial: &str,
+    config: Config,
+    answers: Option<(UniqueId, ContextId)>,
+) {
+    match map::setting_states(serial, &config, &monitor.seen) {
+        Ok(states) => report(ctx, monitor, states, answers),
+        Err(error) => tracing::warn!("an AirGradient monitor's settings couldn't be used: {error}"),
+    }
+    monitor.config = Some(config);
+}
+
+/// Reports each state that changed, and the one a call is waiting on.
+fn report(
+    ctx: &ProtocolContext,
+    monitor: &mut Monitor,
+    states: BTreeMap<UniqueId, Option<State>>,
+    answers: Option<(UniqueId, ContextId)>,
+) {
     for (unique_id, state) in states {
-        if monitor.states.get(&unique_id) == Some(&state) {
+        let caused_by = answers
+            .as_ref()
+            .filter(|(answered, _)| *answered == unique_id)
+            .map(|(_, call)| call.clone());
+        if caused_by.is_none() && monitor.states.get(&unique_id) == Some(&state) {
             continue;
         }
         ctx.report_state(StateReport {
             unique_id: unique_id.clone(),
             state: state.clone(),
             attributes: BTreeMap::new(),
-            caused_by: None,
+            caused_by,
             replayed: false,
         });
         monitor.states.insert(unique_id, state);

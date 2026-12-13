@@ -1,12 +1,13 @@
 # irori-protocol-airgradient
 
-AirGradient air monitors, read on the local network over the HTTP API each monitor serves itself.
-Nothing talks to AirGradient's cloud. **Read-only:** the only thing ever sent to a monitor is the
-request for its current readings.
+AirGradient air monitors, read on the local network over the HTTP API each monitor serves itself,
+with four of their settings: the LED bar's mode and brightness, the display's brightness, and
+whether readings are posted to AirGradient. Nothing talks to AirGradient's cloud.
 
-**Not yet tried on a real monitor.** It is written from AirGradient's published description of
-the local API (`docs/local-server.md` in its firmware repository, for firmware 3.0.10 onwards)
-and tested against a fake monitor in the test code.
+It is written from AirGradient's published description of the local API (`docs/local-server.md`
+in its firmware repository, for firmware 3.0.10 onwards) and tested against a fake monitor in the
+test code. The shape of a real monitor's `GET /config` answer (firmware 3.7.1) was checked
+against it. **No change has been sent to a real monitor yet.**
 
 ## What it does
 
@@ -23,6 +24,34 @@ and tested against a fake monitor in the test code.
 - **Everything a monitor sends is bounded:** ten seconds for a whole exchange, 64 KB for an
   answer, 32 known hosts, and 32 serial numbers in one run. An answer that isn't status 200 with
   a JSON object carrying a serial number is not a reading. A redirect is never followed.
+
+## A monitor's settings
+
+Each reading, a monitor is also asked for its settings (`GET /config`). Four of them are shown on
+its device, under Settings, and can be changed:
+
+| Field | Shown as | Values |
+|---|---|---|
+| `ledBarMode` | LED bar mode: a select | `co2`, `pm`, `iaqs`, `off` |
+| `ledBarBrightness` | LED bar brightness: a number | 0 to 100 % |
+| `displayBrightness` | Display brightness: a number | 0 to 100 % |
+| `postDataToAirGradient` | Post data to AirGradient: a switch | on, off |
+
+- **Only an indoor model** (a model code starting `I-`) is shown with the LED bar and display
+  settings. Posting to AirGradient is shown for every model.
+- **A change is one field with a documented value**, sent with `PUT /config`. A value that isn't
+  documented is refused here and never sent. Calibration, tests and every other field are never
+  sent.
+- **What is shown is what the monitor gives back.** After a change the settings are read again,
+  and that answer is shown, never the value asked for.
+- **A monitor that takes its settings only from AirGradient's cloud** (`configurationControl`
+  is `cloud`) is sent nothing: the change fails and says so. Allow local changes in AirGradient's
+  dashboard first.
+- **A refusal fails the change** with the monitor's own words. A monitor that can't be reached, or
+  doesn't answer within eight seconds, makes the change unavailable, and it isn't sent again: the
+  next reading of its settings shows whether it took it.
+- A monitor that gives no settings (one that answers `/config` with an error, say) is read as
+  before, with no settings shown.
 
 ## Readings
 
@@ -64,8 +93,8 @@ static builds may not do; the monitor's address always works.
 
 - **Finding monitors by itself.** Monitors announce themselves over mDNS, but the extensions
   share no way to listen for that yet, so every monitor is listed in `known_hosts`.
-- **Changing a monitor's settings:** the LED bar, the display, the temperature unit, calibration,
-  "post data to AirGradient". `GET /config` isn't read and `PUT /config` is never sent.
+- **The other settings:** the temperature unit, the particulate standard, calibration and tests,
+  corrections, MQTT and the rest are neither shown nor sent.
 - **Fields left unread:** `tvocRaw` and `noxRaw` (no unit given), the `…Standard` particulate
   values and the particle counts other than 0.3 µm, `boot`, `bootCount` and `ledMode`.
 - **Older firmware** than 3.0.10, which has no local API.
