@@ -2043,6 +2043,7 @@ version = "0.0.0"
 dependencies = [
  "irori-protocol",
  "irori-types",
+ "mdns-sd",
  "schemars",
  "serde",
  "serde_json",

@@ -1,8 +1,9 @@
 //! What the AirGradient extension can be told, in `extensions/airgradient.toml`. No refusal ever
 //! repeats a value.
 //!
-//! Monitors aren't searched for: each one is listed in `known_hosts`, by address or by the
-//! `.local` name it gives itself.
+//! Monitors are found on the local network by the mDNS announcement each one makes, unless that is
+//! turned off; one that can't be found that way (on another network, say) is listed in
+//! `known_hosts`, by address or by the `.local` name it gives itself.
 
 use std::net::{IpAddr, Ipv6Addr};
 
@@ -36,9 +37,16 @@ pub struct Settings {
     #[serde(default, deserialize_with = "poll_seconds")]
     #[schemars(range(min = 10, max = 3600))]
     pub poll_seconds: Option<u32>,
+    /// Whether to look for monitors on the local network, where each one announces itself. On
+    /// when left out. Monitors in `known_hosts` are read either way.
+    pub find_monitors: Option<bool>,
 }
 
 impl Settings {
+    pub fn find_monitors(&self) -> bool {
+        self.find_monitors.unwrap_or(true)
+    }
+
     pub fn poll(&self) -> std::time::Duration {
         std::time::Duration::from_secs(u64::from(self.poll_seconds.unwrap_or(DEFAULT_POLL_SECONDS)))
     }
@@ -148,6 +156,15 @@ mod tests {
 
     fn load(value: serde_json::Value) -> Result<Settings, String> {
         serde_json::from_value(value).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn monitors_are_looked_for_unless_that_is_turned_off() {
+        let on = load(serde_json::json!({})).expect("valid");
+        assert!(on.find_monitors());
+        let off = load(serde_json::json!({ "find_monitors": false })).expect("valid");
+        assert!(!off.find_monitors());
+        assert!(load(serde_json::json!({ "find_monitors": "yes" })).is_err());
     }
 
     #[test]
