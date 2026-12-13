@@ -248,6 +248,8 @@ pub fn describe(device: &DeviceId, kind: Kind, dps: &Dps) -> Result<Described, S
     let mut entities = Vec::new();
     match kind {
         Kind::PresenceSensor => entities.push(EntityDescription {
+            description: None,
+            table: None,
             unique_id: id(format!("{device}-occupancy"))?,
             // The device's main feature: it takes the device's name.
             name: None,
@@ -259,6 +261,8 @@ pub fn describe(device: &DeviceId, kind: Kind, dps: &Dps) -> Result<Described, S
             entity_category: None,
         }),
         Kind::Plug => entities.push(EntityDescription {
+            description: None,
+            table: None,
             unique_id: switch_id(device)?,
             name: None,
             device_unique_id: Some(device_id.clone()),
@@ -272,6 +276,8 @@ pub fn describe(device: &DeviceId, kind: Kind, dps: &Dps) -> Result<Described, S
     }
     for reading in readings(kind, dps) {
         entities.push(EntityDescription {
+            description: None,
+            table: None,
             unique_id: id(format!("{device}-{}", reading.suffix))?,
             name: Some(name(reading.name)?),
             device_unique_id: Some(device_id.clone()),
@@ -287,6 +293,8 @@ pub fn describe(device: &DeviceId, kind: Kind, dps: &Dps) -> Result<Described, S
         });
     }
     entities.push(EntityDescription {
+        description: None,
+        table: None,
         unique_id: connection_id(device)?,
         name: Some(name("Connection")?),
         device_unique_id: Some(device_id.clone()),
