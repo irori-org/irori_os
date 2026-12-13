@@ -677,6 +677,18 @@ impl RuleService {
         }
     }
 
+    /// Whether this service takes a `code`: a lock's and an alarm panel's. A flow names it from
+    /// `secrets.toml` (`docs/specs/flows.md` §2.2.1); a rule can't carry one yet.
+    pub fn takes_code(self) -> bool {
+        matches!(
+            self,
+            Self::Named(name) if matches!(
+                name.kind(),
+                irori_types::EntityKind::Lock | irori_types::EntityKind::AlarmControlPanel
+            ) && name.takes_data()
+        )
+    }
+
     pub fn validate_data(self, data: Option<&CallData>) -> Result<(), InvariantError> {
         if data.is_some() && !self.takes_data() {
             return Err(inv(format!("{self} does not take data")));

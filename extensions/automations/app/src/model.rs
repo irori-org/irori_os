@@ -456,14 +456,15 @@ pub fn sentence(node: &Node, home: &Home) -> String {
                         let level = b.as_u64().unwrap_or(255) * 100 / 255;
                         text.push_str(&format!(" at {level}%"));
                     }
-                    (None, None) => {}
+                    // Only a code comes from a secret, and a light takes none.
+                    (Some(Amount::Secret(_)), _) | (None, Some(Amount::Secret(_)) | None) => {}
                 }
                 match settings.get("color_temp_kelvin") {
                     Some(Amount::Fixed(k)) => text.push_str(&format!(", {k} K")),
                     Some(Amount::Worked(w)) => {
                         text.push_str(&format!(", {} K", worked_words(w.expr.as_str())));
                     }
-                    None => {}
+                    Some(Amount::Secret(_)) | None => {}
                 }
                 if let Some(rgb) = light_rgb(settings) {
                     text.push_str(&format!(", in {}", irori_ui_kit::color::hex_from_rgb(rgb)));
@@ -478,6 +479,7 @@ pub fn sentence(node: &Node, home: &Home) -> String {
                     Amount::Fixed(serde_json::Value::String(word)) => word.replace('_', " "),
                     Amount::Fixed(value) => value.to_string(),
                     Amount::Worked(w) => worked_words(w.expr.as_str()),
+                    Amount::Secret(s) => format!("from secret {}", s.secret),
                 };
                 text.push_str(&format!(", {} {value}", field.replace('_', " ")));
             }
@@ -535,7 +537,7 @@ pub fn sentence(node: &Node, home: &Home) -> String {
 pub fn light_rgb(settings: &irori_flow_types::FlowCallData) -> Option<[u8; 3]> {
     match settings.get("rgb")? {
         Amount::Fixed(value) => serde_json::from_value(value.clone()).ok(),
-        Amount::Worked(_) => None,
+        Amount::Worked(_) | Amount::Secret(_) => None,
     }
 }
 
@@ -558,7 +560,7 @@ pub fn call_swatch(node: &Node) -> Option<String> {
             .as_u64()
             .and_then(|kelvin| u16::try_from(kelvin).ok())
             .map(irori_ui_kit::color::kelvin_rgb),
-        Amount::Worked(_) => None,
+        Amount::Worked(_) | Amount::Secret(_) => None,
     })?;
     Some(irori_ui_kit::color::hex_from_rgb(rgb))
 }

@@ -1000,6 +1000,122 @@ fn a_call_takes_a_setting_worked_out_earlier_in_the_run() {
     );
 }
 
+const DOOR: &str = "lock.front_door";
+
+/// Motion locks the front door with the code kept under `front_door`.
+fn locks_the_door() -> (Flow, MapRegistry) {
+    let flow = flow(serde_json::json!({
+        "id": "locks_the_door", "name": "Locks the door",
+        "nodes": {
+            "motion": { "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } },
+            "lock": { "type": "call", "service": "lock.lock", "entity": DOOR,
+                      "data": { "code": { "secret": "front_door" } } }
+        },
+        "wires": [["motion", "lock"]]
+    }));
+    let mut registry = registry();
+    let door = entity(
+        DOOR,
+        Capabilities::Lock(irori_types::LockCapabilities {
+            open: false,
+            requires_code: true,
+            code_format: Some("^\\d{4}$".into()),
+        }),
+    );
+    registry.entities.insert(door.id.clone(), door);
+    (flow, registry)
+}
+
+fn door_engine(engine: Engine) -> Engine {
+    let (flow, registry) = locks_the_door();
+    let problems = validate::check(&flow, &registry);
+    assert!(problems.is_empty(), "{problems:#?}");
+    let mut engine = engine;
+    engine.load_states([flag(MOTION, false, 0)]);
+    engine.set_flows(vec![Arm { flow, problems }], at(0));
+    engine
+}
+
+#[test]
+fn a_code_is_read_from_secrets_and_its_trace_keeps_only_its_name() {
+    let mut engine = door_engine(Engine::new(Box::new(CountingIds::default())));
+    engine.set_codes(BTreeMap::from([(
+        "front_door".to_owned(),
+        "4321".to_owned(),
+    )]));
+    change(&mut engine, flag(MOTION, true, 10));
+    let asked = engine.take_effects();
+    let Some(Effect::Call {
+        call_id,
+        data: Some(sent),
+        ..
+    }) = asked.first()
+    else {
+        panic!("a call with its code");
+    };
+    assert_eq!(sent.0["code"], "4321", "the code goes to the lock");
+    // What's kept on disk while the call is out, so a restart can tell what happened.
+    let saved = serde_json::to_string(&engine.saved()).expect("as JSON");
+    assert!(saved.contains("front_door"), "{saved}");
+    assert!(!saved.contains("4321"), "{saved}");
+    engine.call_finished(*call_id, Ok(()), at(10));
+    let (_, done, _) = effects(&mut engine, at(10));
+    let step = done[0]
+        .steps
+        .iter()
+        .find(|s| s.node.as_str() == "lock")
+        .expect("as written");
+    assert_eq!(
+        step.call.as_ref().expect("as written").data,
+        Some(serde_json::json!({ "code": { "secret": "front_door" } }))
+    );
+    assert!(
+        step.note
+            .as_deref()
+            .is_some_and(|note| note.contains("code from secret front_door")),
+        "{:?}",
+        step.note
+    );
+    let record = serde_json::to_string(&done[0]).expect("as JSON");
+    assert!(!record.contains("4321"), "the code is nowhere in the trace");
+}
+
+#[test]
+fn a_code_missing_from_secrets_fails_the_call_and_nothing_is_sent() {
+    let mut engine = door_engine(Engine::new(Box::new(CountingIds::default())));
+    change(&mut engine, flag(MOTION, true, 10));
+    let (calls, done, _) = effects(&mut engine, at(10));
+    assert!(calls.is_empty(), "nothing is sent");
+    assert!(
+        matches!(&done[0].outcome, Some(Outcome::Error { node, message })
+            if node.as_str() == "lock" && message.contains("front_door") && message.contains("secrets.toml")),
+        "{:?}",
+        done[0].outcome
+    );
+}
+
+/// A dry run sends nothing, so it needs no code: one with none in `secrets.toml` runs through.
+#[test]
+fn a_dry_run_never_reads_a_code() {
+    let mut engine = door_engine(Engine::dry(Box::new(CountingIds::default())));
+    change(&mut engine, flag(MOTION, true, 10));
+    let (_, done, _) = effects(&mut engine, at(10));
+    assert!(
+        matches!(done[0].outcome, Some(Outcome::Completed)),
+        "{:?}",
+        done[0].outcome
+    );
+    let step = done[0]
+        .steps
+        .iter()
+        .find(|s| s.node.as_str() == "lock")
+        .expect("as written");
+    assert_eq!(
+        step.call.as_ref().expect("as written").data,
+        Some(serde_json::json!({ "code": { "secret": "front_door" } }))
+    );
+}
+
 #[test]
 fn a_worked_out_setting_is_checked_like_any_expression() {
     // Text where a number belongs.

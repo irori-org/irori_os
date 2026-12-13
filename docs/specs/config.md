@@ -250,6 +250,9 @@ extension's business: the ESPHome extension's shape is in its README.
 Two tables are Irori's own and no extension's: `[assistant]` (§3.8), and `[users]`, which holds
 the hash of each person's password under `[users.passwords]` (§3.10).
 
+The automations extension keeps the lock and alarm codes flows name under
+`[automations.codes]`, a name and its code on each line ([flows.md](flows.md) §2.2.1).
+
 Handled as a secret throughout:
 
 - **Irori writes it readable by its own user only** (`0600`), setting the permission before

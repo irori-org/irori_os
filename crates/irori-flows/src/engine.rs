@@ -216,6 +216,9 @@ pub struct Engine {
     next_timer: u64,
     /// Calls are recorded as done instead of asked for (dry runs, backtests).
     dry: bool,
+    /// Lock and alarm codes, by name, from `secrets.toml`. Only ever put into a call as it's
+    /// sent: a trace, a saved run and a note keep the name.
+    codes: BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -243,7 +246,14 @@ impl Engine {
             next_call: 0,
             next_timer: 0,
             dry: false,
+            codes: BTreeMap::new(),
         }
+    }
+
+    /// The codes a call can name, from `secrets.toml` (`[automations.codes]`). A dry run never
+    /// reads them: nothing it does is sent, so a code stands in.
+    pub fn set_codes(&mut self, codes: BTreeMap<String, String>) {
+        self.codes = codes;
     }
 
     /// An engine whose calls are recorded instead of made.
@@ -1490,21 +1500,39 @@ impl Engine {
                     None => Ok((None, Vec::new())),
                     Some(data) => {
                         let snapshot = self.snapshot(run_id, now);
-                        data.resolve(service, |expr| {
-                            let outcome = self.eval.value(expr.as_str(), &snapshot);
-                            read.extend(outcome.reads);
-                            match outcome.result? {
-                                serde_json::Value::Number(n) => n
-                                    .as_f64()
-                                    .ok_or_else(|| format!("`{}` isn't a number", expr.as_str())),
-                                other => {
-                                    Err(format!("`{}` gave {other}, not a number", expr.as_str()))
+                        let codes = &self.codes;
+                        data.resolve_with(
+                            service,
+                            |expr| {
+                                let outcome = self.eval.value(expr.as_str(), &snapshot);
+                                read.extend(outcome.reads);
+                                match outcome.result? {
+                                    serde_json::Value::Number(n) => n.as_f64().ok_or_else(|| {
+                                        format!("`{}` isn't a number", expr.as_str())
+                                    }),
+                                    other => Err(format!(
+                                        "`{}` gave {other}, not a number",
+                                        expr.as_str()
+                                    )),
                                 }
-                            }
-                        })
+                            },
+                            |name| {
+                                if dry {
+                                    return Ok(irori_flow_types::STAND_IN_CODE.to_owned());
+                                }
+                                codes.get(name.as_str()).cloned().ok_or_else(|| {
+                                    format!(
+                                        "there's no code called {} in secrets.toml, under [automations.codes]",
+                                        name.as_str()
+                                    )
+                                })
+                            },
+                        )
                         .map(|(data, notes)| (Some(data), notes))
                     }
                 };
+                // The call's settings as the flow gives them, before any is worked out or read.
+                let asked = data;
                 let (data, worked) = match resolved {
                     Ok(resolved) => resolved,
                     Err(error) => {
@@ -1523,12 +1551,17 @@ impl Engine {
                         return;
                     }
                 };
+                // A code from a secret is kept in the trace by its name, never as it is.
+                let shown = match (&data, &asked) {
+                    (Some(sent), Some(asked)) => Some(asked.shown(sent)),
+                    (sent, _) => sent.clone(),
+                };
                 self.with_step(run_id, token_id, |step| {
                     step.reads = reads(read);
                     step.call = Some(CallDetail {
                         service: service.to_string(),
                         entity_id: entity.clone(),
-                        data: data
+                        data: shown
                             .as_ref()
                             .and_then(|data| serde_json::to_value(data).ok()),
                         result: None,
