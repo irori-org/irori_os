@@ -488,10 +488,7 @@ async fn a_broadcast_never_moves_a_device_from_its_configured_address() {
 async fn a_device_moved_by_a_broadcast_is_still_tried_where_it_was() {
     // Nothing listens yet: the device, remembered at 127.0.0.1, isn't connected when a
     // broadcast claims it is somewhere else.
-    let port = {
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-        probe.local_addr().expect("address").port()
-    };
+    let port = free_port();
     let memory = json!({ ID: { "host": "127.0.0.1", "version": "3.4" } });
     let world = world_again(memory, port).await;
     world
@@ -537,6 +534,79 @@ async fn a_remembered_version_that_keeps_failing_is_given_up_for_all_three() {
     let world = world_again(memory, fake.address.port()).await;
     world
         .until_state(&id("occupancy"), |r| occupied(r, true))
+        .await;
+    world.shutdown().await;
+}
+
+fn free_port() -> u16 {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    probe.local_addr().expect("address").port()
+}
+
+#[tokio::test]
+async fn a_reading_sent_in_clear_text_is_never_believed() {
+    // An impostor without the key: a 3.3 frame's CRC needs none, so it answers in clear.
+    let fake = Fake::start(Version::V33, KEY, initial(PRESENCE)).await;
+    fake.answer_in_clear();
+    let world = world(
+        settings(true, Some(Version::V33)),
+        fake.address.port(),
+        None,
+    )
+    .await;
+    world
+        .until("refused", |log| {
+            log.waiting
+                .last()
+                .is_some_and(|w| w.len() == 1 && w[0].reason.contains("rejected its local key"))
+        })
+        .await;
+    let log = world.log.lock().expect("log");
+    assert!(log.devices.is_empty(), "{log:?}");
+    assert!(log.stored.is_empty(), "nothing remembered: {log:?}");
+    drop(log);
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_configured_device_that_never_answers_is_counted_unreachable() {
+    let port = free_port();
+    let world = world(settings(true, Some(Version::V34)), port, None).await;
+    world
+        .until("unreachable in the status", |log| {
+            degraded(log).is_some_and(|why| why.contains("1 Tuya device is unreachable"))
+        })
+        .await;
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_wrong_version_from_a_broadcast_is_not_taken_for_a_wrong_key() {
+    // A configured address and no configured version; a broadcast says 3.4 for a 3.3 device
+    // that answers a frame it can't read with a 3.3 complaint, which fails 3.4's check.
+    let port = free_port();
+    let mut value = json!({ "keys": { ID: key() }, "hosts": { ID: "127.0.0.1" } });
+    value["poll_seconds"] = json!(10);
+    let settings: Settings = serde_json::from_value(value).expect("valid");
+    let world = world(settings, port, None).await;
+    world.hear(Some(Version::V34)).await;
+    let fake = Fake::start_at(
+        &format!("127.0.0.1:{port}"),
+        Version::V33,
+        KEY,
+        initial(PRESENCE),
+    )
+    .await;
+    fake.complain_about_frames_it_cant_read();
+    world
+        .until_state(&id("occupancy"), |r| occupied(r, true))
+        .await;
+    world
+        .until("3.3 remembered", |log| {
+            log.stored
+                .last()
+                .is_some_and(|v| v[ID]["version"] == json!("3.3"))
+        })
         .await;
     world.shutdown().await;
 }

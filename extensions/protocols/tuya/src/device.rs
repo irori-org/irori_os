@@ -107,8 +107,9 @@ async fn run(
     let generation = reader.generation;
     let mut failures = 0u32;
     let mut wait = RETRY_FIRST;
-    // Whether the device has been shown working since it was last shown unavailable.
-    let mut shown = false;
+    // Whether an `Offline` is owed for the next run of failures: at start-up, so a device that
+    // never connects is counted as unreachable, and again after each time it has worked.
+    let mut shown = true;
     loop {
         if reader.widen && failures >= WIDEN_AFTER && reader.versions.len() < Version::ALL.len() {
             tracing::info!("a Tuya device keeps failing in one protocol version; trying all");
@@ -159,6 +160,13 @@ async fn run(
             Err(error) => error,
         };
         let pause = match outcome {
+            // A key error in one version that wasn't configured may be another version's frame
+            // failing its check: every version is tried before the key is called wrong.
+            SessionError::Key if reader.widen && reader.versions.len() < Version::ALL.len() => {
+                tracing::info!("a Tuya device refused one protocol version; trying all");
+                reader.versions = Version::ALL.to_vec();
+                RETRY_SOON
+            }
             SessionError::Key => {
                 let refused = Event::Refused {
                     generation,

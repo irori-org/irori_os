@@ -299,12 +299,13 @@ fn decode_55aa(
         match ecb_decrypt(key, rest) {
             Some(payload) => payload,
             // Some 3.3 firmware complains in clear text ("json obj data unvalid"): that's an
-            // answer, not a sign of the wrong key.
-            None if version == Version::V33 && is_text(rest) => rest.to_vec(),
+            // answer, not a sign of the wrong key. Only a complaint: a 3.3 frame's CRC needs no
+            // key, so clear JSON could come from anyone and is never taken as a reading.
+            None if version == Version::V33 && is_complaint(rest) => rest.to_vec(),
             None if version == Version::V33
                 && rest.len() > 4
                 && rest[..2] == [0, 0]
-                && is_text(&rest[4..]) =>
+                && is_complaint(&rest[4..]) =>
             {
                 retcode = Some(be32(&rest[..4]));
                 rest[4..].to_vec()
@@ -330,8 +331,13 @@ fn decode_55aa(
 /// ones: the code is a small number, so its first two bytes are zero, and what follows it is
 /// whole AES blocks (after the clear 3.3 header, if there is one). The two readings differ by
 /// four bytes, so only one of them can be whole blocks.
-fn is_text(bytes: &[u8]) -> bool {
+/// Clear text that isn't JSON: an error message.
+fn is_complaint(bytes: &[u8]) -> bool {
     bytes.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
+        && !bytes
+            .iter()
+            .find(|b| **b != b' ')
+            .is_some_and(|b| matches!(b, b'{' | b'['))
 }
 
 fn split_retcode(version: Version, from: From, body: &[u8]) -> (Option<u32>, &[u8]) {
@@ -684,6 +690,28 @@ mod tests {
     }
 
     const STATUS_JSON: &[u8] = br#"{"dps":{"1":true}}"#;
+
+    #[test]
+    fn a_clear_text_reading_in_3_3_is_never_believed() {
+        for json in [&br#"{"dps":{"1":true}}"#[..], br#" {"dps":{}}"#, br#"[1]"#] {
+            let mut body = 0u32.to_be_bytes().to_vec();
+            body.extend_from_slice(json);
+            let mut frame = PREFIX_55AA.to_vec();
+            frame.extend_from_slice(&1u32.to_be_bytes());
+            frame.extend_from_slice(&cmd::DP_QUERY.to_be_bytes());
+            frame.extend_from_slice(&((body.len() + 8) as u32).to_be_bytes());
+            frame.extend_from_slice(&body);
+            let crc = crc32(&frame);
+            frame.extend_from_slice(&crc.to_be_bytes());
+            frame.extend_from_slice(&SUFFIX_55AA);
+            assert_eq!(
+                decode(Version::V33, &KEY, From::Device, &frame),
+                Err(WireError::Key),
+                "{}",
+                String::from_utf8_lossy(json)
+            );
+        }
+    }
 
     #[test]
     fn frames_made_elsewhere_decode() {

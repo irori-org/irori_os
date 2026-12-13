@@ -28,6 +28,11 @@ struct State {
     /// Close every connection right after answering its first query, as a device whose one
     /// connection another client keeps taking.
     hang_up: bool,
+    /// Answer a frame it can't read with a complaint in its own version, as some firmware does,
+    /// instead of hanging up.
+    complain: bool,
+    /// Answer 3.3 queries with the reading unencrypted, as an impostor without the key would.
+    in_clear: bool,
 }
 
 pub struct Fake {
@@ -128,6 +133,14 @@ impl Fake {
         self.state.lock().expect("state").silent_ack = true;
     }
 
+    pub fn complain_about_frames_it_cant_read(&self) {
+        self.state.lock().expect("state").complain = true;
+    }
+
+    pub fn answer_in_clear(&self) {
+        self.state.lock().expect("state").in_clear = true;
+    }
+
     pub fn hang_up_after_answering(&self) {
         self.state.lock().expect("state").hang_up = true;
     }
@@ -150,6 +163,22 @@ impl Conn {
         self.seq += 1;
         let bytes = wire::encode(self.version, &self.key, self.seq, command, retcode, payload);
         self.stream.write_all(&bytes).await.is_ok()
+    }
+
+    /// A 3.3 frame whose body is a return code and `text` unencrypted.
+    async fn send_clear(&mut self, command: u32, text: &[u8]) -> bool {
+        self.seq += 1;
+        let mut body = 0u32.to_be_bytes().to_vec();
+        body.extend_from_slice(text);
+        let mut out = wire::PREFIX_55AA.to_vec();
+        out.extend_from_slice(&self.seq.to_be_bytes());
+        out.extend_from_slice(&command.to_be_bytes());
+        out.extend_from_slice(&u32::try_from(body.len() + 8).expect("small").to_be_bytes());
+        out.extend_from_slice(&body);
+        let crc = wire::crc32(&out);
+        out.extend_from_slice(&crc.to_be_bytes());
+        out.extend_from_slice(&wire::SUFFIX_55AA);
+        self.stream.write_all(&out).await.is_ok()
     }
 
     fn dps_payload(&self, dps: &Dps) -> Vec<u8> {
@@ -206,8 +235,15 @@ async fn serve(
                         .await;
                     return;
                 }
-                // Another version's frame: a real device hangs up.
-                Err(WireError::Garbled(_)) => return,
+                // Another version's frame: a real device hangs up, or complains first.
+                Err(WireError::Garbled(_)) => {
+                    if state.lock().expect("state").complain {
+                        let _ = conn
+                            .send(cmd::DP_QUERY, Some(1), b"data format error")
+                            .await;
+                    }
+                    return;
+                }
             };
             match frame.command {
                 cmd::SESS_KEY_NEG_START if version.negotiates() => {
@@ -243,11 +279,17 @@ async fn serve(
                             .await;
                         continue;
                     }
-                    let (dps, hang_up) = {
+                    let (dps, hang_up, in_clear) = {
                         let state = state.lock().expect("state");
-                        (state.dps.clone(), state.hang_up)
+                        (state.dps.clone(), state.hang_up, state.in_clear)
                     };
                     let payload = conn.dps_payload(&dps);
+                    if in_clear {
+                        if !conn.send_clear(frame.command, &payload).await {
+                            return;
+                        }
+                        continue;
+                    }
                     if !conn.send(frame.command, Some(0), &payload).await || hang_up {
                         return;
                     }
