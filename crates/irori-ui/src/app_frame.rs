@@ -243,10 +243,18 @@ fn Frame(id: String) -> impl IntoView {
                             .iter()
                             .filter_map(|entity| format::entity_for(entity_format, entity))
                             .collect();
+                        // Each extension's name by its id: a device's `protocol` says which
+                        // extension brought it in, and an app can say so in words.
+                        let extensions: std::collections::BTreeMap<_, _> = home
+                            .extensions
+                            .iter()
+                            .map(|(id, extension)| (id.clone(), extension.name.clone()))
+                            .collect();
                         serde_json::json!({
                             "entities": entities,
                             "devices": home.devices,
                             "areas": home.areas,
+                            "extensions": extensions,
                         })
                     });
                     post(&Reply::answer(request.id, Ok(value)));

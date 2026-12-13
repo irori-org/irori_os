@@ -320,6 +320,13 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
                 irori_protocol::builtin::<system_device::IroriDevice>()
                     .map_err(anyhow::Error::msg)?,
             ];
+            // The home as it was when Irori last ran, before any extension can describe it
+            // again: a device whose extension is slow to start, or that is offline, is listed
+            // and named in flows straight away, unavailable with its last value (issue #92).
+            // After the settings, so a device a person removed meanwhile stays out.
+            core.restore_home(builtins.iter().filter_map(|builtin| {
+                irori_types::ProtocolId::try_from(builtin.manifest.extension.id.as_str()).ok()
+            }));
             let host = ExtensionHost::start_with_packages(
                 &core,
                 builtins,
@@ -337,7 +344,7 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
             // and one guessing can't make another wait.
             let state = server::AppState::new(
                 db,
-                core,
+                core.clone(),
                 settings,
                 host.clone(),
                 history,
@@ -364,6 +371,8 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
             .context("server error");
             // Give every extension its chance to stop cleanly, even if the server failed.
             host.shutdown().await;
+            // What the home keeps of itself waits a moment to be written; write it now.
+            core.flush_known();
             if restarting.load(Ordering::SeqCst) {
                 // Never returns: the current image is replaced by a fresh `irori serve`. Only a
                 // failed exec comes back here. `exec` does not drop `cli_url`, so the file stays

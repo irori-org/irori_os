@@ -428,6 +428,7 @@ pub fn EntityPicker(
                     Choice::new(e.id.to_string(), e.name.to_string())
                         .detail(format!("{}{now}", e.id))
                         .group(home.device_before(e))
+                        .tag(home.brought_in_by(e))
                         .icon(irori_ui_kit::entity_icon::drawing(&e.capabilities))
                 })
                 .collect()

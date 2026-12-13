@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    Area, AreaId, Description, DeviceId, ExtensionId, Floor, FloorId, Floorplan, IdError, Name,
-    ProtocolId, UniqueId,
+    Area, AreaId, Description, DeviceId, EntityId, ExtensionId, Floor, FloorId, Floorplan, IdError,
+    Name, ProtocolId, Timestamp, UniqueId,
 };
 
 /// Everything the config directory says.
@@ -28,6 +28,42 @@ pub struct Settings {
     /// Whether a device Irori hasn't been told to add waits to be added, rather than joining the
     /// home as soon as it's found (`irori.toml`, `[devices] new = "ask"`).
     pub ask_before_adding: bool,
+    /// Devices handed over to another way of reaching the same hardware (`handovers.toml`), by
+    /// the id of the one that stepped aside. Empty in a home that never handed one over.
+    pub handovers: BTreeMap<DeviceId, Handover>,
+    /// Devices their own protocol said were gone, kept with their names, rooms and history
+    /// until they come back, a person forgets them, or [`GONE_KEPT_DAYS`] pass (`gone.toml`,
+    /// `docs/specs/config.md` §3.2).
+    pub gone: BTreeMap<DeviceId, GoneDevice>,
+}
+
+/// How long a device its protocol said was gone is kept before it's forgotten for good.
+pub const GONE_KEPT_DAYS: i64 = 30;
+
+/// A device in the home that its own protocol said was gone, without a person asking.
+///
+/// Its rows in `devices.toml` and `entities.toml` and its spot on the floorplan are left as
+/// they are, and so is its history: this only says when it went and what it had, so that it
+/// can be listed, reattached to the same entity ids if it comes back, and forgotten
+/// completely once a person says so or the time is up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoneDevice {
+    /// The protocol that had it.
+    pub protocol: ProtocolId,
+    /// What it was called when it went: a person's name for it, or its protocol's.
+    pub name: Name,
+    /// When its protocol said it was gone.
+    pub removed: Timestamp,
+    /// Its entities, by id, with the protocol's own id for each.
+    pub entities: BTreeMap<EntityId, UniqueId>,
+}
+
+impl GoneDevice {
+    /// When it is forgotten unless it comes back first.
+    pub fn expires(&self) -> Timestamp {
+        Timestamp::from_second(self.removed.as_second() + GONE_KEPT_DAYS * 24 * 60 * 60)
+            .unwrap_or(self.removed)
+    }
 }
 
 impl Settings {
@@ -84,6 +120,39 @@ impl Placement {
     /// Whether a person has answered at all.
     pub fn is_unsaid(&self) -> bool {
         matches!(self, Placement::Unsaid)
+    }
+}
+
+/// A device that stepped aside for another way of reaching the same hardware: a bridged
+/// device whose own extension now reaches it (`docs/specs/config.md` §3.11).
+///
+/// While it's written down, the device that stepped aside stays out of the home and out of
+/// "+ Add device", and its history is kept rather than deleted, so handing it back finds
+/// everything where it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handover {
+    /// The device that took over.
+    pub to: DeviceId,
+    /// Each of its entities that has one there, and which entity of `to` that is. What
+    /// references to the first were rewritten to; handing back rewrites them the other way.
+    pub entities: BTreeMap<EntityId, EntityId>,
+    /// When it was handed over. What the device that stepped aside recorded before this, and
+    /// after `since`, is shown as the history of the entities that stand for its own.
+    pub at: Timestamp,
+    /// For a device handed back: when it had stepped aside before, so what it recorded until
+    /// then is shown as its own and only what came between is borrowed. Absent the first time.
+    pub since: Option<Timestamp>,
+    /// What the device that stepped aside's extension calls each of `entities`' keys. Its
+    /// entities aren't in the registry, so this is what asks that extension for what it kept
+    /// from before Irori (a bridge's own history). Empty in a handover written before this.
+    pub unique_ids: BTreeMap<EntityId, UniqueId>,
+}
+
+impl Handover {
+    /// Whether something that happened at `when` belongs to the device that stepped aside,
+    /// rather than the one that took over: from `since` (or always) until `at`.
+    pub fn spans(&self, when: Timestamp) -> bool {
+        self.since.is_none_or(|since| when >= since) && when < self.at
     }
 }
 

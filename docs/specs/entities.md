@@ -39,7 +39,7 @@ Two halves, deliberately kept apart:
 | What | What exists and what it can do | What it's doing right now |
 | Types | `Floor`, `Area`, `Device`, `Entity` | `EntityState` |
 | Changes | Rarely: pairing a device, renaming, moving rooms | Constantly: every sensor report |
-| Stored | In the core's memory; names, rooms and other edits are TOML in the config dir | In memory; history in the recorder |
+| Stored | In the core's memory, and what each protocol last said kept in `irori.db` for the next start (§4.6); names, rooms and other edits are TOML in the config dir | In memory; history in the recorder |
 
 Splitting them keeps every state update small, and lets rules be checked against the
 registry ("does this light support color temperature?") without looking at live values.
@@ -77,7 +77,8 @@ writing.
 
 The registry is built in the core's memory from two sources: what the protocol extensions report
 (id, maker, model, entities) and what a person has set in the config dir (name, description,
-room). Only the second is kept in files; see the diagram in [config.md](config.md) §3.
+room). Only the second is kept in files; see the diagram in [config.md](config.md) §3. What the
+protocols said is kept too, so the home is back as soon as Irori starts again (§4.6).
 
 ### 4.1 Floor
 
@@ -280,6 +281,34 @@ held for "+ Add device": nobody has to be asked whether Irori may be in the home
 automation engine starts watching, so it can't be seen changing; engines keep a `startup`
 trigger for it, and the flow editor offers it under Irori.
 
+### 4.6 Across a restart
+
+Every device and entity in the home is kept in `irori.db` as its protocol last described it,
+with the entity's id: among the stored values of Irori's own extension (`extension_kv`, keys
+`home.device/<device id>` and `home.entity/<entity id>`), so this needs no change to the database.
+Changes are written a couple of seconds after they happen, all that changed meanwhile in one
+transaction, and once more as Irori stops.
+
+When Irori starts, after reading the config dir and before any extension runs, all of it is put
+back: the same devices and entity ids, each entity `unavailable` with the value it last had in
+the recorder (§5.2). Flows that name it are armed, pages list it, the API serves it. A service
+call to it fails as it does for any stopped protocol. When its extension describes it again it
+is `available` with that value, as after an extension restarts, and its next report updates it.
+Something that happens rather than a value that lasts (`event`, `button`) comes back with
+`state: null`, so a flow doesn't see its last press as a new one. Coming back with the same
+value isn't a change, so a trigger doesn't fire on it, but one with a `for` starts counting again
+([flows.md](flows.md) §3).
+
+What leaves the home leaves this too: a protocol removing a device or an entity, a person
+removing a device, an extension being uninstalled. A device that now waits to be added (§3.2 of
+[config.md](config.md)) isn't put back, but stays kept: a `devices.toml` that doesn't read at a
+start makes every device look like that, and the next start that reads it puts them back. And what a protocol stops mentioning without removing
+doesn't stay for ever: a device or entity its protocol hasn't described or reported on for
+**30 days** isn't put back at the next start, and what was kept of it is dropped. Only that: its
+names and room stay in the config dir, and its history ages out as any other. An extension that
+is turned off is the exception: its devices wait for it however long it is off. Irori's built-in
+protocols (its own device, helpers) aren't kept: they describe everything the moment they start.
+
 ## 5. State
 
 ### 5.1 EntityState
@@ -312,7 +341,8 @@ These are different questions, so they're different fields:
 |---|---|---|
 | Normal | `available` | the value |
 | Device offline | `unavailable` | **the last known value**, kept |
-| Never reported since startup | `available` | `null` |
+| Never reported | `available` | `null` |
+| Irori just started, its protocol hasn't described it yet (§4.6) | `unavailable` | the last known value |
 | Offline and never reported | `unavailable` | `null` |
 
 In Home Assistant both replace the value with a string (`"unavailable"`, `"unknown"`), so the
@@ -569,7 +599,10 @@ Recorded as D20 in the ROADMAP decision log.
 
 1. **Entity renames.** When a user renames `light.hallway` to `light.hall_ceiling`, should the
    core rewrite rule files (they're the user's plain-text source of truth, D18), keep an alias,
-   or refuse while rules reference it? Decide in M0.7 (config) with M0.3 (rules).
+   or refuse while rules reference it? Decide in M0.7 (config) with M0.3 (rules). Handing a
+   device over ([config.md](config.md) §3.11) chose rewriting: the automations are rewritten
+   through the extension that owns them, and anything naming an entity with nothing to stand
+   for it refuses the handover.
 2. ~~**Text sensor values.**~~ Decided: a text sensor may list its `options` (§4.4), and rules are
    checked against them.
 3. **Units.** Temperatures are decided: °C in the model, converted by protocols (§4.4). Other

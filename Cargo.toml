@@ -18,6 +18,7 @@ members = [
     "extensions/demo",
     "extensions/automations",
     "extensions/protocols/onvif",
+    "extensions/protocols/bambu",
     "extensions/protocols/cast",
     "extensions/protocols/esphome",
     "extensions/protocols/matter",
@@ -70,6 +71,7 @@ irori-protocol-tplink = { path = "extensions/protocols/tplink" }
 irori-protocol-tuya = { path = "extensions/protocols/tuya" }
 irori-protocol-airgradient = { path = "extensions/protocols/airgradient" }
 irori-protocol-matter = { path = "extensions/protocols/matter" }
+irori-protocol-bambu = { path = "extensions/protocols/bambu" }
 irori-protocol-switchbot = { path = "extensions/protocols/switchbot" }
 irori-protocol-homeassistant = { path = "extensions/protocols/homeassistant" }
 irori-assist = { path = "extras/irori-assist" }

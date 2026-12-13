@@ -13,8 +13,8 @@ use irori_core::Core;
 use std::collections::BTreeSet;
 
 use irori_types::{
-    DeviceId, ExtensionId, ExtensionSettings, HomeSettings, ProtocolId, Settings, SettingsKey,
-    UniqueId, User, UserId,
+    DeviceId, ExtensionId, ExtensionSettings, GoneDevice, Handover, HomeSettings, ProtocolId,
+    Settings, SettingsKey, UniqueId, User, UserId,
 };
 use tokio::sync::Mutex;
 
@@ -271,10 +271,17 @@ impl Config {
         report(&store.reload());
 
         let mut settings = store.settings();
-        let owned: BTreeSet<SettingsKey> = owned
+        let mut owned: BTreeSet<SettingsKey> = owned
             .into_iter()
             .map(|(protocol, unique_id)| SettingsKey::new(protocol, unique_id))
             .collect();
+        // Kept as gone, and now a person removes it: everything it had goes too, including
+        // entities that haven't come back with it.
+        let dropped: Vec<GoneDevice> = settings.gone.get(id).cloned().into_iter().collect();
+        for gone in &dropped {
+            owned.extend(gone_keys(gone));
+        }
+        // A device that is in the home is never one that stepped aside, so no handover is kept.
         forget(
             &mut settings,
             |device| device == id,
@@ -290,18 +297,120 @@ impl Config {
             (Err(why), Gone::No) => return Err(EditError::Refused(Refused(why.to_string()))),
         }
         core.apply_settings(settings);
+        forget_gone_history(core, &dropped);
         Ok(())
+    }
+
+    /// Writes down a device its protocol took away on its own (`gone.toml`,
+    /// `docs/specs/config.md` §3.2). Its rows in the other files stay as they are: kept, so it
+    /// comes back as it was.
+    async fn keep_gone(
+        &self,
+        core: &Core,
+        id: &DeviceId,
+        gone: GoneDevice,
+    ) -> Result<(), EditError> {
+        let mut store = self.0.lock().await;
+        report(&store.reload());
+        // Back already: nothing to write down.
+        if core.devices().iter().any(|device| &device.id == id) {
+            return Ok(());
+        }
+        let mut settings = store.settings();
+        settings.gone.insert(id.clone(), gone);
+        store.save(&settings).map_err(EditError::Io)?;
+        tracing::info!(device = %id, "its extension says it's gone; kept with its names, rooms and history");
+        core.apply_settings(settings);
+        Ok(())
+    }
+
+    /// A device kept as gone is back: it's no longer gone.
+    async fn back(&self, core: &Core, id: &DeviceId) -> Result<(), EditError> {
+        let mut store = self.0.lock().await;
+        report(&store.reload());
+        let mut settings = store.settings();
+        if settings.gone.remove(id).is_none() {
+            return Ok(());
+        }
+        store.save(&settings).map_err(EditError::Io)?;
+        tracing::info!(device = %id, "a device that was gone is back");
+        core.apply_settings(settings);
+        Ok(())
+    }
+
+    /// Forgets the devices kept as gone that `which` picks, for good: their rows in every file
+    /// and their history. One that is back in the home meanwhile is only no longer gone.
+    /// Returns how many were forgotten.
+    async fn forget_gone_where(
+        &self,
+        core: &Core,
+        which: impl Fn(&DeviceId, &GoneDevice) -> bool,
+    ) -> Result<usize, EditError> {
+        let mut store = self.0.lock().await;
+        report(&store.reload());
+        let mut settings = store.settings();
+        let picked: Vec<(DeviceId, GoneDevice)> = settings
+            .gone
+            .iter()
+            .filter(|(id, gone)| which(id, gone))
+            .map(|(id, gone)| (id.clone(), gone.clone()))
+            .collect();
+        if picked.is_empty() {
+            return Ok(0);
+        }
+        let in_home: BTreeSet<DeviceId> = core.devices().into_iter().map(|d| d.id).collect();
+        let (back, dropped): (Vec<_>, Vec<_>) =
+            picked.into_iter().partition(|(id, _)| in_home.contains(id));
+        let dropped_ids: BTreeSet<DeviceId> = dropped.iter().map(|(id, _)| id.clone()).collect();
+        let keys: BTreeSet<SettingsKey> = dropped.iter().flat_map(|(_, g)| gone_keys(g)).collect();
+        for (id, _) in &back {
+            settings.gone.remove(id);
+        }
+        forget(
+            &mut settings,
+            |device| dropped_ids.contains(device),
+            |key| keys.contains(key),
+        );
+        let written = store.save(&settings).map_err(EditError::Io)?;
+        if !written.is_empty() {
+            let files: Vec<&str> = written.iter().map(|file| file.name()).collect();
+            tracing::info!(files = ?files, forgotten = ?dropped_ids, "config written");
+        }
+        core.apply_settings(settings);
+        let dropped: Vec<GoneDevice> = dropped.into_iter().map(|(_, gone)| gone).collect();
+        forget_gone_history(core, &dropped);
+        Ok(dropped.len())
+    }
+
+    /// Forgets one device kept as gone, because a person said so (Remove on its card).
+    /// `false` when no such device is kept.
+    pub async fn forget_gone(&self, core: &Core, id: &DeviceId) -> Result<bool, EditError> {
+        Ok(self.forget_gone_where(core, |gone, _| gone == id).await? > 0)
+    }
+
+    /// Forgets every device that has been gone for longer than [`irori_types::GONE_KEPT_DAYS`]
+    /// at `now`.
+    pub async fn expire_gone(
+        &self,
+        core: &Core,
+        now: irori_types::Timestamp,
+    ) -> Result<usize, EditError> {
+        self.forget_gone_where(core, |_, gone| gone.expires() <= now)
+            .await
     }
 
     /// Removes every device an extension brought in, for when the extension itself goes: the
     /// same as removing each of them, including the ones that aren't around right now. Without
     /// this, installing the extension again would put every device it ever had straight back in
     /// the home, because their `devices.toml` rows would still say they'd been added.
+    ///
+    /// Returns the handovers from one of its devices to a device of another extension: the
+    /// history the first recorded while the second stood for it is to be kept as the second's.
     pub async fn forget_protocol(
         &self,
         core: &Core,
         protocol: &ProtocolId,
-    ) -> Result<(), EditError> {
+    ) -> Result<Vec<Handover>, EditError> {
         let mut store = self.0.lock().await;
         report(&store.reload());
 
@@ -315,13 +424,20 @@ impl Config {
             .filter_map(|id| ProtocolId::try_from(id.as_str()).ok())
             .filter(|other| other != protocol)
             .collect();
-        forget(
+        let dropped: Vec<GoneDevice> = settings
+            .gone
+            .values()
+            .filter(|gone| &gone.protocol == protocol)
+            .cloned()
+            .collect();
+        settings.gone.retain(|_, gone| &gone.protocol != protocol);
+        let kept = forget(
             &mut settings,
             |device| brought_in_by(device, protocol, &others),
             |key| &key.protocol == protocol,
         );
         if settings == before {
-            return Ok(());
+            return Ok(kept);
         }
         let written = store.save(&settings).map_err(EditError::Io)?;
         if !written.is_empty() {
@@ -329,7 +445,8 @@ impl Config {
             tracing::info!(files = ?files, extension = %protocol, "config written");
         }
         core.apply_settings(settings);
-        Ok(())
+        forget_gone_history(core, &dropped);
+        Ok(kept)
     }
 
     /// One extension's `extensions/<id>.toml` as it currently stands.
@@ -647,24 +764,77 @@ impl Config {
         Ok(())
     }
 
-    /// Picks up edits made outside Irori. Runs until the process ends. A change to `[recorder]`
-    /// is applied to `history` here; `[server]` still waits for a restart.
-    /// Forgets each device its protocol removed for good, as `forget_device` does for one a
-    /// person removed: a protocol that retires a device (the demo replacing its devices, a
-    /// network letting one go) doesn't leave its rows behind to come back as a ghost.
-    pub async fn forget_retired(self, core: Core) {
-        let mut retired = core.retired();
+    /// Follows the devices protocols remove (`docs/specs/config.md` §3.2). Runs until the
+    /// process ends.
+    ///
+    /// One a person unpaired is forgotten, as `forget_device` does for one a person removed.
+    /// One its protocol took away on its own — a network letting it go, another tool on an
+    /// MQTT broker clearing its discovery — is written down in `gone.toml` and otherwise left
+    /// as it is: names, room, floorplan spot and history stay, and if it comes back it's in the
+    /// home again as it was. Once it has been gone [`irori_types::GONE_KEPT_DAYS`] days it is
+    /// forgotten like a removed one.
+    ///
+    /// Subscribes when called, not when the returned task first runs: a device described in
+    /// the first moments after start, before a spawned task had its turn, would otherwise be
+    /// missed and stay listed as gone until the next hourly check.
+    pub fn forget_retired(self, core: Core) -> impl std::future::Future<Output = ()> {
+        let retired = core.retired();
+        let events = core.subscribe();
+        self.follow_retired(core, retired, events)
+    }
+
+    async fn follow_retired(
+        self,
+        core: Core,
+        mut retired: tokio::sync::broadcast::Receiver<irori_core::Retired>,
+        mut events: tokio::sync::broadcast::Receiver<irori_core::Event>,
+    ) {
+        use tokio::sync::broadcast::error::RecvError;
+        let mut hourly = tokio::time::interval(GONE_CHECK);
         loop {
-            match retired.recv().await {
-                Ok(irori_core::Retired { device, entities }) => {
-                    if let Err(e) = self.forget_unpaired(&core, &device, entities).await {
-                        tracing::warn!(%device, error = ?e, "couldn't forget a retired device");
+            tokio::select! {
+                got = retired.recv() => match got {
+                    Ok(irori_core::Retired { device, entities, gone: None }) => {
+                        if let Err(e) = self.forget_unpaired(&core, &device, entities).await {
+                            tracing::warn!(%device, error = ?e, "couldn't forget a retired device");
+                        }
+                    }
+                    Ok(irori_core::Retired { device, gone: Some(gone), .. }) => {
+                        // Not written down means it never expires: still nothing is lost.
+                        if let Err(e) = self.keep_gone(&core, &device, gone).await {
+                            tracing::warn!(%device, error = ?e, "couldn't write down a device that's gone");
+                        }
+                    }
+                    Err(RecvError::Lagged(missed)) => {
+                        tracing::warn!(missed, "missed devices their protocols retired");
+                    }
+                    Err(RecvError::Closed) => return,
+                },
+                got = events.recv() => match got {
+                    Ok(irori_core::Event::DeviceAdded { device })
+                        if core.gone_devices().contains_key(&device.id) =>
+                    {
+                        if let Err(e) = self.back(&core, &device.id).await {
+                            tracing::warn!(device = %device.id, error = ?e, "couldn't note a device is back");
+                        }
+                    }
+                    Ok(_) => {}
+                    // A device back while this lagged is still gone on paper; the next check
+                    // below sees it in the home and only clears the note.
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return,
+                },
+                _ = hourly.tick() => {
+                    let in_home: BTreeSet<DeviceId> = core.devices().into_iter().map(|d| d.id).collect();
+                    for id in core.gone_devices().into_keys().filter(|id| in_home.contains(id)) {
+                        let _ = self.back(&core, &id).await;
+                    }
+                    match self.expire_gone(&core, core.now()).await {
+                        Ok(0) => {}
+                        Ok(forgotten) => tracing::info!(forgotten, "forgot devices gone for {} days", irori_types::GONE_KEPT_DAYS),
+                        Err(e) => tracing::warn!(error = ?e, "couldn't forget devices gone too long"),
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
-                    tracing::warn!(missed, "missed devices their protocols retired");
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             }
         }
     }
@@ -807,19 +977,62 @@ impl People {
     }
 }
 
+/// How often devices kept as gone are checked for having been gone too long.
+const GONE_CHECK: Duration = Duration::from_secs(60 * 60);
+
+/// The `entities.toml` keys of what a gone device had.
+fn gone_keys(gone: &GoneDevice) -> impl Iterator<Item = SettingsKey> + '_ {
+    gone.entities
+        .values()
+        .map(|unique_id| SettingsKey::new(gone.protocol.clone(), unique_id.clone()))
+}
+
+/// Forgets the history of what these gone devices had, now that they're forgotten for good.
+/// An entity back in the home under the same id keeps its own.
+fn forget_gone_history(core: &Core, dropped: &[GoneDevice]) {
+    let ids: Vec<irori_types::EntityId> = dropped
+        .iter()
+        .flat_map(|gone| gone.entities.keys().cloned())
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    core.release_kept(&ids);
+    for id in &ids {
+        if core.entity(id).is_none() {
+            core.forget_history(id);
+        }
+    }
+}
+
 /// Takes the chosen devices and entities out of `settings`, and the devices off the floorplan.
+/// Returns the handovers from a device that goes to one that stays: what the first recorded
+/// while the second stood for it is the second's to keep (`docs/specs/config.md` §3.11).
 fn forget(
     settings: &mut Settings,
     device: impl Fn(&DeviceId) -> bool,
     entity: impl Fn(&SettingsKey) -> bool,
-) {
+) -> Vec<Handover> {
+    let kept: Vec<Handover> = settings
+        .handovers
+        .iter()
+        .filter(|(from, handover)| device(from) && !device(&handover.to))
+        .map(|(_, handover)| handover.clone())
+        .collect();
     settings.devices.retain(|id, _| !device(id));
     settings.entities.retain(|key, _| !entity(key));
+    settings.gone.retain(|id, _| !device(id));
+    // A handover from or to a device that is gone has nothing left to hand back: the one that
+    // stepped aside is then a found device like any other.
+    settings
+        .handovers
+        .retain(|from, handover| !device(from) && !device(&handover.to));
     for level in settings.floorplan.floors.values_mut() {
         level
             .devices
             .retain(|placed| !placed.device.as_ref().is_some_and(&device));
     }
+    kept
 }
 
 /// Whether `device` came in through `protocol`: its id starts with the protocol's, the way
@@ -1143,6 +1356,42 @@ mod tests {
         let entities = std::fs::read_to_string(dir.path().join("entities.toml"))?;
         assert!(!entities.contains("demo/lamp-light"), "{entities}");
         assert!(entities.contains("esphome/00:11-light"), "{entities}");
+        Ok(())
+    }
+
+    /// Uninstalling a bridge after handing its devices over is how a move to Irori's own
+    /// extensions ends: the handover goes, and what it lent the device that took over is handed
+    /// back to be kept as that one's history. One to a device that also goes is just dropped.
+    #[tokio::test]
+    async fn forgetting_a_protocol_returns_the_handovers_whose_history_stays() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("devices.toml"),
+            "[devices.esphome_00_11]\nadded = true\n",
+        )?;
+        std::fs::write(
+            dir.path().join("handovers.toml"),
+            "[handovers.demo_plug]\nto = \"esphome_00_11\"\nat = \"2026-12-01T00:00:00Z\"\n\
+             entities = { \"switch.demo_plug\" = \"switch.esphome_plug\" }\n\n\
+             [handovers.demo_lamp]\nto = \"demo_lamp_too\"\nat = \"2026-12-01T00:00:00Z\"\n",
+        )?;
+        let core = core();
+        let config = Config::open_dir(dir.path(), &core);
+
+        let kept = config
+            .forget_protocol(&core, &"demo".parse().expect("a valid protocol id"))
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].to.as_str(), "esphome_00_11");
+        assert_eq!(
+            kept[0].entities.get(&"switch.demo_plug".parse()?),
+            Some(&"switch.esphome_plug".parse()?)
+        );
+        let written = std::fs::read_to_string(dir.path().join("handovers.toml"))?;
+        assert!(!written.contains("[handovers."), "{written}");
         Ok(())
     }
 

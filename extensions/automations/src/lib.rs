@@ -17,7 +17,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use irori_flow_types::Flow;
-use irori_flow_types::trace::{AbortReason, Outcome};
 use irori_flows::{Arm, Effect, Engine, IdGen, ulid, validate};
 use irori_protocol::WireCommand;
 use irori_protocol::engine::{EngineClient, Incoming, Registry};
@@ -69,8 +68,15 @@ pub struct Service {
     /// on an old reading of the home: what they are missing may just have arrived.
     waiting: BTreeSet<irori_types::EntityId>,
     calls: mpsc::UnboundedSender<(u64, Result<(), String>)>,
-    /// The runs in progress when they were last kept on disk.
-    kept_running: BTreeSet<ContextId>,
+    /// The engine's [`Engine::progress`] when the runs in progress were last kept on disk:
+    /// `None` until they first are.
+    kept: Option<u64>,
+    /// Whether the runs kept at the last stop have been taken back. Nothing is kept before:
+    /// that would replace the file still to be read.
+    taken_back: bool,
+    /// The runs in progress that have been kept waiting: what a restart could resume, so what
+    /// has to reach the disk before their next call goes out.
+    kept_waiting: BTreeSet<ContextId>,
     /// What Home Assistant answered about its automations, read beside the loop
     /// ([`home_assistant`]); the loop finishes with it.
     fetched_tx: mpsc::UnboundedSender<home_assistant::Fetched>,
@@ -261,26 +267,46 @@ impl Service {
             started: false,
             waiting: BTreeSet::new(),
             calls,
-            kept_running: BTreeSet::new(),
+            kept: None,
+            taken_back: false,
+            kept_waiting: BTreeSet::new(),
             twins_underway: BTreeSet::new(),
             twins_reconciled: false,
             home_assistant_here: false,
             fetched_tx,
             fetched: Some(fetched),
         };
-        // Runs a stop with no warning cut off last time: recorded, so the run's page says what
-        // happened instead of the run never having been.
-        for mut run in service.store.take_running() {
-            tracing::warn!(flow = %run.flow_id, run = %run.run_id, "a run was cut off when Irori stopped");
-            run.outcome = Some(Outcome::Aborted {
-                reason: AbortReason::Interrupted,
-            });
-            run.finished_at = Some(now());
-            service.store.add_run(&run);
-        }
+        // The runs going when Irori last stopped. Read, not taken: nothing is kept until they
+        // are taken back (`taken_back`), so a stop in between loses none of them.
+        // One already on the record ended after it was last kept (a stop between the two
+        // writes): it isn't taken back a second time.
+        let kept: Vec<_> = service
+            .store
+            .running()
+            .into_iter()
+            .filter(|run| {
+                !service
+                    .store
+                    .runs(&run.record.flow_id)
+                    .iter()
+                    .any(|done| done.run_id == run.record.run_id)
+            })
+            .collect();
         service.refresh_people().await;
         service.arm();
         service.started = true;
+        // After arming, to check each against its flow; before `start`, so a `single` flow's
+        // startup trigger sees the run that's going on (`docs/specs/flows.md` §6.1).
+        if !kept.is_empty() {
+            let resumable = kept.iter().filter(|run| run.resumable()).count();
+            tracing::info!(
+                runs = kept.len(),
+                resumable,
+                "taking back the runs in progress at the last stop"
+            );
+        }
+        service.engine.resume(kept, now());
+        service.taken_back = true;
         service.engine.start(now());
         service.apply_effects();
         Ok((service, answers))
@@ -451,8 +477,11 @@ impl Service {
         }
     }
 
-    /// Does what the engine asked: makes its calls, keeps its records.
+    /// Does what the engine asked: keeps its records, keeps the runs in progress, then makes
+    /// its calls. In that order: a run is on disk as calling before its call goes out, so a stop
+    /// right after can't have it resumed from before the call and make it twice.
     pub fn apply_effects(&mut self) {
+        let mut calls = Vec::new();
         for effect in self.engine.take_effects() {
             match effect {
                 Effect::Call {
@@ -462,18 +491,7 @@ impl Service {
                     entity,
                     service,
                     data,
-                } => {
-                    let client = self.client.clone();
-                    let answers = self.calls.clone();
-                    let (command, data) = command(service, data.as_ref());
-                    tokio::spawn(async move {
-                        let result = client
-                            .call_service(entity, command, data, run_id, parent_id)
-                            .await
-                            .map_err(|e| e.to_string());
-                        let _ = answers.send((call_id, result));
-                    });
-                }
+                } => calls.push((call_id, run_id, parent_id, entity, service, data)),
                 Effect::Finished(record) => {
                     tracing::info!(
                         flow = %record.flow_id,
@@ -489,12 +507,62 @@ impl Service {
                 }
             }
         }
-        // Written when a run starts or ends, not on every step: enough to say it was cut off.
-        let running = self.engine.in_progress();
-        let ids: BTreeSet<ContextId> = running.iter().map(|run| run.run_id.clone()).collect();
-        if ids != self.kept_running {
-            self.store.keep_running(&running);
-            self.kept_running = ids;
+        // Kept on each step a run takes, not each time a wait reads the home again.
+        let progress = self.engine.progress();
+        let mut held = Vec::new();
+        if self.taken_back && self.kept != Some(progress) {
+            let saved = self.engine.saved();
+            // Synced only when it protects something: a run that is waiting (the power going
+            // mustn't lose it), or one that waited and is now calling (an older copy would make
+            // the call again). A home whose flows never wait never syncs.
+            let ids: BTreeSet<&ContextId> = saved.iter().map(|run| &run.record.run_id).collect();
+            self.kept_waiting.retain(|id| ids.contains(id));
+            let sync = saved
+                .iter()
+                .any(|run| run.waiting() || self.kept_waiting.contains(&run.record.run_id));
+            self.kept_waiting.extend(
+                saved
+                    .iter()
+                    .filter(|run| run.waiting())
+                    .map(|run| run.record.run_id.clone()),
+            );
+            if self.store.keep_running(&saved, sync) {
+                self.kept = Some(progress);
+            } else {
+                // Not kept: the file may still show a run that has been kept waiting as it was,
+                // so its call must not go out, or a restart would make it again. It fails
+                // instead, and the write is tried again at the next step.
+                let (stale, sent): (Vec<_>, Vec<_>) = calls
+                    .into_iter()
+                    .partition(|call| self.kept_waiting.contains(&call.1));
+                held = stale;
+                calls = sent;
+            }
+        }
+        for (call_id, ..) in &held {
+            self.engine.call_finished(
+                *call_id,
+                Err(
+                    "Irori could not save the run's progress to disk, so the call was not sent."
+                        .to_owned(),
+                ),
+                now(),
+            );
+        }
+        for (call_id, run_id, parent_id, entity, service, data) in calls {
+            let client = self.client.clone();
+            let answers = self.calls.clone();
+            let (command, data) = command(service, data.as_ref());
+            tokio::spawn(async move {
+                let result = client
+                    .call_service(entity, command, data, run_id, parent_id)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = answers.send((call_id, result));
+            });
+        }
+        if !held.is_empty() {
+            self.apply_effects();
         }
     }
 

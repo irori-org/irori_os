@@ -128,6 +128,8 @@ pub fn go(route: Route) {
 pub struct Home {
     pub entities: RwSignal<Vec<Entity>>,
     pub devices: RwSignal<Vec<Device>>,
+    /// Each extension's name by its id.
+    pub extensions: RwSignal<BTreeMap<String, String>>,
     pub states: RwSignal<BTreeMap<EntityId, EntityState>>,
     /// The texts each text sensor has reported over the last day, as they're asked for.
     pub seen: RwSignal<BTreeMap<EntityId, Vec<String>>>,
@@ -151,6 +153,26 @@ impl Home {
         device
             .filter(|device| !own.starts_with(&device.to_lowercase()))
             .unwrap_or_default()
+    }
+
+    /// The extension that brought in an entity's device, by name ("Home Assistant"): what
+    /// tells apart a device reached two ways. Empty for an entity with no device.
+    pub fn brought_in_by(&self, entity: &Entity) -> String {
+        let Some(device_id) = &entity.device_id else {
+            return String::new();
+        };
+        let protocol = self.devices.with(|devices| {
+            devices
+                .iter()
+                .find(|device| &device.id == device_id)
+                .map(|device| device.protocol.to_string())
+        });
+        let Some(protocol) = protocol else {
+            return String::new();
+        };
+        self.extensions
+            .with(|names| names.get(&protocol).cloned())
+            .unwrap_or(protocol)
     }
 
     /// A person's name for an entity: its own, or its id.
@@ -236,6 +258,9 @@ struct Registry {
     entities: Vec<Entity>,
     #[serde(default)]
     devices: Vec<Device>,
+    /// Each extension's name by its id. Absent from an older Irori.
+    #[serde(default)]
+    extensions: BTreeMap<String, String>,
 }
 
 fn main() {
@@ -293,6 +318,7 @@ fn App() -> impl IntoView {
     let home = Home {
         entities: RwSignal::new(Vec::new()),
         devices: RwSignal::new(Vec::new()),
+        extensions: RwSignal::new(BTreeMap::new()),
         states: RwSignal::new(BTreeMap::new()),
         seen: RwSignal::new(BTreeMap::new()),
     };
@@ -317,6 +343,9 @@ fn App() -> impl IntoView {
                 }
                 if registry.devices != home.devices.get_untracked() {
                     home.devices.set(registry.devices);
+                }
+                if registry.extensions != home.extensions.get_untracked() {
+                    home.extensions.set(registry.extensions);
                 }
             }
             if let Ok(states) = bridge().states::<Vec<EntityState>>().await {

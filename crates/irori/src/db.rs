@@ -181,6 +181,51 @@ impl irori_protocol::Storage for SqliteStorage {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
+
+    fn keys(
+        &self,
+        extension: &irori_types::ExtensionId,
+        prefix: &str,
+    ) -> Result<Vec<String>, String> {
+        let conn = self.conn();
+        let mut statement = conn
+            .prepare("SELECT key FROM extension_kv WHERE extension = ?1 ORDER BY key")
+            .map_err(|e| e.to_string())?;
+        let keys = statement
+            .query_map([extension.as_str()], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(keys
+            .into_iter()
+            .filter(|key| key.starts_with(prefix))
+            .collect())
+    }
+
+    /// In one transaction: one write to the card instead of one per value.
+    fn store_many(
+        &self,
+        extension: &irori_types::ExtensionId,
+        values: &[(String, Option<serde_json::Value>)],
+    ) -> Result<(), String> {
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for (key, value) in values {
+            match value {
+                Some(value) => tx.execute(
+                    "INSERT INTO extension_kv (extension, key, value) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (extension, key) DO UPDATE SET value = excluded.value",
+                    [extension.as_str(), key, &value.to_string()],
+                ),
+                None => tx.execute(
+                    "DELETE FROM extension_kv WHERE extension = ?1 AND key = ?2",
+                    [extension.as_str(), key],
+                ),
+            }
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]

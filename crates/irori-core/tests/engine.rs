@@ -32,6 +32,36 @@ fn report(on: bool, caused_by: Option<ContextId>) -> StateReport {
     }
 }
 
+async fn describe_lamp(ctx: &ProtocolContext) -> Result<(), ProtocolError> {
+    ctx.describe_device(DeviceDescription {
+        unique_id: uid("lamp"),
+        name: Name::try_from("Lamp")?,
+        manufacturer: None,
+        model: None,
+        sw_version: None,
+        hw_version: None,
+        serial_number: None,
+        suggested_area: None,
+        via_device_unique_id: None,
+        connections: Vec::new(),
+    })
+    .await?;
+    ctx.describe_entity(EntityDescription {
+        unique_id: uid("lamp-light"),
+        name: None,
+        device_unique_id: Some(uid("lamp")),
+        suggested_object_id: None,
+        capabilities: Capabilities::Light(LightCapabilities {
+            brightness: false,
+            color_temp_kelvin: None,
+            rgb: false,
+        }),
+        entity_category: None,
+    })
+    .await?;
+    Ok(())
+}
+
 struct Lamp;
 impl Protocol for Lamp {
     type Config = NoSettings;
@@ -47,32 +77,7 @@ impl Protocol for Lamp {
         entity_kinds = ["light"]
     "#;
     async fn run(_: NoSettings, mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
-        ctx.describe_device(DeviceDescription {
-            unique_id: uid("lamp"),
-            name: Name::try_from("Lamp")?,
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        })
-        .await?;
-        ctx.describe_entity(EntityDescription {
-            unique_id: uid("lamp-light"),
-            name: None,
-            device_unique_id: Some(uid("lamp")),
-            suggested_object_id: None,
-            capabilities: Capabilities::Light(LightCapabilities {
-                brightness: false,
-                color_temp_kelvin: None,
-                rgb: false,
-            }),
-            entity_category: None,
-        })
-        .await?;
+        describe_lamp(&ctx).await?;
         ctx.report_state(report(true, None));
         while let Some(incoming) = ctx.next_call().await {
             let caused_by = Some(incoming.call.context.id.clone());
@@ -603,6 +608,156 @@ async fn an_engine_that_limits_people_is_told_who_asks_and_the_others_are_not() 
             .person_reach(&UserId::try_from("leo").expect("valid"))
             .here
     );
+
+    host.shutdown().await;
+}
+
+// --- History from before Irori, lent by a bridge (`docs/specs/protocols.md` §5.7) --------------
+
+/// A lamp whose protocol keeps its history from before Irori: off two hours before Irori's own
+/// record of it begins.
+struct LendingLamp;
+impl Protocol for LendingLamp {
+    type Config = NoSettings;
+    const MANIFEST: &'static str = r#"
+        [extension]
+        id = "lamp"
+        name = "Lamp"
+        version = "0.1.0"
+        irori = ">=0.0.0"
+
+        [[contributes.protocol]]
+        iot_class = "local_push"
+        entity_kinds = ["light"]
+        history = true
+    "#;
+    async fn run(_: NoSettings, mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
+        describe_lamp(&ctx).await?;
+        ctx.report_state(report(true, None));
+        while let Some(incoming) = ctx.next().await {
+            match incoming {
+                irori_protocol::Incoming::History(asked) => {
+                    let at = irori_protocol::types::Timestamp::from_jiff(
+                        asked.until.as_jiff() - jiff::SignedDuration::from_hours(2),
+                    );
+                    let off = report(false, None).state;
+                    asked.reply(Ok(irori_protocol::Past {
+                        changes: vec![irori_protocol::PastChange {
+                            at,
+                            availability: irori_protocol::types::Availability::Available,
+                            state: off,
+                        }],
+                        hours: Vec::new(),
+                    }));
+                }
+                irori_protocol::Incoming::Call(call) => call.reply(Ok(())),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Irori's own record of the lamp: on, from an hour ago.
+#[derive(Debug)]
+struct OnAnHourAgo(irori_protocol::types::Timestamp);
+impl irori_core::HistorySource for OnAnHourAgo {
+    fn changes(
+        &self,
+        entity_id: &EntityId,
+        _: irori_protocol::types::Timestamp,
+    ) -> Vec<irori_protocol::types::EntityState> {
+        let at = self.0;
+        vec![irori_protocol::types::EntityState {
+            entity_id: entity_id.clone(),
+            availability: irori_protocol::types::Availability::Available,
+            state: report(true, None).state,
+            attributes: Default::default(),
+            last_changed: at,
+            last_updated: at,
+            last_reported: at,
+            context: irori_protocol::types::Context {
+                id: RUN_ID.parse().expect("an id"),
+                parent_id: None,
+                origin: Origin::System,
+            },
+        }]
+    }
+
+    fn began(&self, _: &EntityId, _: bool) -> Option<irori_protocol::types::Timestamp> {
+        Some(self.0)
+    }
+
+    fn forget(&self, _: &EntityId) {}
+}
+
+const HISTORY_ENGINE: &str = r#"#!/bin/sh
+read hello
+sleep 1
+echo '{"type":"get_history","id":1,"entities":["light.lamp_lamp"],"since":"2000-01-01T00:00:00Z"}'
+read answer; echo "history: $answer" >&2
+while read line; do :; done
+"#;
+
+/// An engine's history of a bridged entity starts with what the bridge kept before Irori did.
+#[tokio::test]
+async fn an_engine_reads_a_bridged_entitys_history_from_before_irori() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let core = Core::new(Arc::new(SystemClock));
+    let began = irori_protocol::types::Timestamp::from_jiff(
+        jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1),
+    );
+    core.use_history(Arc::new(OnAnHourAgo(began)));
+    let packages_dir = tempfile::tempdir().expect("temp dir");
+    let package = packages_dir.path().join("engine");
+    std::fs::create_dir_all(package.join("bin")).expect("made the package dir");
+    std::fs::write(
+        package.join("irori-extension.toml"),
+        r#"
+            [extension]
+            id = "engine"
+            name = "Engine"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.automation]]
+            run = { command = "bin/engine" }
+
+            [permissions]
+            api = ["history:read"]
+        "#,
+    )
+    .expect("wrote the manifest");
+    let program = package.join("bin/engine");
+    std::fs::write(&program, HISTORY_ENGINE).expect("wrote the program");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .expect("made it executable");
+    let host = ExtensionHost::start_with_packages(
+        &core,
+        vec![builtin::<LendingLamp>().expect("valid")],
+        Timing::default(),
+        packages_dir.path().to_path_buf(),
+    )
+    .expect("starts");
+    let engine = ExtensionId::try_from("engine").expect("valid");
+    let answer = || {
+        core.log(&engine)
+            .into_iter()
+            .find(|line| line.contains("history: "))
+    };
+    eventually("the history request is answered", || answer().is_some()).await;
+    let line = answer().expect("answered");
+    let json = &line[line.find('{').expect("an answer")..];
+    let answer: serde_json::Value = serde_json::from_str(json).expect("json");
+    let ons: Vec<bool> = answer["value"]["light.lamp_lamp"]
+        .as_array()
+        .expect("the lamp's history")
+        .iter()
+        .map(|state| state["state"]["on"].as_bool().expect("a light's value"))
+        .collect();
+    // Off, from the bridge, before Irori's own: on.
+    assert_eq!(ons, [false, true], "{line}");
 
     host.shutdown().await;
 }

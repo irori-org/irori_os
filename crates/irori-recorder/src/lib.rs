@@ -220,6 +220,11 @@ enum Job {
         since: Timestamp,
         reply: std::sync::mpsc::Sender<Vec<SummaryPoint>>,
     },
+    /// The newest row kept for this entity, however old.
+    Last {
+        entity_id: EntityId,
+        reply: std::sync::mpsc::Sender<Option<EntityState>>,
+    },
     /// Replace how long history is kept, summarize what a shorter window would otherwise
     /// delete, then delete.
     Configure {
@@ -227,6 +232,12 @@ enum Job {
         reply: std::sync::mpsc::Sender<()>,
     },
     Check(std::sync::mpsc::Sender<bool>),
+    /// When the record of this entity begins: its first change, or its first hourly summary.
+    Began {
+        entity_id: EntityId,
+        hourly: bool,
+        reply: std::sync::mpsc::Sender<Option<Timestamp>>,
+    },
     /// Rewrite what is stored for this entity from the unit its device speaks to the one the
     /// model keeps, once: `value * scale + offset`, for rows before `before`.
     Convert {
@@ -235,6 +246,20 @@ enum Job {
         scale: f64,
         offset: f64,
         before: Timestamp,
+    },
+    /// Hourly summaries read from elsewhere, kept as this entity's. An hour it has already is
+    /// left as it is.
+    Hours {
+        entity_id: EntityId,
+        hours: Vec<SummaryPoint>,
+    },
+    /// What `from` recorded between `since` (or always) and `until` becomes `to`'s, in place
+    /// of what `to` recorded then.
+    Move {
+        from: EntityId,
+        to: EntityId,
+        since: Option<Timestamp>,
+        until: Timestamp,
     },
 }
 
@@ -315,13 +340,24 @@ fn abandon(job: Job) {
         Job::Summaries { reply, .. } => {
             let _ = reply.send(Vec::new());
         }
+        Job::Last { reply, .. } => {
+            let _ = reply.send(None);
+        }
         Job::Check(reply) => {
             let _ = reply.send(false);
+        }
+        Job::Began { reply, .. } => {
+            let _ = reply.send(None);
         }
         Job::Configure { reply, .. } => {
             let _ = reply.send(());
         }
-        Job::Append(_) | Job::Forget(_) | Job::Notice { .. } | Job::Convert { .. } => {}
+        Job::Append(_)
+        | Job::Forget(_)
+        | Job::Notice { .. }
+        | Job::Convert { .. }
+        | Job::Move { .. }
+        | Job::Hours { .. } => {}
     }
 }
 
@@ -511,6 +547,44 @@ impl Recorder {
         );
     }
 
+    /// Gives `to` what `from` recorded from `since` (or the start) until `until`, changes and
+    /// summaries both, in place of what `to` recorded in that time. For a device that stood
+    /// in for another and is now leaving for good: what it recorded is kept as the other's
+    /// (`docs/specs/config.md` §3.11). Queued like [`Self::forget`].
+    pub fn hand_over(
+        &self,
+        from: &EntityId,
+        to: &EntityId,
+        since: Option<Timestamp>,
+        until: Timestamp,
+    ) {
+        self.enqueue(
+            Job::Move {
+                from: from.clone(),
+                to: to.clone(),
+                since,
+                until,
+            },
+            "a handed-over entity's history was not kept",
+        );
+    }
+
+    /// Keeps hourly summaries read from elsewhere as this entity's own: what a bridge kept
+    /// from before Irori, for when the bridge is about to go. An hour already summarized here
+    /// stays as it is. Queued like [`Self::forget`].
+    pub fn keep_hours(&self, entity_id: &EntityId, hours: Vec<SummaryPoint>) {
+        if hours.is_empty() {
+            return;
+        }
+        self.enqueue(
+            Job::Hours {
+                entity_id: entity_id.clone(),
+                hours,
+            },
+            "a bridge's hourly summaries were not kept",
+        );
+    }
+
     fn enqueue(&self, job: Job, stopped: &str) {
         {
             let mut queue = lock(&self.shared.mailbox.queue);
@@ -550,6 +624,20 @@ impl Recorder {
         reply_rx.recv().unwrap_or_default()
     }
 
+    /// The newest change kept for `entity_id`, however long ago: what it last was. `None` when
+    /// nothing is kept, or the history can't be read.
+    pub fn last(&self, entity_id: &EntityId) -> Option<EntityState> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        if !self.enqueue_waiting(Job::Last {
+            entity_id: entity_id.clone(),
+            reply: reply_tx,
+        }) {
+            tracing::warn!("the recorder has stopped; history could not be read");
+            return None;
+        }
+        reply_rx.recv().unwrap_or_default()
+    }
+
     /// Hourly summaries for `entity_id` with `start >= since`, oldest first. Closed periods are
     /// summarized before the read, up to a few thousand of them, so a chart does not wait for
     /// the half-minute compile pass.
@@ -564,6 +652,20 @@ impl Recorder {
             return Vec::new();
         }
         reply_rx.recv().unwrap_or_default()
+    }
+
+    /// When what's kept for `entity_id` begins: its oldest change, or with `hourly` its oldest
+    /// hourly summary. `None` when nothing is kept for it. A read, like [`Recorder::since`].
+    pub fn began(&self, entity_id: &EntityId, hourly: bool) -> Option<Timestamp> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        if !self.enqueue_waiting(Job::Began {
+            entity_id: entity_id.clone(),
+            hourly,
+            reply: reply_tx,
+        }) {
+            return None;
+        }
+        reply_rx.recv().ok().flatten()
     }
 
     /// Whether a trivial read works and the last write succeeded.
@@ -802,6 +904,21 @@ fn apply(
                 convert_once(connection, &entity_id, &from_unit, (scale, offset), before),
             );
         }
+        Job::Hours { entity_id, hours } => {
+            note_write(last_write_ok, keep_hours(connection, &entity_id, &hours));
+        }
+        Job::Move {
+            from,
+            to,
+            since,
+            until,
+        } => {
+            write_batch(connection, batch, last_write_ok);
+            note_write(
+                last_write_ok,
+                move_history(connection, &from, &to, since, until),
+            );
+        }
         Job::Query {
             entity_id,
             since,
@@ -816,6 +933,42 @@ fn apply(
                 }
             };
             let _ = reply.send(rows);
+        }
+        Job::Last { entity_id, reply } => {
+            write_batch(connection, batch, last_write_ok);
+            let row = match read_last(connection, &entity_id) {
+                Ok(row) => row,
+                Err(error) => {
+                    tracing::warn!(%error, "history could not be read");
+                    None
+                }
+            };
+            let _ = reply.send(row);
+        }
+        Job::Began {
+            entity_id,
+            hourly,
+            reply,
+        } => {
+            write_batch(connection, batch, last_write_ok);
+            let sql = if hourly {
+                "SELECT MIN(start_ns) FROM statistics WHERE entity_id = ?1"
+            } else {
+                "SELECT MIN(updated_ns) FROM state_history WHERE entity_id = ?1"
+            };
+            let first = connection
+                .query_row(sql, [entity_id.as_str()], |row| {
+                    row.get::<_, Option<i64>>(0)
+                })
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "where history begins could not be read");
+                    None
+                });
+            let _ = reply.send(first.and_then(|ns| {
+                jiff::Timestamp::from_nanosecond(i128::from(ns))
+                    .ok()
+                    .map(Timestamp::from_jiff)
+            }));
         }
         Job::Summaries {
             entity_id,
@@ -961,6 +1114,77 @@ fn forget(connection: &Connection, entity_id: &EntityId) -> Result<(), String> {
     Ok(())
 }
 
+/// See [`Recorder::keep_hours`]. All of them or none.
+fn keep_hours(
+    connection: &mut Connection,
+    entity_id: &EntityId,
+    hours: &[SummaryPoint],
+) -> Result<(), String> {
+    let text = |error: rusqlite::Error| error.to_string();
+    let transaction = connection.transaction().map_err(text)?;
+    for hour in hours {
+        let Some(start) = nanos(hour.start) else {
+            continue;
+        };
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO statistics (entity_id, start_ns, mean, min, max)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![entity_id.as_str(), start, hour.value, hour.min, hour.max],
+            )
+            .map_err(text)?;
+    }
+    transaction.commit().map_err(text)
+}
+
+/// See [`Recorder::hand_over`]. All of it or none.
+fn move_history(
+    connection: &mut Connection,
+    from: &EntityId,
+    to: &EntityId,
+    since: Option<Timestamp>,
+    until: Timestamp,
+) -> Result<(), String> {
+    let text = |error: rusqlite::Error| error.to_string();
+    let since = match since {
+        Some(since) => nanos(since).ok_or("a timestamp this recorder cannot store")?,
+        None => i64::MIN,
+    };
+    let until = nanos(until).ok_or("a timestamp this recorder cannot store")?;
+    let (from, to) = (from.as_str(), to.as_str());
+    let transaction = connection.transaction().map_err(text)?;
+    // What `to` recorded meanwhile goes; then `from`'s becomes `to`'s. Each change's state names
+    // its entity too, and that is what a read gives back.
+    for (table, time, rename) in [
+        (
+            "state_history",
+            "updated_ns",
+            ", state = json_set(state, '$.entity_id', ?1)",
+        ),
+        ("statistics_short_term", "start_ns", ""),
+        ("statistics", "start_ns", ""),
+    ] {
+        transaction
+            .execute(
+                &format!(
+                    "DELETE FROM {table} WHERE entity_id = ?1 AND {time} >= ?2 AND {time} < ?3"
+                ),
+                rusqlite::params![to, since, until],
+            )
+            .map_err(text)?;
+        transaction
+            .execute(
+                &format!(
+                    "UPDATE {table} SET entity_id = ?1{rename} \
+                     WHERE entity_id = ?4 AND {time} >= ?2 AND {time} < ?3"
+                ),
+                rusqlite::params![to, since, until, from],
+            )
+            .map_err(text)?;
+    }
+    transaction.commit().map_err(text)
+}
+
 /// See [`Recorder::convert_once`]. All of it or none: a half-converted chart would be worse
 /// than one that jumps.
 fn convert_once(
@@ -1094,6 +1318,28 @@ fn read(
     }
     states.reverse();
     Ok(Changes { states, truncated })
+}
+
+fn read_last(connection: &Connection, entity_id: &EntityId) -> Result<Option<EntityState>, String> {
+    use rusqlite::OptionalExtension as _;
+    let text: Option<String> = connection
+        .query_row(
+            "SELECT state FROM state_history WHERE entity_id = ?1
+             ORDER BY updated_ns DESC, id DESC LIMIT 1",
+            [entity_id.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    Ok(
+        text.and_then(|text| match serde_json::from_str::<EntityState>(&text) {
+            Ok(state) => Some(state),
+            Err(error) => {
+                tracing::warn!(%error, "skipped a history row that does not parse");
+                None
+            }
+        }),
+    )
 }
 
 fn prune(connection: &Connection, retention: &Retention) -> Result<(), String> {
@@ -1248,6 +1494,22 @@ mod tests {
     }
 
     #[test]
+    fn where_the_record_begins_is_its_oldest_change() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let recorder = open(&dir);
+        let plug = entity("switch.plug");
+        assert_eq!(recorder.began(&plug, false), None);
+        assert_eq!(recorder.began(&plug, true), None);
+        let first = now();
+        recorder.append(sample("switch.plug", true, first));
+        recorder.append(sample("switch.plug", false, later(first, 1)));
+        recorder.append(sample("switch.other", true, later(first, -5)));
+        assert_eq!(recorder.began(&plug, false), Some(first));
+        // A switch isn't summarized.
+        assert_eq!(recorder.began(&plug, true), None);
+    }
+
+    #[test]
     fn changes_come_back_oldest_first_and_only_for_that_entity() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let recorder = open(&dir);
@@ -1315,6 +1577,64 @@ mod tests {
         assert_eq!(kept, [20.0, 100.0, 21.0]);
         let other: Vec<f64> = recorder.since(&hall, since).iter().map(value).collect();
         assert_eq!(other, [68.0]);
+    }
+
+    #[test]
+    fn a_handed_over_span_becomes_the_other_entitys_history() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let recorder = open(&dir);
+        let (bridged, native) = (entity("sensor.bridged"), entity("sensor.native"));
+        let then = now();
+        recorder.append(reading("sensor.bridged", 1.0, then));
+        recorder.append(reading("sensor.native", 9.0, later(then, 1)));
+        recorder.append(reading("sensor.bridged", 2.0, later(then, 1)));
+        // Handed over at 2: from then on the native one is what's kept.
+        recorder.append(reading("sensor.native", 3.0, later(then, 2)));
+        recorder.append(reading("sensor.bridged", 8.0, later(then, 3)));
+        recorder.hand_over(&bridged, &native, None, later(then, 2));
+
+        let since = at("1970-01-01T00:00:00Z");
+        let kept = recorder.since(&native, since);
+        let values: Vec<f64> = kept.iter().map(value).collect();
+        assert_eq!(values, [1.0, 2.0, 3.0]);
+        assert!(kept.iter().all(|change| change.entity_id == native));
+        // What the bridged one recorded after the span is still its own.
+        let left: Vec<f64> = recorder.since(&bridged, since).iter().map(value).collect();
+        assert_eq!(left, [8.0]);
+    }
+
+    #[test]
+    fn hours_kept_from_elsewhere_are_read_back_and_never_replace_one() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let recorder = open(&dir);
+        let power = entity("sensor.power");
+        let hour = |start: &str, value: f64| SummaryPoint {
+            start: at(start),
+            value,
+            min: Some(value - 1.0),
+            max: Some(value + 1.0),
+        };
+        recorder.keep_hours(&power, vec![hour("2026-12-01T10:00:00Z", 5.0)]);
+        // Kept again, the hour already there stays as it was.
+        recorder.keep_hours(
+            &power,
+            vec![
+                hour("2026-12-01T10:00:00Z", 50.0),
+                hour("2026-12-01T11:00:00Z", 7.0),
+            ],
+        );
+        let kept: Vec<(Timestamp, f64)> = recorder
+            .summaries(&power, at("2026-12-01T00:00:00Z"))
+            .into_iter()
+            .map(|point| (point.start, point.value))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (at("2026-12-01T10:00:00Z"), 5.0),
+                (at("2026-12-01T11:00:00Z"), 7.0)
+            ]
+        );
     }
 
     #[test]

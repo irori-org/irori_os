@@ -525,7 +525,8 @@ async fn read_incoming<R>(
             | ToExt::ActionCall { .. }
             | ToExt::UnpairDevice { .. }
             | ToExt::Removing { .. }
-            | ToExt::CameraPicture { .. } => continue,
+            | ToExt::CameraPicture { .. }
+            | ToExt::PastHistory { .. } => continue,
         };
         if in_tx.send(incoming).is_err() {
             return;

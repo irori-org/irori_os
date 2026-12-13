@@ -2052,6 +2052,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "irori-protocol-bambu"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "getrandom 0.4.3",
+ "irori-protocol",
+ "irori-types",
+ "rcgen",
+ "rumqttc",
+ "rustls",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "irori-protocol-cast"
 version = "0.0.0"
 dependencies = [
@@ -2107,6 +2128,7 @@ dependencies = [
  "irori-cloud",
  "irori-protocol",
  "irori-types",
+ "jiff",
  "rcgen",
  "rustls",
  "rustls-pemfile",
@@ -5319,6 +5341,7 @@ dependencies = [
  "irori-flow-types",
  "irori-protocol",
  "irori-protocol-airgradient",
+ "irori-protocol-bambu",
  "irori-protocol-cast",
  "irori-protocol-homeassistant",
  "irori-protocol-matter",

@@ -60,6 +60,8 @@ config/
   home.toml       where the home is, and its time zone
   backup.toml     when backups are made and where else they go (docs/specs/backup.md)
   users.toml      the people allowed in, and what each may do
+  gone.toml       devices their extension said were gone, kept until they come back (§3.2)
+  handovers.toml  devices handed over to another way of reaching them; only once there is one
   extensions/
     <id>.toml     an extension's settings that aren't secret
 ```
@@ -148,10 +150,49 @@ can belong to several apps at once; unpairing takes only Irori off it, and the o
   then found again if its protocol still knows it. The network's own controller has nothing to
   unpair, so removing it is only ever removing it from the home.
 
-A device its own protocol removes for good is forgotten the same way: its row, its entities'
-rows and its spot on the floorplan leave these files, so nothing of it lingers to come back as a
-ghost. The demo does this to the devices it no longer has, and Zigbee to one its network let go
-([protocols.md](protocols.md) §5, *Remove a device*).
+A device its protocol removes because a person unpaired it (above) is forgotten the same way.
+
+A device its protocol removes **on its own**, with nobody asking, is not forgotten: it is
+**gone** (issue #95). A network letting it go, the Home Assistant bridge no longer offering it,
+the demo dropping a device it no longer has, a cloud account no longer listing it: none of these
+is a person deciding, and on an MQTT broker any other client can publish the message that says
+so ([protocols.md](protocols.md) §5, *Remove a device*). So:
+
+- It leaves the home: it isn't listed, can't be switched, and nothing new is recorded for it.
+- Its row here, its entities' rows in `entities.toml` and its spot on the floorplan are left as
+  they are, and so is the history of its readings.
+- `gone.toml` says when it went, what it was called and which entities it had, by id:
+
+  ```toml
+  [devices.zigbee_0x00158d0001a2b3c4]
+  protocol = "zigbee"
+  name = "Hall sensor"
+  removed = "2026-12-01T10:00:00Z"
+
+  [devices.zigbee_0x00158d0001a2b3c4.entities]
+  "sensor.hall_sensor_temperature" = "0x00158d0001a2b3c4_temperature"   # entity id = the protocol's id
+  ```
+
+- Its entities' ids are held for it. Another entity asking for one meanwhile is given another
+  (`_2`), so history kept for an id never joins a stranger's.
+- If its protocol describes it again, it is in the home again at once, as it was: its name,
+  room, floorplan spot, the same entity ids, and its history carrying on. Its table leaves
+  `gone.toml`.
+- The Devices page lists gone devices for the owner. **Forget now** (or `DELETE
+  /api/devices/{id}`) forgets one for good, as Remove does: its rows in every file and its
+  history.
+- After **30 days** gone, it is forgotten for good the same way. Irori checks hourly.
+
+`gone.toml` is a file of its own, written only once a device has gone, rather than a field in
+this file: an older Irori refuses unknown fields here, and reads past an unknown file. Deleting a
+table from it by hand forgets nothing: the device is no longer listed as gone or forgotten after
+30 days, and its rows and history stay until it comes back and a person removes it. Forget now is
+the way to forget one early.
+
+An entity its protocol removes on its own (a device that lost a sensor, a bridge no longer
+offering one) leaves the home the same way: its row in `entities.toml` and its history stay, and
+its id is held for it until Irori restarts. If it is never back, its history is aged out by the
+recorder's retention like any other (§3.5).
 
 `ignored = true` is from when a device could be ignored rather than removed. A row that says it
 still reads, so the rest of the file isn't refused, but that device is simply not in the home:
@@ -182,7 +223,8 @@ which of an extension's secrets belongs to which device is the extension's busin
 what an encrypted device needs to be added back.
 
 Uninstalling an extension removes every device it brought in the same way, including ones that
-aren't around at the time, so installing it again starts with nothing of it in the home.
+aren't around at the time and ones kept as gone, so installing it again starts with nothing of it
+in the home. (Asking whether to keep names and history through an uninstall is not built yet.)
 
 ### 3.3 `entities.toml`
 
@@ -772,6 +814,101 @@ by somebody who reads the file. Because a cookie goes along with a request whoev
 that made it, every change in a locked home must also carry the `x-irori-ui: 1` header, which only
 Irori's own page sends. Tokens for other programs are kept the same way, beside sessions
 (`docs/specs/api.md`).
+
+### 3.11 `handovers.toml`
+
+Devices that stepped aside for another way of reaching the same hardware: usually a device first
+tried through a bridge (Home Assistant) and then handed over to the extension that reaches it
+directly ([protocols.md](protocols.md) §6.1, [api.md](api.md) §3).
+
+```toml
+[handovers.homeassistant_5f1c0e]
+to = "esphome_aa_bb_cc_dd_ee_ff"
+at = "2026-11-20T09:30:00Z"
+
+[handovers.homeassistant_5f1c0e.entities]
+"switch.homeassistant_5f1c0e_plug" = "switch.esphome_aa_bb_cc_dd_ee_ff_relay"
+"sensor.homeassistant_5f1c0e_power" = "sensor.esphome_aa_bb_cc_dd_ee_ff_power"
+
+[handovers.homeassistant_5f1c0e.unique_ids]
+"switch.homeassistant_5f1c0e_plug" = "switch.kitchen_plug"
+"sensor.homeassistant_5f1c0e_power" = "sensor.kitchen_plug_power"
+```
+
+Each key is the device that stepped aside. `to` is the one that took over, `entities` which of its
+entities stands for which of the other's, and `at` when. `unique_ids` is what the stepped-aside
+device's extension calls each of those entities, which is how its history is asked for once they
+are out of the registry; a handover written without it borrows nothing. A device handed back also
+has `since`: when it had itself stepped aside before. The file is written only once a device has been handed
+over, so a home that never did has none, as before. It is its own file rather than a field in
+`devices.toml` so that an earlier Irori, after a rollback, still reads `devices.toml`.
+
+While a device is listed here:
+
+- It is out of the home (it has no row in `devices.toml`) and is not offered under
+  **+ Add device**.
+- Its history is kept rather than deleted, as removing it would ([§3.2](#32-devicestoml)). From
+  `since` (or the start) until `at`, the history of an entity listed under `entities` is shown as
+  that of the entity standing for it, in place of what that one recorded meanwhile. So a device
+  handed over and back shows what each connection recorded while it had the device.
+- Its row in `entities.toml` stays, so handing it back finds its entities' names.
+
+Handing over is refused, with the reason, while the device taking over can't be reached (its
+extension isn't running, or one of the entities that would stand for the other's is unavailable),
+while an automation, a helper or a door or window on the floorplan names an entity with nothing to
+stand for it, and while an automation would no longer check once rewritten (a number compared with
+text, say). Entities stand for each other only when they are the same kind and class and their
+readings are of the same type in the same unit ([api.md](api.md) §3).
+
+Handing over first rewrites the automations and helpers that name the other's entities to name the
+ones standing for them. Then, in one edit:
+
+- The device that takes over gets the other's name, description and room. The other's win over any
+  it had, and a room the other was deliberately in none of stays none.
+- Its entities get the names a person gave the other's.
+- The other's spot on the floorplan becomes its spot: a marker it had of its own becomes a second
+  marker. A door or window the other's entity said was open is told by the one standing for it.
+- The other's row in `devices.toml` goes.
+- The handover is written here.
+
+Handing back is the same the other way round, with the pairs written here. The device that took
+over steps aside and is listed here in turn, and the first one's entry goes. It is done from the
+device's page, and only while the device that stepped aside is still found by its extension. That
+device is added back to the home first, beside the one handing it back, and only then are the
+automations rewritten to name it. So if a step fails part way, every automation still names a
+device in the home, and the device's page offers to finish.
+
+What handing back restores, and what it doesn't:
+
+- It restores the name, room, description and floorplan spot the device has now. Changes made
+  while it was handed over go back with it.
+- The device that took over keeps no settings of its own from before. It had the other's name and
+  room while it stood for it, and once it steps aside it is out of the home, listed here, until it
+  is handed over to again.
+- Nothing is changed in Home Assistant, whichever way: its own automations on the device keep
+  running there.
+
+Editing this file by hand changes only what is listed, never the automations. Removing either
+device, or uninstalling either one's extension, drops its handover from this file. The other
+device is then a found device again, offered under **+ Add device** with no name or room of its
+own. Automations that named the removed device's entities go on naming them, as with any removed
+device ([§4](#4-what-a-decision-is-attached-to)).
+
+What a bridge kept from before Irori ([protocols.md](protocols.md) §5.7) is the device's history,
+whichever way Irori reaches it: while the bridge is installed, the entities standing for the
+stepped-aside device's borrow it as that device's did, asking the bridge by `unique_ids`.
+
+Uninstalling the extension of the device that stepped aside is how a move ends: tried through Home
+Assistant, handed over to Irori's own extensions, then Home Assistant uninstalled. The device that
+took over keeps everything it had, and so does its history:
+
+- What the one that stepped aside recorded while the other stood for it (from `since`, or the
+  start, until `at`) becomes the history of the entities standing for its own, changes and hourly
+  summaries both, in place of what those recorded meanwhile.
+- What the bridge lends of them is read before it goes, as far back as Irori ever asks (a week of
+  changes, a year of hourly summaries), and kept as Irori's own from before its record begins.
+
+So their charts look as they did before the uninstall. Nothing can be handed back after that.
 
 ## 4. What a decision is attached to
 

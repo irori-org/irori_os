@@ -1,7 +1,7 @@
 [extension]
 id = "mqtt"
 name = "MQTT"
-version = "0.7.1"
+version = "0.7.2"
 irori = ">=1.4.0"
 # 1.4.0 has the `update` kind: firmware a device can be told to install.
 description = "Devices from an MQTT broker you already run, through Home Assistant MQTT Discovery: Tasmota, Zigbee2MQTT, ESPHome."

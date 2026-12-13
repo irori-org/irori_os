@@ -281,8 +281,13 @@ async fn apply(
 }
 
 /// A discovery config topic fired: parse it, describe the device/entity, and (re)index its
-/// topics so future messages on them are recognised. An empty (retained-removed) payload means
-/// the entity is gone instead.
+/// topics so future messages on them are recognised.
+///
+/// An empty (retained-removed) payload is not taken as a removal (issue #95). Any client on
+/// the broker can publish one — another tool re-pairing or renaming, a Zigbee2MQTT restart
+/// with other settings, or someone spoofing it — so Irori stops listening for the entity and
+/// marks it unavailable, and nothing else: it stays in the home with its name, room and
+/// history until a person removes its device, and a config published again brings it back.
 async fn describe(
     discovered: topic::DiscoveryTopic,
     message: &Message,
@@ -300,8 +305,14 @@ async fn describe(
                 deindex(&unique_id, &old.topics, registry);
                 unsubscribe_unused(listened, registry, broker).await;
             }
-            if let Err(e) = ctx.remove_entity(unique_id.clone()).await {
-                tracing::warn!(%unique_id, error = %e, "couldn't remove an entity");
+            if let Err(e) = ctx
+                .set_availability(
+                    AvailabilityTarget::Entities(vec![unique_id.clone()]),
+                    Availability::Unavailable,
+                )
+                .await
+            {
+                tracing::warn!(%unique_id, error = %e, "couldn't mark a cleared entity unavailable");
             }
         }
         return;
@@ -629,10 +640,49 @@ mod tests {
         );
     }
 
+    /// What the extension asked of the core, in short, for the tests that care.
+    fn record_ops(
+        mut ops: mpsc::Receiver<host::Op>,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (forward, rest) = mpsc::channel(64);
+        let drain = drain_ops(rest);
+        let log = seen.clone();
+        let task = tokio::spawn(async move {
+            while let Some(op) = ops.recv().await {
+                let said = match &op {
+                    host::Op::RemoveEntity(id, _) => format!("remove_entity {id}"),
+                    host::Op::RemoveDevice(id, _) => format!("remove_device {id}"),
+                    host::Op::SetAvailability(
+                        AvailabilityTarget::Entities(ids),
+                        availability,
+                        _,
+                    ) => {
+                        format!("{availability:?} {ids:?}")
+                    }
+                    _ => String::new(),
+                };
+                if !said.is_empty() {
+                    log.lock().expect("not poisoned").push(said);
+                }
+                if forward.send(op).await.is_err() {
+                    break;
+                }
+            }
+            drop(drain);
+        });
+        (task, seen)
+    }
+
+    /// Issue #95: an empty config is anybody's to publish, so it never removes anything. The
+    /// entity stops being listened for and is marked unavailable; the core keeps it.
     #[tokio::test]
-    async fn an_empty_payload_on_a_known_config_topic_removes_the_entity() {
+    async fn an_empty_payload_on_a_known_config_topic_marks_the_entity_unavailable() {
         let (ctx, host) = host::connect();
-        let _drain = drain_ops(host.ops);
+        let (_drain, seen) = record_ops(host.ops);
         let publisher = FakePublisher::default();
         let mut registry = Registry::default();
         let topic = "homeassistant/light/0x0017880104e45520_light/config";
@@ -657,7 +707,17 @@ mod tests {
         .await;
         assert!(
             registry.entities.is_empty(),
-            "removed once its config goes empty"
+            "no longer listened for once its config goes empty"
+        );
+        let seen = seen.lock().expect("not poisoned").clone();
+        assert!(
+            !seen.iter().any(|op| op.starts_with("remove_")),
+            "nothing is removed: {seen:?}"
+        );
+        assert!(
+            seen.iter()
+                .any(|op| op.starts_with("Unavailable") && op.contains("0x0017880104e45520_light")),
+            "it's marked unavailable: {seen:?}"
         );
         assert!(
             registry.state_topics.is_empty(),

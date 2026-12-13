@@ -1909,6 +1909,10 @@ impl irori_core::HistorySource for Forgets {
         Vec::new()
     }
 
+    fn began(&self, _: &EntityId, _: bool) -> Option<irori_protocol::types::Timestamp> {
+        None
+    }
+
     fn forget(&self, entity_id: &EntityId) {
         self.0.lock().expect("not poisoned").push(entity_id.clone());
     }
@@ -2676,6 +2680,263 @@ async fn a_programs_proposal_goes_when_it_exits() {
     host.shutdown().await;
 }
 
+// --- History from before Irori, lent by a bridge (`docs/specs/protocols.md` §5.7) --------------
+
+/// How many times a lender was asked for its history.
+static LENT: AtomicUsize = AtomicUsize::new(0);
+
+/// A lamp whose protocol keeps the lamp's history from before Irori, as a bridge does.
+struct Lender;
+impl Protocol for Lender {
+    type Config = NoSettings;
+    const MANIFEST: &'static str = LENDER_MANIFEST;
+    async fn run(_: NoSettings, mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
+        describe_lamp(&ctx).await?;
+        ctx.report_state(light(true, Some(100), None));
+        while let Some(incoming) = ctx.next().await {
+            match incoming {
+                irori_protocol::Incoming::History(asked) => {
+                    LENT.fetch_add(1, Ordering::SeqCst);
+                    let until = asked.until;
+                    let at = |minutes: i64| {
+                        irori_protocol::types::Timestamp::from_jiff(
+                            until.as_jiff() - jiff::SignedDuration::from_mins(minutes),
+                        )
+                    };
+                    let lit = |on: bool| {
+                        Some(State::Light(LightState {
+                            on,
+                            brightness: Some(100),
+                            color_mode: None,
+                            color_temp_kelvin: None,
+                            rgb: None,
+                        }))
+                    };
+                    let change = |at, state| irori_protocol::PastChange {
+                        at,
+                        availability: Availability::Available,
+                        state,
+                    };
+                    let past = irori_protocol::Past {
+                        changes: vec![
+                            // Out of order, as a system may send them.
+                            change(at(60), lit(true)),
+                            change(at(180), lit(false)),
+                            // Not a light's value: left out.
+                            change(
+                                at(120),
+                                Some(State::Switch(irori_protocol::types::SwitchState {
+                                    on: true,
+                                })),
+                            ),
+                            // Where Irori's own record has it: left out.
+                            change(until, lit(false)),
+                        ],
+                        hours: Vec::new(),
+                    };
+                    asked.reply(Ok(past));
+                }
+                irori_protocol::Incoming::Call(call) => call.reply(Ok(())),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+const LENDER_MANIFEST: &str = r#"
+    [extension]
+    id = "lender"
+    name = "Lender"
+    version = "0.1.0"
+    irori = ">=0.0.0"
+
+    [[contributes.protocol]]
+    iot_class = "local_push"
+    entity_kinds = ["light"]
+    history = true
+"#;
+
+/// A history whose own record of every entity begins an hour ago, counting how often it's asked.
+#[derive(Debug, Default)]
+struct BeganAnHourAgo(AtomicUsize);
+impl irori_core::HistorySource for BeganAnHourAgo {
+    fn changes(
+        &self,
+        _: &EntityId,
+        _: irori_protocol::types::Timestamp,
+    ) -> Vec<irori_protocol::types::EntityState> {
+        Vec::new()
+    }
+
+    fn began(&self, _: &EntityId, _: bool) -> Option<irori_protocol::types::Timestamp> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Some(irori_protocol::types::Timestamp::from_jiff(
+            jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1),
+        ))
+    }
+
+    fn forget(&self, _: &EntityId) {}
+}
+
+fn soon() -> tokio::time::Instant {
+    tokio::time::Instant::now() + irori_core::PAST_TIMEOUT
+}
+
+fn a_day_ago() -> irori_protocol::types::Timestamp {
+    irori_protocol::types::Timestamp::from_jiff(
+        jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bridge_lends_history_from_before_irori_once() {
+    let core = Core::new(Arc::new(SystemClock));
+    let history = Arc::new(BeganAnHourAgo::default());
+    core.use_history(history.clone());
+    let _host = start(&core, builtin::<Lender>().expect("valid"));
+    let lamp = lamp_id("lender");
+    eventually("the lamp is in the home", || core.state(&lamp).is_some()).await;
+    assert!(core.lends_history(&lamp));
+
+    let lent = core
+        .past_changes(&lamp, a_day_ago(), soon())
+        .await
+        .expect("the bridge's history");
+    let ons: Vec<bool> = lent
+        .states
+        .iter()
+        .map(|state| matches!(state.state, Some(State::Light(LightState { on: true, .. }))))
+        .collect();
+    // Oldest first, only a light's values, and only before Irori's own record began.
+    assert_eq!(ons, [false, true]);
+    assert!(
+        lent.states
+            .iter()
+            .all(|state| state.last_updated < lent.borrowed.until)
+    );
+    assert_eq!(lent.borrowed.from, "Lender");
+    assert_eq!(LENT.load(Ordering::SeqCst), 1);
+
+    // Asked again: answered from memory, and where Irori's record begins isn't looked up again.
+    let again = core
+        .past_changes(&lamp, a_day_ago(), soon())
+        .await
+        .expect("kept");
+    let when = |states: &[irori_protocol::types::EntityState]| {
+        states
+            .iter()
+            .map(|state| state.last_updated)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(when(&again.states), when(&lent.states));
+    assert_eq!(LENT.load(Ordering::SeqCst), 1);
+    assert_eq!(history.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_protocol_that_keeps_no_history_is_never_asked() {
+    let core = Core::new(Arc::new(SystemClock));
+    let history = Arc::new(BeganAnHourAgo::default());
+    core.use_history(history.clone());
+    let _host = start(&core, builtin::<Lamp>().expect("valid"));
+    let lamp = lamp_id("lamp");
+    eventually("the lamp is in the home", || core.state(&lamp).is_some()).await;
+
+    assert!(!core.lends_history(&lamp));
+    assert!(
+        core.past_changes(&lamp, a_day_ago(), soon())
+            .await
+            .is_none()
+    );
+    assert!(core.past_hours(&lamp, a_day_ago()).await.is_none());
+    // Not even Irori's own history was asked where it begins: a native home does no extra work.
+    assert_eq!(history.0.load(Ordering::SeqCst), 0);
+}
+
+/// How many times the silent lender was asked.
+static ASKED_SILENTLY: AtomicUsize = AtomicUsize::new(0);
+
+/// Three lights whose protocol says it keeps their history, and never answers when asked: a
+/// bridged system that hangs.
+struct SilentLender;
+impl Protocol for SilentLender {
+    type Config = NoSettings;
+    const MANIFEST: &'static str = r#"
+        [extension]
+        id = "silent"
+        name = "Silent"
+        version = "0.1.0"
+        irori = ">=0.0.0"
+
+        [[contributes.protocol]]
+        iot_class = "local_push"
+        entity_kinds = ["light"]
+        history = true
+    "#;
+    async fn run(_: NoSettings, mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
+        for n in ["one", "two", "three"] {
+            ctx.describe_entity(EntityDescription {
+                unique_id: uid(n),
+                name: Some(Name::try_from(n)?),
+                device_unique_id: None,
+                suggested_object_id: None,
+                capabilities: Capabilities::Light(LightCapabilities {
+                    brightness: true,
+                    color_temp_kelvin: None,
+                    rgb: false,
+                }),
+                entity_category: None,
+            })
+            .await?;
+        }
+        // Held, not answered and not dropped.
+        let mut held = Vec::new();
+        while let Some(incoming) = ctx.next().await {
+            if let irori_protocol::Incoming::History(asked) = incoming {
+                ASKED_SILENTLY.fetch_add(1, Ordering::SeqCst);
+                held.push(asked);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bridge_that_hangs_costs_one_wait_and_one_question() {
+    let core = Core::new(Arc::new(SystemClock));
+    core.use_history(Arc::new(BeganAnHourAgo::default()));
+    let _host = start(&core, builtin::<SilentLender>().expect("valid"));
+    let lights = || -> Vec<EntityId> {
+        core.entities()
+            .into_iter()
+            .filter(|entity| entity.protocol.as_str() == "silent")
+            .map(|entity| entity.id)
+            .collect()
+    };
+    eventually("the lights are in the home", || lights().len() == 3).await;
+    let lights = lights();
+    assert!(lights.iter().all(|light| core.lends_history(light)));
+
+    // Irori's own were cut to the newest: nothing is borrowed, and nothing asked.
+    let joined = core
+        .with_past_changes(&lights[0], a_day_ago(), Vec::new(), true, soon())
+        .await;
+    assert!(joined.borrowed.is_none() && joined.cut);
+    assert_eq!(ASKED_SILENTLY.load(Ordering::SeqCst), 0);
+
+    // One question about all three, as an engine's: one wait, and nothing asked once it's over.
+    let began = tokio::time::Instant::now();
+    let deadline = soon();
+    for light in &lights {
+        let joined = core
+            .with_past_changes(light, a_day_ago(), Vec::new(), false, deadline)
+            .await;
+        assert!(joined.borrowed.is_none());
+    }
+    assert_eq!(began.elapsed(), irori_core::PAST_TIMEOUT);
+    assert_eq!(ASKED_SILENTLY.load(Ordering::SeqCst), 1);
+}
+
 // --- A bridge that answers one other extension (`docs/specs/protocols.md` §5.5) ------------
 
 struct Bridge;
@@ -2821,4 +3082,113 @@ async fn an_extension_that_tidies_up_is_asked_before_it_goes() {
         Ok(())
     );
     host.shutdown().await;
+}
+
+/// A lamp's bridge, which kept the lamp's history from before Irori: it was on an hour before
+/// Irori's own record of it begins.
+struct KeptBridge;
+impl Protocol for KeptBridge {
+    type Config = NoSettings;
+    const MANIFEST: &'static str = r#"
+        [extension]
+        id = "kept"
+        name = "Kept"
+        version = "0.1.0"
+        irori = ">=0.0.0"
+
+        [[contributes.protocol]]
+        iot_class = "local_push"
+        entity_kinds = ["light"]
+        history = true
+    "#;
+    async fn run(_: NoSettings, mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
+        describe_lamp(&ctx).await?;
+        ctx.report_state(light(true, Some(100), None));
+        while let Some(incoming) = ctx.next().await {
+            if let irori_protocol::Incoming::History(asked) = incoming {
+                assert_eq!(asked.unique_id, uid("lamp-light"), "asked for its own lamp");
+                let at = irori_protocol::types::Timestamp::from_jiff(
+                    asked.until.as_jiff() - jiff::SignedDuration::from_mins(60),
+                );
+                asked.reply(Ok(irori_protocol::Past {
+                    changes: vec![irori_protocol::PastChange {
+                        at,
+                        availability: Availability::Available,
+                        state: Some(State::Light(LightState {
+                            on: true,
+                            brightness: Some(100),
+                            color_mode: None,
+                            color_temp_kelvin: None,
+                            rgb: None,
+                        })),
+                    }],
+                    hours: Vec::new(),
+                }));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Handed over from a bridge to an extension that keeps no history, a device's history from
+/// before Irori is still the bridge's to lend: the device is the same, whichever way it's reached.
+#[tokio::test(start_paused = true)]
+async fn a_device_handed_over_still_borrows_what_its_bridge_kept() {
+    let core = Core::new(Arc::new(SystemClock));
+    core.use_history(Arc::new(BeganAnHourAgo::default()));
+    let _host = ExtensionHost::start(
+        &core,
+        vec![
+            builtin::<KeptBridge>().expect("valid"),
+            builtin::<Lamp>().expect("valid"),
+        ],
+        Timing::default(),
+    )
+    .expect("unique ids");
+    let (bridged, native) = (lamp_id("kept"), lamp_id("lamp"));
+    eventually("both lamps are in the home", || {
+        core.state(&bridged).is_some() && core.state(&native).is_some()
+    })
+    .await;
+    assert!(
+        !core.lends_history(&native),
+        "its own extension keeps nothing"
+    );
+
+    // As a real home: only what was added is in it, and the native lamp was.
+    let mut settings = irori_protocol::types::Settings {
+        ask_before_adding: true,
+        ..Default::default()
+    };
+    settings.devices.insert(
+        "lamp_lamp".parse().expect("valid"),
+        irori_protocol::types::DeviceSettings {
+            added: true,
+            ..Default::default()
+        },
+    );
+    settings.handovers.insert(
+        "kept_lamp".parse().expect("valid"),
+        irori_protocol::types::Handover {
+            to: "lamp_lamp".parse().expect("valid"),
+            entities: [(bridged.clone(), native.clone())].into(),
+            at: core.now(),
+            since: None,
+            unique_ids: [(bridged.clone(), uid("lamp-light"))].into(),
+        },
+    );
+    core.apply_settings(settings);
+    eventually("the bridged lamp stepped aside", || {
+        core.state(&bridged).is_none()
+    })
+    .await;
+
+    assert!(core.lends_history(&native));
+    let lent = core
+        .past_changes(&native, a_day_ago(), soon())
+        .await
+        .expect("the bridge's history");
+    assert_eq!(lent.states.len(), 1, "{lent:?}");
+    assert_eq!(lent.states[0].entity_id, native);
+    assert_eq!(lent.borrowed.from, "Kept");
 }

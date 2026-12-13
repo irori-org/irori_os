@@ -253,6 +253,9 @@ async fn drive(
                 Some(Incoming::Talk(talk)) => {
                     talk.line.end(Some("Matter devices have no cameras here yet".to_owned()));
                 }
+                Some(Incoming::History(history)) => {
+                    history.reply(Err("Matter keeps no history of its own".to_owned()));
+                }
                 Some(Incoming::Ask(ask)) => {
                     ask.reply(Err("Matter answers no questions".to_owned()));
                 }

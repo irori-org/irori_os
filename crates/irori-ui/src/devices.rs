@@ -16,6 +16,7 @@ use crate::api::Home;
 
 mod builder;
 mod controls;
+pub(crate) use controls::moment::when;
 mod grouping;
 mod tables;
 mod updates;
@@ -245,7 +246,12 @@ pub fn Devices() -> impl IntoView {
         // Helpers are redrawn when a helper changes and not with every reading in the home, so
         // a text being typed into one isn't taken away by a sensor across the house.
         {move || match showing.get() {
-            Showing::Devices => view! { <tables::DeviceTable filter=filter /> }.into_any(),
+            Showing::Devices => view! {
+                <tables::DeviceTable filter=filter />
+                // Kept for a person to deal with, like what's found: the owner's.
+                {move || owner().then(|| view! { <crate::gone::GoneDevices /> })}
+            }
+            .into_any(),
             Showing::Entities => view! { <tables::EntityTable filter=filter /> }.into_any(),
             Showing::Helpers => view! {
                 {move || expect_context::<HelperTrouble>().0.get().map(|why| view! {

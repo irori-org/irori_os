@@ -21,6 +21,11 @@ use irori_rules::clock::{self, Place};
 use irori_rules::cron::CronSpec;
 use irori_rules::eval::{self, Evaluator, Snapshot};
 use irori_types::{Availability, ContextId, EntityId, EntityState, RuleId, Timestamp, UserId};
+use serde::{Deserialize, Serialize};
+
+mod resume;
+
+pub use resume::{LATE_AT_MOST, SETTLE_AT_MOST, SavedRun};
 
 /// The most steps one run may take: fan-out can't loop, but it can multiply.
 pub const MAX_STEPS: u32 = 256;
@@ -109,10 +114,14 @@ struct Loaded {
     armed: Armed,
     /// `for` counting on a trigger: until when.
     holds: BTreeMap<NodeId, Timestamp>,
+    /// The holds above that started again only because their entity came back with the value
+    /// it had (a restart, a device reconnecting), not because the value changed.
+    back: BTreeSet<NodeId>,
     queue: VecDeque<Firing>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "doing", rename_all = "snake_case")]
 enum Doing {
     Ready,
     Delay {
@@ -121,7 +130,9 @@ enum Doing {
     Wait {
         since: Timestamp,
         timeout: Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         holding_since: Option<Timestamp>,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
         watch: BTreeSet<EntityId>,
     },
     Call {
@@ -157,6 +168,11 @@ struct Run {
     joins: BTreeMap<NodeId, JoinState>,
     error: Option<(NodeId, String)>,
     stopped: Option<(NodeId, Option<String>)>,
+    /// Resumed after a restart and waiting for the home to come back before what fell due
+    /// while Irori was stopped goes on (`resume.rs`).
+    settle: Option<resume::Settle>,
+    /// Paths taken back after a restart: their step keeps saying so as its note changes.
+    resumed: BTreeSet<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -177,6 +193,10 @@ enum Timer {
     Clock {
         flow: RuleId,
         node: NodeId,
+    },
+    /// A resumed run has waited long enough for the home to come back.
+    Settle {
+        run: ContextId,
     },
 }
 
@@ -256,6 +276,7 @@ impl Engine {
         let waiting: Vec<(ContextId, u32)> = self
             .runs
             .iter()
+            .filter(|(_, run)| run.settle.is_none())
             .flat_map(|(run_id, run)| {
                 run.tokens
                     .iter()
@@ -265,6 +286,12 @@ impl Engine {
             .collect();
         for (run, token) in waiting {
             self.check_wait(&run, token, now);
+        }
+        if self.runs.values().any(|run| run.settle.is_some()) {
+            let entities: Vec<EntityId> = self.states.keys().cloned().collect();
+            for entity in &entities {
+                self.settle_heard(entity, now);
+            }
         }
         self.drive(now);
     }
@@ -388,6 +415,7 @@ impl Engine {
         // A time trigger that was due under the old set fires before the set changes.
         self.advance(now);
         let mut next = BTreeMap::new();
+        let mut armed_now = Vec::new();
         for Arm { flow, problems } in arms {
             let version = flow.version();
             let armed = if !flow.enabled {
@@ -403,21 +431,29 @@ impl Engine {
                 Armed::Armed
             };
             let id = flow.id.clone();
-            let kept = self.flows.remove(&id).filter(|old| {
-                old.version == version && armed == Armed::Armed && old.armed == Armed::Armed
-            });
-            let (holds, queue) = match kept {
-                Some(old) => (old.holds, old.queue),
-                None => {
+            let old = self.flows.remove(&id);
+            let same = old.as_ref().is_some_and(|old| old.version == version);
+            let was_armed = old.as_ref().is_some_and(|old| old.armed == Armed::Armed);
+            let (holds, back, queue) = match old {
+                Some(old) if same && was_armed && armed == Armed::Armed => {
+                    (old.holds, old.back, old.queue)
+                }
+                _ => {
                     let reason = if armed == Armed::Disabled {
                         AbortReason::Disabled
                     } else {
                         AbortReason::Changed
                     };
-                    self.abort_flow(&id, reason, now);
-                    (BTreeMap::new(), VecDeque::new())
+                    // A run taken back after a restart and waiting for this flow to arm stays
+                    // while the flow is the same and not turned off (`resume.rs`).
+                    let spare = same && armed != Armed::Disabled;
+                    self.abort_flow_sparing(&id, reason, spare, now);
+                    (BTreeMap::new(), BTreeSet::new(), VecDeque::new())
                 }
             };
+            if same && !was_armed && armed == Armed::Armed {
+                armed_now.push(id.clone());
+            }
             next.insert(
                 id,
                 Loaded {
@@ -425,6 +461,7 @@ impl Engine {
                     version,
                     armed,
                     holds,
+                    back,
                     queue,
                 },
             );
@@ -435,6 +472,9 @@ impl Engine {
         }
         self.flows = next;
         self.wind_clocks(now);
+        for id in armed_now {
+            self.flow_armed(&id, now);
+        }
     }
 
     /// Whether no run is under way.
@@ -473,6 +513,20 @@ impl Engine {
             })
             .collect();
         for (flow, node) in startups {
+            // Option B (issue #93): a run taken back after the restart is the one going on.
+            if self.has_resumed_run(&flow) {
+                self.near_miss(
+                    &flow,
+                    &node,
+                    NearMissKind::Dropped,
+                    "Irori started. A resumed run of this flow is in progress, so no new run \
+                     was started."
+                        .into(),
+                    Vec::new(),
+                    now,
+                );
+                continue;
+            }
             self.fire_now(
                 &flow,
                 Firing {
@@ -486,7 +540,84 @@ impl Engine {
                 now,
             );
         }
+        self.hold_what_already_holds(now);
         self.drive(now);
+    }
+
+    /// At start, a trigger with a `for` whose entity already has the value it wants counts
+    /// from when that value last changed, as it would have had the engine been running then.
+    /// After Irori restarts, a device can come back before the engine is listening; without
+    /// this, "no motion for 15 minutes" wouldn't count until the motion sensor changed again.
+    /// A value that already lasted the whole `for` before the engine started doesn't fire.
+    fn hold_what_already_holds(&mut self, now: Timestamp) {
+        let holding: Vec<(RuleId, NodeId, Trigger)> = self
+            .flows
+            .iter()
+            .filter(|(_, loaded)| loaded.armed == Armed::Armed)
+            .flat_map(|(id, loaded)| {
+                loaded
+                    .flow
+                    .nodes
+                    .iter()
+                    .filter_map(move |(node, n)| match n {
+                        Node::Trigger {
+                            trigger: trigger @ Trigger::State { hold: Some(_), .. },
+                        } if !loaded.holds.contains_key(node) => {
+                            Some((id.clone(), node.clone(), trigger.clone()))
+                        }
+                        _ => None,
+                    })
+            })
+            .collect();
+        for (flow, node, trigger) in holding {
+            let Trigger::State {
+                entity,
+                field,
+                from,
+                to,
+                above,
+                below,
+                hold: Some(hold),
+            } = &trigger
+            else {
+                continue;
+            };
+            if entity.kind().counts_every_report() {
+                continue;
+            }
+            let Some(state) = self.states.get(entity) else {
+                continue;
+            };
+            if state.availability != Availability::Available || state.state.is_none() {
+                continue;
+            }
+            let value = eval::Read::of_field(entity, field.as_ref(), &self.states).value;
+            if value.is_null() {
+                continue;
+            }
+            let wanted = if above.is_some() || below.is_some() {
+                value.as_f64().is_some_and(|n| {
+                    above.is_none_or(|above| n > above) && below.is_none_or(|below| n < below)
+                })
+            } else {
+                // As from not knowing: a `from` has to allow that.
+                from.as_ref()
+                    .is_none_or(|from| any_matches(from, &serde_json::Value::Null))
+                    && to.as_ref().is_none_or(|to| any_matches(to, &value))
+            };
+            if !wanted {
+                continue;
+            }
+            let until = plus(state.last_changed, hold.millis());
+            if until <= now {
+                continue;
+            }
+            if let Some(loaded) = self.flows.get_mut(&flow) {
+                loaded.holds.insert(node.clone(), until);
+                loaded.back.remove(&node);
+            }
+            self.schedule(until, Timer::Hold { flow, node });
+        }
     }
 
     /// As [`Engine::fire`], for a test a regular user started: the run's record says who.
@@ -560,10 +691,33 @@ impl Engine {
         self.runs.values().map(|run| run.record.clone()).collect()
     }
 
-    /// Stops everything: the engine is going away.
+    /// The engine is going away. A run that is only waiting (a delay, a wait, a join) stays,
+    /// for whoever drives the engine to keep with [`Engine::saved`] and hand back to
+    /// [`Engine::resume`] at the next start. A run with a call under way ends here, `aborted`
+    /// with `shutdown`: whether the call happened can't be known, and it mustn't be made twice.
     pub fn shutdown(&mut self, now: Timestamp) {
-        let runs: Vec<ContextId> = self.runs.keys().cloned().collect();
-        for run in runs {
+        let calling: Vec<(ContextId, Vec<u32>)> = self
+            .runs
+            .iter()
+            .filter_map(|(id, run)| {
+                let tokens: Vec<u32> = run
+                    .tokens
+                    .iter()
+                    .filter(|(_, token)| !token.doing.can_resume())
+                    .map(|(token_id, _)| *token_id)
+                    .collect();
+                (!tokens.is_empty()).then(|| (id.clone(), tokens))
+            })
+            .collect();
+        for (run, tokens) in calling {
+            for token in tokens {
+                self.with_step(&run, token, |step| {
+                    step.note = Some(resume::with_note(
+                        step.note.as_deref(),
+                        "Irori stopped while this step was in progress. It is not repeated.",
+                    ));
+                });
+            }
             self.finish(
                 &run,
                 Some(Outcome::Aborted {
@@ -601,10 +755,12 @@ impl Engine {
             self.state_trigger(&flow, &node, &trigger, old.as_ref(), &new, now);
         }
 
-        // Waits that read it last time they looked.
+        // Waits that read it last time they looked. A resumed run still settling looks at its
+        // waits when it's done settling.
         let waiting: Vec<(ContextId, u32)> = self
             .runs
             .iter()
+            .filter(|(_, run)| run.settle.is_none())
             .flat_map(|(run_id, run)| {
                 run.tokens
                     .iter()
@@ -619,6 +775,7 @@ impl Engine {
         for (run, token) in waiting {
             self.check_wait(&run, token, now);
         }
+        self.settle_heard(entity, now);
         self.drive(now);
     }
 
@@ -649,10 +806,16 @@ impl Engine {
             // of day is different: it fires now, once, and its next moment is worked out from
             // now. Worked out from when it was due, a machine that slept through three days
             // would wake and fire every morning it missed, one after another.
-            let at = if matches!(timer, Timer::Clock { .. }) {
-                now
-            } else {
-                at
+            // A resumed run's step that is due later than a run may act is looked at now, so it
+            // can tell it's overdue (the clock was set after the start, `resume.rs`).
+            let at = match &timer {
+                Timer::Clock { .. } => now,
+                Timer::Token { run, .. } | Timer::Join { run, .. }
+                    if self.resumed_and_late(run, at, now) =>
+                {
+                    now
+                }
+                _ => at,
             };
             self.timer(timer, at);
             self.drive(at);
@@ -802,6 +965,23 @@ impl Engine {
         if happening && old.is_none_or(|old| old.last_changed == new.last_changed) {
             return;
         }
+        // Back from unavailable with the value it had (a device reconnecting, or every entity
+        // after Irori restarts, which brings them back unavailable with their last value): a
+        // hold is about the value lasting, so it starts counting again, as it would from not
+        // knowing. A trigger without a hold still doesn't fire: nothing changed.
+        let back = !happening
+            && hold.is_some()
+            && old.is_some_and(|old| old.availability == Availability::Unavailable)
+            && old_value == new_value
+            && !self
+                .flows
+                .get(flow)
+                .is_some_and(|loaded| loaded.holds.contains_key(node));
+        let (old, old_value) = if back {
+            (None, serde_json::Value::Null)
+        } else {
+            (old, old_value)
+        };
         if !happening && old.is_some() && old_value == new_value {
             if was_available && to.as_ref().is_some_and(|to| any_matches(to, &new_value)) {
                 self.near_miss(
@@ -822,6 +1002,8 @@ impl Engine {
         }
         let note = if happening {
             format!("{entity}: {}", words(&new_value))
+        } else if back {
+            format!("{watched} is available again: {}", words(&new_value))
         } else {
             format!(
                 "{watched} went {} → {}",
@@ -856,6 +1038,11 @@ impl Engine {
                     let until = plus(now, hold.millis());
                     if let Some(loaded) = self.flows.get_mut(flow) {
                         loaded.holds.insert(node.clone(), until);
+                        if back {
+                            loaded.back.insert(node.clone());
+                        } else {
+                            loaded.back.remove(node);
+                        }
                     }
                     self.schedule(
                         until,
@@ -905,9 +1092,10 @@ impl Engine {
     }
 
     fn cancel_hold(&mut self, flow: &RuleId, node: &NodeId) -> bool {
-        self.flows
-            .get_mut(flow)
-            .is_some_and(|loaded| loaded.holds.remove(node).is_some())
+        self.flows.get_mut(flow).is_some_and(|loaded| {
+            loaded.back.remove(node);
+            loaded.holds.remove(node).is_some()
+        })
     }
 
     fn near_miss(
@@ -1051,6 +1239,8 @@ impl Engine {
                 joins: BTreeMap::new(),
                 error: None,
                 stopped: None,
+                settle: None,
+                resumed: BTreeSet::new(),
             },
         );
         self.leave(&run_id, &firing.trigger, Port::Out);
@@ -1588,13 +1778,14 @@ impl Engine {
             }
         };
         let described = describe_wait(&until);
+        let mark = self.resumed_mark(run_id, token_id);
         self.with_step(run_id, token_id, |step| {
             step.reads = reads(outcome.reads.clone());
         });
         match (holds, hold_ms) {
             (true, None) => {
                 self.with_step(run_id, token_id, |step| {
-                    step.note = Some(format!("{described} → matched"));
+                    step.note = Some(format!("{described} → matched{mark}"));
                 });
                 self.pass(run_id, token_id, Port::Matched, now);
             }
@@ -1603,7 +1794,7 @@ impl Engine {
                 let done = plus(held_from, ms);
                 if done <= now {
                     self.with_step(run_id, token_id, |step| {
-                        step.note = Some(format!("{described} → matched"));
+                        step.note = Some(format!("{described} → matched{mark}"));
                     });
                     self.pass(run_id, token_id, Port::Matched, now);
                     return;
@@ -1621,7 +1812,7 @@ impl Engine {
                     };
                 }
                 self.with_step(run_id, token_id, |step| {
-                    step.note = Some(format!("{described}: holding"));
+                    step.note = Some(format!("{described}: holding{mark}"));
                 });
                 if holding_since.is_none() {
                     self.schedule(
@@ -1651,7 +1842,7 @@ impl Engine {
                     _ => String::new(),
                 };
                 self.with_step(run_id, token_id, |step| {
-                    step.note = Some(format!("{described}: waiting{why}"));
+                    step.note = Some(format!("{described}: waiting{why}{mark}"));
                 });
             }
         }
@@ -1873,6 +2064,10 @@ impl Engine {
                 if !due {
                     return;
                 }
+                let back = self
+                    .flows
+                    .get(&flow)
+                    .is_some_and(|loaded| loaded.back.contains(&node));
                 self.cancel_hold(&flow, &node);
                 let Some(Node::Trigger {
                     trigger: Trigger::State { entity, hold, .. },
@@ -1892,6 +2087,24 @@ impl Engine {
                     .states
                     .get(&entity)
                     .map(|state| state.context.id.clone());
+                // Option B (issue #93): the value didn't change, only came back after a
+                // restart, and the run it started before is still going.
+                if back && self.has_resumed_run(&flow) {
+                    self.near_miss(
+                        &flow,
+                        &node,
+                        NearMissKind::Dropped,
+                        format!(
+                            "{entity} held {} for {hold}, but only because it came back after \
+                             a restart. A resumed run of this flow is in progress, so no new \
+                             run was started.",
+                            words(&read.value)
+                        ),
+                        vec![read],
+                        now,
+                    );
+                    return;
+                }
                 self.fire_now(
                     &flow,
                     Firing {
@@ -1913,9 +2126,14 @@ impl Engine {
                     .map(|t| t.doing.clone());
                 match doing {
                     Some(Doing::Delay { until }) if until <= now => {
-                        self.pass(&run, token, Port::Out, now);
+                        if !self.overdue_at(&run, Some(token), until, "the delay ended", now) {
+                            self.pass(&run, token, Port::Out, now);
+                        }
                     }
                     Some(Doing::Wait { timeout, .. }) if timeout <= now => {
+                        if self.overdue_at(&run, Some(token), timeout, "the wait timed out", now) {
+                            return;
+                        }
                         let Some(node) = self
                             .runs
                             .get(&run)
@@ -1929,8 +2147,9 @@ impl Engine {
                                 Some(Node::Wait { timeout, .. }) => timeout.as_str().to_owned(),
                                 _ => String::new(),
                             };
+                        let mark = self.resumed_mark(&run, token);
                         self.with_step(&run, token, |step| {
-                            step.note = Some(format!("gave up waiting after {timeout_text}"));
+                            step.note = Some(format!("gave up waiting after {timeout_text}{mark}"));
                         });
                         self.pass(&run, token, Port::Timeout, now);
                     }
@@ -1938,14 +2157,19 @@ impl Engine {
                     _ => {}
                 }
             }
+            Timer::Settle { run } => self.settle_over(&run, now),
             Timer::Join { run, node } => {
                 let pending = self
                     .runs
                     .get(&run)
                     .and_then(|r| r.joins.get(&node))
                     .filter(|join| !join.passed && join.deadline.is_some_and(|d| d <= now))
-                    .and_then(|join| join.arrived.values().next_back().copied());
-                if let Some(through) = pending {
+                    .and_then(|join| {
+                        Some((join.arrived.values().next_back().copied()?, join.deadline?))
+                    });
+                if let Some((through, deadline)) = pending
+                    && !self.overdue_at(&run, Some(through), deadline, "the join timed out", now)
+                {
                     self.complete_join(
                         &run,
                         through,
@@ -2012,10 +2236,22 @@ impl Engine {
     }
 
     fn abort_flow(&mut self, flow: &RuleId, reason: AbortReason, now: Timestamp) {
+        self.abort_flow_sparing(flow, reason, false, now);
+    }
+
+    /// As [`Engine::abort_flow`]; with `spare`, a resumed run waiting for the flow to arm stays.
+    fn abort_flow_sparing(
+        &mut self,
+        flow: &RuleId,
+        reason: AbortReason,
+        spare: bool,
+        now: Timestamp,
+    ) {
         let runs: Vec<ContextId> = self
             .runs
             .iter()
             .filter(|(_, run)| &run.record.flow_id == flow)
+            .filter(|(_, run)| !(spare && run.settle.as_ref().is_some_and(resume::Settle::unarmed)))
             .map(|(id, _)| id.clone())
             .collect();
         for run in runs {
@@ -2024,6 +2260,7 @@ impl Engine {
         if let Some(loaded) = self.flows.get_mut(flow) {
             loaded.queue.clear();
             loaded.holds.clear();
+            loaded.back.clear();
         }
     }
 }

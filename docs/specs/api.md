@@ -154,6 +154,12 @@ notice beside the System row (issue #97).
 areas, floors, held devices, the floorplan when one has been drawn, and `installs`: the updates
 waiting their turn to install, each with its `entity_id` and how many are `ahead` of it.
 
+For the owner it also has `gone`, left out while it's empty: the devices their own extension said
+were gone without anyone removing them, kept with their names, rooms and history
+([config.md](config.md) §3.2). Each is `{ "id", "name", "protocol", "removed", "expires",
+"entities" }`: when it went, when it is forgotten unless it comes back first, and how many
+entities it had. `DELETE /api/devices/<id>` on one of them forgets it for good now.
+
 `POST /api/devices/add` is `{ "protocol": "<extension id>" }`, for an owner: it adds every device
 that extension has found and is holding (the `held` list; "Add all"), or, with
 `"devices": ["<device id>", …]`, only those of them ("Add selected"; an id that isn't among that
@@ -179,6 +185,44 @@ A device that another extension already reaches ([protocols.md](protocols.md) §
 the extensions that reach it too, and a copy that was added before its twin was found carries
 `duplicate_of`. Both are left out when they don't apply, so a home where no extension names
 connections is served exactly as before.
+
+`GET /api/devices/<id>/handover`, for an owner, says what handing that device over to the other
+way of reaching it would do ([config.md](config.md) §3.11). It changes nothing: cancelling is not
+sending. It answers for a copy that is in the home with its twin (`duplicate_of`), handing over to
+the twin, and for a device another one was handed over to, handing back; otherwise `404`. The
+answer is `{ "from": side, "to": side, "back", "name", "area"?, "entities": [{ "from", "to",
+"name", "to_name" }], "left_behind": [{ "id", "name" }], "automations": [uses], "helpers": [uses],
+"blocked"? }`, where a side is `{ "id", "name", "through" }` (`through`: the extension's name) and
+`uses` is `{ "id", "name", "entities" }`.
+
+Entities are paired one to one, never by guessing. A pair must be the same kind and the same class
+(a temperature with a temperature, or neither with a class), with readings of the same type
+(number or text) in the same unit. The same standing (a diagnostic with a diagnostic) settles it
+first, and the same name where several are still alike. Any left unpaired are in `left_behind`.
+
+`blocked` says why it can't be done now, in words for the page:
+
+- the device being handed over to can't be reached: its extension isn't running, or, handing over,
+  an entity that would stand for one of this device's is unavailable;
+- an automation, a helper or a door or window on the floorplan names an entity in `left_behind`;
+- the Automations extension is installed but can't be asked which automations name the device;
+- handing over, an automation would have an error once rewritten that it doesn't have now
+  (`flows.validate`).
+
+`POST /api/devices/<id>/handover` with `{ "to": "<device id>" }` does it, answering with the plan
+it carried out. `to` must be the device the plan names, or nothing is done (`409`); a blocked
+plan is `409` with the reason. One handover is carried out at a time. Handing back, the device
+handed back to is first added back to the home. Then the automations are rewritten, through the
+Automations extension (`flows.get` and `flows.save`, so each is a new version of the flow that can
+be restored), then the helpers in `extensions/helpers.toml`, then the home in one edit of the
+config files. An automation the extension refuses stops it there with `502`, naming the
+automations already changed; trying again picks up where it stopped. An automation edited by
+someone else between its rewrite being read and saved loses that edit; the earlier version can be
+restored. Every whole mention of an entity is rewritten, in fields and in
+expressions (`num('sensor.x')`), never part of a longer id. Nothing is sent to either extension's
+devices or to what is behind a bridge: Home Assistant is never written to. It is written in the
+activity log as `device_handed_over`, with the device as its target and the one it went to as its
+detail.
 
 An extension that proposes floors and rooms ([protocols.md](protocols.md) §6.9) carries them in
 `GET /api/home` as `suggested_layout`: `{ "floors"?: [{ "name", "level"? }], "areas"?: [{ "name",
@@ -255,6 +299,11 @@ start. The device page hatches them on the chart and says them over the history.
 command (the `parent_id` of a state change that answered it) to who sent it, when the activity
 log has the command: the owner and a person with the whole home are told the name, a person with
 some rooms is told their own and "someone" for the rest (`docs/specs/access.md` §3.1).
+`borrowed`, `{ "from", "until" }`, says the changes before `until` were read from the system the
+entity's protocol bridges (`from` names the extension), for this answer only: Irori wasn't
+recording the entity yet, and keeps no copy (`docs/specs/protocols.md` §5.7). The summary,
+`{ "entity", "points", "borrowed"? }`, says the same of its hours. Both leave it out when every
+change is Irori's own.
 
 `GET /api/audit` is the activity log, for an owner (a token gets `403`):
 `{ "entries": [AuditEntry…], "older"? }`, newest first. The query narrows it: `user` (an id; what

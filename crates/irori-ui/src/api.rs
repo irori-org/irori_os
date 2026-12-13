@@ -43,6 +43,22 @@ pub struct Home {
     /// Updates waiting their turn to install, behind another on the same protocol.
     #[serde(default)]
     pub installs: Vec<QueuedInstall>,
+    /// Devices their own extension said were gone, kept until they come back.
+    #[serde(default)]
+    pub gone: Vec<GoneDevice>,
+}
+
+/// A device its extension said was gone, kept with its names, room and history.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct GoneDevice {
+    pub id: DeviceId,
+    pub name: Name,
+    pub protocol: String,
+    /// When, in RFC 3339.
+    pub removed: String,
+    /// When it's forgotten unless it comes back, in RFC 3339.
+    pub expires: String,
+    pub entities: usize,
 }
 
 /// An update that was asked to install and is waiting for another to finish.
@@ -785,6 +801,85 @@ pub async fn remove_device(device_id: &DeviceId, force: bool) -> Result<(), Remo
     })
 }
 
+/// One of the two devices in a handover, as Irori names it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverSide {
+    pub id: DeviceId,
+    pub name: Name,
+    /// The extension that reaches it.
+    pub through: String,
+}
+
+/// An entity and the one that stands for it once the device is handed over.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverPair {
+    pub from: EntityId,
+    pub to: EntityId,
+    pub name: Name,
+    /// What the one standing for it is called.
+    pub to_name: Name,
+}
+
+/// An entity with nothing to stand for it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverLeft {
+    pub id: EntityId,
+    pub name: Name,
+}
+
+/// An automation or helper that names the device's entities.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverUses {
+    pub id: String,
+    pub name: String,
+    pub entities: Vec<EntityId>,
+}
+
+/// What handing a device over would do (`GET /api/devices/{id}/handover`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverPlan {
+    pub from: HandoverSide,
+    pub to: HandoverSide,
+    pub back: bool,
+    pub name: Name,
+    #[serde(default)]
+    pub area: Option<AreaId>,
+    pub entities: Vec<HandoverPair>,
+    pub left_behind: Vec<HandoverLeft>,
+    pub automations: Vec<HandoverUses>,
+    pub helpers: Vec<HandoverUses>,
+    /// Why it can't be done now.
+    #[serde(default)]
+    pub blocked: Option<String>,
+}
+
+/// What handing `device_id` over would do. `None` when there's nothing to hand it over to.
+pub async fn fetch_handover(device_id: &DeviceId) -> Result<Option<HandoverPlan>, String> {
+    let response = Request::get(&format!("/api/devices/{device_id}/handover"))
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if response.status() == 404 {
+        return Ok(None);
+    }
+    read(response).await.map(Some)
+}
+
+/// Hands `device_id` over to `to`, as the plan the person saw said.
+pub async fn hand_over(device_id: &DeviceId, to: &DeviceId) -> Result<(), String> {
+    #[derive(Serialize)]
+    struct HandOver<'a> {
+        to: &'a DeviceId,
+    }
+    let response = post(&format!("/api/devices/{device_id}/handover"))
+        .json(&HandOver { to })
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(unreachable)?;
+    checked(response).await
+}
+
 #[derive(Debug, Serialize)]
 struct EntityEdit {
     name: Option<Name>,
@@ -1371,6 +1466,18 @@ pub struct EntityHistory {
     /// Where the day has holes because Irori fell behind. Absent when there are none.
     #[serde(default)]
     pub gaps: Vec<Gap>,
+    /// The changes before `until` came from the system the entity's protocol bridges.
+    #[serde(default)]
+    pub borrowed: Option<Borrowed>,
+}
+
+/// Where the start of an entity's history came from: a bridged system's own history, read for
+/// the page and not stored by Irori, up to when Irori's own record takes over.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Borrowed {
+    /// The extension that read it, by name: "Home Assistant".
+    pub from: String,
+    pub until: irori_types::Timestamp,
 }
 
 /// The last day of an entity's changes, for the page's expandable table. The server keeps that
@@ -1776,13 +1883,15 @@ pub struct SummaryPoint {
 #[derive(Debug, Deserialize)]
 struct SummaryResponse {
     points: Vec<SummaryPoint>,
+    #[serde(default)]
+    borrowed: Option<Borrowed>,
 }
 
 /// Hourly summaries from `since`, an RFC 3339 timestamp. Oldest first.
 pub async fn entity_summary(
     entity_id: &EntityId,
     since: &str,
-) -> Result<Vec<SummaryPoint>, String> {
+) -> Result<(Vec<SummaryPoint>, Option<Borrowed>), String> {
     let since = web_sys::js_sys::encode_uri_component(since)
         .as_string()
         .unwrap_or_else(|| since.to_owned());
@@ -1800,7 +1909,7 @@ pub async fn entity_summary(
     response
         .json::<SummaryResponse>()
         .await
-        .map(|summary| summary.points)
+        .map(|summary| (summary.points, summary.borrowed))
         .map_err(|error| format!("Irori sent something this page can't read: {error}"))
 }
 

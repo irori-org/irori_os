@@ -273,6 +273,7 @@ mod tests {
                 entity_id: ids[3].parse().expect("an entity id"),
                 ahead: 1,
             }],
+            gone: Vec::new(),
         };
         let listed: Vec<String> = noteworthy(&home)
             .into_iter()

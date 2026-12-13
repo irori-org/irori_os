@@ -1,7 +1,7 @@
 [extension]
 id = "automations"
 name = "Automations"
-version = "0.10.1"
+version = "0.11.0"
 irori = ">=1.9.0"
 # 1.9.0 passes its questions on to the Home Assistant extension (`ask_extension`), and its page
 # can ask the shell to add devices (`add_devices`); an older core doesn't know the message and would

@@ -1,10 +1,11 @@
 [extension]
 id = "homeassistant"
 name = "Home Assistant"
-version = "0.7.0"
+version = "0.8.0"
 irori = ">=1.9.0"
-# 1.9.0 is the first core that reads `answers` and `tidies_up` below and passes on other extensions'
-# questions (bringing an automation over); an older one refuses this manifest. 1.7.0 is the first core that takes rooms and floors an extension proposes (`suggest_layout`) and
+# 1.9.0 is the first core that reads `answers`, `tidies_up` and `history` below, passes on other
+# extensions' questions (bringing an automation over) and asks a bridge for history from before it
+# recorded an entity; an older one refuses this manifest. 1.7.0 is the first core that takes rooms and floors an extension proposes (`suggest_layout`) and
 # a device's `connections`, and the first with images, notify targets, remotes, weather, calendars
 # and to-do lists; an older one would drop this extension's link at its first message.
 description = "Try Irori on the home your Home Assistant already runs: its devices, rooms and floors, while Home Assistant keeps running them. By default Irori can control your devices through it; turn that off in its settings for a read-only try. Turning on a flow brought over from Home Assistant switches its automation off there, after asking. Use an https:// address if you can: over http://, your Home Assistant administrator's access token travels unencrypted on your local network."
@@ -24,6 +25,9 @@ entity_kinds = [
     "text", "date", "time", "datetime", "image", "notify", "remote", "weather", "calendar", "todo",
     "timer", "schedule",
 ]
+# Asked for an entity's history from before Irori recorded it, when a page or a backtest wants
+# it: read from Home Assistant's recorder, never written there or kept in Irori.
+history = true
 run = { command = "bin/irori-ext-homeassistant" }
 # The Automations extension may ask it for Home Assistant's own automations and one's setup, so
 # the owner can bring one over as a flow; both are reads. And, the one exception to changing

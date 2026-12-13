@@ -25,11 +25,13 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 pub use irori_types as types;
 
 pub mod engine;
+pub mod history;
 pub mod home;
 pub mod live;
 mod process;
 pub mod talk;
 pub use bytes::Bytes;
+pub use history::{IncomingHistory, Past, PastAsk, PastChange, PastHour};
 pub use live::{IncomingLive, LiveChunk, LiveClosed, LiveFeed, Sent};
 pub use process::{
     ExtProcess, FromExt, MAX_LINE, ProcessGroup, ToExt, WireCommand, schemas, serve, spawn,
@@ -94,6 +96,29 @@ pub trait Storage: Send + Sync + fmt::Debug {
 
     /// Forgets every stored value for this extension (uninstall).
     fn clear(&self, extension: &irori_types::ExtensionId) -> Result<(), String>;
+
+    /// Every key this extension has stored that starts with `prefix`, in order. A storage that
+    /// can't list says so rather than answering that there are none.
+    fn keys(
+        &self,
+        extension: &irori_types::ExtensionId,
+        prefix: &str,
+    ) -> Result<Vec<String>, String> {
+        let _ = (extension, prefix);
+        Err("this storage can't list its keys".into())
+    }
+
+    /// Several [`Storage::store`]s at once. A storage that can should write them together:
+    /// the core keeps hundreds of these at the first start after an upgrade.
+    fn store_many(
+        &self,
+        extension: &irori_types::ExtensionId,
+        values: &[(String, Option<serde_json::Value>)],
+    ) -> Result<(), String> {
+        values
+            .iter()
+            .try_for_each(|(key, value)| self.store(extension, key, value.as_ref()))
+    }
 }
 
 /// Storage that lasts as long as the process. For tests, and for a core nobody gave a database.
@@ -135,6 +160,21 @@ impl Storage for MemoryStorage {
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(id, _), _| id != extension);
         Ok(())
+    }
+
+    fn keys(
+        &self,
+        extension: &irori_types::ExtensionId,
+        prefix: &str,
+    ) -> Result<Vec<String>, String> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .filter(|(id, key)| id == extension && key.starts_with(prefix))
+            .map(|(_, key)| key.clone())
+            .collect())
     }
 }
 
@@ -305,6 +345,7 @@ impl Picture {
 enum ActionReply {
     Done(oneshot::Sender<Result<(), String>>),
     Picture(oneshot::Sender<Result<Picture, String>>),
+    History(oneshot::Sender<Result<Past, String>>),
     Answer(oneshot::Sender<Result<serde_json::Value, String>>),
 }
 
@@ -343,6 +384,10 @@ pub struct IncomingAction {
     /// Set when it's a page asking to talk through a camera, which travels the same way too.
     /// [`ProtocolContext::next`] hands those out as [`Incoming::Talk`].
     talk: Option<IncomingTalk>,
+    /// Set when it's the core asking for history from before Irori recorded an entity, which
+    /// travels the same way too. [`ProtocolContext::next`] hands those out as
+    /// [`Incoming::History`].
+    history: Option<Box<PastAsk>>,
     /// Set when it's another extension asking this one something its manifest says it answers
     /// (`answers`), which travels the same way too. [`ProtocolContext::next`] hands those out
     /// as [`Incoming::Ask`].
@@ -375,6 +420,9 @@ impl IncomingAction {
             ActionReply::Picture(reply) => {
                 let _ = reply.send(result.and_then(|()| Err("it sent no picture".to_owned())));
             }
+            ActionReply::History(reply) => {
+                let _ = reply.send(result.and_then(|()| Err("it sent no history".to_owned())));
+            }
             ActionReply::Answer(reply) => {
                 let _ = reply.send(result.map(|()| serde_json::Value::Null));
             }
@@ -393,6 +441,9 @@ impl IncomingAction {
             }
             ActionReply::Picture(reply) => {
                 let _ = reply.send(result.and_then(|_| Err("it sent no picture".to_owned())));
+            }
+            ActionReply::History(reply) => {
+                let _ = reply.send(result.and_then(|_| Err("it sent an answer".to_owned())));
             }
         }
     }
@@ -414,10 +465,36 @@ impl IncomingAction {
             ActionReply::Done(reply) => {
                 let _ = reply.send(result.map(|_| ()));
             }
+            ActionReply::History(reply) => {
+                let _ = reply.send(result.and_then(|_| Err("it sent a picture".to_owned())));
+            }
             ActionReply::Answer(reply) => {
                 let _ = reply.send(result.and_then(|_| Err("it sent a picture".to_owned())));
             }
         }
+    }
+
+    /// Answers a history request; for the host, which reads the answer off the pipe.
+    pub fn reply_history(self, result: Result<Past, String>) {
+        match self.reply {
+            ActionReply::History(reply) => {
+                let _ = reply.send(result);
+            }
+            ActionReply::Done(reply) => {
+                let _ = reply.send(result.map(|_| ()));
+            }
+            ActionReply::Picture(reply) => {
+                let _ = reply.send(result.and_then(|_| Err("it sent history".to_owned())));
+            }
+            ActionReply::Answer(reply) => {
+                let _ = reply.send(result.and_then(|_| Err("it sent history".to_owned())));
+            }
+        }
+    }
+
+    /// The history wanted, if that's what this is. For the host.
+    pub fn remembering(&self) -> Option<&PastAsk> {
+        self.history.as_deref()
     }
 
     /// Whether it's the core saying the extension is about to be removed. For the host.
@@ -471,6 +548,18 @@ impl IncomingAction {
             }
             (_, reply) => reply,
         };
+        let reply = match (self.history, reply) {
+            (Some(ask), ActionReply::History(reply)) => {
+                return Incoming::History(IncomingHistory {
+                    unique_id: ask.unique_id,
+                    since: ask.since,
+                    until: ask.until,
+                    hourly: ask.hourly,
+                    reply,
+                });
+            }
+            (_, reply) => reply,
+        };
         let reply = match (self.ask, reply) {
             (Some(question), ActionReply::Answer(reply)) => {
                 return Incoming::Ask(IncomingAsk {
@@ -502,6 +591,7 @@ impl IncomingAction {
                 picture,
                 live: None,
                 talk: None,
+                history: None,
                 ask: None,
                 removing: false,
                 reply,
@@ -590,6 +680,7 @@ pub enum Incoming {
     Picture(IncomingPicture),
     Live(IncomingLive),
     Talk(IncomingTalk),
+    History(IncomingHistory),
     Ask(IncomingAsk),
     Removing(IncomingRemoving),
 }
@@ -797,6 +888,9 @@ impl ProtocolContext {
                         }
                         Incoming::Talk(talk) => {
                             talk.line.end(Some("this protocol can't talk through a camera".into()));
+                        }
+                        Incoming::History(history) => {
+                            history.reply(Err("this protocol keeps no history".into()));
                         }
                         Incoming::Ask(ask) => {
                             ask.reply(Err("this protocol answers no questions".into()));
@@ -1228,6 +1322,7 @@ pub mod host {
             picture: None,
             live: None,
             talk: None,
+            history: None,
             ask: None,
             removing: false,
             reply: ActionReply::Done(reply),
@@ -1289,9 +1384,36 @@ pub mod host {
             picture: Some(unique_id),
             live: None,
             talk: None,
+            history: None,
             ask: None,
             removing: false,
             reply: ActionReply::Picture(reply),
+        };
+        (incoming, result)
+    }
+
+    /// Builds a history request for the protocol, as it travels: on the actions channel.
+    /// [`ProtocolContext::next`] hands it out as [`Incoming::History`].
+    pub fn incoming_history(
+        ask: crate::PastAsk,
+    ) -> (
+        IncomingAction,
+        oneshot::Receiver<Result<crate::Past, String>>,
+    ) {
+        let (reply, result) = oneshot::channel();
+        let incoming = IncomingAction {
+            action_id: String::new(),
+            stop: false,
+            way: None,
+            fields: BTreeMap::new(),
+            unpair: None,
+            picture: None,
+            live: None,
+            talk: None,
+            history: Some(Box::new(ask)),
+            ask: None,
+            removing: false,
+            reply: ActionReply::History(reply),
         };
         (incoming, result)
     }
@@ -1321,6 +1443,7 @@ pub mod host {
                 feed,
             }),
             talk: None,
+            history: None,
             ask: None,
             removing: false,
             reply: ActionReply::Done(reply),
@@ -1355,6 +1478,7 @@ pub mod host {
                 audio,
                 line,
             }),
+            history: None,
             ask: None,
             removing: false,
             reply: ActionReply::Done(reply),
@@ -1383,6 +1507,7 @@ pub mod host {
             picture: None,
             live: None,
             talk: None,
+            history: None,
             ask: Some(crate::Question {
                 from,
                 method,

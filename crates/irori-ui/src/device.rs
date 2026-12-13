@@ -47,6 +47,10 @@ struct Shape {
     /// The other extensions that reach this same device, by their own names where the page
     /// knows them (`docs/specs/protocols.md` §6.1). In the shape for the same reason.
     also_through: Vec<String>,
+    /// Whether it may be handed over to another way of reaching it, or back: it's a copy of
+    /// another device, or another extension reaches it too. The card asks Irori which, and
+    /// draws nothing when neither can be done.
+    may_hand_over: bool,
 }
 
 #[component]
@@ -138,7 +142,13 @@ fn shape_of(home: &Home, id: &str) -> Shape {
                 .collect()
         })
         .unwrap_or_default();
+    // Whether the twin is in the home doesn't decide it: one handed over steps aside and
+    // waits, and is handed back from here.
+    let may_hand_over = device
+        .as_ref()
+        .is_some_and(|device| !device.also_through.is_empty() || device.duplicate_of.is_some());
     Shape {
+        may_hand_over,
         device,
         areas: home.areas.clone(),
         entities,
@@ -317,6 +327,7 @@ fn page(
     // goes and how to get the device back, which is the part worth reading before pressing it.
     let confirming = RwSignal::new(false);
     let removed = device.id.clone();
+    let handed = device.id.clone();
     // Whether its protocol keeps a network the device has to leave too, and what that's called.
     let (network, unpairs) = live.home.with_untracked(|home| {
         home.extensions
@@ -331,6 +342,7 @@ fn page(
         Memo::new(move |_| live.home.with(|home| crate::side::of(home, &protocol)))
     };
     let twin = shape.twin.clone();
+    let may_hand_over = shape.may_hand_over;
     let what = device.name.to_string();
     let name = device.name.to_string();
     let description = device
@@ -397,6 +409,9 @@ fn page(
                 }}
             </h1>
             <div class="page-actions">
+                {may_hand_over.then(|| view! {
+                    <crate::handover::HandoverButton device=handed.clone() />
+                })}
                 // Ask is quiet until a model is ready, and still a button: a disabled control
                 // would swallow the click that opens Settings.
                 <crate::assistant::Ask
@@ -459,8 +474,8 @@ fn page(
                     <dt>"Run by"</dt>
                     <dd>{side.words()}</dd>
                 })}
-                // The same hardware, found by another extension too: one line, until handing it
-                // over from one to the other is something this page offers.
+                // The same hardware, found by another extension too. Handing it over from one to
+                // the other is the card below.
                 {(!also_through.is_empty()).then(|| view! {
                     <dt>"Also reachable through"</dt>
                     <dd>{also_through.join(", ")}</dd>
@@ -965,8 +980,10 @@ fn day_body(
 ) -> AnyView {
     let kept = history.clone();
     let holes = history.holes.clone();
+    let borrowed = history.borrowed.clone();
     let history = history.day;
     view! {
+        {move || borrowed.get().map(|borrowed| borrowed_note(&borrowed))}
         // Only once the day has come, and only when it has holes: a home that kept up sees
         // the drawer as it always was (issue #97).
         {
@@ -1020,12 +1037,29 @@ fn day_body(
     .into_any()
 }
 
+/// Says where the start of a history came from, when Irori wasn't recording the entity yet: the
+/// bridged system's own history, read for this page and not kept by Irori.
+fn borrowed_note(borrowed: &crate::api::Borrowed) -> AnyView {
+    let until = devices::when(borrowed.until);
+    view! {
+        <p class="muted small history-note history-borrowed">
+            {format!(
+                "Before {until}, this is {}'s history: Irori wasn't recording it yet. It's read \
+                 from there when you look, and not stored in Irori.",
+                borrowed.from
+            )}
+        </p>
+    }
+    .into_any()
+}
+
 /// A week, a month, or a year of hourly summaries. The line is the average for a measurement
 /// and the change during the hour for a counter. It does not follow the live reading: that
 /// reading is one sample, and these points are hours.
 #[component]
 fn HourlyHistory(entity: Entity, window: RwSignal<Window>) -> impl IntoView {
-    let points = RwSignal::new(None::<Result<Vec<crate::api::SummaryPoint>, String>>);
+    type Hours = (Vec<crate::api::SummaryPoint>, Option<crate::api::Borrowed>);
+    let points = RwSignal::new(None::<Result<Hours, String>>);
     // A slower answer for the previous range must not replace the one now on screen.
     let ticket = RwSignal::new(0_u32);
     let id = entity.id.clone();
@@ -1059,7 +1093,7 @@ fn HourlyHistory(entity: Entity, window: RwSignal<Window>) -> impl IntoView {
                 <p class="muted small history-note">"Nothing to show until it can be asked again."</p>
             }
             .into_any(),
-            Some(Ok(points)) if points.is_empty() => view! {
+            Some(Ok((points, _))) if points.is_empty() => view! {
                 <p class="muted small history-note">
                     "No hourly summaries in this range yet. Irori saves one each hour for a \
                      sensor that measures or counts, and keeps those after the detailed history \
@@ -1067,7 +1101,7 @@ fn HourlyHistory(entity: Entity, window: RwSignal<Window>) -> impl IntoView {
                 </p>
             }
             .into_any(),
-            Some(Ok(points)) => {
+            Some(Ok((points, borrowed))) => {
                 let readings = points
                     .iter()
                     .map(|point| chart::Reading {
@@ -1078,6 +1112,7 @@ fn HourlyHistory(entity: Entity, window: RwSignal<Window>) -> impl IntoView {
                     .collect();
                 let quiet: Signal<Option<chart::Reading>> = Signal::derive(|| None);
                 view! {
+                    {borrowed.as_ref().map(borrowed_note)}
                     <p class="muted small history-note">
                         "Each point is one hour. A measurement is the average for that hour. A \
                          counter is how much it changed."

@@ -26,6 +26,8 @@ mod floorplan;
 mod fold;
 mod gesture;
 mod glide;
+mod gone;
+mod handover;
 mod history;
 mod history_settings;
 mod icons;
