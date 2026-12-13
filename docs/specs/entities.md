@@ -134,7 +134,7 @@ motion sensor are three entities.
 | `device_id` | `DeviceId` | no | Entities without a device are allowed (e.g. a computed value) |
 | `area_id` | `AreaId` | no | **Overrides** the device's area. Effective area = `entity.area_id` ?? `device.area_id` |
 | `capabilities` | object tagged by `kind` | yes | What it can do; see below |
-| `entity_category` | `config` \| `diagnostic` | no | One of the device's settings (a motion sensor's timeout) or diagnostics (its signal strength) rather than what it's for. Pages list these after the device's other entities. Home Assistant's names; set by the protocol |
+| `entity_category` | `config` \| `diagnostic` | no | One of the device's settings (a motion sensor's timeout) or diagnostics (its signal strength) rather than what it's for. Decides the entity's group on its device's page (below). Home Assistant's names; set by the protocol |
 | `description` | string, 1–300 characters | no | What it is or does, in a sentence or two: what a setting changes, or how a reading is counted. Pages show it beside the name. Set by the protocol; entity format 30 |
 
 **Kinds:** `light`, `switch`, `sensor`, `binary_sensor`, `number`, `select`, `text`, `button`,
@@ -148,6 +148,25 @@ a remote control, the weather, a calendar and a to-do list. Home Assistant's voi
 not something in the home, and has no kind. Adding a kind is an
 additive change: a file in `crates/irori-types/src/kinds/` with its capabilities, state, service
 data and checks, and a new tag in `Capabilities`, `State` and `Service`.
+A new kind also needs its place in `EntityKind::takes_commands`: it doesn't build until it has one.
+
+**Groups on a device's page.** A device's page lists its entities in four groups, in this order,
+each under its heading and only when it has something in it:
+
+| Group | Which entities |
+|---|---|
+| Controls | No `entity_category`, and a kind that takes commands: `light`, `switch`, `number`, `select`, `text`, `button`, `cover`, `lock`, `fan`, `valve`, `siren`, `climate`, `water_heater`, `humidifier`, `media_player`, `update`, `alarm_control_panel`, `date`, `time`, `datetime`, `vacuum`, `lawn_mower`, `scene`, `timer`, `notify`, `remote`, `todo` |
+| Sensors | No `entity_category`, and a kind that is only read: `sensor`, `binary_sensor`, `event`, `device_tracker`, `schedule`, `image`, `weather`, `calendar` |
+| Settings | `entity_category` is `config`, whatever the kind |
+| Diagnostics | `entity_category` is `diagnostic`, whatever the kind. Folded by default, with its count, unless it's the page's only group |
+
+The rule is `EntityGroup::of` in `irori-types`; a protocol sends nothing new for it. Within a
+group, the device's own entity (the one named after the device) comes first, then the rest by
+name. Entities that share a `table` are drawn as one grid in the group of the first of them, so
+a table is never split. When the page has only Controls or only Sensors, the group's heading is
+left out. Cameras and images keep a card of their own above the groups. Home Assistant has the
+same groups under its own names (Configuration, Diagnostic) and three more of its own (Notifications,
+Events, Assist): here a `notify` is a control and an `event` a sensor.
 
 Every kind has one **primary value** (`on`, a reading, a position…), a bool, number or text. It's
 what automations compare (`on()`, `num()`, `text()`, a state trigger's `to`, [rules.md](rules.md)
