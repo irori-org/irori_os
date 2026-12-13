@@ -2800,6 +2800,50 @@ async fn a_protocol_asks_another_protocol_that_answers_it() {
     host.shutdown().await;
 }
 
+/// A protocol running as its own process asks over the wire: `ask_extension` out, and the
+/// core's `answer` with the same id back.
+#[tokio::test]
+async fn a_process_protocol_asks_another_extension_over_the_wire() {
+    let core = Core::new(Arc::new(SystemClock));
+    let packages_dir = tempfile::tempdir().expect("temp dir");
+    let dir = packages_dir.path();
+    let answered = dir.join("answered");
+    // `bridge` answers only `automations`, so the process takes that id.
+    script_package(
+        dir,
+        "automations",
+        &format!(
+            r#"#!/bin/sh
+read hello
+echo '{{"type":"ask_extension","id":7,"extension":"bridge","method":"list","params":{{}}}}'
+while read line; do
+  case "$line" in *'"answer"'*) echo "$line" > '{}' ;; esac
+done
+"#,
+            answered.display()
+        ),
+    );
+    let host = ExtensionHost::start_with_packages(
+        &core,
+        vec![builtin::<Bridge>().expect("a builtin")],
+        Timing::default(),
+        dir.to_path_buf(),
+    )
+    .expect("starts");
+    eventually("the process got its answer", || {
+        std::fs::read_to_string(&answered).is_ok_and(|line| !line.is_empty())
+    })
+    .await;
+    let line: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&answered).expect("written")).expect("json");
+    assert_eq!(line["id"], 7);
+    assert_eq!(
+        line["value"],
+        serde_json::json!({ "from": "automations", "method": "list" })
+    );
+    host.shutdown().await;
+}
+
 // --- A protocol that tidies up before it's removed (`docs/specs/protocols.md` §5.6) --------
 
 /// Whether [`Tidy`] can undo what it changed: it can't while this is set.

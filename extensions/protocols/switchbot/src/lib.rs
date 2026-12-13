@@ -196,6 +196,9 @@ struct Known {
     last_read: Option<Instant>,
     /// When it was last heard over Bluetooth (Unix seconds), to the hour.
     heard_at: Option<u64>,
+    /// When the advert whose reading was last taken in was sent. A proxy's answer can arrive
+    /// after a newer advert from this machine's radio; its older reading is then left out.
+    advert_at: Option<Instant>,
     /// What its last advert said about its bolt, door, contact and leak.
     advert_said: Reading,
     /// The cloud contradicted its adverts on those: they're left out, and the cloud polled as if
@@ -215,6 +218,7 @@ impl Known {
             available: true,
             last_read: None,
             heard_at: None,
+            advert_at: None,
             advert_said: Reading::default(),
             distrusted: false,
         }
@@ -443,9 +447,10 @@ pub(crate) async fn drive(
             },
             event = next_radio(&mut radio) => match event {
                 Some(ble::Radio::Listening) => world.listening(),
-                Some(ble::Radio::Advert(advert)) => world.hear(&advert, None).await,
-                Some(ble::Radio::Proxied { advert, proxy }) => {
-                    world.hear(&advert, Some(proxy)).await;
+                Some(ble::Radio::Advert(advert)) => world.hear(&advert, None, Instant::now()).await,
+                Some(ble::Radio::Proxied { advert, proxy, age }) => {
+                    let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+                    world.hear(&advert, Some(proxy), at).await;
                 }
                 Some(ble::Radio::Proxies(proxies)) => world.proxies(proxies),
                 Some(ble::Radio::Failed(why)) => world.deaf(why),
@@ -711,7 +716,11 @@ impl World {
     /// Takes in a Bluetooth advert: a device the account lists, or with no account, any
     /// SwitchBot device nearby (the core keeps a new one aside until someone adds it).
     /// `via` is the proxy that heard it, by its id in ESPHome; `None` for this machine's radio.
-    async fn hear(&mut self, advert: &ble::Advert, via: Via) {
+    /// `at` is when the advert was sent: now for this machine's radio, earlier for a proxy's.
+    async fn hear(&mut self, advert: &ble::Advert, via: Via, at: Instant) {
+        if at.elapsed() >= self.timing.heard {
+            return; // a proxy kept it for longer than a device counts as nearby
+        }
         let Some(mac) = advert.mac() else {
             return;
         };
@@ -788,16 +797,24 @@ impl World {
             }
         }
         let ear = Ear {
-            at: Instant::now(),
+            at,
             rssi: heard.rssi,
         };
         let quality = |ear: &Ear| {
             ear.rssi
                 .map(|dbm| irori_types::LinkQuality::from_rssi(i64::from(dbm)))
         };
-        match self.ears.entry(mac.clone()).or_default().insert(via, ear) {
-            Some(before) if quality(&before) == quality(&ear) => {}
-            _ => self.map_dirty = true,
+        let ears = self.ears.entry(mac.clone()).or_default();
+        match ears.get(&via) {
+            // An answer can repeat what this ear already heard later.
+            Some(before) if before.at > at => {}
+            Some(before) if quality(before) == quality(&ear) => {
+                ears.insert(via, ear);
+            }
+            _ => {
+                ears.insert(via, ear);
+                self.map_dirty = true;
+            }
         }
         let Some(mut known) = self.devices.remove(&mac) else {
             return;
@@ -810,6 +827,13 @@ impl World {
             known.heard_at = Some(now);
             self.readings_dirty = true;
         }
+        if known.advert_at.is_some_and(|newest| newest > at) {
+            // Older than the reading already taken in: still heard, but its reading is stale.
+            self.devices.insert(mac.clone(), known);
+            self.set_available(&mac, true).await;
+            return;
+        }
+        known.advert_at = Some(at);
         let before = known.reading.clone();
         let mut said = heard.reading;
         known.advert_said = guarded(&said);

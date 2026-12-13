@@ -328,7 +328,8 @@ well as through the machine's own adapter.
   extension holds each proxy, and it is the one already connected to it. Other extensions ask it
   (§5.5); none connects to a proxy itself.
 - **Only the proxies the owner names** are used: `bluetooth_proxies` in the ESPHome settings,
-  by the board's name or MAC address, empty by default. Taking a proxy takes it from any other
+  by the board's name or Wi-Fi MAC address, empty by default. Not by friendly name: ready-made
+  proxy firmware gives every unit the same one. Taking a proxy takes it from any other
   listener, Home Assistant included, so it's moved over one board at a time, on purpose.
 - **Who may ask** is ESPHome's manifest's `answers`. A new Bluetooth extension (EcoFlow, #134)
   is added there.
@@ -336,10 +337,11 @@ well as through the machine's own adapter.
   since it last asked. Adverts arrive a couple of seconds late, which suits sensors; one that
   needs to react sooner uses a connection (below).
 
-`bluetooth.adverts`, params `{ since?, manufacturers?, services? }`:
+`bluetooth.adverts`, params `{ run?, since?, manufacturers?, services? }`:
 
 | Field | Type | Notes |
 |---|---|---|
+| `run` | integer | The `run` of the last answer. A different one (ESPHome restarted) is answered as if `since` were `0` |
 | `since` | integer | The `cursor` of the last answer; absent or `0` the first time |
 | `manufacturers` | list of company ids | Adverts with manufacturer data from one of these |
 | `services` | list of 128-bit UUIDs, lower case | Or with service data for one of these. At least one of the two lists is needed, so phones' and watches' adverts stay in ESPHome |
@@ -348,10 +350,10 @@ The answer, `{ run, cursor, proxies, adverts }`:
 
 | Field | Type | Notes |
 |---|---|---|
-| `run` | integer | Changes when the ESPHome extension restarts. A new `run` means start again from `since = 0` |
+| `run` | integer | Changes when the ESPHome extension restarts. Send it back as `run` |
 | `cursor` | integer | Pass it back as `since` |
 | `proxies[]` | `{ device, name, host?, online }` | Every proxy named in the settings that ESPHome has met: `device` is its `unique_id` in ESPHome (its MAC), `host` its mDNS host as `NetworkNode::host` keeps it (`living-room-proxy.local`), for the network map |
-| `adverts[]` | `{ address, proxy, rssi, age_ms, manufacturer, service }` | One per device and proxy that heard it since `since`: the latest, with manufacturer and service data merged across its adverts and scan responses. `address` is `AA:BB:CC:DD:EE:FF`; `proxy` a `device` above; `manufacturer` maps a company id (decimal) and `service` a UUID to the data in hex |
+| `adverts[]` | `{ address, proxy, rssi, age_ms, manufacturer, service }` | One per device and proxy that heard it since `since`: the latest, with manufacturer and service data merged across its adverts and scan responses, at most 8 company ids and 8 UUIDs (past that, only the latest advert's). `age_ms` is how long ago the proxy heard it; an asker dates the advert by it. `address` is `AA:BB:CC:DD:EE:FF`; `proxy` a `device` above; `manufacturer` maps a company id (decimal) and `service` a UUID to the data in hex |
 
 ESPHome keeps the latest advert of at most 2048 devices across its proxies, forgetting the oldest
 first, and one unheard for 5 minutes. It answers at most 1024 adverts at a time; the next ask gets

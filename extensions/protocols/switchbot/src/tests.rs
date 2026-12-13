@@ -762,6 +762,7 @@ async fn a_device_heard_through_a_proxy_is_read_without_a_radio_of_its_own() {
         .send(crate::ble::Radio::Proxied {
             advert,
             proxy: "11:22:33:44:55:66".into(),
+            age: Duration::ZERO,
         })
         .await
         .expect("listening");
@@ -785,6 +786,7 @@ async fn a_device_heard_through_a_proxy_is_read_without_a_radio_of_its_own() {
         .send(crate::ble::Radio::Proxied {
             advert: impostor,
             proxy: "11:22:33:44:55:66".into(),
+            age: Duration::ZERO,
         })
         .await
         .expect("listening");
@@ -797,6 +799,80 @@ async fn a_device_heard_through_a_proxy_is_read_without_a_radio_of_its_own() {
             .devices
             .iter()
             .any(|d| d.unique_id.as_str() == "AABBCCDDEE09")
+    );
+    world.shutdown().await;
+}
+
+/// A proxy's advert is dated by the age ESPHome reports: one older than a device counts as
+/// nearby is dropped, and one older than the reading already taken in doesn't replace it.
+#[tokio::test]
+async fn a_proxied_advert_is_dated_by_its_age() {
+    let (radio, heard) = mpsc::channel(8);
+    let mut world = world_hearing(None, BTreeMap::new(), FAST, Some(heard)).await;
+    let proxied = |mac: &str, address: [u8; 6], tenths: u8, whole: u8, age: Duration| {
+        let mut advert = meter_advert(mac);
+        advert.address = Some(address);
+        let data = advert
+            .manufacturer
+            .get_mut(&crate::ble::advert::COMPANY)
+            .expect("manufacturer data");
+        data[8] = tenths;
+        data[9] = whole | 0x80;
+        crate::ble::Radio::Proxied {
+            advert,
+            proxy: "11:22:33:44:55:66".into(),
+            age,
+        }
+    };
+    let address = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x10];
+    // 21.4 °C, just heard.
+    radio
+        .send(proxied("AABBCCDDEE10", address, 4, 21, Duration::ZERO))
+        .await
+        .expect("listening");
+    world
+        .state("AABBCCDDEE10:temperature", |r| {
+            matches!(r.state, Some(State::Sensor(ref s)) if s.value == SensorValue::Number(21.4))
+        })
+        .await;
+    // 21.3 °C from a second earlier arrives after it: the reading stays.
+    radio
+        .send(proxied(
+            "AABBCCDDEE10",
+            address,
+            3,
+            21,
+            Duration::from_secs(1),
+        ))
+        .await
+        .expect("listening");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let temperature = world.state("AABBCCDDEE10:temperature", |_| true).await;
+    assert!(
+        matches!(temperature.state, Some(State::Sensor(ref s)) if s.value == SensorValue::Number(21.4)),
+        "{temperature:?}"
+    );
+
+    // A device last heard longer ago than `heard` isn't found at all.
+    radio
+        .send(proxied(
+            "AABBCCDDEE11",
+            [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x11],
+            0,
+            20,
+            FAST.heard + Duration::from_secs(1),
+        ))
+        .await
+        .expect("listening");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !world
+            .log
+            .lock()
+            .expect("log")
+            .devices
+            .iter()
+            .any(|d| d.unique_id.as_str() == "AABBCCDDEE11")
     );
     world.shutdown().await;
 }

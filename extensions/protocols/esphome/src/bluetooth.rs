@@ -24,13 +24,19 @@ const MAX_KEPT: usize = 2048;
 const FORGET_AFTER: Duration = Duration::from_secs(300);
 /// Most adverts in one answer; the next ask gets the rest.
 const MAX_ANSWERED: usize = 1024;
+/// Most company ids, and most service UUIDs, kept for one device. An advert and its scan response
+/// arrive apart and are merged; past this, a device sending ever-new ids would grow its entry for
+/// as long as it keeps advertising, so the entry is replaced by the latest advert instead.
+const MAX_IDS: usize = 8;
 /// Most company ids and service UUIDs an asker may filter by.
 const MAX_FILTERS: usize = 64;
 
 /// The method the asking extensions use.
 pub const ADVERTS: &str = "bluetooth.adverts";
 
-/// The proxies the owner named, by board name, friendly name or MAC address, in any case.
+/// The proxies the owner named, by board name or Wi-Fi MAC address, in any case. Not by friendly
+/// name: ready-made proxy firmware gives every unit the same one, and a match takes the board
+/// from Home Assistant.
 #[derive(Debug, Clone, Default)]
 pub struct Wanted(std::sync::Arc<[String]>);
 
@@ -45,12 +51,12 @@ impl Wanted {
         )
     }
 
-    /// Whether the board with these names was named.
-    pub fn wants(&self, name: &str, friendly_name: &str, mac: &str) -> bool {
-        let (name, friendly, mac) = (plain(name), plain(friendly_name), plain(mac));
+    /// Whether the board with this name and Wi-Fi MAC address was named.
+    pub fn wants(&self, name: &str, mac: &str) -> bool {
+        let (name, mac) = (plain(name), plain(mac));
         self.0
             .iter()
-            .any(|wanted| *wanted == name || *wanted == friendly || *wanted == mac)
+            .any(|wanted| *wanted == name || *wanted == mac)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -165,8 +171,19 @@ impl Ears {
         entry.seq = self.seq;
         entry.at = now;
         entry.rssi = rssi;
-        entry.manufacturer.extend(manufacturer);
-        entry.service.extend(service);
+        fn new_ids<K: Ord>(kept: &BTreeMap<K, Vec<u8>>, heard: &BTreeMap<K, Vec<u8>>) -> usize {
+            heard.keys().filter(|id| !kept.contains_key(*id)).count()
+        }
+        if entry.manufacturer.len() + new_ids(&entry.manufacturer, &manufacturer) > MAX_IDS
+            || entry.service.len() + new_ids(&entry.service, &service) > MAX_IDS
+        {
+            entry.manufacturer.clear();
+            entry.service.clear();
+        }
+        entry
+            .manufacturer
+            .extend(manufacturer.into_iter().take(MAX_IDS));
+        entry.service.extend(service.into_iter().take(MAX_IDS));
     }
 
     fn forget(&mut self, now: Instant) {
@@ -179,6 +196,9 @@ impl Ears {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Asked {
+            /// The `run` the asker last saw; a different one means this extension restarted.
+            #[serde(default)]
+            run: Option<u64>,
             #[serde(default)]
             since: u64,
             #[serde(default)]
@@ -194,7 +214,9 @@ impl Ears {
             ));
         }
         if asked.manufacturers.len() + asked.services.len() > MAX_FILTERS {
-            return Err(format!("`{ADVERTS}` accepts at most {MAX_FILTERS} filter IDs"));
+            return Err(format!(
+                "`{ADVERTS}` accepts at most {MAX_FILTERS} filter IDs"
+            ));
         }
         let services: Vec<String> = asked
             .services
@@ -202,12 +224,13 @@ impl Ears {
             .map(|uuid| uuid.to_ascii_lowercase())
             .collect();
         self.forget(now);
-        // From a `since` this run never reached (the asker remembers an earlier run), all of it.
-        let since = if asked.since > self.seq {
-            0
-        } else {
-            asked.since
-        };
+        // From another run's cursor, or one this run never reached, all of it.
+        let since =
+            if asked.run.is_some_and(|run| run != 0 && run != self.run) || asked.since > self.seq {
+                0
+            } else {
+                asked.since
+            };
         let mut news: Vec<(&(u64, UniqueId), &Entry)> = self
             .heard
             .iter()
@@ -470,12 +493,121 @@ mod tests {
         assert_eq!(answer["adverts"].as_array().map(Vec::len), Some(0));
     }
 
+    /// More than one answer holds is given over two: the second carries on from the cursor of
+    /// the first, and nothing is left out or given twice.
     #[test]
-    fn proxies_are_named_by_board_name_friendly_name_or_mac() {
+    fn a_long_answer_is_cut_and_carried_on_from_its_cursor() {
+        let now = Instant::now();
+        let mut ears = Ears::default();
+        let hall = proxy("11:22:33:44:55:66");
+        let count = MAX_ANSWERED + 6;
+        for address in 0..count {
+            ears.hear(&hall, address as u64, -70, &meter(), now);
+        }
+        let asked = |since: &Value| json!({ "since": since, "manufacturers": [2409] });
+        let first = ears.answer(&asked(&json!(0)), now).expect("answered");
+        let second = ears
+            .answer(&asked(&first["cursor"]), now)
+            .expect("answered");
+        let third = ears
+            .answer(&asked(&second["cursor"]), now)
+            .expect("answered");
+        let addresses = |answer: &Value| -> Vec<String> {
+            answer["adverts"]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .map(|advert| advert["address"].as_str().expect("text").to_owned())
+                .collect()
+        };
+        let (first, second) = (addresses(&first), addresses(&second));
+        assert_eq!((first.len(), second.len()), (MAX_ANSWERED, 6));
+        let all: std::collections::BTreeSet<_> = first.iter().chain(&second).collect();
+        assert_eq!(all.len(), count, "none given twice");
+        assert!(addresses(&third).is_empty());
+    }
+
+    /// Past `MAX_KEPT` devices, the one heard longest ago goes first.
+    #[test]
+    fn past_the_most_kept_the_one_heard_longest_ago_goes() {
+        let start = Instant::now();
+        let mut ears = Ears::default();
+        let hall = proxy("11:22:33:44:55:66");
+        for address in 0..MAX_KEPT {
+            let at = start + Duration::from_millis(address as u64);
+            ears.hear(&hall, address as u64, -70, &meter(), at);
+        }
+        // The first one is heard again, so the second is now the oldest.
+        let later = start + Duration::from_secs(10);
+        ears.hear(&hall, 0, -70, &meter(), later);
+        ears.hear(&hall, 1_000_000, -70, &meter(), later);
+        assert_eq!(ears.heard.len(), MAX_KEPT);
+        assert!(ears.heard.contains_key(&(0, hall.clone())));
+        assert!(!ears.heard.contains_key(&(1, hall.clone())));
+        assert!(ears.heard.contains_key(&(1_000_000, hall)));
+    }
+
+    /// A device sending ever-new company ids doesn't grow its entry past `MAX_IDS`.
+    #[test]
+    fn one_device_keeps_at_most_a_handful_of_ids() {
+        let now = Instant::now();
+        let mut ears = Ears::default();
+        let hall = proxy("11:22:33:44:55:66");
+        for company in 0..100u16 {
+            let [low, high] = company.to_le_bytes();
+            ears.hear(&hall, 1, -70, &[0x04, 0xFF, low, high, 0x00], now);
+            let entry = &ears.heard[&(1, hall.clone())];
+            assert!(entry.manufacturer.len() <= MAX_IDS, "{company}");
+            assert!(
+                entry.manufacturer.contains_key(&company),
+                "the latest is kept"
+            );
+        }
+        // An advert and its scan response still merge.
+        let full = meter();
+        ears.hear(&hall, 2, -70, &full[..17], now);
+        ears.hear(&hall, 2, -70, &full[17..], now);
+        let entry = &ears.heard[&(2, hall)];
+        assert!(entry.manufacturer.contains_key(&2409) && entry.service.contains_key(SWITCHBOT));
+    }
+
+    /// An asker that saw an earlier run gets everything, even when this run's numbers have
+    /// already passed its cursor.
+    #[test]
+    fn an_asker_from_an_earlier_run_gets_everything() {
+        let now = Instant::now();
+        let mut ears = Ears::default();
+        let hall = proxy("11:22:33:44:55:66");
+        for address in 0..10 {
+            ears.hear(&hall, address, -70, &meter(), now);
+        }
+        let earlier = ears.run - 1;
+        let answer = ears
+            .answer(
+                &json!({ "run": earlier, "since": 5, "manufacturers": [2409] }),
+                now,
+            )
+            .expect("answered");
+        assert_eq!(answer["adverts"].as_array().map(Vec::len), Some(10));
+        let same = ears
+            .answer(
+                &json!({ "run": ears.run, "since": 5, "manufacturers": [2409] }),
+                now,
+            )
+            .expect("answered");
+        assert_eq!(same["adverts"].as_array().map(Vec::len), Some(5));
+    }
+
+    #[test]
+    fn proxies_are_named_by_board_name_or_mac_not_friendly_name() {
         let wanted = Wanted::new(&["Hall-Proxy".into(), "aa:bb:cc:dd:ee:ff".into()]);
-        assert!(wanted.wants("hall-proxy", "Hall", "00:00:00:00:00:01"));
-        assert!(wanted.wants("x", "y", "AA-BB-CC-DD-EE-FF"));
-        assert!(!wanted.wants("kitchen", "Kitchen", "00:00:00:00:00:02"));
+        assert!(wanted.wants("hall-proxy", "00:00:00:00:00:01"));
+        assert!(wanted.wants("x", "AA-BB-CC-DD-EE-FF"));
+        assert!(!wanted.wants("kitchen", "00:00:00:00:00:02"));
+        // Every unit of the ready-made firmware shares its friendly name: not a way to name one.
+        assert!(
+            !Wanted::new(&["Bluetooth Proxy".into()]).wants("esp32-proxy-1", "00:00:00:00:00:03")
+        );
         assert!(Wanted::new(&[" ".into()]).is_empty());
     }
 }

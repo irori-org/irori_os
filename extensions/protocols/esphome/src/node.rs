@@ -370,18 +370,20 @@ async fn session(
 
     // One of the Bluetooth proxies the owner named: listen to what it hears. Subscribing takes
     // its adverts from whoever had them (Home Assistant), which is why only named ones are.
-    if wanted.wants(&device.name, &device.friendly_name, &device.mac_address) {
+    if wanted.wants(&device.name, &device.mac_address) {
         if device.bluetooth_proxy_feature_flags & bluetooth::RAW_ADVERTISEMENTS == 0 {
             tracing::warn!(device = %device_unique_id, name = %proxy_name,
                 "listed in bluetooth_proxies but does not support raw Bluetooth advertisements; \
-                 requires `bluetooth_proxy:` in its configuration and ESPHome 2025.8 or later");
+                 requires `bluetooth_proxy:` in its configuration (raw advertisements: ESPHome 2025.8 or later)");
         } else {
             client
                 .try_write(SubscribeBluetoothLeAdvertisementsRequest {
                     flags: bluetooth::SUBSCRIBE_RAW,
                 })
                 .await
-                .map_err(|e| format!("failed to subscribe to Bluetooth advertisements from {address}: {e}"))?;
+                .map_err(|e| {
+                    format!("failed to subscribe to Bluetooth advertisements from {address}: {e}")
+                })?;
             tracing::info!(device = %device_unique_id, name = %proxy_name,
                 "subscribed to Bluetooth advertisements from this proxy");
             let proxy = Event::Proxy {
@@ -1336,8 +1338,6 @@ mod tests {
             .expect("it stops without panicking");
     }
 
-    /// A command for a device that isn't answering is refused with a reason. Dropping it would
-    /// reach the caller as "the protocol dropped the call", which says nothing useful.
     /// A board the owner named as a Bluetooth proxy is listened through, and what it hears comes
     /// back as adverts; one nobody named isn't touched, so Home Assistant keeps it.
     #[tokio::test]
@@ -1345,7 +1345,7 @@ mod tests {
         let (address, asked) = fake_device::start().await;
         let (events_tx, mut events) = mpsc::channel(64);
         let (_calls_tx, calls_rx) = mpsc::channel(8);
-        let wanted = Wanted::new(&["Fake device".to_owned()]);
+        let wanted = Wanted::new(&["fake".to_owned()]);
         let task = tokio::spawn(run(
             Connection { id: 1, address },
             None,
@@ -1390,6 +1390,8 @@ mod tests {
         task.abort();
     }
 
+    /// A command for a device that isn't answering is refused with a reason. Dropping it would
+    /// reach the caller as "the protocol dropped the call", which says nothing useful.
     #[tokio::test]
     async fn a_command_for_a_device_that_is_away_is_refused_not_dropped() {
         // Nothing listens on port 1, so the task stays in its retry loop.
