@@ -72,7 +72,8 @@ is refused with an error. Catch errors and show them on the page.
 `irori.js` sets `color-scheme` and Irori's colours as CSS variables on `<html>`, for the
 dashboard's theme: `--bg`, `--fg`, `--card`, `--sunk`, `--line`, `--muted`, `--ember` (Irori's
 accent), `--warn`, `--error`, `--sans`, `--mono`. Use them to look like Irori, or ignore them and
-choose colours of your own. `html[data-theme="dark"]` is set when the dashboard is dark.
+choose colours of your own. `html[data-theme="dark"]` is set when the dashboard is dark. `html[data-motion="off"]` is set when the person asked for less motion: then
+leave out animations and transitions.
 
 ## The data
 

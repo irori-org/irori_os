@@ -201,7 +201,7 @@ fn Versions(id: irori_types::DashboardId, reload: impl Fn() + Copy + Send + Sync
                                     view! {
                                         <li>
                                             <span>{format!("Version {}", kept.version)}</span>
-                                            <span class="muted small">{kept.saved_at.clone()}</span>
+                                            <span class="muted small">{local_time(&kept.saved_at)}</span>
                                             {if current {
                                                 view! { <span class="muted small">"Current"</span> }.into_any()
                                             } else {
@@ -224,6 +224,15 @@ fn Versions(id: irori_types::DashboardId, reload: impl Fn() + Copy + Send + Sync
             {move || trouble.get().map(|why| view! { <p class="why" role="alert">{why}</p> })}
         </div>
     }
+}
+
+/// An RFC 3339 time in the device's own time zone, or as it came when it can't be read.
+fn local_time(rfc3339: &str) -> String {
+    let date = web_sys::js_sys::Date::new(&rfc3339.into());
+    if date.get_time().is_nan() {
+        return rfc3339.to_owned();
+    }
+    String::from(date.to_locale_string("default", &web_sys::wasm_bindgen::JsValue::UNDEFINED))
 }
 
 /// How a dashboard is made, for the owner.
@@ -401,17 +410,31 @@ pub fn DashboardPage() -> impl IntoView {
     view! { {bar} {shown} }
 }
 
+thread_local! {
+    /// Which Dashboards page laid the desk last. Going from one to the next, the new page may
+    /// lay it before the old one is cleaned up; the old one must then leave it be.
+    static LAID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// While a Dashboards page is open, a draft the assistant writes opens on this screen.
 fn lay_desk() {
     let desk = expect_context::<crate::assistant::Chats>().dashboard_desk();
     let navigate = use_navigate();
+    let mine = LAID.with(|laid| {
+        laid.set(laid.get().wrapping_add(1));
+        laid.get()
+    });
     desk.lay(Some(Callback::new(move |draft: serde_json::Value| {
         let (Some(id), Some(n)) = (draft["id"].as_str(), draft["n"].as_u64()) else {
             return;
         };
         navigate(&format!("/d/{id}?draft={n}"), Default::default());
     })));
-    on_cleanup(move || desk.lay(None));
+    on_cleanup(move || {
+        if LAID.with(std::cell::Cell::get) == mine {
+            desk.lay(None);
+        }
+    });
 }
 
 /// A draft, as the frame shows it: under the saved dashboard's people, since only an owner sees

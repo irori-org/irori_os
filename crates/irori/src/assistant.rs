@@ -2599,6 +2599,12 @@ async fn propose_dashboard(
                 living_room."
             .to_owned();
     };
+    // A new dashboard must not land on one that is saved: Save would replace it.
+    if scope == NEW_DASHBOARD
+        && crate::server::dashboards::one(&env.config.dir().await, &id).is_some()
+    {
+        return format!("There is already a dashboard `{id}`. Choose another id for the new one.");
+    }
     let saved = serde_json::from_value::<crate::server::dashboards::Saved>(json!({
         "dashboard": object("dashboard"),
         "files": object("files"),

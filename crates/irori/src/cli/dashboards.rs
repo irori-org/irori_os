@@ -172,7 +172,16 @@ fn gather(root: &Path, dir: &Path, files: &mut BTreeMap<String, String>) -> Resu
             continue;
         }
         let path = entry.path();
-        if path.is_dir() {
+        let kind = entry
+            .file_type()
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        if kind.is_symlink() {
+            return Err(format!(
+                "{} is a link. A dashboard holds plain files: copy the file in instead",
+                path.display()
+            ));
+        }
+        if kind.is_dir() {
             gather(root, &path, files)?;
             continue;
         }
@@ -255,7 +264,11 @@ mod tests {
             dir.path().join("dashboard.toml"),
             "name = \"Hall\"\nbridge = 1\n",
         )?;
-        assert!(read_folder(dir.path()).expect_err("refused").contains("index.html"));
+        assert!(
+            read_folder(dir.path())
+                .expect_err("refused")
+                .contains("index.html")
+        );
         std::fs::write(dir.path().join("index.html"), "<!doctype html>")?;
         std::fs::write(
             dir.path().join("photo.jpg"),

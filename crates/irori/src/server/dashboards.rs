@@ -40,13 +40,25 @@ const MOST_BODY: usize = 4 * 1024 * 1024;
 #[derive(Debug, Default)]
 pub struct Boards {
     keys: Mutex<BTreeMap<DashboardId, String>>,
+    /// The keys in the drafts' addresses: others than the dashboards', which are handed to
+    /// everyone a dashboard is shared with. Only an owner is given these.
+    draft_keys: Mutex<BTreeMap<DashboardId, String>>,
     writing: tokio::sync::Mutex<()>,
 }
 
 impl Boards {
     /// The key in `id`'s address, made the first time it is asked for.
     fn key_for(&self, id: &DashboardId) -> String {
-        let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::key_in(&self.keys, id)
+    }
+
+    /// The key in the address of `id`'s draft.
+    fn draft_key_for(&self, id: &DashboardId) -> String {
+        Self::key_in(&self.draft_keys, id)
+    }
+
+    fn key_in(keys: &Mutex<BTreeMap<DashboardId, String>>, id: &DashboardId) -> String {
+        let mut keys = keys.lock().unwrap_or_else(PoisonError::into_inner);
         keys.entry(id.clone())
             .or_insert_with(|| {
                 let mut bytes = [0u8; 16];
@@ -58,8 +70,16 @@ impl Boards {
 
     /// The dashboard a key belongs to.
     fn id_for(&self, key: &str) -> Option<DashboardId> {
-        self.keys
-            .lock()
+        Self::id_in(&self.keys, key)
+    }
+
+    /// The dashboard a draft's key belongs to.
+    fn draft_id_for(&self, key: &str) -> Option<DashboardId> {
+        Self::id_in(&self.draft_keys, key)
+    }
+
+    fn id_in(keys: &Mutex<BTreeMap<DashboardId, String>>, key: &str) -> Option<DashboardId> {
+        keys.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .find(|(_, known)| known.as_str() == key)
@@ -466,8 +486,12 @@ async fn save(
     };
     match written {
         Ok(version) => {
-            // Saved, the assistant's draft has served: it was this, or the owner chose this.
-            drop_draft(data_dir(&state), &id);
+            // The draft has served once it is what was saved. Another save (a push from the
+            // command line, say) leaves it for the owner to look at.
+            let data = data_dir(&state);
+            if read_draft_file(data, &id).is_some_and(|draft| draft.saved == saved) {
+                drop_draft(data, &id);
+            }
             let entities = state.0.core.entities();
             let ids: Vec<&str> = entities.iter().map(|entity| entity.id.as_str()).collect();
             let warnings = saved
@@ -493,6 +517,9 @@ async fn remove(
         let _writing = state.0.dashboards.writing.lock().await;
         forget(&config, &id)
     };
+    if matches!(removed, Ok(true)) {
+        drop_draft(data_dir(&state), &id);
+    }
     match removed {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => no_such(&id),
@@ -570,7 +597,7 @@ async fn read_draft(State(state): State<AppState>, Path(id): Path<DashboardId>) 
         Some(draft) => Json(DraftAnswer {
             n: draft.n,
             saved: draft.saved,
-            src: format!("/drafts/{}/", state.0.dashboards.key_for(&id)),
+            src: format!("/drafts/{}/", state.0.dashboards.draft_key_for(&id)),
         })
         .into_response(),
         None => refused(
@@ -634,7 +661,13 @@ async fn page_of(
             .into_response();
     }
     let gone = || refused(StatusCode::NOT_FOUND, "no such dashboard file".to_owned());
-    let Some(id) = state.0.dashboards.id_for(&key) else {
+    let boards = &state.0.dashboards;
+    let found = if draft {
+        boards.draft_id_for(&key)
+    } else {
+        boards.id_for(&key)
+    };
+    let Some(id) = found else {
         return gone();
     };
     let relative = if path.is_empty() {
@@ -838,7 +871,12 @@ mod tests {
         assert_eq!(key.len(), 32);
         assert_eq!(boards.key_for(&hall), key);
         assert_ne!(boards.key_for(&id("kitchen")), key);
-        assert_eq!(boards.id_for(&key), Some(hall));
+        assert_eq!(boards.id_for(&key), Some(hall.clone()));
         assert_eq!(boards.id_for("guess"), None);
+        // A draft's key is another, so the dashboard's key does not open its draft.
+        let draft = boards.draft_key_for(&hall);
+        assert_ne!(draft, key);
+        assert_eq!(boards.draft_id_for(&key), None);
+        assert_eq!(boards.draft_id_for(&draft), Some(hall.clone()));
     }
 }
