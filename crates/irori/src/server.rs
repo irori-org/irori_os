@@ -34,7 +34,7 @@ mod apps;
 mod assistant;
 mod auth;
 mod backups;
-mod dashboards;
+pub(crate) mod dashboards;
 mod handover;
 mod live;
 mod people;
@@ -42,6 +42,9 @@ mod setup_code;
 
 /// The setup code's file in the data directory, which a backup leaves out.
 pub const SETUP_CODE_FILE: &str = setup_code::FILE;
+
+/// The guide for whoever writes a dashboard, served at `/irori/v1/guide.md`.
+pub const DASHBOARD_GUIDE: &str = dashboards::GUIDE;
 mod tokens;
 mod trail;
 

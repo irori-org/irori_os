@@ -52,12 +52,24 @@ fn automation(scope: &str, _drawing: bool) -> bool {
     saved_automation(scope) || scope == "new-automation"
 }
 
+/// The chat about a saved dashboard, which may read it.
+fn saved_dashboard(scope: &str) -> bool {
+    scope
+        .strip_prefix("dashboard:")
+        .is_some_and(|id| !id.is_empty())
+}
+
+/// The chat about a dashboard, saved or new, which may suggest a version of it.
+fn dashboard(scope: &str, _drawing: bool) -> bool {
+    saved_dashboard(scope) || scope == "new-dashboard"
+}
+
 /// The chat about the whole home, which may ask about everything Irori holds.
 fn general(scope: &str) -> bool {
     scope == "general"
 }
 
-const TOOLS: [Tool; 16] = [
+const TOOLS: [Tool; 18] = [
     Tool {
         name: "list_devices",
         description: "List the devices in the home, with the room and the word each entity is reporting.",
@@ -214,6 +226,34 @@ const TOOLS: [Tool; 16] = [
         )],
         offered: automation,
     },
+    Tool {
+        name: "read_dashboard",
+        description: "The dashboard this chat is about: its dashboard.toml as JSON and its files. Call this before propose_dashboard.",
+        params: &[],
+        offered: |scope, _| saved_dashboard(scope),
+    },
+    Tool {
+        name: "propose_dashboard",
+        description: "Show a new version of the dashboard, for the person to look at and save. Nothing is saved until they press Save. Give the whole dashboard every time. What comes back says it is showing, or what is wrong, to put right and propose again.",
+        params: &[
+            (
+                "id",
+                "The dashboard's id: lowercase letters, digits and _, like living_room. Keep the id of the dashboard this chat is about.",
+                true,
+            ),
+            (
+                "dashboard",
+                "dashboard.toml as a JSON object, like {\"name\":\"Living room\",\"bridge\":1,\"theme\":\"dark\",\"entities\":[\"sensor.living_room_*\"],\"control\":[\"light.living_room_*\"]}.",
+                true,
+            ),
+            (
+                "files",
+                "The page's files as a JSON object from path to text, like {\"index.html\":\"...\",\"app.js\":\"...\"}.",
+                true,
+            ),
+        ],
+        offered: dashboard,
+    },
 ];
 
 fn schema(tool: &Tool) -> Value {
@@ -262,6 +302,8 @@ pub fn owner_only(name: &str) -> bool {
             | "propose_helper"
             | "edit_floorplan"
             | "edit_home"
+            | "read_dashboard"
+            | "propose_dashboard"
     )
 }
 
@@ -498,6 +540,39 @@ mod tests {
         assert!(!tool_offered("general", false, true, "read_flow"));
         assert!(!tool_offered("helpers", false, true, "propose_flow"));
         assert!(!tool_offered("device:lamp", false, true, "read_flow"));
+        // A dashboard's chat reads it and suggests versions of it, and only an owner has one.
+        assert_eq!(
+            names(
+                &openai_tools("dashboard:hall", false, true),
+                "/function/name"
+            ),
+            [
+                "list_devices",
+                "get_device",
+                "recent_states",
+                "read_dashboard",
+                "propose_dashboard"
+            ]
+        );
+        assert!(tool_offered(
+            "new-dashboard",
+            false,
+            true,
+            "propose_dashboard"
+        ));
+        assert!(!tool_offered(
+            "new-dashboard",
+            false,
+            true,
+            "read_dashboard"
+        ));
+        assert!(!tool_offered(
+            "dashboard:hall",
+            false,
+            false,
+            "propose_dashboard"
+        ));
+        assert!(!tool_offered("general", false, true, "propose_dashboard"));
         let all = |scope| names(&openai_tools(scope, false, true), "/function/name");
         assert_eq!(all("general"), general);
         assert_eq!(

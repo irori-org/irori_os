@@ -88,6 +88,7 @@ saved.
 | `DELETE /api/dashboards/<id>` | run | Removes the dashboard and its versions |
 | `GET /api/dashboards/<id>/versions` | run | `[{ version, saved_at, by? }]`, newest first |
 | `POST /api/dashboards/<id>/versions/<version>/restore` | run | Saves that version again as a new version. Answers `{ version }` |
+| `GET /api/dashboards/<id>/draft` | run | The assistant's draft (§8a): `{ n, dashboard, files, src }`. `src` is `/drafts/<key>/`, served like `/boards/<key>/` |
 
 Saving, deleting and restoring are written to the activity log as `dashboard_saved`,
 `dashboard_deleted` and `dashboard_restored`.
@@ -181,8 +182,20 @@ with the values for the dashboard's theme, not for the theme the device prefers.
 
 `irori dashboards list`, `irori dashboards push <dir> [--id <id>]` (the folder holds
 `dashboard.toml` and the page; the id defaults to the folder's name), `irori dashboards pull <id>
-<dir>`, `irori dashboards remove <id>`, and `irori dashboards guide`, which prints the author's
-guide.
+<dir>`, `irori dashboards versions <id>`, `irori dashboards restore <id> <version>`, `irori
+dashboards remove <id>`, and `irori dashboards guide`, which prints the author's guide. `guide`
+needs no sign-in and `list` needs any. The others need an owner signed in with `irori login`.
+
+## 8a. The assistant
+
+With a cloud model set up, an owner can ask the assistant to write a dashboard: **Ask** on the
+Dashboards page starts a new one, and **Ask** on a dashboard changes it. The model is given the
+author's guide and the tools `read_dashboard` and `propose_dashboard`. A proposal is checked like
+a save, then kept as the dashboard's draft in the data directory, `dashboard-drafts/<id>/`. Only
+the latest draft is kept, and it is not backed up. The shell opens it at `/d/<id>?draft=<n>`,
+with **Save** and **Discard** above it. Save sends it through `PUT /api/dashboards/<id>`, so it
+is checked again, kept as a version and logged. Saving drops the draft. A model on this machine
+has no tools: it explains and points to the guide.
 
 ## 9. Not in this version
 

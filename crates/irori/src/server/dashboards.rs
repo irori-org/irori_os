@@ -82,8 +82,11 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/dashboards/{id}/versions/{version}/restore",
             post(restore),
         )
+        .route("/api/dashboards/{id}/draft", get(read_draft))
         .route("/boards/{key}/", get(page_index))
         .route("/boards/{key}/{*path}", get(page_file))
+        .route("/drafts/{key}/", get(draft_index))
+        .route("/drafts/{key}/{*path}", get(draft_file))
         .route("/irori/v1/{file}", get(script))
 }
 
@@ -281,6 +284,64 @@ pub fn write(
     Ok(version)
 }
 
+// ---- Drafts -----------------------------------------------------------------------------
+
+/// Where the assistant's drafts are kept, in the data directory: one per dashboard, the latest,
+/// until the owner saves it. A draft is not backed up.
+const DRAFTS: &str = "dashboard-drafts";
+
+fn draft_folder(data: &FsPath, id: &DashboardId) -> PathBuf {
+    data.join(DRAFTS).join(id.as_str())
+}
+
+/// A draft as it is kept: what would be saved, and which draft of the dashboard it is.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Draft {
+    n: u32,
+    #[serde(flatten)]
+    saved: Saved,
+}
+
+/// Keeps `saved` as the draft of dashboard `id`, in place of the one before. Answers which draft
+/// it is: one more than the last, so a page showing the last one knows to load this one.
+pub fn save_draft(data: &FsPath, id: &DashboardId, saved: &Saved) -> Result<u32, String> {
+    saved.dashboard.check()?;
+    dashboard::check_files(&saved.files)?;
+    let n = read_draft_file(data, id).map_or(1, |draft| draft.n + 1);
+    let failed = |error: std::io::Error| format!("the draft could not be written: {error}");
+    let dir = draft_folder(data, id);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(failed)?;
+    for (path, text) in &saved.files {
+        let path = PackagePath::try_from(path.clone()).map_err(|why| why.to_string())?;
+        let file = dir.join("files").join(path.as_str());
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).map_err(failed)?;
+        }
+        std::fs::write(file, text).map_err(failed)?;
+    }
+    let record = Draft {
+        n,
+        saved: saved.clone(),
+    };
+    let text = serde_json::to_string(&record).map_err(|error| error.to_string())?;
+    std::fs::write(dir.join("draft.json"), text).map_err(failed)?;
+    Ok(n)
+}
+
+fn read_draft_file(data: &FsPath, id: &DashboardId) -> Option<Draft> {
+    let text = std::fs::read_to_string(draft_folder(data, id).join("draft.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn drop_draft(data: &FsPath, id: &DashboardId) {
+    let _ = std::fs::remove_dir_all(draft_folder(data, id));
+}
+
+fn data_dir(state: &AppState) -> &FsPath {
+    state.0.db.path.parent().unwrap_or(&state.0.db.path)
+}
+
 fn forget(config: &FsPath, id: &DashboardId) -> Result<bool, String> {
     let root = folder(config);
     let dir = root.join(id.as_str());
@@ -405,6 +466,8 @@ async fn save(
     };
     match written {
         Ok(version) => {
+            // Saved, the assistant's draft has served: it was this, or the owner chose this.
+            drop_draft(data_dir(&state), &id);
             let entities = state.0.core.entities();
             let ids: Vec<&str> = entities.iter().map(|entity| entity.id.as_str()).collect();
             let warnings = saved
@@ -493,6 +556,30 @@ async fn restore(
     }
 }
 
+/// The assistant's draft of a dashboard, with the address it is shown at.
+#[derive(Debug, Serialize)]
+struct DraftAnswer {
+    n: u32,
+    #[serde(flatten)]
+    saved: Saved,
+    src: String,
+}
+
+async fn read_draft(State(state): State<AppState>, Path(id): Path<DashboardId>) -> Response {
+    match read_draft_file(data_dir(&state), &id) {
+        Some(draft) => Json(DraftAnswer {
+            n: draft.n,
+            saved: draft.saved,
+            src: format!("/drafts/{}/", state.0.dashboards.key_for(&id)),
+        })
+        .into_response(),
+        None => refused(
+            StatusCode::NOT_FOUND,
+            format!("there is no draft of the dashboard `{id}`"),
+        ),
+    }
+}
+
 // ---- The page and the script ------------------------------------------------------------
 
 async fn page_index(
@@ -511,11 +598,33 @@ async fn page_file(
     page(state, key, path, &headers).await
 }
 
-async fn page(
+async fn draft_index(
+    state: State<AppState>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    page_of(state, key, String::new(), &headers, true).await
+}
+
+async fn draft_file(
+    state: State<AppState>,
+    Path((key, path)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    page_of(state, key, path, &headers, true).await
+}
+
+async fn page(state: State<AppState>, key: String, path: String, headers: &HeaderMap) -> Response {
+    page_of(state, key, path, headers, false).await
+}
+
+/// One file of a dashboard's page, or of its draft's.
+async fn page_of(
     State(state): State<AppState>,
     key: String,
     path: String,
     headers: &HeaderMap,
+    draft: bool,
 ) -> Response {
     if super::apps::opened_on_its_own(headers) {
         return (
@@ -539,8 +648,14 @@ async fn page(
     if relative.as_str() == DESCRIPTION {
         return gone();
     }
-    let config = state.0.config.dir().await;
-    let file = folder(&config).join(id.as_str()).join(relative.as_str());
+    let file = if draft {
+        draft_folder(data_dir(&state), &id)
+            .join("files")
+            .join(relative.as_str())
+    } else {
+        let config = state.0.config.dir().await;
+        folder(&config).join(id.as_str()).join(relative.as_str())
+    };
     match std::fs::read(&file) {
         Ok(bytes) => {
             let mut response = bytes.into_response();
@@ -687,6 +802,31 @@ mod tests {
         assert!(one(config.path(), &hall).is_none());
         assert!(kept(config.path(), &hall).is_empty());
         assert_eq!(forget(config.path(), &hall), Ok(false));
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_replaces_the_last_and_counts_on() -> anyhow::Result<()> {
+        let data = tempfile::tempdir()?;
+        let hall = id("hall");
+        assert_eq!(
+            save_draft(data.path(), &hall, &board("Hall")).map_err(anyhow::Error::msg)?,
+            1
+        );
+        assert_eq!(
+            save_draft(data.path(), &hall, &board("Hall 2")).map_err(anyhow::Error::msg)?,
+            2
+        );
+        let kept =
+            read_draft_file(data.path(), &hall).ok_or_else(|| anyhow::anyhow!("no draft"))?;
+        assert_eq!(kept.saved, board("Hall 2"));
+        assert!(
+            draft_folder(data.path(), &hall)
+                .join("files/index.html")
+                .exists()
+        );
+        drop_draft(data.path(), &hall);
+        assert!(read_draft_file(data.path(), &hall).is_none());
         Ok(())
     }
 

@@ -19,6 +19,7 @@ mod camera_turn;
 mod chart;
 mod choices;
 mod count;
+mod dashboards;
 mod device;
 mod devices;
 mod extensions;
@@ -393,7 +394,7 @@ fn Page(live: Live) -> impl IntoView {
     view! {
         <main class:full=move || {
             let path = location.pathname.get();
-            path == "/floorplan" || path.starts_with("/apps/")
+            path == "/floorplan" || path.starts_with("/apps/") || path.starts_with("/d/")
         }>
             {move || live.trouble.get().map(|why| view! { <p class="banner">{why}</p> })}
             <Routes fallback=NotFound transition=true>
@@ -424,6 +425,8 @@ fn Page(live: Live) -> impl IntoView {
                     }
                 />
                 <Route path=path!("/settings") view=settings::Settings />
+                <Route path=path!("/dashboards") view=dashboards::Dashboards />
+                <Route path=path!("/d/:id") view=dashboards::DashboardPage />
                 <Route path=path!("/apps/:id") view=app_frame::AppPage />
                 <Route path=path!("/apps/:id/*rest") view=app_frame::AppPage />
             </Routes>
@@ -526,7 +529,12 @@ const MOTION_KEY: &str = "irori.motion";
 /// The pages the sidebar links to, besides Settings: address, name, and an icon drawn in 24×24
 /// strokes. Written here, not taken from any extension, so `inner_html` only ever holds these
 /// literals.
-const SECTIONS: [(&str, &str, &str); 3] = [
+const SECTIONS: [(&str, &str, &str); 4] = [
+    (
+        "/dashboards",
+        "Dashboards",
+        r#"<rect x="3.5" y="4" width="7.5" height="9" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="4" width="7.5" height="5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="11" width="7.5" height="9" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3.5" y="15" width="7.5" height="5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/>"#,
+    ),
     (
         "/floorplan",
         "Floorplan",

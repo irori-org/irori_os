@@ -2009,6 +2009,25 @@
     .app-frame { flex: 1; width: 100%; min-height: 100vh; border: 0; display: block;
                  background: var(--bg); }
     .app-frame.hidden { display: none; }
+    /* A dashboard full-screen (`/d/<id>?kiosk`): nothing of the shell around it, for a wall
+       tablet or a phone's home screen. */
+    html.kiosk .shell, html.kiosk .shell.folded { grid-template-columns: 1fr; }
+    html.kiosk .sidebar { display: none; }
+    html.kiosk .dashboard-frame { min-height: 100dvh; }
+    .dashboard-bar { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
+                     padding: .5rem 1rem; border-bottom: 1px solid var(--line);
+                     background: var(--card); }
+    .dashboard-bar-name { font-weight: 600; }
+    .dashboard-draft-note { color: var(--warn); }
+    .dashboard-bar-end { margin-left: auto; display: flex; align-items: center; gap: .5rem; }
+    html.kiosk .dashboard-bar { display: none; }
+    .dashboard-list { list-style: none; padding: 0; margin: 1rem 0 0; display: grid; gap: .75rem; }
+    .dashboard-row { border: 1px solid var(--line); border-radius: 6px; padding: .75rem .9rem; }
+    .dashboard-head { display: flex; align-items: baseline; gap: .75rem; flex-wrap: wrap; }
+    .dashboard-name { font-weight: 600; }
+    .dashboard-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .5rem; }
+    .dashboard-versions ul { list-style: none; padding: 0; margin: .5rem 0 0; display: grid; gap: .35rem; }
+    .dashboard-versions li { display: flex; gap: .75rem; align-items: baseline; }
     main.full > .card { margin: 2rem auto; max-width: 40rem; }
     .floorplan { position: relative; flex: 1; min-height: 24rem; overflow: hidden;
                  background: var(--bg); }

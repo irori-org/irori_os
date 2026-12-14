@@ -266,9 +266,9 @@ mod tests {
         assert!(board.check().is_err());
         let mut board = dashboard(&[], &[]);
         board.bridge = 2;
-        assert!(board.check().unwrap_err().contains("bridge"));
+        assert!(board.check().expect_err("refused").contains("bridge"));
         let board = dashboard(&[], &["light"]);
-        assert!(board.check().unwrap_err().starts_with("`control`"));
+        assert!(board.check().expect_err("refused").starts_with("`control`"));
     }
 
     #[test]

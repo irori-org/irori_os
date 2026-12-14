@@ -75,6 +75,41 @@ const TOOL_ANSWER: usize = 4_000;
 /// starts from what the person says.
 const NEW_AUTOMATION: &str = "new-automation";
 
+/// The chat about a dashboard that has not been saved yet.
+const NEW_DASHBOARD: &str = "new-dashboard";
+
+/// What the model is told in a chat about a dashboard (`docs/specs/dashboards.md`). A cloud
+/// model is handed the authors' guide and writes drafts; a model on this machine has no tools
+/// and only explains.
+fn dashboard_brief(scope: &str, writes: bool) -> String {
+    let mut brief = if scope == NEW_DASHBOARD {
+        "The person is making a new dashboard: a web page that shows and controls part of the \
+         home. Ask which screen it is for and what it should show and control only if you \
+         cannot tell. Look up the devices with `list_devices`, then call `propose_dashboard` \
+         with an id of your choosing and the whole dashboard. Use only entities the home has.\n"
+            .to_owned()
+    } else {
+        "The person is looking at one of their dashboards: a web page that shows and controls \
+         part of the home. Call `read_dashboard` to see it before changing it. To change it, \
+         call `propose_dashboard` with the same id and the whole dashboard.\n"
+            .to_owned()
+    };
+    if writes {
+        brief.push_str(
+            "Nothing is saved until the person presses Save, so say in a sentence what you \
+             made or changed. Follow this guide exactly; above all, no inline scripts and no \
+             files from the internet.\n\n",
+        );
+        brief.push_str(crate::server::DASHBOARD_GUIDE);
+    } else {
+        brief.push_str(
+            "You cannot write dashboards here: that needs a cloud model. Explain, and say that \
+             an AI model given the guide at /irori/v1/guide.md can write one.\n",
+        );
+    }
+    brief
+}
+
 /// How a cloud model writes a flow. A model on this machine is not offered the tools, so it
 /// is not handed this: it would not fit, and it could not call them.
 const FLOW_GRAMMAR: &str = "\
@@ -213,6 +248,9 @@ pub enum ChatEvent {
     /// The model has suggested a new version of the automation open in the editor. The page
     /// shows it on the canvas. Nothing has been saved.
     Flow(Value),
+    /// The model has written a draft of a dashboard: `{id, n}`, `n` counting the drafts of this
+    /// answer, so the page shows each new one. Nothing has been saved.
+    Dashboard(Value),
     Error(String),
     Done,
 }
@@ -1255,6 +1293,7 @@ async fn answer(
                     let mut removals = Vec::new();
                     let mut proposed = None;
                     let mut suggested = None;
+                    let mut drafted = None;
                     let result = run_tool(
                         &env,
                         &scope,
@@ -1266,6 +1305,7 @@ async fn answer(
                             added: &mut added,
                             proposed: &mut proposed,
                             flow: &mut suggested,
+                            dashboard: &mut drafted,
                         },
                     )
                     .await;
@@ -1276,6 +1316,11 @@ async fn answer(
                     }
                     if let Some(flow) = suggested
                         && tx.send(ChatEvent::Flow(flow)).await.is_err()
+                    {
+                        return;
+                    }
+                    if let Some(draft) = drafted
+                        && tx.send(ChatEvent::Dashboard(draft)).await.is_err()
                     {
                         return;
                     }
@@ -1927,6 +1972,8 @@ struct Asked<'a> {
     proposed: &'a mut Option<Value>,
     /// The flow the model suggested for the canvas, when it did. Nothing is saved.
     flow: &'a mut Option<Value>,
+    /// The dashboard draft the model wrote, when it did. Nothing is saved.
+    dashboard: &'a mut Option<Value>,
 }
 
 async fn run_tool(
@@ -1943,6 +1990,7 @@ async fn run_tool(
         added,
         proposed,
         flow: suggested,
+        dashboard: drafted,
     } = asked;
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(json!({}));
     // A model may ask for a tool it wasn't offered. It gets what it was offered, no more.
@@ -2052,6 +2100,20 @@ async fn run_tool(
             };
         }
         "propose_flow" => return propose_flow(env, scope, &args, suggested).await,
+        "read_dashboard" => {
+            let Some(id) = scope
+                .strip_prefix("dashboard:")
+                .and_then(|id| irori_types::DashboardId::try_from(id.to_owned()).ok())
+            else {
+                return "read_dashboard is only for one dashboard.".to_owned();
+            };
+            let config = env.config.dir().await;
+            return match crate::server::dashboards::one(&config, &id) {
+                Some(saved) => serde_json::to_string(&saved).unwrap_or_default(),
+                None => format!("There is no dashboard `{id}` saved yet."),
+            };
+        }
+        "propose_dashboard" => return propose_dashboard(env, scope, &args, drafted).await,
         "edit_home" => return arrange(env, scope, &args, removals, added).await,
         "read_logs" => {
             let source = args
@@ -2509,6 +2571,73 @@ fn suggested_flow(answer: &Value) -> Result<(Value, Vec<String>), String> {
         return Err("Automations did not hand back a flow.".to_owned());
     };
     Ok((flow, warnings))
+}
+
+/// Writes a draft of the dashboard this chat is about, for the person to look at and save. The
+/// dashboard itself is not written.
+async fn propose_dashboard(
+    env: &Env<'_>,
+    scope: &str,
+    args: &Value,
+    drafted: &mut Option<Value>,
+) -> String {
+    // Some models send an object, some the text of one.
+    let object = |name: &str| match args.get(name) {
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text).unwrap_or(Value::Null),
+        Some(other) => other.clone(),
+        None => Value::Null,
+    };
+    let id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+    let id = match scope.strip_prefix("dashboard:") {
+        Some(own) if own != id => {
+            return format!("This chat is about the dashboard `{own}`: keep its id.");
+        }
+        _ => id,
+    };
+    let Ok(id) = irori_types::DashboardId::try_from(id.to_owned()) else {
+        return "propose_dashboard needs an id: lowercase letters, digits and _, like \
+                living_room."
+            .to_owned();
+    };
+    let saved = serde_json::from_value::<crate::server::dashboards::Saved>(json!({
+        "dashboard": object("dashboard"),
+        "files": object("files"),
+    }));
+    let saved = match saved {
+        Ok(saved) => saved,
+        Err(error) => {
+            return format!(
+                "That is not a dashboard ({error}). Give dashboard as dashboard.toml's fields \
+                 and files as an object from path to text."
+            );
+        }
+    };
+    let data = env.db.parent().unwrap_or(env.db);
+    match crate::server::dashboards::save_draft(data, &id, &saved) {
+        Ok(n) => {
+            *drafted = Some(json!({ "id": id, "n": n }));
+            let ids: Vec<String> = env
+                .entities()
+                .into_iter()
+                .map(|e| e.id.to_string())
+                .collect();
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            let unmatched = saved.dashboard.unmatched(&ids);
+            let warnings = if unmatched.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " These patterns match no entity in the home: {}.",
+                    unmatched.join(", ")
+                )
+            };
+            format!(
+                "The page is showing the draft. Nothing is saved until the person presses Save.\
+                 {warnings} Tell them in a sentence what you made or changed."
+            )
+        }
+        Err(why) => format!("The draft was not shown: {why}. Put it right and propose again."),
+    }
 }
 
 /// Fills the canvas in with a new version of the automation this chat is about. The file is
@@ -3277,6 +3406,10 @@ async fn system_prompt(
         ));
         return Ok(prompt);
     }
+    if scope == NEW_DASHBOARD || scope.starts_with("dashboard:") {
+        prompt.push_str(&dashboard_brief(scope, local.is_none()));
+        return Ok(prompt);
+    }
     if scope == NEW_AUTOMATION {
         prompt.push_str(
             "The person is making a new automation in the editor and has not saved anything. \
@@ -3972,6 +4105,8 @@ pub struct Progress {
     pub helper: Option<Value>,
     /// The flow as the model last suggested it, when it has. Nothing has been saved.
     pub flow: Option<Value>,
+    /// The dashboard draft the model last wrote, `{id, n}`, when it has. Nothing has been saved.
+    pub dashboard: Option<Value>,
     pub ended: Option<Ended>,
 }
 
@@ -4026,6 +4161,7 @@ impl Pending {
             let mut drawn = None;
             let mut proposed = None;
             let mut suggested = None;
+            let mut drafted = None;
             let mut asked = 0usize;
             loop {
                 let now = progress.borrow_and_update().clone();
@@ -4061,6 +4197,14 @@ impl Pending {
                     suggested = now.flow.clone();
                     if let Some(flow) = now.flow
                         && tx.send(ChatEvent::Flow(flow)).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                if now.dashboard != drafted {
+                    drafted = now.dashboard.clone();
+                    if let Some(draft) = now.dashboard
+                        && tx.send(ChatEvent::Dashboard(draft)).await.is_err()
                     {
                         return;
                     }
@@ -4202,6 +4346,11 @@ impl Turns {
                         pending
                             .progress
                             .send_modify(|progress| progress.flow = Some(flow));
+                    }
+                    ChatEvent::Dashboard(draft) => {
+                        pending
+                            .progress
+                            .send_modify(|progress| progress.dashboard = Some(draft));
                     }
                     ChatEvent::Error(why) => return Ended::Failed(why),
                     ChatEvent::Done => return Ended::Done,

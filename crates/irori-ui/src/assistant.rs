@@ -46,6 +46,8 @@ struct Thread {
     /// Whether this is the chat about an automation that is not saved yet, so the page can
     /// tell its suggestion from another flow's.
     for_new_flow: bool,
+    /// The Dashboards pages, while one is open: they open a draft the model wrote.
+    dashboard_page: StoredValue<Option<Callback<serde_json::Value>>>,
     /// The picture or PDF that will go with the next question.
     attached: RwSignal<Option<api::Attachment>>,
     /// Floors and rooms the assistant asked to have removed, waiting on a yes or a no.
@@ -82,6 +84,7 @@ pub struct Chats {
     builder: StoredValue<Option<Callback<serde_json::Value>>>,
     filled: StoredValue<Option<serde_json::Value>>,
     flow_page: StoredValue<Option<Callback<serde_json::Value>>>,
+    dashboard_page: StoredValue<Option<Callback<serde_json::Value>>>,
 }
 
 /// Where the helper builder takes what the model filled in, while it is open.
@@ -124,6 +127,7 @@ impl Chats {
             builder: StoredValue::new(None),
             filled: StoredValue::new(None),
             flow_page: StoredValue::new(None),
+            dashboard_page: StoredValue::new(None),
         }
     }
 
@@ -145,6 +149,13 @@ impl Chats {
     pub fn flow_desk(&self) -> FlowDesk {
         FlowDesk {
             send: self.flow_page,
+        }
+    }
+
+    /// Where the Dashboards pages lay themselves down while one is open.
+    pub fn dashboard_desk(&self) -> FlowDesk {
+        FlowDesk {
+            send: self.dashboard_page,
         }
     }
 
@@ -174,6 +185,7 @@ impl Chats {
             answered: StoredValue::new(Vec::new()),
             flow_page: self.flow_page,
             for_new_flow: scope == "new-automation",
+            dashboard_page: self.dashboard_page,
         });
         self.threads.update_value(|threads| {
             threads.insert(scope.to_owned(), thread);
@@ -246,6 +258,12 @@ impl Thread {
             Streamed::Flow(flow) => {
                 if let Some(send) = self.flow_page.get_value() {
                     send.run(serde_json::json!({ "new": self.for_new_flow, "flow": flow }));
+                }
+            }
+            // A Dashboards page, which opens the draft.
+            Streamed::Dashboard(draft) => {
+                if let Some(send) = self.dashboard_page.get_value() {
+                    send.run(draft);
                 }
             }
             Streamed::Failed(_) | Streamed::Done => {}
@@ -668,6 +686,8 @@ impl Phase {
                 "propose_helper" => "Filling in the helper",
                 "read_flow" => "Reading the automation",
                 "propose_flow" => "Suggesting a change",
+                "read_dashboard" => "Reading the dashboard",
+                "propose_dashboard" => "Writing the dashboard",
                 _ => "Searching",
             },
             Self::Writing => "Writing",
