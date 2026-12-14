@@ -3759,16 +3759,20 @@ async fn set_key(config: &Config, core: &Core, key: &str) -> Result<(), String> 
 }
 
 pub fn check_scope(scope: &str) -> Result<(), String> {
-    if matches!(scope, "general" | "settings" | "helpers") || scope == NEW_AUTOMATION {
+    if matches!(scope, "general" | "settings" | "helpers")
+        || scope == NEW_AUTOMATION
+        || scope == NEW_DASHBOARD
+    {
         return Ok(());
     }
     let Some((kind, id)) = scope.split_once(':') else {
         return Err(
-            "a conversation is general, settings, a device, an automation, or a floor's plan"
+            "a conversation is general, settings, a device, an automation, a floor's plan, or a \
+             dashboard"
                 .into(),
         );
     };
-    let ok = matches!(kind, "device" | "automation" | "floorplan")
+    let ok = matches!(kind, "device" | "automation" | "floorplan" | "dashboard")
         && !id.is_empty()
         && id.len() <= 128
         && id
@@ -4549,6 +4553,9 @@ mod tests {
         assert!(check_scope("device:lamp").is_ok());
         assert!(check_scope("floorplan:ground").is_ok());
         assert!(check_scope("floorplan:").is_err());
+        assert!(check_scope("new-dashboard").is_ok());
+        assert!(check_scope("dashboard:hall_tablet").is_ok());
+        assert!(check_scope("dashboard:").is_err());
         assert_eq!(
             floor_of("floorplan:ground").map(|floor| floor.to_string()),
             Some("ground".to_owned())

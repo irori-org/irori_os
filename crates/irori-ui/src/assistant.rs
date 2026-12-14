@@ -803,6 +803,8 @@ pub fn Chat(
     let building = scope.with_value(|scope| scope == "helpers");
     let on_flow = scope.with_value(|scope| scope.starts_with("automation:"));
     let on_new_flow = scope.with_value(|scope| scope == "new-automation");
+    let on_new_board = scope.with_value(|scope| scope == "new-dashboard");
+    let on_board = scope.with_value(|scope| scope.starts_with("dashboard:"));
     let local = move || {
         assistant
             .0
@@ -975,6 +977,24 @@ pub fn Chat(
                              me when the lounge is too warm\u{201d} or \u{201c}hours the heating \
                              ran today\u{201d}. The form is filled in from the home's contents. \
                              Nothing is created until you select Create."
+                        </p>
+                    }.into_any()
+                } else if (on_new_board || on_board) && local() {
+                    view! {
+                        <p class="chat-empty">
+                            "Drawing a dashboard requires a cloud model. Choose one in Settings."
+                        </p>
+                    }.into_any()
+                } else if on_new_board {
+                    view! {
+                        <p class="chat-empty">
+                            "Describe the screen: what it is for, and what it shows and controls.                              For example \"a wall tablet by the front door with a clock, the door                              lock and the hall lights\". The draft opens here. Nothing is saved                              until you select Save."
+                        </p>
+                    }.into_any()
+                } else if on_board {
+                    view! {
+                        <p class="chat-empty">
+                            "Describe a change to this dashboard. The draft replaces it on screen.                              Nothing is saved until you select Save. Discard keeps the saved                              version."
                         </p>
                     }.into_any()
                 } else if on_new_flow && local() {
