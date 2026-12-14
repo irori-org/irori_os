@@ -522,20 +522,28 @@ pub fn ask(
 /// would be sent to a page they can't use. A person with only some rooms is answered from
 /// those rooms (`docs/specs/access.md` §2).
 #[component]
-pub fn Ask(scope: String, title: String) -> impl IntoView {
+pub fn Ask(
+    scope: String,
+    title: String,
+    /// The button's words, where "Ask" alone would not say what it starts.
+    #[prop(optional, into)]
+    label: Option<String>,
+) -> impl IntoView {
     let crate::Session(session) = expect_context::<crate::Session>();
     let assistant = expect_context::<Assistant>();
     let owner = move || session.with(|s| s.as_ref().is_none_or(|s| s.owner));
     let ready = move || assistant.0.get().is_some_and(|status| status.ready);
     move || {
         (ready() || owner()).then(|| {
-            view! { <AskButton scope=scope.clone() title=title.clone() /> }
+            view! { <AskButton scope=scope.clone() title=title.clone() label=label.clone() /> }
         })
     }
 }
 
 #[component]
-fn AskButton(scope: String, title: String) -> impl IntoView {
+fn AskButton(scope: String, title: String, label: Option<String>) -> impl IntoView {
+    let label = label.unwrap_or_else(|| "Ask".to_owned());
+    let hint = label.clone();
     let assistant = expect_context::<Assistant>();
     let asking = expect_context::<Asking>();
     let navigate = use_navigate();
@@ -555,7 +563,7 @@ fn AskButton(scope: String, title: String) -> impl IntoView {
             class:ask-quiet=quiet
             class:on=open.clone()
             aria-expanded=move || open().to_string()
-            title="Ask"
+            title=hint
             on:click=move |event: ev::MouseEvent| {
                 let Some(button) = event
                     .current_target()
@@ -576,7 +584,7 @@ fn AskButton(scope: String, title: String) -> impl IntoView {
             }
         >
             <Spark />
-            "Ask"
+            {label}
         </button>
     }
 }

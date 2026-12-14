@@ -18,6 +18,8 @@ pub const MOST_FILES: usize = 64;
 pub const MOST_BYTES: usize = 1_500_000;
 /// The longest name, in characters.
 pub const NAME_MAX: usize = 80;
+/// The longest description, in characters.
+pub const DESCRIBED_MAX: usize = 200;
 /// The file a dashboard's page starts from.
 pub const ENTRY: &str = "index.html";
 /// The file that describes a dashboard. It is not one of the page's files.
@@ -60,6 +62,9 @@ impl Theme {
 #[serde(deny_unknown_fields)]
 pub struct Dashboard {
     pub name: String,
+    /// What the screen is for, in a sentence, shown with its name in the list.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub bridge: u32,
     #[serde(default)]
     pub theme: Theme,
@@ -83,6 +88,11 @@ impl Dashboard {
         }
         if name.chars().count() > NAME_MAX {
             return Err(format!("`name` must be at most {NAME_MAX} characters"));
+        }
+        if self.description.chars().count() > DESCRIBED_MAX {
+            return Err(format!(
+                "`description` must be at most {DESCRIBED_MAX} characters"
+            ));
         }
         if self.bridge != BRIDGE {
             return Err(format!(
@@ -200,6 +210,7 @@ mod tests {
     fn dashboard(entities: &[&str], control: &[&str]) -> Dashboard {
         Dashboard {
             name: "Living room".to_owned(),
+            description: String::new(),
             bridge: BRIDGE,
             theme: Theme::Auto,
             entities: entities.iter().map(|p| (*p).to_owned()).collect(),
@@ -312,5 +323,15 @@ mod tests {
         let mut big = page(&["index.html"]);
         big.insert("index.html".to_owned(), "x".repeat(MOST_BYTES + 1));
         assert!(check_files(&big).is_err());
+    }
+
+    #[test]
+    fn a_description_is_optional_and_short() {
+        let mut board = dashboard(&["*"], &[]);
+        assert_eq!(board.check(), Ok(()));
+        board.description = "x".repeat(DESCRIBED_MAX + 1);
+        board.check().expect_err("refused");
+        let read: Dashboard = toml::from_str("name = \"Hall\"\nbridge = 1\n").expect("read");
+        assert_eq!(read.description, "");
     }
 }

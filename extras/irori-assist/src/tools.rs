@@ -243,7 +243,7 @@ const TOOLS: [Tool; 18] = [
             ),
             (
                 "dashboard",
-                "dashboard.toml as a JSON object, like {\"name\":\"Living room\",\"bridge\":1,\"theme\":\"dark\",\"entities\":[\"sensor.living_room_*\"],\"control\":[\"light.living_room_*\"]}.",
+                "dashboard.toml as a JSON object, like {\"name\":\"Living room\",\"description\":\"The wall tablet by the sofa: lights, climate and the TV.\",\"bridge\":1,\"theme\":\"dark\",\"entities\":[\"sensor.living_room_*\"],\"control\":[\"light.living_room_*\"]}.",
                 true,
             ),
             (

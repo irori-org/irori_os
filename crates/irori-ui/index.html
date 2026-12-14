@@ -2014,20 +2014,32 @@
     html.kiosk .shell, html.kiosk .shell.folded { grid-template-columns: 1fr; }
     html.kiosk .sidebar { display: none; }
     html.kiosk .dashboard-frame { min-height: 100dvh; }
-    .dashboard-bar { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap;
-                     padding: .5rem 1rem; border-bottom: 1px solid var(--line);
-                     background: var(--card); }
-    .dashboard-bar-name { font-weight: 600; }
-    .dashboard-draft-note { color: var(--warn); }
-    .dashboard-bar-end { margin-left: auto; display: flex; align-items: center; gap: .5rem; }
-    html.kiosk .dashboard-bar { display: none; }
-    .dashboard-list { list-style: none; padding: 0; margin: 1rem 0 0; display: grid; gap: .75rem; }
-    .dashboard-row { border: 1px solid var(--line); border-radius: 6px; padding: .75rem .9rem; }
-    .dashboard-head { display: flex; align-items: baseline; gap: .75rem; flex-wrap: wrap; }
-    .dashboard-name { font-weight: 600; }
-    .dashboard-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .5rem; }
-    .dashboard-versions ul { list-style: none; padding: 0; margin: .5rem 0 0; display: grid; gap: .35rem; }
-    .dashboard-versions li { display: flex; gap: .75rem; align-items: baseline; }
+    /* Above a dashboard: the way back, its name, and the page's own buttons, as on a device's
+       page. Nothing of it in full screen. */
+    .dashboard-head { flex-wrap: wrap; gap: .6rem; margin: 0; padding: 1.1rem 1.5rem .9rem; }
+    .dashboard-head h1 { font-size: 1.25rem; }
+    .dashboard-back { color: var(--muted); font-size: .9rem; text-decoration: none; }
+    a.dashboard-back:hover { color: var(--ember); }
+    .dashboard-draft { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap;
+                       margin: 0 1.5rem .9rem; }
+    .dashboard-draft > span { margin-right: auto; }
+    .dashboard-draft .add { margin-left: 0; }
+    main.full > .banner { margin: 0 1.5rem .9rem; }
+    html.kiosk .dashboard-head, html.kiosk .dashboard-draft { display: none; }
+    /* The list: cards like the Extensions page's, a little shorter, since a dashboard has
+       less to say. */
+    .dashboard-card { min-height: 11rem; }
+    .dashboard-card .name { color: var(--fg); text-decoration: none; font-weight: 600; }
+    .dashboard-card .name:hover { color: var(--ember); }
+    .dashboard-reach { margin: 0; }
+    .dashboard-card .ext-actions .add { flex: 1 1 auto; margin-left: 0; text-align: center;
+                                        text-decoration: none; }
+    .ext-more h3 { margin: .4rem 0 0; font-size: .9rem; }
+    .dashboard-waiting { margin: 0; color: var(--ember); font-size: .8rem; }
+    .dashboard-versions ul { list-style: none; padding: 0; margin: 0; display: grid; gap: .5rem; }
+    .dashboard-versions li { display: flex; gap: .75rem; align-items: center; }
+    .dashboard-versions li { font-size: .9rem; }
+    .dashboard-versions li > :last-child { margin-left: auto; }
     main.full > .card { margin: 2rem auto; max-width: 40rem; }
     .floorplan { position: relative; flex: 1; min-height: 24rem; overflow: hidden;
                  background: var(--bg); }

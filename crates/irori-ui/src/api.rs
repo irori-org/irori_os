@@ -2868,6 +2868,9 @@ pub async fn zone_at(latitude: f64, longitude: f64) -> Option<String> {
 pub struct DashboardEntry {
     pub id: irori_types::DashboardId,
     pub name: String,
+    /// What the screen is for, in a sentence. May be empty.
+    #[serde(default)]
+    pub description: String,
     #[serde(default)]
     pub theme: irori_types::dashboard::Theme,
     pub bridge: u32,
@@ -2878,17 +2881,22 @@ pub struct DashboardEntry {
     /// Who may open it besides the owner. Only an owner is told.
     #[serde(default)]
     pub people: Vec<irori_types::UserId>,
+    /// 0 for a draft that was never saved.
     #[serde(default)]
     pub version: u32,
     /// Where its page is framed.
     pub src: String,
+    /// Which draft of it the assistant has waiting, if any. Only an owner is told.
+    #[serde(default)]
+    pub draft: Option<u32>,
 }
 
 impl DashboardEntry {
-    /// Its description, for checking what its page asks for.
-    pub fn description(&self) -> irori_types::dashboard::Dashboard {
+    /// Its `dashboard.toml`, for checking what its page asks for.
+    pub fn as_dashboard(&self) -> irori_types::dashboard::Dashboard {
         irori_types::dashboard::Dashboard {
             name: self.name.clone(),
+            description: self.description.clone(),
             bridge: self.bridge,
             theme: self.theme,
             entities: self.entities.clone(),
@@ -2943,6 +2951,17 @@ pub async fn restore_dashboard(id: &irori_types::DashboardId, version: u32) -> R
 pub async fn delete_dashboard(id: &irori_types::DashboardId) -> Result<(), String> {
     checked(
         delete(&format!("/api/dashboards/{id}"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+/// Throws the assistant's draft of a dashboard away.
+pub async fn discard_dashboard_draft(id: &irori_types::DashboardId) -> Result<(), String> {
+    checked(
+        delete(&format!("/api/dashboards/{id}/draft"))
             .send()
             .await
             .map_err(unreachable)?,

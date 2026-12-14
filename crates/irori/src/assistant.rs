@@ -86,7 +86,9 @@ fn dashboard_brief(scope: &str, writes: bool) -> String {
         "The person is making a new dashboard: a web page that shows and controls part of the \
          home. Ask which screen it is for and what it should show and control only if you \
          cannot tell. Look up the devices with `list_devices`, then call `propose_dashboard` \
-         with an id of your choosing and the whole dashboard. Use only entities the home has.\n"
+         with an id of your choosing and the whole dashboard, including a one-sentence \
+         `description` of which screen it is for and what it shows. Use only entities the \
+         home has.\n"
             .to_owned()
     } else {
         "The person is looking at one of their dashboards: a web page that shows and controls \

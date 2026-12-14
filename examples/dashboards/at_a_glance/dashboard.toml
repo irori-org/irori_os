@@ -1,6 +1,7 @@
 # A sample dashboard: every room at a glance, for a wall tablet. Push it with
 #   irori dashboards push examples/dashboards/at_a_glance
 name = "At a glance"
+description = "Every room on one screen, for a wall tablet: lights, climate, doors, locks and cameras."
 bridge = 1
 theme = "dark"
 entities = ["sensor.*", "binary_sensor.*", "camera.*", "lock.*", "climate.*"]

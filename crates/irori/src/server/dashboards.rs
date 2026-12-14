@@ -102,7 +102,10 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/dashboards/{id}/versions/{version}/restore",
             post(restore),
         )
-        .route("/api/dashboards/{id}/draft", get(read_draft))
+        .route(
+            "/api/dashboards/{id}/draft",
+            get(read_draft).delete(discard_draft),
+        )
         .route("/boards/{key}/", get(page_index))
         .route("/boards/{key}/{*path}", get(page_file))
         .route("/drafts/{key}/", get(draft_index))
@@ -386,15 +389,57 @@ fn version(config: &FsPath, id: &DashboardId, version: u32) -> Option<Version> {
 struct Entry {
     id: DashboardId,
     name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    description: String,
     theme: dashboard::Theme,
     bridge: u32,
     entities: Vec<String>,
     control: Vec<String>,
     /// Who may open it besides the owner. Only an owner is told.
     people: Vec<UserId>,
+    /// 0 for a draft that was never saved.
     version: u32,
     /// Where the shell frames its page.
     src: String,
+    /// Which draft of it the assistant has waiting, if any. Only an owner is told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draft: Option<u32>,
+}
+
+impl Entry {
+    fn of(id: DashboardId, dashboard: Dashboard, version: u32, src: String, owner: bool) -> Self {
+        Entry {
+            name: dashboard.name,
+            description: dashboard.description,
+            theme: dashboard.theme,
+            bridge: dashboard.bridge,
+            entities: dashboard.entities,
+            control: dashboard.control,
+            people: if owner { dashboard.people } else { Vec::new() },
+            version,
+            src,
+            draft: None,
+            id,
+        }
+    }
+}
+
+/// The assistant's drafts, by dashboard.
+fn drafts(data: &FsPath) -> Vec<(DashboardId, Draft)> {
+    let Ok(entries) = std::fs::read_dir(data.join(DRAFTS)) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(DashboardId, Draft)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let id =
+                DashboardId::try_from(entry.file_name().to_string_lossy().into_owned()).ok()?;
+            let draft = read_draft_file(data, &id)?;
+            Some((id, draft))
+        })
+        .collect();
+    found.sort_by(|a, b| a.1.saved.dashboard.name.cmp(&b.1.saved.dashboard.name));
+    found
 }
 
 /// Whether `who` may open `dashboard` (`docs/specs/dashboards.md` §3).
@@ -413,27 +458,30 @@ async fn list(
 ) -> Json<Vec<Entry>> {
     let config = state.0.config.dir().await;
     let boards = &state.0.dashboards;
-    Json(
-        all(&config)
-            .into_iter()
-            .filter(|(_, dashboard)| may_open(&who, dashboard))
-            .map(|(id, dashboard)| Entry {
-                src: format!("/boards/{}/", boards.key_for(&id)),
-                version: newest(&config, &id),
-                name: dashboard.name,
-                theme: dashboard.theme,
-                bridge: dashboard.bridge,
-                entities: dashboard.entities,
-                control: dashboard.control,
-                people: if who.owner {
-                    dashboard.people
-                } else {
-                    Vec::new()
-                },
-                id,
-            })
-            .collect(),
-    )
+    let mut listed: Vec<Entry> = all(&config)
+        .into_iter()
+        .filter(|(_, dashboard)| may_open(&who, dashboard))
+        .map(|(id, dashboard)| {
+            let src = format!("/boards/{}/", boards.key_for(&id));
+            Entry::of(id.clone(), dashboard, newest(&config, &id), src, who.owner)
+        })
+        .collect();
+    // The owner also sees what the assistant drafted and nobody has saved yet: a draft of a
+    // new dashboard would otherwise be lost from view once its chat is closed.
+    if who.owner {
+        for (id, draft) in drafts(data_dir(&state)) {
+            match listed.iter_mut().find(|entry| entry.id == id) {
+                Some(entry) => entry.draft = Some(draft.n),
+                None => {
+                    let src = format!("/drafts/{}/", boards.draft_key_for(&id));
+                    let mut entry = Entry::of(id, draft.saved.dashboard, 0, src, true);
+                    entry.draft = Some(draft.n);
+                    listed.push(entry);
+                }
+            }
+        }
+    }
+    Json(listed)
 }
 
 #[derive(Debug, Serialize)]
@@ -607,6 +655,17 @@ async fn read_draft(State(state): State<AppState>, Path(id): Path<DashboardId>) 
     }
 }
 
+/// Throws the assistant's draft away. The saved dashboard, if there is one, stays as it is.
+async fn discard_draft(
+    State(state): State<AppState>,
+    axum::Extension(trail): axum::Extension<Trail>,
+    Path(id): Path<DashboardId>,
+) -> Response {
+    trail.target(id.as_str());
+    drop_draft(data_dir(&state), &id);
+    StatusCode::NO_CONTENT.into_response()
+}
+
 // ---- The page and the script ------------------------------------------------------------
 
 async fn page_index(
@@ -752,6 +811,7 @@ mod tests {
         Saved {
             dashboard: Dashboard {
                 name: name.to_owned(),
+                description: String::new(),
                 bridge: dashboard::BRIDGE,
                 theme: dashboard::Theme::Dark,
                 entities: vec!["light.*".to_owned()],

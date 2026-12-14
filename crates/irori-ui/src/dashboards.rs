@@ -24,7 +24,8 @@ use web_sys::wasm_bindgen::closure::Closure;
 use crate::api::{self, DashboardEntry};
 use crate::{Live, Motion, Session};
 
-/// `/dashboards`: the dashboards this person may open.
+/// `/dashboards`: the dashboards this person may open, and for the owner the assistant's
+/// drafts that nobody has saved yet.
 #[component]
 pub fn Dashboards() -> impl IntoView {
     let Session(session) = expect_context::<Session>();
@@ -37,82 +38,167 @@ pub fn Dashboards() -> impl IntoView {
     };
     load();
     lay_desk();
+    let more_of = RwSignal::new(None::<DashboardEntry>);
     view! {
-        <section class="card">
-            <div class="dashboard-head">
-                <h1>"Dashboards"</h1>
-                {move || owner().then(|| view! {
-                    <crate::assistant::Ask scope="new-dashboard".to_owned() title="New dashboard".to_owned() />
-                })}
-            </div>
-            <p class="muted">
-                "A dashboard is a web page that shows and controls part of the home. It can be "
-                "laid out in any way. It reaches only the entities its "
-                <code>"dashboard.toml"</code>
-                " lists, and only in the rooms of the person who opens it."
-            </p>
-            {move || match boards.get() {
-                None => view! { <p class="muted">"Loading…"</p> }.into_any(),
-                Some(Err(why)) => view! { <p class="why" role="alert">{why}</p> }.into_any(),
-                Some(Ok(list)) if list.is_empty() => view! {
-                    <p class="muted">
-                        {if owner() {
-                            "There are no dashboards yet."
-                        } else {
-                            "No dashboard has been shared with you yet. The owner of the home \
-                             shares one by adding you to its people."
-                        }}
-                    </p>
-                }
-                .into_any(),
-                Some(Ok(list)) => view! {
-                    <ul class="dashboard-list">
-                        {list
-                            .into_iter()
-                            .map(|entry| view! { <Row entry=entry owner=owner() reload=load /> })
-                            .collect_view()}
-                    </ul>
-                }
-                .into_any(),
+        <div class="page-head">
+            <h1>"Dashboards"</h1>
+            {move || owner().then(|| view! {
+                <div class="page-actions">
+                    <crate::assistant::Ask
+                        scope="new-dashboard".to_owned()
+                        title="New dashboard".to_owned()
+                        label="New dashboard"
+                    />
+                </div>
+            })}
+        </div>
+        <p class="lede">
+            {move || if owner() {
+                "Screens for a wall tablet, a phone or a computer, laid out any way you like. To \
+                 make one, click New dashboard and describe the screen: what it is for, and what \
+                 it shows and controls. The assistant draws it, and you save it. A dashboard \
+                 reaches only the devices it names, and only in the rooms of the person who \
+                 opens it."
+            } else {
+                "Screens the owner of the home made and shared with you. Each one shows only \
+                 your rooms."
             }}
-        </section>
-        {move || owner().then(|| view! { <HowTo /> })}
+        </p>
+        {move || match boards.get() {
+            None => view! { <p class="muted">"Loading…"</p> }.into_any(),
+            Some(Err(why)) => view! { <p class="banner" role="alert">{why}</p> }.into_any(),
+            Some(Ok(list)) if list.is_empty() => view! {
+                <p class="muted">
+                    {if owner() {
+                        "There are no dashboards yet."
+                    } else {
+                        "No dashboard has been shared with you yet."
+                    }}
+                </p>
+            }
+            .into_any(),
+            Some(Ok(list)) => view! {
+                <div class="ext-grid">
+                    {list
+                        .into_iter()
+                        .map(|entry| view! {
+                            <Card entry=entry owner=owner() more_of />
+                        })
+                        .collect_view()}
+                </div>
+            }
+            .into_any(),
+        }}
+        {move || more_of.get().map(|entry| view! {
+            <crate::modal::Modal title=entry.name.clone() on_close=move || more_of.set(None)>
+                <More entry=entry owner=owner() reload=move || {
+                    more_of.set(None);
+                    load();
+                } />
+            </crate::modal::Modal>
+        })}
     }
 }
 
-/// One dashboard in the list.
+/// One dashboard in the list, or a draft of a new one.
 #[component]
-fn Row(entry: DashboardEntry, owner: bool, reload: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
-    let showing_versions = RwSignal::new(false);
-    let trouble = RwSignal::new(None::<String>);
+fn Card(entry: DashboardEntry, owner: bool, more_of: RwSignal<Option<DashboardEntry>>) -> impl IntoView {
     let id = entry.id.clone();
-    let open = format!("/d/{id}");
+    let saved = entry.version > 0;
+    let open = open_address(&entry);
     let kiosk = format!("/d/{id}?kiosk");
-    let shared = match entry.people.len() {
-        0 => "Owner only".to_owned(),
+    let badge = if saved {
+        format!("version {}", entry.version)
+    } else {
+        "draft".to_owned()
+    };
+    let waiting = (owner && entry.draft.is_some()).then_some(if saved {
+        "The assistant has a change waiting."
+    } else {
+        "Drafted by the assistant. Open it to save it."
+    });
+    let name = entry.name.clone();
+    let shared = shared_words(&entry);
+    let description = described(&entry);
+    let more = {
+        let entry = entry.clone();
+        move |_| more_of.set(Some(entry.clone()))
+    };
+    view! {
+        <section class="ext-card dashboard-card">
+            {owner.then(|| view! { <span class="ext-category">{badge}</span> })}
+            <div class="ext-card-head">
+                <div class="ext-card-title">
+                    <A href=open.clone() attr:class="name">{name}</A>
+                    {owner.then(|| view! { <span class="muted small">{shared}</span> })}
+                </div>
+            </div>
+            <p class="muted ext-description">{description}</p>
+            {waiting.map(|words| view! { <p class="dashboard-waiting">{words}</p> })}
+            <button type="button" class="quiet-button ext-more-button" on:click=more>
+                "Show more"
+            </button>
+            <div class="ext-actions">
+                <A href=open attr:class="add">"Open"</A>
+                {saved.then(|| view! { <a class="quiet-button" href=kiosk>"Full screen"</a> })}
+            </div>
+        </section>
+    }
+}
+
+/// Where a dashboard in the list opens: a draft of a new one opens as that draft, with Save.
+fn open_address(entry: &DashboardEntry) -> String {
+    match entry.draft {
+        Some(n) if entry.version == 0 => format!("/d/{}?draft={n}", entry.id),
+        _ => format!("/d/{}", entry.id),
+    }
+}
+
+fn described(entry: &DashboardEntry) -> String {
+    if entry.description.trim().is_empty() {
+        "No description.".to_owned()
+    } else {
+        entry.description.clone()
+    }
+}
+
+fn shared_words(entry: &DashboardEntry) -> String {
+    match entry.people.len() {
+        0 => "Only you".to_owned(),
         1 => "Shared with 1 person".to_owned(),
         n => format!("Shared with {n} people"),
-    };
-    let reaches = format!(
-        "Reads {}; controls {}",
-        list_or_none(&entry.entities),
-        list_or_none(&entry.control)
-    );
+    }
+}
+
+/// Everything a card had no room for: the whole description, what it reaches, its versions,
+/// and Delete.
+#[component]
+fn More(entry: DashboardEntry, owner: bool, reload: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
+    let trouble = RwSignal::new(None::<String>);
+    let id = entry.id.clone();
+    let saved = entry.version > 0;
+    let waiting = (owner && saved).then_some(entry.draft).flatten().map(|n| format!("/d/{id}?draft={n}"));
     let remove = {
         let id = id.clone();
         let name = entry.name.clone();
         move |_| {
-            let confirmed = window()
-                .confirm_with_message(&format!(
-                    "Delete the dashboard \"{name}\" and all of its versions? This cannot be undone."
-                ))
-                .unwrap_or(false);
+            let asked = if saved {
+                format!("Delete the dashboard \"{name}\" and all of its versions? This cannot be undone.")
+            } else {
+                format!("Delete the draft \"{name}\"? It was never saved.")
+            };
+            let confirmed = window().confirm_with_message(&asked).unwrap_or(false);
             if !confirmed {
                 return;
             }
             let id = id.clone();
             spawn_local(async move {
-                match api::delete_dashboard(&id).await {
+                let done = if saved {
+                    api::delete_dashboard(&id).await
+                } else {
+                    api::discard_dashboard_draft(&id).await
+                };
+                match done {
                     Ok(()) => reload(),
                     Err(why) => trouble.set(Some(why)),
                 }
@@ -120,42 +206,105 @@ fn Row(entry: DashboardEntry, owner: bool, reload: impl Fn() + Copy + Send + Syn
         }
     };
     view! {
-        <li class="dashboard-row">
-            <div class="dashboard-head">
-                <A href=open.clone() attr:class="dashboard-name">{entry.name.clone()}</A>
-                <span class="muted small">
-                    {format!("{} · version {}", entry.id, entry.version)}
-                </span>
-            </div>
+        <div class="ext-more">
             {owner.then(|| view! {
-                <p class="muted small">{format!("{shared}. {reaches}.")}</p>
+                <p class="muted small">
+                    {if saved { format!("Version {}", entry.version) } else { "Draft, not saved".to_owned() }}
+                    " · "{shared_words(&entry)}
+                </p>
             })}
-            <div class="dashboard-actions">
-                <A href=open attr:class="quiet-button">"Open"</A>
-                <a class="quiet-button" href=kiosk>"Full screen"</a>
-                {owner.then(|| view! {
-                    <button type="button" class="quiet-button"
-                        on:click=move |_| showing_versions.update(|showing| *showing = !*showing)>
-                        "Versions"
-                    </button>
-                    <button type="button" class="quiet-button" on:click=remove.clone()>"Delete"</button>
-                })}
-            </div>
+            <p>{described(&entry)}</p>
+            <p class="muted small">{reach_words(&entry.entities, &entry.control)}</p>
+            {waiting.map(|href| view! {
+                <p class="dashboard-waiting">
+                    "The assistant has a change waiting. "
+                    <A href=href>"Look at it"</A>
+                </p>
+            })}
+            {(owner && saved).then(|| view! {
+                <h3>"Versions"</h3>
+                <Versions id=id.clone() reload />
+            })}
             {move || trouble.get().map(|why| view! { <p class="why" role="alert">{why}</p> })}
-            {
-                let id = id.clone();
-                move || showing_versions.get().then(|| view! { <Versions id=id.clone() reload /> })
-            }
-        </li>
+            {owner.then(|| view! {
+                <p>
+                    <button type="button" class="quiet-button danger" on:click=remove.clone()>
+                        {if saved { "Delete dashboard" } else { "Delete draft" }}
+                    </button>
+                </p>
+            })}
+        </div>
     }
 }
 
-fn list_or_none(patterns: &[String]) -> String {
-    if patterns.is_empty() {
-        "nothing".to_owned()
-    } else {
-        patterns.join(", ")
+/// What a dashboard may read and control, in words: "Shows sensors and cameras. Controls
+/// lights." rather than its patterns.
+fn reach_words(entities: &[String], control: &[String]) -> String {
+    let shows = kinds(entities);
+    let controls = kinds(control);
+    match (shows.is_empty(), controls.is_empty()) {
+        (true, true) => "Shows nothing yet.".to_owned(),
+        (false, true) => format!("Shows {shows}. Controls nothing."),
+        (true, false) => format!("Shows and controls {controls}."),
+        (false, false) => format!("Shows {shows}. Controls {controls}."),
     }
+}
+
+/// The kinds of entity `patterns` reach, as a reader would say them.
+fn kinds(patterns: &[String]) -> String {
+    if patterns.iter().any(|pattern| pattern == "*") {
+        return "everything".to_owned();
+    }
+    let mut words: Vec<String> = Vec::new();
+    for pattern in patterns {
+        let (domain, rest) = pattern.split_once('.').unwrap_or((pattern.as_str(), ""));
+        let plural = plural(domain);
+        let word = if rest == "*" {
+            plural
+        } else {
+            format!("some {plural}")
+        };
+        if !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    // "lights" covers "some lights".
+    let all: Vec<String> = words.iter().filter(|w| !w.starts_with("some ")).cloned().collect();
+    words.retain(|word| match word.strip_prefix("some ") {
+        Some(rest) => !all.iter().any(|whole| whole == rest),
+        None => true,
+    });
+    match words.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+fn plural(domain: &str) -> String {
+    match domain {
+        "binary_sensor" | "sensor" => "sensors",
+        "light" => "lights",
+        "switch" => "switches",
+        "camera" => "cameras",
+        "lock" => "locks",
+        "climate" => "thermostats",
+        "media_player" => "media players",
+        "cover" => "covers",
+        "fan" => "fans",
+        "scene" => "scenes",
+        "button" => "buttons",
+        "number" => "number settings",
+        "select" => "option settings",
+        "weather" => "weather",
+        "vacuum" => "vacuums",
+        "alarm_control_panel" => "alarms",
+        "valve" => "valves",
+        "water_heater" => "water heaters",
+        "humidifier" => "humidifiers",
+        other => return other.replace('_', " "),
+    }
+    .to_owned()
 }
 
 /// A dashboard's kept versions, newest first, each of which can be restored.
@@ -235,30 +384,6 @@ fn local_time(rfc3339: &str) -> String {
     String::from(date.to_locale_string("default", &web_sys::wasm_bindgen::JsValue::UNDEFINED))
 }
 
-/// How a dashboard is made, for the owner.
-#[component]
-fn HowTo() -> impl IntoView {
-    view! {
-        <section class="card">
-            <h2>"Making a dashboard"</h2>
-            <p>
-                "Ask an AI model to write one. Give it the guide at "
-                <a href="/irori/v1/guide.md" target="_blank" rel="noopener">"/irori/v1/guide.md"</a>
-                " and describe the screen and what it should show and control. It writes a folder "
-                "with a "
-                <code>"dashboard.toml"</code>
-                " and the page."
-            </p>
-            <p>"Then, on the machine Irori runs on:"</p>
-            <pre><code>"irori login\nirori dashboards push ./my_dashboard"</code></pre>
-            <p class="muted small">
-                "Each push is kept as a version. Push again to change it, or restore an older "
-                "version here."
-            </p>
-        </section>
-    }
-}
-
 /// `/d/<id>`: one dashboard. `?kiosk` shows it with nothing around it; `?theme=dark` or
 /// `?theme=light` overrides its theme on this screen.
 #[component]
@@ -307,7 +432,10 @@ pub fn DashboardPage() -> impl IntoView {
             let saved = api::fetch_dashboards()
                 .await
                 .map(|list| list.into_iter().find(|entry| entry.id.as_str() == id));
-            let found = match (drafting, id.parse::<irori_types::DashboardId>()) {
+            // A new dashboard the assistant drafted is only ever shown as its draft.
+            let never_saved = matches!(&saved, Ok(Some(entry)) if entry.version == 0);
+            let saved = if never_saved { Ok(None) } else { saved };
+            let found = match (drafting || never_saved, id.parse::<irori_types::DashboardId>()) {
                 (true, Ok(dashboard_id)) => match api::dashboard_draft(&dashboard_id).await {
                     Ok(found) => {
                         let shown = drafted(&dashboard_id, &found, saved.as_ref().ok().cloned().flatten());
@@ -351,7 +479,29 @@ pub fn DashboardPage() -> impl IntoView {
             });
         }
     };
-    let discard = move |_| navigate(&format!("/d/{}", id.get_untracked()), Default::default());
+    // Throwing the draft away shows the saved dashboard again, or the list when there is none.
+    let discard = move |_| {
+        let Ok(dashboard_id) = id.get_untracked().parse::<irori_types::DashboardId>() else {
+            return;
+        };
+        let navigate = navigate.clone();
+        spawn_local(async move {
+            match api::discard_dashboard_draft(&dashboard_id).await {
+                Ok(()) => {
+                    let saved = api::fetch_dashboards().await.is_ok_and(|list| {
+                        list.iter().any(|entry| entry.id == dashboard_id && entry.version > 0)
+                    });
+                    if saved {
+                        navigate(&format!("/d/{dashboard_id}"), Default::default());
+                        reload.update(|n| *n += 1);
+                    } else {
+                        navigate("/dashboards", Default::default());
+                    }
+                }
+                Err(why) => trouble.set(Some(why)),
+            }
+        });
+    };
     let bar = move || {
         let save = save.clone();
         let discard = discard.clone();
@@ -365,20 +515,11 @@ pub fn DashboardPage() -> impl IntoView {
             });
             let full_screen = format!("/d/{}?kiosk", id.get());
             view! {
-                <div class="dashboard-bar">
-                    <A href="/dashboards" attr:class="muted small">"Dashboards"</A>
-                    <span class="dashboard-bar-name">{name.clone()}</span>
-                    {move || draft.get().is_some().then(|| view! {
-                        <span class="dashboard-draft-note">
-                            "Draft from the assistant. It is not saved."
-                        </span>
-                        <button type="button" class="primary" on:click=save.clone()>"Save"</button>
-                        <button type="button" class="quiet-button" on:click=discard.clone()>
-                            "Discard"
-                        </button>
-                    })}
-                    {move || trouble.get().map(|why| view! { <span class="why" role="alert">{why}</span> })}
-                    <span class="dashboard-bar-end">
+                <div class="page-head dashboard-head">
+                    <A href="/dashboards" attr:class="dashboard-back">"Dashboards"</A>
+                    <span class="dashboard-back" aria-hidden="true">"/"</span>
+                    <h1>{name.clone()}</h1>
+                    <div class="page-actions">
                         <a class="quiet-button" href=full_screen>"Full screen"</a>
                         {move || owner.get().then(|| view! {
                             <crate::assistant::Ask
@@ -386,8 +527,18 @@ pub fn DashboardPage() -> impl IntoView {
                                 title=name.clone()
                             />
                         })}
-                    </span>
+                    </div>
                 </div>
+                {move || draft.get().is_some().then(|| view! {
+                    <div class="banner dashboard-draft" role="status">
+                        <span>"Drafted by the assistant. It is not saved yet."</span>
+                        <button type="button" class="add" on:click=save.clone()>"Save"</button>
+                        <button type="button" class="quiet-button" on:click=discard.clone()>
+                            "Discard"
+                        </button>
+                    </div>
+                })}
+                {move || trouble.get().map(|why| view! { <p class="banner" role="alert">{why}</p> })}
             }
         })
     };
@@ -448,6 +599,7 @@ fn drafted(
     DashboardEntry {
         id: id.clone(),
         name: description.name.clone(),
+        description: description.description.clone(),
         theme: description.theme,
         bridge: description.bridge,
         entities: description.entities.clone(),
@@ -456,6 +608,7 @@ fn drafted(
         version: 0,
         // Each draft is a new address, so the frame loads it again.
         src: format!("{}?draft={}", draft.src, draft.n),
+        draft: Some(draft.n),
     }
 }
 
@@ -464,7 +617,7 @@ fn drafted(
 fn Board(entry: DashboardEntry, theme: Option<Theme>) -> impl IntoView {
     let live = expect_context::<Live>();
     let motion = expect_context::<Motion>();
-    let board = StoredValue::new(entry.description());
+    let board = StoredValue::new(entry.as_dashboard());
     let chosen = theme.unwrap_or(entry.theme);
     let frame = NodeRef::<leptos::html::Iframe>::new();
     let greeted = RwSignal::new(false);
@@ -760,4 +913,30 @@ fn shell_tokens() -> BTreeMap<String, String> {
             (!value.is_empty()).then(|| ((*name).to_owned(), value.to_owned()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn patterns(list: &[&str]) -> Vec<String> {
+        list.iter().map(|p| (*p).to_owned()).collect()
+    }
+
+    #[test]
+    fn what_a_dashboard_reaches_is_said_in_words() {
+        assert_eq!(
+            reach_words(
+                &patterns(&["sensor.*", "binary_sensor.*", "camera.*", "climate.*"]),
+                &patterns(&["light.*", "switch.*"])
+            ),
+            "Shows sensors, cameras and thermostats. Controls lights and switches."
+        );
+        assert_eq!(reach_words(&patterns(&["*"]), &[]), "Shows everything. Controls nothing.");
+        assert_eq!(
+            reach_words(&[], &patterns(&["light.living_room_*", "light.*", "media_player.tv"])),
+            "Shows and controls lights and some media players."
+        );
+        assert_eq!(reach_words(&[], &[]), "Shows nothing yet.");
+    }
 }

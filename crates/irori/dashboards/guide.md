@@ -22,6 +22,7 @@ living_room/
 
 ```toml
 name = "Living room"
+description = "The wall tablet by the sofa: lights, climate and the TV."   # one sentence
 bridge = 1
 theme = "dark"                 # "auto" (follow the device), "dark" or "light"
 entities = ["sensor.living_room_*", "binary_sensor.living_room_*"]   # may read
@@ -31,6 +32,10 @@ people = []                    # ids of regular users who may open it; the owner
 
 A pattern is `*` (everything), an entity id, or the start of one followed by `*`
 (`light.*`, `light.living_room_*`). Name only what the page needs.
+
+`description` is shown under the name in Irori's list of dashboards. Say in one sentence which
+screen it is for and what it shows, so the person can tell it from the others. At most 200
+characters.
 
 ## Rules the page must follow
 
@@ -106,11 +111,12 @@ Temperatures are °C. Timestamps are RFC 3339 in UTC; show them in the device's 
 ## Making it
 
 1. Ask which screen it is for (a wall tablet, a phone) and what the person wants to see and
-   control. Read the home first if you can (`irori devices --json` on the Irori machine), so the
-   entity ids are real.
+   control, only if you cannot tell. Read the home first, so the entity ids are real.
 2. Write the folder. Keep the page responsive: it may be shown full-screen on a tablet and in a
    narrow phone screen.
-3. Send it: `irori dashboards push ./living_room`. It is then at `/d/living_room` in Irori, and
-   at `/d/living_room?kiosk` full-screen.
-4. To change it, edit the files and push again. Each push is kept as a version, and a version can
-   be restored.
+3. Inside Irori's assistant, call `propose_dashboard` with the whole dashboard. It opens on the
+   person's screen as a draft, and they save it. To change it, propose it again.
+4. Outside Irori, with a shell on the Irori machine: `irori dashboards push ./living_room`. Each
+   save or push is kept as a version, and a version can be restored.
+
+The dashboard is then at `/d/living_room` in Irori, and at `/d/living_room?kiosk` full-screen.

@@ -43,6 +43,7 @@ most 64 files and 1.5 MB in all.
 
 ```toml
 name = "Living room"
+description = "The wall tablet by the sofa: lights, climate and the front door camera."
 bridge = 1
 theme = "dark"
 entities = ["light.living_room_*", "sensor.living_room_*", "camera.front_door"]
@@ -53,6 +54,7 @@ people = ["01JABCDEFGHJKMNPQRSTVWXYZ0"]
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | text, 1–80 characters | required | Shown in the list and the page title |
+| `description` | text, up to 200 characters | `""` | One sentence under the name in the list: which screen it is for and what it shows |
 | `bridge` | integer | required | The `irori.js` contract the page was written for. Only `1` exists |
 | `theme` | `"auto"`, `"dark"` or `"light"` | `"auto"` | `auto` follows the device. The other two are fixed |
 | `entities` | list of patterns | `[]` | Entities the page may read |
@@ -82,13 +84,14 @@ saved.
 
 | Request | Needs | Answer |
 |---|---|---|
-| `GET /api/dashboards` | use | The dashboards this person may open (§3): `[{ id, name, theme, bridge, entities, control, people, version, src }]`. `people` is empty for anyone but an owner. `src` is where the shell frames the page |
+| `GET /api/dashboards` | use | The dashboards this person may open (§3): `[{ id, name, description?, theme, bridge, entities, control, people, version, src, draft? }]`. `people` is empty for anyone but an owner. `src` is where the shell frames the page. For an owner, `draft` is the number of the assistant's waiting draft (§8a), and a draft of a dashboard that was never saved is listed too, with `version` 0 and its draft's `src` |
 | `GET /api/dashboards/<id>` | run | `{ id, dashboard, files, version }`: `dashboard` is `dashboard.toml` as JSON, `files` maps each path to its text |
 | `PUT /api/dashboards/<id>` | run | Body `{ dashboard, files }`, both as above. Replaces the whole dashboard. Answers `{ version, warnings }`. `warnings` names patterns that match no entity now. A save that changes nothing keeps the same version |
 | `DELETE /api/dashboards/<id>` | run | Removes the dashboard and its versions |
 | `GET /api/dashboards/<id>/versions` | run | `[{ version, saved_at, by? }]`, newest first |
 | `POST /api/dashboards/<id>/versions/<version>/restore` | run | Saves that version again as a new version. Answers `{ version }` |
 | `GET /api/dashboards/<id>/draft` | run | The assistant's draft (§8a): `{ n, dashboard, files, src }`. `src` is `/drafts/<key>/`, served like `/boards/<key>/` |
+| `DELETE /api/dashboards/<id>/draft` | run | Throws the draft away. The saved dashboard stays. 204 |
 
 Saving, deleting and restoring are written to the activity log as `dashboard_saved`,
 `dashboard_deleted` and `dashboard_restored`.
@@ -188,13 +191,16 @@ needs no sign-in and `list` needs any. The others need an owner signed in with `
 
 ## 8a. The assistant
 
-With a cloud model set up, an owner can ask the assistant to write a dashboard: **Ask** on the
-Dashboards page starts a new one, and **Ask** on a dashboard changes it. The model is given the
+This is how a dashboard is normally made. With a cloud model set up, an owner asks the assistant
+to write one: **New dashboard** on the Dashboards page starts a new one, and **Ask** on a
+dashboard changes it. The model is given the
 author's guide and the tools `read_dashboard` and `propose_dashboard`. A proposal is checked like
 a save, then kept as the dashboard's draft in the data directory, `dashboard-drafts/<id>/`. Only
 the latest draft is kept, and it is not backed up. The shell opens it at `/d/<id>?draft=<n>`,
-with **Save** and **Discard** above it. Save sends it through `PUT /api/dashboards/<id>`, so it
-is checked again, kept as a version and logged. Saving drops the draft. A model on this machine
+with **Save** and **Discard** above it, and the Dashboards page lists it until it is saved or
+discarded, so a draft of a new dashboard is not lost when its chat is closed. Save sends it
+through `PUT /api/dashboards/<id>`, so it is checked again, kept as a version and logged. Saving
+drops the draft; Discard deletes it. A model on this machine
 has no tools: it explains and points to the guide.
 
 ## 9. Not in this version
