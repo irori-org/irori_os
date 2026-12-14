@@ -170,8 +170,8 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
 - An action can have **ways**, each a small form: `[[...actions.ways]]` with `id`, `label`, an
   optional `hint`, `fields = [{ id, label, hint?, placeholder? }]` (lines of text) and
   `settings = [...]` (names from the extension's `config_schema`). At most 4 ways, 4 fields and 8
-  settings each. Matter's "Add device" has two: *It's set up in another app* (a pairing code) and
-  *It's new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
+  settings each. Matter's "Add device" has two: *It is set up in another app* (a pairing code) and
+  *It is new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
   - The page shows a choice of way when there's more than one, then that way's settings,
     prefilled the way the settings form is, then its fields.
   - The call carries the way and every one of its fields, trimmed, not empty and at most 512 bytes.

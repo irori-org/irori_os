@@ -432,16 +432,14 @@ async fn read_file(file: web_sys::File) -> Result<api::Attachment, String> {
         "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "application/pdf"
     );
     if !known {
-        return Err(
-            "That isn't a picture or a PDF. A PNG, JPEG, WebP, GIF or PDF can be read.".into(),
-        );
+        return Err("Unsupported file type. Use a PNG, JPEG, WebP, GIF or PDF file.".into());
     }
     if file.size() > MOST_ATTACHED {
-        return Err("That file is too big. Up to 8 MB can be read.".into());
+        return Err("The file is too large. The maximum size is 8 MB.".into());
     }
     let buffer = wasm_bindgen_futures::JsFuture::from(file.array_buffer())
         .await
-        .map_err(|_| "That file couldn't be read.".to_owned())?;
+        .map_err(|_| "The file could not be read.".to_owned())?;
     let bytes = web_sys::js_sys::Uint8Array::new(&buffer).to_vec();
     Ok(api::Attachment {
         name: file.name(),
@@ -654,23 +652,23 @@ impl Phase {
             Self::Thinking => "Thinking",
             Self::Looking(tool) => match tool.as_str() {
                 "queued" => "Waiting for the model to finish another answer",
-                "list_devices" => "Looking around the home",
+                "list_devices" => "Reading the home",
                 "get_device" => "Checking a device",
                 "recent_states" => "Reading recent values",
                 "read_logs" => "Reading the log",
                 "read_settings" => "Reading Irori's settings",
-                "list_automations" => "Looking at the automations",
+                "list_automations" => "Reading the automations",
                 "get_automation" => "Reading an automation",
-                "read_floorplan" => "Looking at the plan",
+                "read_floorplan" => "Reading the plan",
                 "edit_floorplan" => "Drawing on the plan",
                 "edit_home" => "Arranging floors and rooms",
-                "list_entities" => "Reading what's in the home",
+                "list_entities" => "Reading the home's contents",
                 "list_helpers" => "Reading the helpers",
                 "helper_kinds" => "Reading the kinds of helper",
                 "propose_helper" => "Filling in the helper",
                 "read_flow" => "Reading the automation",
                 "propose_flow" => "Suggesting a change",
-                _ => "Looking something up",
+                _ => "Searching",
             },
             Self::Writing => "Writing",
         }
@@ -708,11 +706,11 @@ pub fn Chat(
             let done = match removal.kind.as_str() {
                 "floor" => match removal.id.parse() {
                     Ok(id) => api::remove_floor(&id).await,
-                    Err(_) => Err(format!("there's no floor `{}`", removal.id)),
+                    Err(_) => Err(format!("there is no floor `{}`", removal.id)),
                 },
                 _ => match removal.id.parse() {
                     Ok(id) => api::remove_area(&id).await,
-                    Err(_) => Err(format!("there's no room `{}`", removal.id)),
+                    Err(_) => Err(format!("there is no room `{}`", removal.id)),
                 },
             };
             match done {
@@ -893,7 +891,7 @@ pub fn Chat(
                     <button
                         type="button"
                         class="chat-clear"
-                        title="What the model on this machine has said"
+                        title="Log of the model on this machine"
                         on:click=move |_| model_log.0.set(true)
                     >
                         "Log"
@@ -922,71 +920,71 @@ pub fn Chat(
                 {move || empty().then(|| if on_plan {
                     view! {
                         <p class="chat-empty">
-                            "Ask about " {about.clone()} ": its rooms, what's in them, and the \
-                             automations that act on them. "
+                            "Ask about " {about.clone()} ": its rooms, their contents and the \
+                             automations that use them. "
                             {if local() {
-                                "Drawing on the plan needs a cloud model; the one on this \
-                                 machine can only answer."
+                                "Drawing on the plan requires a cloud model. The model on this \
+                                 machine can only answer questions."
                             } else {
-                                "It can draw too — walls, doors, windows and rooms, from what you \
-                                 tell it or from a picture or PDF of a plan you attach or drop \
-                                 here — as one step you can undo. Nothing is saved until you press Save."
+                                "It can also draw walls, doors, windows and rooms, from a \
+                                 description or from an attached image or PDF of a plan. Each \
+                                 drawing is one step that can be undone. Nothing is saved until \
+                                 you select Save."
                             }}
                         </p>
                     }.into_any()
                 } else if building && local() {
                     view! {
                         <p class="chat-empty">
-                            "Ask which kind of helper fits and what to set: the model on this \
-                             machine can say, from what's in your home. Filling the form in for \
-                             you needs a cloud model."
+                            "Ask which kind of helper to use and how to configure it. Filling in \
+                             the form automatically requires a cloud model."
                         </p>
                     }.into_any()
                 } else if building {
                     view! {
                         <p class="chat-empty">
-                            "Say what you want kept or worked out — \u{201c}tell me when the lounge \
-                             is too warm\u{201d}, \u{201c}hours the heating ran today\u{201d} — and \
-                             the form is filled in from what's in your home. Change anything you \
-                             like; nothing is made until you press Create."
+                            "Describe the value to store or calculate, for example \u{201c}tell \
+                             me when the lounge is too warm\u{201d} or \u{201c}hours the heating \
+                             ran today\u{201d}. The form is filled in from the home's contents. \
+                             Nothing is created until you select Create."
                         </p>
                     }.into_any()
                 } else if on_new_flow && local() {
                     view! {
                         <p class="chat-empty">
-                            "Describing an automation in words needs a cloud model; the one on \
-                             this machine can't draw one. Choose one in Settings, or build it on \
-                             the canvas."
+                            "Creating an automation from a description requires a cloud model. \
+                             Choose one in Settings, or build the automation on the canvas."
                         </p>
                     }.into_any()
                 } else if on_new_flow {
                     view! {
                         <p class="chat-empty">
-                            "Say what the automation should do, like \"turn the hall light on at \
-                             sunset\". It is drawn on the canvas, dashed, and nothing is saved \
-                             until you press Save. Discard puts the blank canvas back."
+                            "Describe what the automation does, for example \"turn the hall light \
+                             on at sunset\". The result is drawn on the canvas with dashed \
+                             lines. Nothing is saved until you select Save. Discard clears the \
+                             canvas."
                         </p>
                     }.into_any()
                 } else if on_flow && local() {
                     view! {
                         <p class="chat-empty">
-                            "Ask why it did or didn't run. Suggesting a change on the canvas needs \
-                             a cloud model; the one on this machine can only answer."
+                            "Ask why it ran or did not run. Suggesting changes on the canvas \
+                             requires a cloud model."
                         </p>
                     }.into_any()
                 } else if on_flow {
                     view! {
                         <p class="chat-empty">
-                            "Ask why it did or didn't run, or say what you want changed. A \
-                             suggestion is drawn on the canvas, dashed where it differs, and \
-                             nothing is saved until you press Save. Discard puts the old one back."
+                            "Ask why it ran or did not run, or describe a change. Changes are \
+                             drawn on the canvas with dashed lines. Nothing is saved until you \
+                             select Save. Discard restores the previous version."
                         </p>
                     }.into_any()
                 } else {
                     view! {
                         <p class="chat-empty">
-                            "Ask about " {about.clone()} ". Answers come from what Irori can see \
-                             right now; nothing is changed."
+                            "Ask about " {about.clone()} ". Answers use the current state of the \
+                             home. Nothing is changed."
                         </p>
                     }.into_any()
                 })}
@@ -1025,8 +1023,8 @@ pub fn Chat(
                         {move || {
                             (waited.get() >= 20 && phase.get() == Phase::Thinking).then(|| view! {
                                 <p class="chat-slow">
-                                    "A model on this machine reads the whole question before it \
-                                     says a word, which can take a few minutes on a small one."
+                                    "A local model processes the whole question before it \
+                                     answers. On a small machine this can take several minutes."
                                 </p>
                             })
                         }}
@@ -1095,8 +1093,8 @@ pub fn Chat(
                     <span class="attached-name">{file.name}</span>
                     <button
                         type="button"
-                        aria-label="Don't send this file"
-                        title="Don't send this file"
+                        aria-label="Remove this file"
+                        title="Remove this file"
                         on:click=move |_| attached.set(None)
                     >
                         "×"
@@ -1450,8 +1448,8 @@ pub fn Section() -> impl IntoView {
     view! {
         <div class="assistant-card">
             <p class="muted small">
-                "Answers questions about your home, from a model on this machine or a cloud API. \
-                 It reads; it never switches anything. Until one is ready, Ask opens this row."
+                "Answers questions about the home, using a model on this machine or a cloud API. \
+                 It cannot control devices. Until a model is ready, Ask opens this section."
             </p>
             {move || trouble.get().map(|why| view! { <p class="banner">{why}</p> })}
             <div
@@ -1501,8 +1499,9 @@ pub fn Section() -> impl IntoView {
                                             }
                                             (false, true) => "Installed by Irori, but not running.",
                                             (false, false) => {
-                                                "Not installed. Irori can put it in its own folder; \
-                                                 nothing else on the machine is touched."
+                                                "Not installed. Irori can install it in its own \
+                                                 folder without changing the rest of the \
+                                                 machine."
                                             }
                                         }
                                     }}
@@ -1606,11 +1605,10 @@ pub fn Section() -> impl IntoView {
                             </div>
                         </div>
                         <p class="muted small">
-                            "How much the model holds at once: the picture of your home, the \
-                             conversation so far, and its answer. More lets it be told more and \
-                             remember further back, and takes more memory; the model in use is \
-                             loaded again to change it. Each chat shows how much of it the last \
-                             answer took."
+                            "The amount of text the model processes at once: the home's \
+                             description, the conversation and the answer. A larger context uses \
+                             more memory. Changing it reloads the model. Each chat shows how \
+                             much context the last answer used."
                             {move || status().and_then(|status| {
                                 let most = status
                                     .pulled
@@ -1851,10 +1849,10 @@ pub fn Section() -> impl IntoView {
                             </p>
                         })}
                         <p class="muted small">
-                            "A cloud answer leaves the house: what you ask goes to the provider, \
-                             with the names and states of your devices, your automations, \
-                             the floorplan, Irori's settings and lines of its log. The key stays on this \
-                             machine and is never shown again."
+                            "A cloud model sends data to the provider: each question, with device \
+                             names and states, automations, the floorplan, Irori's settings and \
+                             log lines. The key is stored on this machine and is not shown \
+                             again."
                         </p>
                         {move || status().filter(|status| status.mode == "cloud").map(|status| {
                             view! { <p class="assistant-detail" class:ok=status.ready>{status.detail}</p> }
@@ -1864,7 +1862,7 @@ pub fn Section() -> impl IntoView {
                             view! {
                                 <p class="model-check asking" aria-live="polite">
                                     <span class="dots"><i></i><i></i><i></i></span>
-                                    "Saved. Asking " {model.get()} " whether it answers"
+                                    "Saved. Testing " {model.get()} " for a response"
                                 </p>
                             }.into_any()
                         } else {
@@ -1877,7 +1875,7 @@ pub fn Section() -> impl IntoView {
                                         </svg>
                                         <span>
                                             <b>{model.get()}</b>
-                                            " answered. The key is right, and it's kept on this \
+                                            "responded. The key is valid and is stored on this \
                                              machine."
                                         </span>
                                     </p>
@@ -1885,7 +1883,7 @@ pub fn Section() -> impl IntoView {
                                 Some(Err(why)) => view! {
                                     <p class="model-check not-there" role="alert">
                                         <span>
-                                            "Saved, but " <b>{model.get()}</b> " didn't answer: "
+                                            "Saved, but " <b>{model.get()}</b> " did not answer: "
                                             {why}
                                         </span>
                                     </p>
@@ -1980,10 +1978,9 @@ pub fn Section() -> impl IntoView {
                     ></textarea>
                 </label>
                 <p class="muted small">
-                    "Read by the assistant before every question, in every chat: how to answer, \
-                     what to call things, what you care about. It still only reads the home; \
-                     nothing here lets it switch anything. For a model on this machine these \
-                     words come out of its context."
+                    "Instructions the assistant reads before every question, in every chat: \
+                     answer style, names to use and priorities. They do not give it control of \
+                     devices. For a local model, they use part of the context."
                 </p>
                 <div class="assistant-actions end">
                     <span class="muted small">
@@ -2044,14 +2041,14 @@ fn context_words(used: api::AssistantContext) -> (String, Option<f64>) {
 fn context_title(used: api::AssistantContext) -> String {
     match used.size.filter(|size| *size > 0) {
         Some(size) => format!(
-            "The last answer took {} of the model's {} tokens of context. Nearer the end, \
-             older messages are left out; Clear starts again.",
+            "The last answer used {} of the model's {} context tokens. Near the limit, older \
+             messages are dropped. Clear starts a new chat.",
             thousands(used.used),
             thousands(size)
         ),
         None => format!(
-            "The last answer took {} tokens. How much a cloud model can hold is its \
-             provider's to say, so there is no share to show.",
+            "The last answer used {} tokens. The provider does not report the context size of a \
+             cloud model.",
             thousands(used.used)
         ),
     }
@@ -2177,7 +2174,7 @@ mod tests {
             size: Some(4096),
         };
         assert_eq!(context_words(local), ("38%".to_owned(), Some(37.5)));
-        assert!(context_title(local).contains("1.5k of the model's 4.1k tokens"));
+        assert!(context_title(local).contains("1.5k of the model's 4.1k context tokens"));
         // More than the whole is still only all of it.
         let over = api::AssistantContext {
             used: 5000,

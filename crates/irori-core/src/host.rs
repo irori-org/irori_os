@@ -130,7 +130,7 @@ impl PackageWork {
 /// Held for as long as one extension's package is being installed, updated or uninstalled.
 /// Dropping it, however the work ended, says it's over.
 #[derive(Debug)]
-#[must_use = "the claim ends when it's dropped"]
+#[must_use = "the claim ends when it is dropped"]
 pub struct PackageClaim {
     inner: Arc<HostInner>,
     id: ExtensionId,
@@ -240,9 +240,9 @@ impl HostInner {
     fn why_not_inbound(&self, id: &ExtensionId) -> String {
         match read_package_manifest(&self.packages_dir.join(id.as_str())) {
             Ok(manifest) if !manifest.extension.inbound => {
-                format!("`{id}` is started by Irori; it doesn't connect in")
+                format!("`{id}` is started by Irori; it does not connect remotely")
             }
-            Ok(_) | Err(_) => format!("there's no extension `{id}` waiting to connect"),
+            Ok(_) | Err(_) => format!("there is no extension `{id}` waiting to connect"),
         }
     }
 
@@ -407,7 +407,7 @@ impl ExtensionHost {
                 return Err(format!("`{id}` is already installed"));
             }
             std::fs::rename(&dir, &home)
-                .map_err(|e| format!("couldn't move {dir:?} into place: {e}"))?;
+                .map_err(|e| format!("could not move {dir:?} into place: {e}"))?;
         }
         self.spawn_package(home)?;
         Ok(id)
@@ -426,7 +426,7 @@ impl ExtensionHost {
         let id = manifest.extension.id.clone();
         let home = self.inner.packages_dir.join(id.as_str());
         if !home.is_dir() {
-            return Err(format!("`{id}` isn't installed"));
+            return Err(format!("`{id}` is not installed"));
         }
         let task = {
             let mut running = self
@@ -446,11 +446,11 @@ impl ExtensionHost {
         // leaves the old one to put back.
         let old = dir.with_extension("old");
         std::fs::rename(&home, &old)
-            .map_err(|e| format!("couldn't move the old {} aside: {e}", home.display()))?;
+            .map_err(|e| format!("could not move the old {} aside: {e}", home.display()))?;
         if let Err(e) = std::fs::rename(&dir, &home) {
             let _ = std::fs::rename(&old, &home);
             let _ = self.spawn_package(home);
-            return Err(format!("couldn't move {dir:?} into place: {e}"));
+            return Err(format!("could not move {dir:?} into place: {e}"));
         }
         // Kept for the next start to finish when something couldn't be moved, rather than
         // deleted with it still inside.
@@ -461,7 +461,7 @@ impl ExtensionHost {
             Err(error) => tracing::warn!(
                 extension = %id,
                 %error,
-                "couldn't carry everything over from the old version; trying again at the next start"
+                "could not carry everything over from the old version; trying again at the next start"
             ),
         }
         self.spawn_package(home)?;
@@ -507,7 +507,7 @@ impl ExtensionHost {
         let dir = self.inner.packages_dir.join(id.as_str());
         if dir.is_dir() {
             std::fs::remove_dir_all(&dir)
-                .map_err(|e| format!("couldn't delete {}: {e}", dir.display()))?;
+                .map_err(|e| format!("could not delete {}: {e}", dir.display()))?;
         }
         // An old version an update kept because it couldn't carry everything over would be
         // put back at the next start, as if that update had stopped halfway: the extension
@@ -580,7 +580,9 @@ impl ExtensionHost {
     pub fn connects_in(&self, id: &ExtensionId) -> Result<(), String> {
         let manifest = read_package_manifest(&self.inner.packages_dir.join(id.as_str()))?;
         if !manifest.extension.inbound {
-            return Err(format!("`{id}` is started by Irori; it doesn't connect in"));
+            return Err(format!(
+                "`{id}` is started by Irori; it does not connect remotely"
+            ));
         }
         Ok(())
     }
@@ -1039,7 +1041,7 @@ async fn supervise(
             Ok(Err(reason)) => {
                 // Invalid settings: retrying won't help until they change, so wait for that
                 // rather than giving up for good. The reason names what's wrong, never a value.
-                tracing::error!(%extension, %reason, "can't start extension");
+                tracing::error!(%extension, %reason, "cannot start extension");
                 core.set_status(
                     &extension,
                     ExtensionStatus::Failed {
@@ -1168,7 +1170,7 @@ async fn pump(
                 return why;
             }
             () = &mut grace => {
-                tracing::warn!(%extension, "extension didn't stop in time; cancelling it");
+                tracing::warn!(%extension, "extension did not stop in time; cancelling it");
                 task.abort();
                 drain(core, extension, protocol, kinds, &mut ops, &reports);
                 return why;
@@ -1214,7 +1216,7 @@ fn drain(
 
 fn describe_end(result: Result<Result<(), irori_protocol::ProtocolError>, JoinError>) -> String {
     match result {
-        Ok(Ok(())) => "stopped on its own without being asked to".into(),
+        Ok(Ok(())) => "stopped unexpectedly".into(),
         Ok(Err(error)) => error.to_string(),
         Err(error) if error.is_panic() => format!("crashed: {}", panic_message(error.into_panic())),
         Err(_) => "was cancelled".into(),
@@ -1261,7 +1263,7 @@ fn clear_staging(dir: &Path) {
                 "removed what an install that stopped halfway left behind"
             ),
             Err(error) => {
-                tracing::warn!(folder = %path.display(), %error, "couldn't remove a stale download")
+                tracing::warn!(folder = %path.display(), %error, "could not remove a stale download")
             }
         }
     }
@@ -1284,7 +1286,7 @@ fn remove_old_versions(dir: &Path, id: &ExtensionId) -> Result<(), String> {
             && read_package_manifest(&path).is_ok_and(|manifest| &manifest.extension.id == id)
         {
             std::fs::remove_dir_all(&path)
-                .map_err(|e| format!("couldn't delete {}: {e}", path.display()))?;
+                .map_err(|e| format!("could not delete {}: {e}", path.display()))?;
         }
     }
     Ok(())
@@ -1298,7 +1300,7 @@ fn finish_update(dir: &Path, old: &Path) {
             tracing::warn!(
                 folder = %old.display(),
                 %error,
-                "an update stopped halfway, and the version it was replacing can't be read; left where it is"
+                "an update stopped halfway, and the version it was replacing cannot be read; left where it is"
             );
             return;
         }
@@ -1314,7 +1316,7 @@ fn finish_update(dir: &Path, old: &Path) {
             Err(error) => tracing::warn!(
                 extension = %id,
                 %error,
-                "an update stopped halfway, and the version it was replacing couldn't be put back"
+                "an update stopped halfway, and the version it was replacing could not be put back"
             ),
         }
         return;
@@ -1323,7 +1325,7 @@ fn finish_update(dir: &Path, old: &Path) {
         tracing::warn!(
             extension = %id,
             %error,
-            "an update stopped halfway, and what the old version had couldn't all be carried over; kept until the next start"
+            "an update stopped halfway, and what the old version had could not all be carried over; kept until the next start"
         );
         return;
     }
@@ -1332,7 +1334,7 @@ fn finish_update(dir: &Path, old: &Path) {
         Err(error) => tracing::warn!(
             extension = %id,
             %error,
-            "couldn't remove the version an update replaced"
+            "could not remove the version an update replaced"
         ),
     }
 }
@@ -1625,7 +1627,7 @@ async fn supervise_package(
             let (proc, stderr) = match spawn(&dir, &state_dir(&dir), run, &env) {
                 Ok(started) => started,
                 Err(reason) => {
-                    tracing::error!(%extension, %reason, "can't start extension");
+                    tracing::error!(%extension, %reason, "cannot start extension");
                     core.set_status(
                         &extension,
                         crate::ExtensionStatus::Failed {
@@ -1662,7 +1664,7 @@ async fn supervise_package(
                 })
                 .await
             {
-                tracing::error!(%extension, %reason, "can't talk to extension");
+                tracing::error!(%extension, %reason, "cannot talk to extension");
                 group.kill();
                 let _ = child.start_kill();
                 finish_reading(reading).await;
@@ -2108,7 +2110,7 @@ struct Live<'a> {
 
 fn exit_reason(status: std::io::Result<std::process::ExitStatus>) -> String {
     match status {
-        Ok(status) if status.success() => "stopped on its own without being asked to".into(),
+        Ok(status) if status.success() => "stopped unexpectedly".into(),
         Ok(status) => format!("exited {status}"),
         Err(error) => error.to_string(),
     }
@@ -2441,7 +2443,7 @@ async fn drive(
                 return why;
             }
             () = &mut grace => {
-                tracing::warn!(%extension, "extension didn't stop in time; cancelling it");
+                tracing::warn!(%extension, "extension did not stop in time; cancelling it");
                 if let Some(group) = link.group.as_mut() {
                     group.kill();
                 }
@@ -2874,7 +2876,7 @@ mod tests {
         assert_eq!(
             write_deadline(Some(timing), true, heard_at),
             Some(timing.ping_every),
-            "what's left of the window, but not less than ping_every"
+            "what is left of the window, but not less than ping_every"
         );
         tokio::time::advance(timing.quiet_for * 10).await;
         assert_eq!(
@@ -2896,8 +2898,8 @@ mod tests {
             )
         );
         assert_eq!(
-            said_at("ERROR couldn't open /dev/ttyUSB0"),
-            (Some(tracing::Level::ERROR), "couldn't open /dev/ttyUSB0")
+            said_at("ERROR could not open /dev/ttyUSB0"),
+            (Some(tracing::Level::ERROR), "could not open /dev/ttyUSB0")
         );
         // Anything else is all message, with no level to go by.
         assert_eq!(said_at("ser: opening port"), (None, "ser: opening port"));

@@ -133,7 +133,7 @@ pub(crate) fn lock_control(
                         asking.set(None);
                     })
                 >
-                    <p>"This lets someone in. Irori sends it as soon as you confirm."</p>
+                    <p>"This unlocks the door. Irori sends the command when you confirm."</p>
                     {(needs_code || code_format.is_some()).then(|| view! {
                         <label class="lock-code">
                             "Code"

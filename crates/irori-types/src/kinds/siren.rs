@@ -87,10 +87,10 @@ pub(crate) fn supports(caps: &SirenCapabilities, data: &SirenTurnOn) -> Result<(
         });
     }
     if data.volume_level.is_some() && !caps.volume {
-        return Err("can't be told how loud".into());
+        return Err("cannot be told how loud".into());
     }
     if data.duration.is_some() && !caps.duration {
-        return Err("can't be told for how long".into());
+        return Err("cannot be told for how long".into());
     }
     Ok(())
 }
@@ -166,7 +166,7 @@ mod tests {
         };
         assert_eq!(
             supports(&hall, &long),
-            Err("can't be told for how long".to_owned())
+            Err("cannot be told for how long".to_owned())
         );
         let shrill = SirenTurnOn {
             volume_level: Some(1.5),

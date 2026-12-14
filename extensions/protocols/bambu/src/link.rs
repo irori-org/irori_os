@@ -75,14 +75,14 @@ impl fmt::Display for Down {
         match self {
             Down::Unreachable(error) => write!(
                 f,
-                "the printer can't be reached ({error}); check its address, and that its access code is still the one in the settings"
+                "the printer cannot be reached ({error}); check its address, and that its access code is still the one in the settings"
             ),
             Down::WrongCode => f.write_str(
-                "the printer refused the access code; enter the one its screen shows now",
+                "the printer rejected the access code; enter the code that its screen shows",
             ),
             Down::WrongCertificate(shown) => write!(
                 f,
-                "the printer's address answered with a different certificate than expected, so the access code wasn't sent. If the printer was reset or replaced, enter the new certificate's fingerprint in the settings to trust it: {shown}"
+                "the printer's address answered with a different certificate than expected, so the access code was not sent. If the printer was reset or replaced, enter the new certificate's fingerprint in the settings to trust it: {shown}"
             ),
             Down::TooBig(size) => write!(
                 f,
@@ -342,7 +342,7 @@ pub fn connect(
                             client.try_publish(request.as_str(), QoS::AtMostOnce, false, PUSHALL)
                         });
                     if let Err(error) = asked {
-                        tracing::warn!(%error, "couldn't ask the printer for its status");
+                        tracing::warn!(%error, "could not ask the printer for its status");
                     }
                     // Learned here, before anything else can happen: the next handshake, after a
                     // drop, already checks against it.

@@ -150,7 +150,7 @@ mod tests {
         let orphan = [listed("METER2", Some("GONE"))];
         draw(orphan.iter().map(through_cloud), true)
             .validate()
-            .expect("a device whose hub isn't drawn hangs off the cloud");
+            .expect("a device whose hub is not drawn hangs off the cloud");
     }
 
     #[test]

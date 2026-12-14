@@ -122,9 +122,9 @@ pub fn Section(
                 <div class="setting-words">
                     <span class="setting-name">"Detailed history"</span>
                     <p class="muted small">
-                        "Every change, for this many days. A device's day is drawn from these, \
-                         and a sensor that measures or counts also keeps a five-minute summary \
-                         for the same days."
+                        "Every change, kept for this number of days. Day charts use this data. \
+                         Measurement and counter sensors also keep five-minute summaries for the \
+                         same period."
                     </p>
                 </div>
                 {days("Detailed history, in days", retain, owner, touched, || 1, move |next| {
@@ -139,8 +139,9 @@ pub fn Section(
                     <div class="setting-words">
                         <span class="setting-name">"Hourly summaries"</span>
                         <p class="muted small">
-                            "One an hour, after the detailed days are gone. A week, a month, and \
-                             a year are drawn from these. Keeping them is the usual choice."
+                            "One summary per hour, kept after the detailed history is deleted. \
+                             Week, month and year charts use this data. Keeping them is \
+                             recommended."
                         </p>
                     </div>
                     <div class="history-choice" inert=move || (!owner.get()).then_some("")>

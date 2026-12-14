@@ -219,7 +219,7 @@ fn Frame(id: String) -> impl IntoView {
             {
                 post(&Reply::answer(
                     request.id,
-                    Err(format!("this extension didn't ask for {scope}")),
+                    Err(format!("this extension did not request {scope}")),
                 ));
                 return;
             }
@@ -379,9 +379,9 @@ fn Frame(id: String) -> impl IntoView {
                     let refused = if !owner {
                         Some("only the home's owner can add devices")
                     } else if adding.with_untracked(Option::is_some) {
-                        Some("Irori is already asking about adding devices")
+                        Some("a request to add devices is already open")
                     } else if protocol.is_none() || entities.is_empty() {
-                        Some("say which devices: `protocol` and `entities`")
+                        Some("specify the devices: `protocol` and `entities`")
                     } else {
                         None
                     };
@@ -441,7 +441,7 @@ fn Frame(id: String) -> impl IntoView {
         {move || match (app.get(), built.get()) {
             (None, _) => view! {
                 <section class="card">
-                    <h1>"There's no page here"</h1>
+                    <h1>"Page not found"</h1>
                     <p class="muted">"No running extension has a page at this address."</p>
                 </section>
             }
@@ -450,10 +450,9 @@ fn Frame(id: String) -> impl IntoView {
                 <section class="card">
                     <h1>{label()}</h1>
                     <p class="muted">
-                        "This extension's page wasn't built, so there's nothing to show yet. "
-                        "From a checkout of Irori, "
+                        "This extension's page was not built. From a checkout of Irori, "
                         <code>"cargo xtask ui"</code>
-                        " builds it; then install the extension again."
+                        " builds it. Then reinstall the extension."
                     </p>
                 </section>
             }
@@ -461,7 +460,7 @@ fn Frame(id: String) -> impl IntoView {
             (Some((_, state, _)), _) if state != "running" && state != "degraded" => view! {
                 <section class="card">
                     <h1>{label()}</h1>
-                    <p class="muted">"It isn't running right now; see the Extensions page."</p>
+                    <p class="muted">"This extension is not running. See the Extensions page."</p>
                 </section>
             }
             .into_any(),
@@ -559,16 +558,16 @@ fn AddDevices(asked: Adding, answered: Callback<(u64, Result<usize, String>)>) -
             });
         }
     };
-    let cancel = move || answered.run((reply, Err("the devices weren't added".to_owned())));
+    let cancel = move || answered.run((reply, Err("the devices were not added".to_owned())));
     view! {
         <crate::modal::Modal title=title on_close=move || cancel()>
             <div class="confirm">
                 <p>
                     {if count == 1 {
-                        format!("{} needs a device that {} found but that isn't in your home yet:",
+                        format!("{} needs a device that {} found but that is not in the home yet:",
                             asked.asker, asked.finder)
                     } else {
-                        format!("{} needs devices that {} found but that aren't in your home yet:",
+                        format!("{} needs devices that {} found but that are not in the home yet:",
                             asked.asker, asked.finder)
                     }}
                 </p>
@@ -577,8 +576,8 @@ fn AddDevices(asked: Adding, answered: Callback<(u64, Result<usize, String>)>) -
                         .collect_view()}
                 </ul>
                 <p class="muted small">
-                    "They join your home like any device you add: listed on Devices, "
-                    "recorded, and there to switch. Remove one there to take it out again."
+                    "They are added like any other device: listed on Devices, recorded and "
+                    "controllable. Remove a device on the Devices page."
                 </p>
                 {move || trouble.get().map(|why| view! { <p class="why" role="alert">{why}</p> })}
                 <div class="confirm-actions">

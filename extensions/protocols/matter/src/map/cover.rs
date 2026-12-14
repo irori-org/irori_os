@@ -118,7 +118,7 @@ pub(super) fn command(endpoint: u16, service: &Service) -> Result<Vec<Command>, 
             "goToTiltPercentage",
             json!({"tiltPercent100thsValue": hundredths_closed(set.tilt)}),
         ),
-        other => return Err(format!("a cover doesn't take {}", other.name())),
+        other => return Err(format!("a cover does not take {}", other.name())),
     }])
 }
 

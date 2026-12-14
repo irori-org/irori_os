@@ -266,7 +266,7 @@ async fn run(mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
                         });
                     }
                     _ => incoming.reply(Err(ServiceError::failed(
-                        "Irori's readings can't be switched",
+                        "Irori's readings cannot be switched",
                     ))),
                 }
             }
@@ -351,7 +351,7 @@ impl Own {
         match said {
             Heard::Latest(Ok(release)) => self.latest = Some(release),
             // Offline, or GitHub is: what was last heard stands, and the next look tries again.
-            Heard::Latest(Err(why)) => tracing::debug!(%why, "couldn't look for a newer Irori"),
+            Heard::Latest(Err(why)) => tracing::debug!(%why, "could not look for a newer Irori"),
             // A restart is on its way; it stays "installing" until this process is replaced.
             Heard::Installed(Ok(())) => {}
             Heard::Installed(Err(why)) => {

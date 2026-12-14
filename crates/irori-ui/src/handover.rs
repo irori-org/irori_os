@@ -127,8 +127,8 @@ fn HandOver(plan: HandoverPlan, #[prop(into)] on_close: Callback<()>) -> impl In
                         None => "no room, as now".to_owned(),
                     }}</li>
                     <li>"its spot on the floorplan"</li>
-                    <li>{format!("its history: what came through {from_through} stays, \
-                                  shown before what {to_through} records")}</li>
+                    <li>{format!("its history: data recorded through {from_through} is kept and \
+                     shown before data from {to_through}")}</li>
                 </ul>
                 {(!plan.entities.is_empty()).then(|| view! {
                     <p class="muted small">{format!("Its entities and {to_through}'s that stand for them:")}</p>
@@ -149,8 +149,8 @@ fn HandOver(plan: HandoverPlan, #[prop(into)] on_close: Callback<()>) -> impl In
                 {(!left.is_empty()).then(|| view! {
                     <p class="muted small">
                         {format!(
-                            "{to_through} has nothing for {}, so {} stay{} behind with the \
-                             old connection, history included.",
+                            "{to_through} does not support {}, so {} remain{} on the old \
+                             connection, with history.",
                             left.join(", "),
                             if left.len() == 1 { "it" } else { "they" },
                             if left.len() == 1 { "s" } else { "" },
@@ -158,9 +158,9 @@ fn HandOver(plan: HandoverPlan, #[prop(into)] on_close: Callback<()>) -> impl In
                     </p>
                 })}
                 <p class="muted small">
-                    {format!("Nothing is changed in {bridge}: its own automations on this \
-                              device keep running there, so turn them off in {bridge} if only \
-                              Irori's should. You can hand it back from this device's page.")}
+                    {format!("Nothing changes in {bridge}. Its automations for this device \
+                     continue to run; turn them off in {bridge} if only Irori should control it. \
+                     To reverse the handover, use this device's page.")}
                 </p>
                 {blocked.clone().map(|why| view! { <p class="why" role="alert">{why}</p> })}
                 {move || trouble.get().map(|why| view! { <p class="why" role="alert">{why}</p> })}

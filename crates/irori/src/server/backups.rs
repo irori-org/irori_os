@@ -340,7 +340,7 @@ async fn stage_and_restart(
     ask: Restoring,
 ) -> Response {
     if !ask.parts.any() {
-        return failed("choose something to restore");
+        return failed("select at least one item to restore");
     }
     let data = at.data.clone();
     let key = key_to_try(&at.config, ask.key);
@@ -413,12 +413,12 @@ async fn receive_named(
     if let Some(free) = free_bytes(&at.data)
         && length.is_some_and(|l| l > free)
     {
-        return Err(failed("there isn't room for that file here"));
+        return Err(failed("there is not enough disk space for this file"));
     }
     if std::fs::create_dir_all(&dir).is_err() {
         return Err(refused(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "couldn't make the backup directory".to_owned(),
+            "could not make the backup directory".to_owned(),
         ));
     }
     let mut suffix = [0_u8; 6];
@@ -446,12 +446,12 @@ async fn receive_named(
     .await;
     if let Err(error) = written {
         let _ = std::fs::remove_file(&part);
-        return Err(failed(format!("the upload didn't finish: {error}")));
+        return Err(failed(format!("the upload did not complete: {error}")));
     }
     let (dir2, part2) = (dir.clone(), part.clone());
     let finished = tokio::task::spawn_blocking(move || -> Result<String, String> {
         let (sealed, _) =
-            backup::inspect(&part2).map_err(|_| "that isn't an Irori backup".to_owned())?;
+            backup::inspect(&part2).map_err(|_| "the file is not an Irori backup".to_owned())?;
         let suffix = if sealed { ".tar.gz.enc" } else { ".tar.gz" };
         let given = name
             .filter(|n| backup::is_backup_name(n) && n.ends_with(suffix) && !dir2.join(n).exists());

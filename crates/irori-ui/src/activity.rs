@@ -31,7 +31,7 @@ pub fn what(entry: &AuditEntry) -> String {
     };
     match entry.action.as_str() {
         "sign_in" if ok => "signed in".to_owned(),
-        "sign_in" if target.is_empty() => "tried to sign in with a name nobody has".to_owned(),
+        "sign_in" if target.is_empty() => "tried to sign in with an unknown user name".to_owned(),
         "sign_in" => format!("tried to sign in as {target}"),
         "sign_out" => "signed out".to_owned(),
         "owner_set_up" if ok => "set the home up".to_owned(),
@@ -101,7 +101,7 @@ pub fn what(entry: &AuditEntry) -> String {
         "flow_turned_off" if detail.is_empty() => named("turned off the automation"),
         "flow_turned_off" => format!("{}: {detail}", named("turned off the automation")),
         "flow_deleted" => named("deleted the automation"),
-        "flow_restored" => named("brought back an older version of the automation"),
+        "flow_restored" => named("restored an earlier version of the automation"),
         "flow_test_run" => named("ran a test of the automation"),
         "flow_handed_over" => format!("{}: {detail}", named("handed over the automation")),
         "restore_cancelled" => "cancelled a restore".to_owned(),
@@ -141,7 +141,7 @@ fn chip(outcome: Outcome) -> Option<&'static str> {
     match outcome {
         Outcome::Ok => None,
         Outcome::Denied => Some("Refused"),
-        Outcome::Failed => Some("Didn't work"),
+        Outcome::Failed => Some("Did not work"),
     }
 }
 
@@ -207,8 +207,9 @@ pub fn Section(
 
     view! {
         <p class="muted small">
-            "Everything that changed the home, and everything that was refused, with who did it. \
-             Looking is not written down. It keeps three months, or the last hundred thousand rows."
+            "Every change to the home and every refused request, with the user who made it. \
+             Read-only access is not logged. Entries are kept for three months, up to 100,000 \
+             rows."
         </p>
         <div class="activity-bar">
             <label class="activity-who">
@@ -324,7 +325,7 @@ mod tests {
         let mut row = entry(AuditActor::Nobody, "sign_in", Outcome::Denied);
         assert_eq!(
             sentence(&row),
-            "Someone tried to sign in with a name nobody has"
+            "Someone tried to sign in with an unknown user name"
         );
         row.target = Some("leo".to_owned());
         assert_eq!(sentence(&row), "Someone tried to sign in as leo");

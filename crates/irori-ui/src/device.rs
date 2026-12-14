@@ -376,16 +376,16 @@ fn page(
     let suggestion = match (&suggested, &asked_for) {
         (None, _) => None,
         (Some(suggests), None) => Some(format!(
-            "The device says it's in \"{suggests}\". Irori doesn't make areas on its own, but an \
-             area called that would collect it."
+            "The device reports the area \"{suggests}\". Irori does not create areas \
+             automatically. Create an area with this name to place the device in it."
         )),
         (Some(suggests), Some(room)) if in_room.as_ref() == Some(room) => Some(format!(
-            "The device says it's in \"{suggests}\", and it is."
+            "The device reports the area \"{suggests}\" and is in it."
         )),
         // The area exists and the device isn't in it: somebody decided otherwise.
         (Some(suggests), Some(_)) => Some(format!(
-            "The device says it's in \"{suggests}\", but it's been put elsewhere. Choose \
-             \"Wherever the device says\" to let it decide again."
+            "The device reports the area \"{suggests}\" but was moved to a different area. Choose \
+             \"Area reported by the device\" to use the reported area again."
         )),
     };
 
@@ -438,7 +438,7 @@ fn page(
                 let (shown, from) = (description.clone(), description.clone());
                 crate::inline::editable(
                     "Change the description".to_owned(),
-                    "What it's for, or where exactly it is",
+                    "Its purpose or exact location",
                     Signal::derive(move || editing.is(&Field::Description)),
                     editing.draft,
                     move || {
@@ -508,7 +508,7 @@ fn page(
                                 if suggested.is_some() {
                                     options.push((
                                         LET_THE_DEVICE_SAY.to_owned(),
-                                        "Wherever the device says".to_owned(),
+                                        "Area reported by the device".to_owned(),
                                     ));
                                 }
                                 let here = in_room
@@ -615,7 +615,7 @@ fn page(
             {if entities.is_empty() {
                 (!has_camera).then(|| view! {
                     <p class="muted">
-                        "Nothing Irori can model yet."
+                        "Irori does not support this device's features yet."
                     </p>
                 })
                 .into_any()
@@ -841,12 +841,12 @@ fn also_has(unmodeled: &[irori_types::Unmodeled]) -> Option<String> {
     let mut said = Vec::new();
     if !items.is_empty() {
         said.push(format!(
-            "Also has {}, which Irori doesn't support yet.",
+            "Also has {}, which Irori does not support yet.",
             items.join("; ")
         ));
     }
     if !refused.is_empty() {
-        said.push(format!("Couldn't use {}.", refused.join("; ")));
+        said.push(format!("Could not use {}.", refused.join("; ")));
     }
     Some(said.join(" "))
 }
@@ -1140,23 +1140,23 @@ fn day_body(
             // A number's chart will need the room: keep it, so the drawer doesn't jump
             // when the day arrives.
             None if numeric => view! {
-                <div class="chart-waiting" aria-label="Looking for the last 24 hours…"></div>
+                <div class="chart-waiting" aria-label="Loading the last 24 hours…"></div>
             }
             .into_any(),
             None => view! {
-                <p class="muted small history-note">"Looking for the last 24 hours…"</p>
+                <p class="muted small history-note">"Loading the last 24 hours…"</p>
             }
             .into_any(),
             Some(Err(why)) => view! {
                 <p class="why">{why}</p>
-                <p class="muted small history-note">"Nothing to show until it can be asked again."</p>
+                <p class="muted small history-note">"No data. Irori cannot read the history at the moment."</p>
             }
             .into_any(),
             Some(Ok(states)) if states.is_empty() => view! {
                 <p class="muted small history-note">
-                    "No changes in the last 24 hours. Irori records a change each time one "
-                    "happens and keeps that detailed history for the number of days in Settings, "
-                    "including across a restart. A gap is a period when it was not running."
+                    "No changes in the last 24 hours. Irori records every change and keeps this "
+                    "history for the number of days set in Settings. A gap is a period when "
+                    "Irori was not running."
                 </p>
             }
             .into_any(),
@@ -1187,8 +1187,8 @@ fn borrowed_note(borrowed: &crate::api::Borrowed) -> AnyView {
     view! {
         <p class="muted small history-note history-borrowed">
             {format!(
-                "Before {until}, this is {}'s history: Irori wasn't recording it yet. It's read \
-                 from there when you look, and not stored in Irori.",
+                "History before {until} comes from {}, because Irori was not recording it then. \
+                 It is read on request and not stored in Irori.",
                 borrowed.from
             )}
         </p>
@@ -1228,18 +1228,18 @@ fn HourlyHistory(entity: Entity, window: RwSignal<Window>) -> impl IntoView {
     view! {
         {move || match points.get() {
             None => view! {
-                <div class="chart-waiting" aria-label="Looking for hourly summaries…"></div>
+                <div class="chart-waiting" aria-label="Loading hourly summaries…"></div>
             }
             .into_any(),
             Some(Err(why)) => view! {
                 <p class="why">{why}</p>
-                <p class="muted small history-note">"Nothing to show until it can be asked again."</p>
+                <p class="muted small history-note">"No data. Irori cannot read the history at the moment."</p>
             }
             .into_any(),
             Some(Ok((points, _))) if points.is_empty() => view! {
                 <p class="muted small history-note">
-                    "No hourly summaries in this range yet. Irori saves one each hour for a \
-                     sensor that measures or counts, and keeps those after the detailed history \
+                    "No hourly summaries in this range yet. Irori saves one each hour for \
+                     measurement and counter sensors, and keeps them after the detailed history \
                      is deleted."
                 </p>
             }
@@ -1257,8 +1257,8 @@ fn HourlyHistory(entity: Entity, window: RwSignal<Window>) -> impl IntoView {
                 view! {
                     {borrowed.as_ref().map(borrowed_note)}
                     <p class="muted small history-note">
-                        "Each point is one hour. A measurement is the average for that hour. A \
-                         counter is how much it changed."
+                        "Each point is one hour. A measurement shows the hourly average. A \
+                         counter shows the hourly increase."
                     </p>
                     <chart::StepChart
                         readings
@@ -1725,8 +1725,8 @@ fn presses(states: &[EntityState]) -> AnyView {
     if pressed.is_empty() {
         return view! {
             <p class="muted small history-note">
-                "Not pressed in the last 24 hours. Each press is kept here, from this page, a flow "
-                "or a program, for the days of history set in Settings."
+                "Not pressed in the last 24 hours. Presses from this page, a flow or a program "
+                "are kept for the number of days set in Settings."
             </p>
         }
         .into_any();
@@ -1805,7 +1805,7 @@ fn missing(id: &str, known: bool) -> impl IntoView {
                 {if known {
                     format!("Irori has no device called `{id}`. It may have been removed.")
                 } else {
-                    "Irori hasn't heard from any devices yet.".to_owned()
+                    "No devices have reported to Irori yet.".to_owned()
                 }}
             </p>
             <p><A href="/devices" attr:class="quiet-button">"All devices"</A></p>
@@ -1839,8 +1839,8 @@ mod tests {
         assert_eq!(
             also_has(&[refused, entry("fan", None)]).as_deref(),
             Some(
-                "Also has fan, which Irori doesn't support yet. \
-                 Couldn't use Level (number): its command_template needs Jinja."
+                "Also has fan, which Irori does not support yet. \
+                 Could not use Level (number): its command_template needs Jinja."
             )
         );
         assert_eq!(
@@ -1853,7 +1853,7 @@ mod tests {
             .as_deref(),
             Some(
                 "Also has Ceiling fan (fan); Timeout, Sensitivity (number); water heater, \
-                 which Irori doesn't support yet."
+                 which Irori does not support yet."
             )
         );
         let not_yet = |name: &str| irori_types::Unmodeled {
@@ -1862,7 +1862,7 @@ mod tests {
         };
         assert_eq!(
             also_has(&[not_yet("Clear"), not_yet("Fluent")]).as_deref(),
-            Some("Couldn't use Clear, Fluent (camera): not brought over yet.")
+            Some("Could not use Clear, Fluent (camera): not brought over yet.")
         );
     }
 

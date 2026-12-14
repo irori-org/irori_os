@@ -45,15 +45,15 @@ impl CloudError {
             CloudError::Unauthorized => "SwitchBot refused the token and secret key".into(),
             CloudError::TooMany(_) => "SwitchBot asked Irori to slow down".into(),
             CloudError::DeviceOffline => "the device is offline".into(),
-            CloudError::HubOffline => "the hub it's reached through is offline".into(),
+            CloudError::HubOffline => "the hub it is reached through is offline".into(),
             CloudError::NotFound => "SwitchBot no longer has this device".into(),
             CloudError::Refused { code, message } if message.is_empty() => {
                 format!("SwitchBot refused it (code {code})")
             }
             CloudError::Refused { code, message } => {
-                format!("SwitchBot refused it: {message} (code {code})")
+                format!("SwitchBot rejected the request: {message} (code {code})")
             }
-            CloudError::Unreachable(why) => format!("couldn't reach SwitchBot: {why}"),
+            CloudError::Unreachable(why) => format!("could not reach SwitchBot: {why}"),
         }
     }
 }
@@ -207,7 +207,7 @@ impl Cloud {
         }
         let response = request.send().await.map_err(|error| {
             CloudError::Unreachable(if error.is_timeout() {
-                "it didn't answer in time".into()
+                "it did not answer in time".into()
             } else {
                 "no connection".into()
             })
@@ -230,7 +230,7 @@ impl Cloud {
         let envelope: Envelope = response
             .json()
             .await
-            .map_err(|_| CloudError::Unreachable("its answer wasn't readable".into()))?;
+            .map_err(|_| CloudError::Unreachable("its answer was not readable".into()))?;
         match envelope.status_code {
             100 => Ok(envelope.body),
             152 => Err(CloudError::NotFound),

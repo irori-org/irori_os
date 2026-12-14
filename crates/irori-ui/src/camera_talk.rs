@@ -27,12 +27,12 @@ enum Standing {
 fn told(reason: &str) -> String {
     match reason {
         "insecure" => {
-            "Talking needs Irori on https (start it with --tls), or this page opened on the \
-             computer Irori runs on"
+            "Talk requires Irori on https (start it with --tls), or this page opened on the \
+             computer that runs Irori"
                 .to_owned()
         }
-        "blocked" => "The browser didn't allow the microphone".to_owned(),
-        "no-microphone" => "There's no microphone to talk with".to_owned(),
+        "blocked" => "The browser denied access to the microphone".to_owned(),
+        "no-microphone" => "No microphone found".to_owned(),
         other => format!("Stopped: {other}"),
     }
 }
@@ -82,7 +82,7 @@ pub fn CameraTalk(id: EntityId, name: String, talking: RwSignal<bool>) -> impl I
             .and_then(|start| start.dyn_into::<Function>().ok());
         let Some(start) = start else {
             standing.set(Standing::Failed(
-                "The page's microphone part didn't load; reload the page".into(),
+                "The microphone component did not load; reload the page".into(),
             ));
             return;
         };
@@ -119,7 +119,7 @@ pub fn CameraTalk(id: EntityId, name: String, talking: RwSignal<bool>) -> impl I
 
     let label = move || match standing.get() {
         Standing::Connecting => "Connecting…",
-        Standing::Talking => "Talking · let go to stop",
+        Standing::Talking => "Talking · release to stop",
         Standing::Idle | Standing::Failed(_) => "Hold to talk",
     };
     // What the styles key on: a turning arc while it connects, ripples while it talks, a shake

@@ -104,7 +104,7 @@ fn an_automation_waiting_only_on_held_devices_says_which() {
     let said = reasons(translate(&both, &automation(), id(), &home).expect_err("refused"));
     assert!(
         said.iter()
-            .any(|why| why.contains("`light.kitchen` isn't in this home yet")),
+            .any(|why| why.contains("`light.kitchen` is not in this home yet")),
         "{said:?}"
     );
     assert!(
@@ -274,11 +274,11 @@ fn what_cant_come_over_is_listed_and_nothing_is_made() {
         "template",
         "`zone` condition",
         "choice between actions",
-        "`light.kitchen` isn't in this home yet",
+        "`light.kitchen` is not in this home yet",
         "on a whole area",
         "`notify.mobile_app` on no entity",
     ] {
-        assert!(said.contains(part), "{part} isn't said in:\n{said}");
+        assert!(said.contains(part), "{part} is not said in:\n{said}");
     }
 }
 
@@ -291,7 +291,7 @@ fn an_entity_home_assistant_didnt_bring_over_is_named() {
     .expect_err("not brought over");
     assert_eq!(
         missing,
-        ["`person.ana` isn't brought over from Home Assistant"]
+        ["`person.ana` is not imported from Home Assistant"]
     );
 }
 
@@ -301,7 +301,7 @@ fn a_state_irori_cant_watch_for_is_said() {
         "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "unavailable" }],
         "actions": [{ "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } }],
     }))
-    .expect_err("unavailable isn't a value");
+    .expect_err("unavailable is not a value");
     assert!(missing[0].contains("`unavailable`"), "{missing:?}");
 }
 
@@ -429,7 +429,7 @@ fn settings_beside_an_action_are_said_not_dropped() {
         "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on" }],
         "actions": [{ "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" }, "brightness": 30 }],
     }))
-    .expect_err("a key Home Assistant's call doesn't have");
+    .expect_err("a key Home Assistant's call does not have");
     assert!(call[0].contains("brightness"), "{call:?}");
 
     // The older `data_template`, without a template, is read like `data`.

@@ -186,9 +186,9 @@ pub(crate) fn Updates() -> impl IntoView {
                     on_close=Callback::new(move |()| asking.set(false))
                 >
                     <p>
-                        "Each device can't be used while it installs, and restarts when it's "
-                        "done. Devices on the same network are updated one after another, so "
-                        "this can take a while."
+                        "Each device is unavailable during its update and restarts when it "
+                        "finishes. Devices on the same network are updated one at a time, so "
+                        "this can take some time."
                     </p>
                     <div class="ext-actions">
                         <button type="button" class="danger" on:click=move |_| asking.set(false)>

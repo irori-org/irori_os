@@ -23,8 +23,8 @@ const SCOPES: [(&str, &str, ApiScope); 5] = [
         ApiScope::StatesRead,
     ),
     (
-        "Hear when something changes",
-        "Told as it happens, without having to ask again.",
+        "Receive change events",
+        "Changes are sent as they happen, without polling.",
         ApiScope::EventsRead,
     ),
     (
@@ -184,9 +184,9 @@ pub fn Section() -> impl IntoView {
 
     view! {
         <p class="muted small tokens-about">
-            "A token lets something that isn't this page reach the home: a script, a dashboard \
-             on a tablet, an extension running on another machine. It can do only what it was \
-             made for, and never changes how the home is set up."
+            "A token gives a client other than this page access to the home, such as a script, a \
+             tablet dashboard or an extension on another machine. It has only the permissions it \
+             was created with, and cannot change the home's configuration."
         </p>
         <ul class="tokens">
             {move || {
@@ -259,7 +259,7 @@ pub fn Section() -> impl IntoView {
                         <circle cx="12" cy="12" r="9.5" pathLength="1" />
                         <path d="M7.5 12.5l3 3 6-6.5" pathLength="1" />
                     </svg>
-                    <span><b>{label}</b>" is ready. This is its secret, and this is the only time it's shown."</span>
+                    <span><b>{label}</b>" is ready. This is its secret. It is shown only once."</span>
                 </p>
                 <div class="token-secret-row">
                     <code>{secret}</code>
@@ -271,7 +271,7 @@ pub fn Section() -> impl IntoView {
                         aria-label="Copy the secret"
                         title=move || match copied.get() {
                             Some(true) => "Copied",
-                            Some(false) => "Copy failed — the browser didn't allow it",
+                            Some(false) => "Copy failed: the browser denied clipboard access",
                             None => "Copy the secret",
                         }
                         on:click=copy
@@ -346,8 +346,8 @@ pub fn Section() -> impl IntoView {
                                         on:input=move |event| extension.set(event_target_value(&event))
                                     />
                                     <span class="muted small">
-                                        "The token is only for that extension to connect with, \
-                                         from wherever it runs."
+                                        "The token is only for that extension to connect, from \
+                                         any machine."
                                     </span>
                                 </label>
                             }.into_any()

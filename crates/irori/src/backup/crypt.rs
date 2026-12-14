@@ -99,7 +99,7 @@ fn derive(key: &str, header: &Header) -> Result<[u8; 32], String> {
     let mut out = [0_u8; 32];
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(normalize_key(key).as_bytes(), &salt, &mut out)
-        .map_err(|e| format!("couldn't derive the key: {e}"))?;
+        .map_err(|e| format!("could not derive the key: {e}"))?;
     Ok(out)
 }
 
@@ -170,7 +170,7 @@ impl<W: Write> EncryptWriter<W> {
                 msg: &self.buf,
                 aad: &self.aad,
             })
-            .map_err(|_| io::Error::other("couldn't seal the last chunk"))?;
+            .map_err(|_| io::Error::other("could not seal the last chunk"))?;
         self.out.write_all(&sealed)?;
         self.out.flush()?;
         Ok(self.out)
@@ -189,7 +189,7 @@ impl<W: Write> Write for EncryptWriter<W> {
                         msg: &self.buf,
                         aad: &self.aad,
                     })
-                    .map_err(|_| io::Error::other("couldn't seal a chunk"))?;
+                    .map_err(|_| io::Error::other("could not seal a chunk"))?;
                 self.out.write_all(&sealed)?;
                 self.buf.clear();
             }
@@ -231,7 +231,7 @@ pub fn read_header<R: Read>(input: &mut R) -> io::Result<(Header, Vec<u8>)> {
     if header.format != 2 || header.cipher != "xchacha20poly1305-stream" || header.kdf != "argon2id"
     {
         return Err(bad(
-            "this backup was encrypted in a way this Irori can't read",
+            "this backup was encrypted in a way this Irori cannot read",
         ));
     }
     let mut aad = Vec::with_capacity(12 + len);

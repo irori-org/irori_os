@@ -89,7 +89,7 @@ pub fn setup_path(id: &str) -> Result<String, String> {
         Ok(format!("/api/config/automation/config/{id}"))
     } else {
         Err(format!(
-            "`{id}` isn't an automation id Home Assistant gives"
+            "`{id}` is not an automation id Home Assistant gives"
         ))
     }
 }

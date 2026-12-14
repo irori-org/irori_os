@@ -64,7 +64,7 @@ pub(crate) fn decode(topics: &SirenTopics, message: Message) -> Option<Result<St
         decode_text(message.payload, &topics.value_template).and_then(|said| match said.trim() {
             said if said == topics.state_on => Ok(State::Siren(SirenState { on: true })),
             said if said == topics.state_off => Ok(State::Siren(SirenState { on: false })),
-            said => Err(format!("{said:?} isn't on or off for this siren")),
+            said => Err(format!("{said:?} is not on or off for this siren")),
         })
     })
 }

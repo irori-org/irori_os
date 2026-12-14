@@ -346,7 +346,7 @@ impl Spec {
                 let wanted = group_kind(group.kind);
                 if let Some(other) = group.members.iter().find(|member| member.kind() != wanted) {
                     return Err(format!(
-                        "it's a group of {wanted}s, and {other} is a {}",
+                        "it is a group of {wanted}s, and {other} is a {}",
                         other.kind()
                     ));
                 }
@@ -383,7 +383,7 @@ impl Spec {
             Self::Threshold(s) => match (s.above, s.below) {
                 (None, None) => Err("a threshold needs `above`, `below`, or both".to_owned()),
                 (Some(above), Some(below)) if above >= below => Err(format!(
-                    "`above` {above} has to be less than `below` {below}: it's on between them"
+                    "`above` {above} has to be less than `below` {below}: it is on between them"
                 )),
                 _ if !s.hysteresis.is_finite() || s.hysteresis < 0.0 => {
                     Err("`hysteresis` is nought or more".to_owned())
@@ -670,14 +670,14 @@ impl Running {
             Spec::SwitchAs(s) => {
                 let state = states(&s.switch).ok_or_else(|| waiting(&s.switch))?;
                 let Some(Typed::Bool(on)) = value_of(&state, None) else {
-                    return Err(format!("{} isn't saying whether it's on", s.switch));
+                    return Err(format!("{} is not saying whether it is on", s.switch));
                 };
                 Ok(shown_as(s.shown_as, on != s.invert))
             }
             Spec::Threshold(s) => {
                 let state = states(&s.source).ok_or_else(|| waiting(&s.source))?;
                 let value = number(value_of(&state, s.field.as_ref()))
-                    .ok_or_else(|| format!("{} isn't saying a number", s.source))?;
+                    .ok_or_else(|| format!("{} is not saying a number", s.source))?;
                 let on = maths::threshold(
                     value,
                     s.above,
@@ -751,7 +751,7 @@ fn group_outcome(group: &Group, states: &dyn Fn(&EntityId) -> Option<EntityState
         .filter_map(|member| states(member).and_then(|state| value_of(&state, None)))
         .collect();
     if values.is_empty() {
-        return Err("none of its members has said anything yet".to_owned());
+        return Err("none of its members has reported a value yet".to_owned());
     }
     let ons: Vec<bool> = values
         .iter()

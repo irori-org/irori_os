@@ -172,10 +172,10 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
     .map_err(ProtocolError::new)?;
     tokio::fs::create_dir_all(&data_dir)
         .await
-        .map_err(|e| ProtocolError::new(format!("couldn't create {}: {e}", data_dir.display())))?;
+        .map_err(|e| ProtocolError::new(format!("could not create {}: {e}", data_dir.display())))?;
     write_atomically(&config_path, &yaml)
         .await
-        .map_err(|e| ProtocolError::new(format!("couldn't write configuration.yaml: {e}")))?;
+        .map_err(|e| ProtocolError::new(format!("could not write configuration.yaml: {e}")))?;
 
     broker::start_embedded(settings.broker_port).map_err(ProtocolError::new)?;
     // Long enough for the embedded broker's own thread to actually be listening before anything
@@ -287,7 +287,7 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                 if registry.bridge_seen
                     && let Err(why) = scan(&mut registry, &client, &ctx).await
                 {
-                    tracing::debug!(%why, "couldn't ask for the network map");
+                    tracing::debug!(%why, "could not ask for the network map");
                 }
             }
             status = spawned.child.wait() => {
@@ -369,7 +369,9 @@ async fn act(
         return;
     }
     if incoming.stop {
-        incoming.reply(Err("a scan can't be stopped once it's under way".to_owned()));
+        incoming.reply(Err(
+            "a scan cannot be stopped once it is under way".to_owned()
+        ));
         return;
     }
     let answer = scan(registry, client, ctx).await;
@@ -476,7 +478,7 @@ async fn unpaired(response: bridge::Response, registry: &mut Registry, ctx: &Pro
     };
     if let Err(why) = response.outcome {
         waiting.incoming.reply(Err(format!(
-            "The Zigbee network couldn't let it go: {why}. A battery device is asleep most of \
+            "The Zigbee network could not let it go: {why}. A battery device is asleep most of \
              the time; press its button to wake it and try again."
         )));
         return;
@@ -493,7 +495,7 @@ async fn unpaired(response: bridge::Response, registry: &mut Registry, ctx: &Pro
         }
     }
     if let Err(e) = ctx.remove_device(waiting.device.clone()).await {
-        tracing::warn!(device = %waiting.device, error = %e, "couldn't remove an unpaired device");
+        tracing::warn!(device = %waiting.device, error = %e, "could not remove an unpaired device");
     }
     waiting.incoming.reply(Ok(()));
 }
@@ -567,7 +569,7 @@ async fn apply(
                 registry.network.scan = Some(scan);
                 redraw(registry, ctx).await;
             }
-            Some(Err(why)) if ours => tracing::info!(%why, "the network scan didn't finish"),
+            Some(Err(why)) if ours => tracing::info!(%why, "the network scan did not finish"),
             Some(Err(_)) | None => {}
         }
         if ours {
@@ -643,7 +645,7 @@ async fn apply(
                     });
                 }
                 Some(Err(why)) => {
-                    tracing::debug!(%unique_id, %why, "couldn't read a state report");
+                    tracing::debug!(%unique_id, %why, "could not read a state report");
                 }
                 None => {}
             }
@@ -667,7 +669,7 @@ async fn describe(
                 deindex(&unique_id, &old.topics, registry);
             }
             if let Err(e) = ctx.remove_entity(unique_id.clone()).await {
-                tracing::warn!(%unique_id, error = %e, "couldn't remove an entity");
+                tracing::warn!(%unique_id, error = %e, "could not remove an entity");
             }
         }
         return;
@@ -676,7 +678,7 @@ async fn describe(
     let parsed = match discovery::parse(discovered.component, &message.payload) {
         Ok(parsed) => parsed,
         Err(why) => {
-            tracing::warn!(topic = %message.topic, %why, "skipping a discovery config Irori can't use");
+            tracing::warn!(topic = %message.topic, %why, "skipping a discovery config Irori cannot use");
             // Listed on its device with why, rather than gone without a word.
             if registry
                 .unmodeled
@@ -794,7 +796,7 @@ fn deindex(unique_id: &UniqueId, old_topics: &EntityTopics, registry: &mut Regis
 async fn route(incoming: IncomingCall, registry: &Registry, client: &impl Publisher) {
     let Some(entity) = registry.entities.get(&incoming.call.unique_id) else {
         let why = format!(
-            "`{}` belongs to a device Irori isn't tracking right now",
+            "`{}` belongs to a device that Irori is not tracking",
             incoming.call.unique_id
         );
         incoming.reply(Err(ServiceError::unavailable(why)));
@@ -947,7 +949,7 @@ mod tests {
                 .get("zigbee2mqtt/Living room lamp")
                 .map(Vec::len),
             Some(1),
-            "the same entity shouldn't be indexed twice under the same topic"
+            "the same entity should not be indexed twice under the same topic"
         );
     }
 
@@ -984,7 +986,7 @@ mod tests {
         );
         assert!(
             registry.state_topics.is_empty(),
-            "a removed entity's state topics shouldn't linger and double-report if reused: {:?}",
+            "a removed entity's state topics should not linger and double-report if reused: {:?}",
             registry.state_topics
         );
     }

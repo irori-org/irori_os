@@ -83,7 +83,7 @@ async fn read(target: &Target) -> Result<Reading, String> {
         .map_err(|error| error.to_string())?;
     // A redirect is an answer like any other that isn't a reading: it is never followed.
     if response.status != 200 {
-        return Err(format!("it answered with status {}", response.status));
+        return Err(format!("it returned status {}", response.status));
     }
     measures::parse(&response.body).map_err(str::to_owned)
 }
@@ -96,7 +96,7 @@ async fn resolve(target: &Target) -> Result<SocketAddr, String> {
         .await
         .map_err(|_| "its name took too long to look up".to_owned())?
         .map_err(|error| error.to_string())?;
-    pick(addresses).ok_or_else(|| "its name leads to no address on the local network".to_owned())
+    pick(addresses).ok_or_else(|| "its name does not resolve to a local network address".to_owned())
 }
 
 /// The local address to ask, of those a name resolves to. Monitors are on IPv4, so that comes

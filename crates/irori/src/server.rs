@@ -511,7 +511,7 @@ async fn restart(State(state): State<AppState>, request: axum::extract::Request)
         if last.is_some_and(|at| at.elapsed() < RESTART_COOLDOWN) {
             return refused(
                 StatusCode::TOO_MANY_REQUESTS,
-                "a restart was just asked for; Irori is still getting back up".to_owned(),
+                "a restart was requested; Irori is still starting".to_owned(),
             );
         }
         *last = Some(Instant::now());
@@ -570,7 +570,7 @@ async fn entity_history(
     if state.0.core.seen(&reach).state(&entity_id).is_none() {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no entity `{entity_id}`"),
+            format!("there is no entity `{entity_id}`"),
         );
     }
     let irori_recorder::Changes {
@@ -684,10 +684,10 @@ async fn set_recorder(State(state): State<AppState>, Json(body): Json<RecorderBo
         Ok(()) => Json(body).into_response(),
         Err(EditError::Refused(why)) => refused(StatusCode::UNPROCESSABLE_ENTITY, why.to_string()),
         Err(EditError::Io(error)) => {
-            tracing::error!(%error, "couldn't write the config directory");
+            tracing::error!(%error, "could not write the config directory");
             refused(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("couldn't write the config directory: {error}"),
+                format!("could not write the config directory: {error}"),
             )
         }
     }
@@ -724,7 +724,7 @@ async fn entity_summary(
     if state.0.core.seen(&reach).state(&entity_id).is_none() {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no entity `{entity_id}`"),
+            format!("there is no entity `{entity_id}`"),
         );
     }
     let Some(since_text) = query_value(query.as_deref(), "since") else {
@@ -843,7 +843,7 @@ struct AreaEdit {
 fn floor_exists(settings: &irori_types::Settings, floor: Option<&FloorId>) -> Result<(), Refused> {
     match floor {
         Some(floor) if settings.floor(floor).is_none() => {
-            Err(Refused(format!("there's no floor `{floor}`")))
+            Err(Refused(format!("there is no floor `{floor}`")))
         }
         _ => Ok(()),
     }
@@ -889,7 +889,7 @@ async fn edit_area(
                 .areas
                 .iter_mut()
                 .find(|area| area.id == id)
-                .ok_or_else(|| Refused(format!("there's no room `{id}`")))?;
+                .ok_or_else(|| Refused(format!("there is no room `{id}`")))?;
             if let Some(name) = &request.name {
                 area.name = name.clone();
             }
@@ -914,7 +914,7 @@ async fn remove_area(
 ) -> Response {
     // whole-home: removing a room is an owner's
     if !state.0.core.areas().iter().any(|area| area.id == id) {
-        return refused(StatusCode::BAD_REQUEST, format!("there's no room `{id}`"));
+        return refused(StatusCode::BAD_REQUEST, format!("there is no room `{id}`"));
     }
     // Everybody who had the room loses it first. A room made again under the same name gets the
     // same id, so a list left behind would give the old access back to whoever it names; and if
@@ -957,7 +957,7 @@ async fn remove_area(
             let before = settings.areas.len();
             settings.areas.retain(|area| area.id != id);
             if settings.areas.len() == before {
-                return Err(Refused(format!("there's no room `{id}`")));
+                return Err(Refused(format!("there is no room `{id}`")));
             }
             Ok(())
         })
@@ -1134,7 +1134,7 @@ async fn edit_floor(
                 .floors
                 .iter_mut()
                 .find(|floor| floor.id == id)
-                .ok_or_else(|| Refused(format!("there's no floor `{id}`")))?;
+                .ok_or_else(|| Refused(format!("there is no floor `{id}`")))?;
             if let Some(name) = &request.name {
                 floor.name = name.clone();
             }
@@ -1160,7 +1160,7 @@ async fn remove_floor(State(state): State<AppState>, Path(id): Path<FloorId>) ->
             let before = settings.floors.len();
             settings.floors.retain(|floor| floor.id != id);
             if settings.floors.len() == before {
-                return Err(Refused(format!("there's no floor `{id}`")));
+                return Err(Refused(format!("there is no floor `{id}`")));
             }
             Ok(())
         })
@@ -1202,8 +1202,8 @@ impl WhereTo {
             WhereTo::In(area) => Ok(Placement::In(area.clone())),
             WhereTo::Nowhere(false) => Ok(Placement::Nowhere),
             WhereTo::Nowhere(true) => Err(Refused(
-                "`area: true` doesn't say which room; send a room's id, `false` for no room, or \
-                 null to leave it to the device"
+                "`area: true` does not specify a room; send a room ID, `false` for no room, or \
+                 null to use the area reported by the device"
                     .to_owned(),
             )),
         }
@@ -1235,7 +1235,7 @@ async fn edit_device(
     let known = core.devices().iter().any(|device| device.id == id)
         || core.held_devices().iter().any(|device| device.id == id);
     if !known {
-        return refused(StatusCode::NOT_FOUND, format!("there's no device `{id}`"));
+        return refused(StatusCode::NOT_FOUND, format!("there is no device `{id}`"));
     }
     let edited = state
         .0
@@ -1250,7 +1250,7 @@ async fn edit_device(
             if let Some(Placement::In(area)) = &area
                 && settings.area(area).is_none()
             {
-                return Err(Refused(format!("there's no room `{area}`")));
+                return Err(Refused(format!("there is no room `{area}`")));
             }
             let device = settings.devices.entry(id.clone()).or_default();
             if let Some(name) = request.name.clone() {
@@ -1379,7 +1379,7 @@ async fn add_found_devices(
         } else {
             refused(
                 StatusCode::NOT_FOUND,
-                format!("there's no extension `{protocol}`"),
+                format!("there is no extension `{protocol}`"),
             )
         };
     }
@@ -1419,7 +1419,7 @@ async fn accept_layout(
     let Some(proposed) = core.missing_layout(&id) else {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no extension `{id}`"),
+            format!("there is no extension `{id}`"),
         );
     };
     let proposed = proposed.only_shown(&shown);
@@ -1534,7 +1534,7 @@ async fn remove_device(
     }
     let unpairs = core.unpairs(&id);
     if !in_home && !(found && unpairs) {
-        return refused(StatusCode::NOT_FOUND, format!("there's no device `{id}`"));
+        return refused(StatusCode::NOT_FOUND, format!("there is no device `{id}`"));
     }
     if !unpairs {
         return match state.0.config.forget_device(core, &id).await {
@@ -1570,7 +1570,7 @@ async fn remove_device(
                         && !core.held_devices().iter().any(|device| device.id == id);
                     if gone {
                         if let Err(e) = state.0.config.forget_unpaired(core, &id, owned).await {
-                            tracing::warn!(device = %id, error = ?e, "couldn't forget a device unpaired late");
+                            tracing::warn!(device = %id, error = ?e, "could not forget a device unpaired late");
                         }
                         return;
                     }
@@ -1595,8 +1595,8 @@ async fn remove_device(
         return if still {
             refused(
                 StatusCode::CONFLICT,
-                "It isn't a device that pairs, so there's nothing to unpair. It stays listed \
-                 here until it's added."
+                "This device does not pair, so it cannot be unpaired. It stays in this list until \
+                 it is added."
                     .to_owned(),
             )
         } else {
@@ -1623,7 +1623,7 @@ async fn edit_entity(
 ) -> Response {
     let core = &state.0.core;
     let Some(key) = core.entity_key(&id) else {
-        return refused(StatusCode::NOT_FOUND, format!("there's no entity `{id}`"));
+        return refused(StatusCode::NOT_FOUND, format!("there is no entity `{id}`"));
     };
     // A helper's name lives where the helper is defined. Writing it to entities.toml as well
     // would give it two names, one in each file (ROADMAP D36).
@@ -1635,7 +1635,7 @@ async fn edit_entity(
         if !main {
             return refused(
                 StatusCode::BAD_REQUEST,
-                format!("it's named after its {}; rename that", kind.word),
+                format!("it is named after its {}; rename that", kind.word),
             );
         }
         let Some(Some(name)) = request.name.clone() else {
@@ -1653,7 +1653,7 @@ async fn edit_entity(
                     .get_mut(kind.table)
                     .and_then(|table| table.get_mut(&helper))
                     .and_then(serde_json::Value::as_object_mut)
-                    .ok_or_else(|| Refused(format!("there's no {} `{helper}`", kind.word)))?;
+                    .ok_or_else(|| Refused(format!("there is no {} `{helper}`", kind.word)))?;
                 entry.insert("name".into(), serde_json::json!(name.as_str()));
                 Ok(())
             })
@@ -1768,7 +1768,7 @@ async fn add_helper(
                 .as_object_mut()
                 .ok_or_else(|| {
                     Refused(format!(
-                        "`{}` in extensions/helpers.toml isn't a table",
+                        "`{}` in extensions/helpers.toml is not a table",
                         kind.table
                     ))
                 })?;
@@ -1848,13 +1848,16 @@ async fn preview_helper(
         .to_owned();
     settings.insert("name".into(), serde_json::json!(name));
     let Ok(parsed) = name.parse::<Name>() else {
-        return refused(StatusCode::BAD_REQUEST, format!("`{name}` can't be a name"));
+        return refused(
+            StatusCode::BAD_REQUEST,
+            format!("`{name}` cannot be a name"),
+        );
     };
     let id = irori_core::new_area_id(&parsed, &[]).to_string();
     let Ok(object_id) = irori_types::ObjectId::try_from(id.as_str()) else {
         return refused(
             StatusCode::BAD_REQUEST,
-            format!("`{name}` can't be made into an id"),
+            format!("`{name}` cannot be made into an id"),
         );
     };
     let core = &state.0.core;
@@ -1975,7 +1978,7 @@ async fn check_helper(
     else {
         return refused(
             StatusCode::BAD_REQUEST,
-            format!("`{}` in extensions/helpers.toml isn't a table", kind.table),
+            format!("`{}` in extensions/helpers.toml is not a table", kind.table),
         );
     };
     // The id Create would give it, and the plain one it would have liked, to say why not.
@@ -2027,7 +2030,7 @@ async fn edit_helper(
                 .get_mut(kind.table)
                 .and_then(|table| table.get_mut(&id))
                 .and_then(serde_json::Value::as_object_mut)
-                .ok_or_else(|| Refused(format!("there's no {} `{id}`", kind.word)))?;
+                .ok_or_else(|| Refused(format!("there is no {} `{id}`", kind.word)))?;
             for (key, value) in &changes {
                 if value.is_null() {
                     entry.remove(key);
@@ -2065,7 +2068,7 @@ async fn remove_helper(
                 .and_then(serde_json::Value::as_object_mut)
                 .and_then(|helpers| helpers.remove(&id));
             gone.map(|_| ())
-                .ok_or_else(|| Refused(format!("there's no {} `{id}`", kind.word)))
+                .ok_or_else(|| Refused(format!("there is no {} `{id}`", kind.word)))
         })
         .await;
     match removed {
@@ -2120,11 +2123,11 @@ async fn camera_picture(
     ) {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("`{id}` isn't a camera or an image"),
+            format!("`{id}` is not a camera or an image"),
         );
     }
     if state.0.core.seen(&reach).state(&id).is_none() {
-        return refused(StatusCode::NOT_FOUND, format!("there's no `{id}`"));
+        return refused(StatusCode::NOT_FOUND, format!("there is no `{id}`"));
     }
     match state.0.core.camera_picture(&id).await {
         Ok(picture) => (
@@ -2145,11 +2148,11 @@ async fn camera_picture(
             .into_response(),
         Err(irori_core::CallActionError::Timeout) => refused(
             StatusCode::GATEWAY_TIMEOUT,
-            format!("`{id}` didn't send a picture in time"),
+            format!("`{id}` did not send an image in time"),
         ),
         Err(irori_core::CallActionError::NotRunning(extension)) => refused(
             StatusCode::SERVICE_UNAVAILABLE,
-            format!("`{extension}` isn't running, so `{id}` can't send a picture"),
+            format!("`{extension}` is not running, so `{id}` cannot send an image"),
         ),
         Err(irori_core::CallActionError::Failed(why)) => {
             refused(StatusCode::BAD_GATEWAY, format!("`{id}`: {why}"))
@@ -2240,7 +2243,7 @@ async fn set_extension_settings(
     let Some(overview) = core.extensions().remove(&id) else {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no extension `{id}`"),
+            format!("there is no extension `{id}`"),
         );
     };
     match save_extension_settings(&state, &id, &overview, given).await {
@@ -2285,7 +2288,7 @@ async fn save_extension_settings(
         let Some(field_schema) = properties.get(&key) else {
             return Err(Box::new(refused(
                 StatusCode::BAD_REQUEST,
-                format!("`{key}` isn't one of `{id}`'s settings"),
+                format!("`{key}` is not one of `{id}`'s settings"),
             )));
         };
         if is_write_only(field_schema, schema) {
@@ -2427,7 +2430,7 @@ async fn trigger_extension_action(
     let Some(overview) = core.extensions().remove(&id) else {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no extension `{id}`"),
+            format!("there is no extension `{id}`"),
         );
     };
     let declared = overview
@@ -2445,7 +2448,7 @@ async fn trigger_extension_action(
     if !overview.available_actions.contains(&action_id) {
         return refused(
             StatusCode::CONFLICT,
-            format!("`{action_id}` isn't available on `{id}` right now"),
+            format!("`{action_id}` is not available on `{id}` right now"),
         );
     }
     let (filled, settings) = match check_filled(action, body) {
@@ -2511,7 +2514,7 @@ async fn restarted_with_action(
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(format!(
-                "the settings were saved, but `{id}` wasn't ready again within {} seconds: try again in a moment",
+                "the settings were saved, but `{id}` was not ready within {} seconds: try again shortly",
                 RESTART_FOR_ACTION.as_secs()
             ));
         }
@@ -2564,7 +2567,7 @@ fn check_filled(
         .keys()
         .find(|key| !chosen.settings.iter().any(|s| s == *key))
     {
-        return Err(format!("\"{}\" doesn't change `{stray}`", chosen.label));
+        return Err(format!("\"{}\" does not change `{stray}`", chosen.label));
     }
     let mut filled = irori_protocol::Filled {
         way: Some(chosen.id.clone()),
@@ -2610,7 +2613,7 @@ async fn stop_extension_action(
     let Some(overview) = core.extensions().remove(&id) else {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no extension `{id}`"),
+            format!("there is no extension `{id}`"),
         );
     };
     if !overview.open_actions.contains_key(&action_id) {
@@ -2699,7 +2702,7 @@ async fn give_secret(
     let Some(extension) = core.extensions().remove(&id) else {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no extension `{id}`"),
+            format!("there is no extension `{id}`"),
         );
     };
     let asked = extension
@@ -2712,8 +2715,8 @@ async fn give_secret(
         return refused(
             StatusCode::CONFLICT,
             format!(
-                "`{id}` isn't asking for a secret there right now; it may already have one, or \
-                 have stopped waiting"
+                "`{id}` is not requesting a secret there; it may already have one, or the request \
+                 has expired"
             ),
         );
     };
@@ -2865,9 +2868,7 @@ fn needs_setup_reason(missing: &[String]) -> String {
         .map(|key| format!("`{key}`"))
         .collect::<Vec<_>>()
         .join(", ");
-    format!(
-        "waiting on a setting it can't start without: {named}. Open its settings to fill it in."
-    )
+    format!("waiting for a required setting: {named}. Open its settings to enter it.")
 }
 
 #[derive(Debug, Serialize)]
@@ -2927,7 +2928,7 @@ async fn install_official(
     let Some(item) = crate::packages::official_by_id(&id) else {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("`{id}` isn't an official extension"),
+            format!("`{id}` is not an official extension"),
         );
     };
     // There are no accounts yet (the server's own note at the top of this file), so this cannot
@@ -3314,10 +3315,10 @@ fn edit_failed(error: EditError) -> Response {
     match error {
         EditError::Refused(why) => refused(StatusCode::BAD_REQUEST, why.to_string()),
         EditError::Io(e) => {
-            tracing::error!(%e, "couldn't write the config directory");
+            tracing::error!(%e, "could not write the config directory");
             refused(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("couldn't write the config directory: {e}"),
+                format!("could not write the config directory: {e}"),
             )
         }
     }
@@ -4080,7 +4081,7 @@ mod tests {
         assert_eq!(status, StatusCode::ACCEPTED);
         assert!(
             server.restarting.load(Ordering::SeqCst),
-            "the restart was told it's a restart"
+            "the restart was told it is a restart"
         );
         assert!(
             shutdown.as_mut().poll(&mut cx).is_ready(),
@@ -4690,7 +4691,7 @@ mod tests {
         }
         // A slow machine that didn't get the demo started would otherwise fail below as a
         // confusing difference from the recording.
-        anyhow::ensure!(ready, "the demo didn't finish starting within 5 s");
+        anyhow::ensure!(ready, "the demo did not finish starting within 5 s");
         let server = Server::new(core.clone())?;
         std::fs::write(
             server.config_dir().join("devices.toml"),
@@ -5110,7 +5111,7 @@ mod tests {
         )
         .await?;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(body["error"], "there's no entity `light.nowhere`");
+        assert_eq!(body["error"], "there is no entity `light.nowhere`");
 
         // A sensor has nothing to turn on.
         let (status, body) = post(
@@ -5385,7 +5386,7 @@ mod tests {
         assert_eq!(device["description"], "On the desk");
         assert_eq!(
             device["id"], "demo_living_room_lamp",
-            "renaming it didn't move its id"
+            "renaming it did not move its id"
         );
         assert_eq!(device["area_id"], "living_room");
 
@@ -5945,7 +5946,7 @@ mod tests {
             )
             .await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(body["error"], "there's no room `nowhere`");
+        assert_eq!(body["error"], "there is no room `nowhere`");
 
         let (status, body) = server
             .json(
@@ -6113,7 +6114,7 @@ mod tests {
                 let answer = match (incoming.action_id.as_str(), incoming.way.as_deref()) {
                     ("open", None) => Ok(()),
                     ("dial", Some(_)) if dialled != settings.code.as_deref() => {
-                        Err("that's not the combination".to_owned())
+                        Err("that is not the combination".to_owned())
                     }
                     ("dial", Some("typed")) => Ok(()),
                     ("dial", Some("relabel")) => match &settings.label {
@@ -6471,7 +6472,7 @@ mod tests {
                     irori_protocol::Incoming::Unpair(unpair)
                         if unpair.unique_id.as_str() == "sleepy" && !unpair.force =>
                     {
-                        unpair.reply(Err("it didn't answer".into()));
+                        unpair.reply(Err("it did not answer".into()));
                     }
                     // The network can't be reached for this one at all, forced or not.
                     irori_protocol::Incoming::Unpair(unpair)
@@ -6900,7 +6901,7 @@ mod tests {
             .await?;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["code"], "unpair_failed");
-        assert_eq!(body["error"], "it didn't answer");
+        assert_eq!(body["error"], "it did not answer");
         assert!(known(&core, "mesh_sleepy"));
 
         let (status, body) = server
@@ -6951,7 +6952,7 @@ mod tests {
         assert!(
             body["error"]
                 .as_str()
-                .is_some_and(|why| why.contains("nothing to unpair"))
+                .is_some_and(|why| why.contains("cannot be unpaired"))
         );
         let written = std::fs::read_to_string(server.config_dir().join("devices.toml"))?;
         assert!(
@@ -7557,7 +7558,7 @@ mod tests {
                     "fields": {"combination": "1234-5678"},
                     "settings": {"label": "Front"},
                 }),
-                "doesn't change `label`",
+                "does not change `label`",
             ),
             (
                 typed(&"9".repeat(irori_types::MAX_ACTION_INPUT + 1)),
@@ -7633,7 +7634,7 @@ mod tests {
             .json("POST", "/api/extensions/safe/actions/dial", relabel)
             .await?;
         assert!(body.to_string().contains("the door says Front"), "{body}");
-        assert_eq!(starts(), before + 1, "the same label doesn't restart it");
+        assert_eq!(starts(), before + 1, "the same label does not restart it");
 
         host.shutdown().await;
         Ok(())
@@ -8036,7 +8037,7 @@ mod tests {
                         Some(entity)
                             if call.params["flow"].to_string().contains(entity.as_str()) =>
                         {
-                            serde_json::json!([{ "severity": "error", "message": "a number isn't text" }])
+                            serde_json::json!([{ "severity": "error", "message": "a number is not text" }])
                         }
                         _ => serde_json::json!([]),
                     }),
@@ -8111,7 +8112,7 @@ mod tests {
         assert!(
             plan["blocked"]
                 .as_str()
-                .is_some_and(|why| why.contains("Kettle") && why.contains("a number isn't text")),
+                .is_some_and(|why| why.contains("Kettle") && why.contains("a number is not text")),
             "{plan}"
         );
         kettle.lock().expect("the automation").fault_with = None;
@@ -8162,7 +8163,7 @@ mod tests {
             core.held_devices()
                 .iter()
                 .all(|held| held.id.as_str() != bridged),
-            "the bridged one isn't offered"
+            "the bridged one is not offered"
         );
         assert!(core.keeps_history(&switch.parse()?), "its history is kept");
         assert!(
@@ -8275,7 +8276,7 @@ mod tests {
             core.held_devices()
                 .iter()
                 .all(|held| held.id.as_str() != native),
-            "the plug's own isn't offered either while it's handed back"
+            "the plug's own is not offered either while it is handed back"
         );
         let group = std::fs::read_to_string(&helpers)?;
         assert!(
@@ -8670,7 +8671,11 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["added"], 2, "{body}");
         assert_eq!(held("mesh"), left, "the ones not chosen are still found");
-        assert_eq!(held("demo"), demo, "another extension's device isn't added");
+        assert_eq!(
+            held("demo"),
+            demo,
+            "another extension's device is not added"
+        );
         let mut in_home: Vec<String> = core.devices().iter().map(|d| d.id.to_string()).collect();
         in_home.sort();
         assert_eq!(in_home, chosen);
@@ -9740,7 +9745,7 @@ mod tests {
             "{remaining:?}"
         );
         let (status, _) = call("pause", serde_json::Value::Null).await?;
-        assert_ne!(status, StatusCode::OK, "a paused timer isn't paused again");
+        assert_ne!(status, StatusCode::OK, "a paused timer is not paused again");
         call("cancel", serde_json::Value::Null).await?;
         until("cancelled", || {
             said(&core) == Some(serde_json::json!("cancelled"))
@@ -10826,7 +10831,7 @@ mod tests {
                                     "arguments": serde_json::json!({"ops": ops}).to_string(),
                                 }}],
                             }}]}),
-                            None => said("I can't draw here."),
+                            None => said("I cannot draw here."),
                         };
                         return (
                             [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
@@ -11049,7 +11054,7 @@ mod tests {
                 .json("PUT", "/api/assistant", configure(&base, "proposes-badly"))
                 .await?;
             assert_eq!(status, StatusCode::OK, "{body}");
-            let said = lines(events(&server, "helpers", "Tell me when it's too warm").await?);
+            let said = lines(events(&server, "helpers", "Tell me when it is too warm").await?);
             assert!(
                 said.iter().all(|event| event.get("helper").is_none()),
                 "{said:?}"
@@ -11091,7 +11096,7 @@ mod tests {
             );
             let text = serde_json::Value::from(said).to_string();
             assert!(
-                text.contains("isn't installed") && text.contains("Nothing was changed"),
+                text.contains("is not installed") && text.contains("Nothing was changed"),
                 "{text}"
             );
 
@@ -11103,7 +11108,7 @@ mod tests {
             );
             let text = serde_json::Value::from(said).to_string();
             assert!(
-                text.contains("isn't installed") && text.contains("Nothing was changed"),
+                text.contains("is not installed") && text.contains("Nothing was changed"),
                 "{text}"
             );
 
@@ -11174,7 +11179,7 @@ mod tests {
             assert!(
                 events
                     .iter()
-                    .any(|event| event["delta"] == "I can't draw here.")
+                    .any(|event| event["delta"] == "I cannot draw here.")
             );
 
             // A room the home doesn't have is refused, in words the model can act on, and the
@@ -11211,7 +11216,7 @@ mod tests {
             assert!(
                 events
                     .iter()
-                    .any(|event| event["delta"] == "I can't draw here.")
+                    .any(|event| event["delta"] == "I cannot draw here.")
             );
 
             // The same tool, asked for from a conversation that isn't offered it.
@@ -11468,7 +11473,7 @@ mod tests {
 
             // Not something that isn't a picture, and not in a conversation that can't draw.
             let (_, reply) = ask("floorplan:ground", "text/html", "QUJD".into()).await?;
-            assert!(reply.contains("isn't a picture or a PDF"), "{reply}");
+            assert!(reply.contains("is not a picture or a PDF"), "{reply}");
             let (_, reply) = ask("general", "image/png", "QUJD".into()).await?;
             assert!(reply.contains("on the Floorplan page"), "{reply}");
             Ok(())
@@ -11519,7 +11524,7 @@ mod tests {
                 asked,
                 &serde_json::json!([{"kind": "area", "id": "kitchen", "name": "Kitchen"}])
             );
-            assert!(said.contains("There's no floor `attic`"), "{said}");
+            assert!(said.contains("There is no floor `attic`"), "{said}");
             assert!(said.contains("saved already"), "{said}");
 
             // One question gets only so many rooms added, however many it asks for.
@@ -11667,7 +11672,7 @@ mod tests {
             assert!(asked.contains("Automations, each with its id"), "{asked}");
             // No Automations extension runs here, and the model is told so, not left guessing.
             assert!(
-                asked.contains("isn't installed, or isn't running"),
+                asked.contains("is not installed, or is not running"),
                 "{asked}"
             );
             for tool in [
@@ -12145,7 +12150,7 @@ mod tests {
             ("the cookie alone", upload(None, None)?),
             // Not text: the code is then read from the cookie, so it is a cookie's request.
             (
-                "a header that isn't text",
+                "a header that is not text",
                 upload(None, Some(HeaderValue::from_bytes(b"\xff")?))?,
             ),
         ] {
@@ -12479,7 +12484,7 @@ mod tests {
         assert!(
             why["error"]
                 .as_str()
-                .is_some_and(|e| e.contains("don't go together"))
+                .is_some_and(|e| e.contains("incorrect user name or password"))
         );
         // Somebody who isn't there gets the same answer: it doesn't say which was wrong.
         let (status, same, _) = ask(
@@ -13002,7 +13007,7 @@ mod tests {
                 serde_json::json!({
                     "name": "Mia", "password": "let me in!", "role": "owner", "areas": ["hall"],
                 }),
-                "owner has the whole home",
+                "owner has access to the whole home",
             ),
         ] {
             let (status, why, _) = add(body).await?;
@@ -13137,7 +13142,7 @@ mod tests {
             ),
             (
                 serde_json::json!({ "name": "nico", "password": "let me in!" }),
-                "already somebody",
+                "already exists",
             ),
         ] {
             let (status, why, _) =
@@ -13282,11 +13287,11 @@ mod tests {
         for (place, said) in [
             (
                 serde_json::json!({ "time_zone": "Europe/Atlantis" }),
-                "isn't a time zone Irori knows",
+                "is not a time zone Irori knows",
             ),
             (
                 serde_json::json!({ "time_zone": "Europe Brussels" }),
-                "isn't a time zone name",
+                "is not a time zone name",
             ),
             (
                 serde_json::json!({ "location": { "latitude": 123.0, "longitude": 4.0 } }),
@@ -13660,7 +13665,7 @@ mod tests {
         assert!(
             why["error"]
                 .as_str()
-                .is_some_and(|error| error.contains("already a token")),
+                .is_some_and(|error| error.contains("already exists")),
             "{why}"
         );
 
@@ -13749,7 +13754,7 @@ mod tests {
         assert!(
             why["error"]
                 .as_str()
-                .is_some_and(|error| error.contains("can't change how the home is set up")),
+                .is_some_and(|error| error.contains("cannot change the home's configuration")),
             "{why}"
         );
 
@@ -13765,7 +13770,7 @@ mod tests {
         assert!(
             why["error"]
                 .as_str()
-                .is_some_and(|error| error.contains("there's no token called `tablet`")),
+                .is_some_and(|error| error.contains("there is no token called `tablet`")),
             "{why}"
         );
         Ok(())
@@ -13972,7 +13977,7 @@ mod tests {
         let refused = token
             .post::<serde_json::Value>("/api/tokens", &body)
             .await
-            .expect_err("a token can't mint a token");
+            .expect_err("a token cannot mint a token");
         assert_eq!(refused.status, Some(403), "{refused}");
         let said = crate::cli::explain(&refused);
         assert!(said.contains("irori login"), "{said}");
@@ -14078,7 +14083,7 @@ mod tests {
         assert!(
             why["error"]
                 .as_str()
-                .is_some_and(|error| error.contains("couldn't write it down")),
+                .is_some_and(|error| error.contains("could not save the change")),
             "{why}"
         );
         let (status, _) = bearer(&app, "GET", "/api/states", None, &secret).await?;
@@ -15460,7 +15465,7 @@ mod tests {
         for (who, cookie) in [("Leo", &leo), ("Mia", &mia)] {
             for scope in ["settings", "helpers"] {
                 let told = asked(&app, cookie, scope, "Hi").await?;
-                assert_eq!(told, "that conversation doesn't exist", "{who} {scope}");
+                assert_eq!(told, "the conversation does not exist", "{who} {scope}");
                 let (status, _, _) = call(
                     "GET",
                     &format!("/api/assistant/transcript/{scope}"),

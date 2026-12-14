@@ -112,7 +112,7 @@ pub fn command(key: u32, service: &Service) -> Result<MediaPlayerCommandRequest,
             ..Default::default()
         },
         service => {
-            return Err(format!("an ESPHome player can't do `{}`", service.name()));
+            return Err(format!("an ESPHome player cannot do `{}`", service.name()));
         }
     })
 }

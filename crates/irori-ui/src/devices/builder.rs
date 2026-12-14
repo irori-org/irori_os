@@ -153,7 +153,7 @@ impl Field {
 const PER: &[(&str, &str)] = &[("second", "Second"), ("minute", "Minute"), ("hour", "Hour")];
 const SOURCE: Field = field(
     "source",
-    "Worked out from",
+    "Calculated from",
     Widget::Source { numeric: true },
 );
 const SOURCE_FIELD: Field = field("field", "Reading", Widget::SourceField);
@@ -173,8 +173,8 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "numbers",
         word: "Number",
         prefix: "number",
-        about: "A value within a range, set with a slider or typed. A flow reads it instead \
-                of having the number written into it.",
+        about: "A value within a range, set with a slider or typed. Flows read this value instead \
+         of a fixed number.",
         example: "Evening brightness",
         shelf: Shelf::Kept,
         start: r#"{"min": 0, "max": 100, "step": 1}"#,
@@ -195,7 +195,7 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "counters",
         word: "Counter",
         prefix: "counter",
-        about: "A number that flows count up and down, and set back to where it starts.",
+        about: "A number that flows increment, decrement and reset to its initial value.",
         example: "Doorbell rings today",
         shelf: Shelf::Kept,
         start: "{}",
@@ -237,7 +237,7 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "buttons",
         word: "Button",
         prefix: "button",
-        about: "Something to press, here or from a flow, that other flows start from.",
+        about: "A button, pressed here or by a flow, that starts other flows.",
         example: "Movie time",
         shelf: Shelf::Kept,
         start: "{}",
@@ -247,7 +247,7 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "dates",
         word: "Date",
         prefix: "date",
-        about: "A calendar day you pick: when the bins go out, when the guests arrive.",
+        about: "A date: when the bins go out, when the guests arrive.",
         example: "Bins go out",
         shelf: Shelf::Kept,
         start: "{}",
@@ -257,7 +257,7 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "times",
         word: "Time",
         prefix: "time",
-        about: "A time of day you pick: when the alarm clock goes off, when the heating may start.",
+        about: "A time of day: when the alarm clock goes off, when the heating can start.",
         example: "Wake up",
         shelf: Shelf::Kept,
         start: "{}",
@@ -277,7 +277,7 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "timers",
         word: "Timer",
         prefix: "timer",
-        about: "Counts down and says when it's done: flows start it, and start from it finishing.",
+        about: "Counts down to zero. Flows can start it and can start when it finishes.",
         example: "Lights stay on",
         shelf: Shelf::Kept,
         start: r#"{"duration": 300}"#,
@@ -294,7 +294,7 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "schedules",
         word: "Schedule",
         prefix: "schedule",
-        about: "On during the hours you set out for each day of the week, on the home's clock.",
+        about: "On during the hours set for each day of the week, in the home's time zone.",
         example: "Heating hours",
         shelf: Shelf::Kept,
         start: r#"{"mon": [["06:30", "08:30"], ["17:00", "22:00"]],
@@ -309,8 +309,8 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "groups",
         word: "Group",
         prefix: "group",
-        about: "Several lights, switches, fans or covers as one: on while any is, and told as \
-                one.",
+        about: "Several lights, switches, fans or covers controlled as one. It is on while any \
+         member is on.",
         example: "Lounge lights",
         shelf: Shelf::Worked,
         start: r#"{"kind": "light", "members": []}"#,
@@ -345,8 +345,8 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "combined",
         word: "Combine",
         prefix: "combined",
-        about: "Several sensors' readings as one: their average, middle, least, most, spread, \
-                sum or latest.",
+        about: "Combines several sensor readings into one: mean, median, minimum, maximum, range, \
+         sum or latest.",
         example: "Average temperature upstairs",
         shelf: Shelf::Worked,
         start: r#"{"sources": [], "of": "mean"}"#,
@@ -371,8 +371,8 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "switch_as",
         word: "Switch as",
         prefix: "switchas",
-        about: "A switch shown as what it powers: a lamp's smart plug as a light, a fan's as a \
-                fan.",
+        about: "A switch shown as the device it powers: a lamp's smart plug as a light, a fan's \
+         plug as a fan.",
         example: "Reading lamp",
         shelf: Shelf::Worked,
         start: r#"{"as": "light"}"#,
@@ -417,7 +417,7 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "trends",
         word: "Trend",
         prefix: "trend",
-        about: "On while a reading is rising (or falling) by at least so much over a while.",
+        about: "On while a reading rises (or falls) by at least a set amount over a set time.",
         example: "Humidity rising",
         shelf: Shelf::Worked,
         start: r#"{"direction": "rising", "over": 600}"#,
@@ -426,7 +426,7 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
             SOURCE_FIELD,
             field(
                 "direction",
-                "On while it's",
+                "On while it is",
                 Widget::Pick(&[("rising", "Rising"), ("falling", "Falling")]),
             ),
             field("by", "By at least", Widget::Number("")),
@@ -437,8 +437,8 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "meters",
         word: "Meter",
         prefix: "meter",
-        about: "How much a counting reading, like an energy total, went up this hour, day, \
-                week, month or year.",
+        about: "The increase of a counter, such as an energy total, in the current hour, day, \
+         week, month or year.",
         example: "Energy today",
         shelf: Shelf::Worked,
         start: r#"{"every": "day"}"#,
@@ -461,7 +461,7 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "integrals",
         word: "Integral",
         prefix: "integral",
-        about: "The area under a reading over time: a power reading into energy used.",
+        about: "The integral of a reading over time, for example power into energy.",
         example: "Heater energy",
         shelf: Shelf::Worked,
         start: r#"{"per": "hour"}"#,
@@ -505,8 +505,8 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
         table: "history",
         word: "History",
         prefix: "history",
-        about: "How long, how often or how much of the time something was a value, today or \
-                over a while.",
+        about: "How long, how often or what percentage of time an entity had a value, today or \
+         over a period.",
         example: "Heating hours today",
         shelf: Shelf::Worked,
         start: r#"{"measure": "time"}"#,
@@ -665,15 +665,17 @@ impl Draft {
             Some(Value::String(table)) => HelperKind::of_table(&table).ok_or_else(|| {
                 let kinds: Vec<&str> = HELPER_KINDS.iter().map(|kind| kind.table).collect();
                 format!(
-                    "There's no kind of helper \"{table}\". There are: {}.",
+                    "There is no helper kind \"{table}\". Valid kinds: {}.",
                     kinds.join(", ")
                 )
             })?,
             Some(_) => {
-                return Err(format!("\"{KIND_KEY}\" is a kind of helper, in quotes."));
+                return Err(format!(
+                    "\"{KIND_KEY}\" must be a helper kind, as a quoted string."
+                ));
             }
             None => self.kind.get_untracked().ok_or_else(|| {
-                format!("Say which kind of helper it is: \"{KIND_KEY}\": \"toggles\".")
+                format!("Specify the helper kind, for example \"{KIND_KEY}\": \"toggles\".")
             })?,
         };
         self.value.set(value);
@@ -1679,8 +1681,8 @@ pub(crate) fn HelperBuilder(#[prop(into)] on_added: Callback<()>) -> impl IntoVi
                         <div class="builder-ask">
                             <crate::assistant::Spark />
                             <p>
-                                "With a model set up, the assistant can fill this in for you from \
-                                 what you say: it knows what's in your home and every kind of helper."
+                                "When a model is configured, the assistant can fill in this form \
+                                 from a description."
                             </p>
                             <a href="/settings#assistant">"Set one up in Settings"</a>
                         </div>
@@ -1726,11 +1728,11 @@ fn picker(draft: Draft) -> impl IntoView {
             {shelf(
                 Shelf::Kept,
                 "Kept by you",
-                "Values you or a flow set. They stay as they were left through restarts.",
+                "Values set by a user or a flow. They keep their values across restarts.",
             )}
             {shelf(
                 Shelf::Worked,
-                "Worked out from your home",
+                "Calculated from the home",
                 "Values Irori works out from other entities as they change.",
             )}
         </div>
@@ -1796,8 +1798,7 @@ fn code(
     };
     view! {
         <p class="muted builder-code-about">
-            "The same helper as it's kept in helpers.toml, written as JSON. Change anything; \
-             the form follows."
+            "The helper as stored in helpers.toml, in JSON. Changes here update the form."
         </p>
         <div class="json-box">
             <pre aria-hidden="true" node_ref=painted>
@@ -1851,7 +1852,7 @@ fn code(
                 </svg>
                 {move || match copied.get() {
                     Some(true) => "Copied",
-                    Some(false) => "Couldn't copy",
+                    Some(false) => "Could not copy",
                     None => "Copy",
                 }}
             </button>
@@ -1995,7 +1996,7 @@ fn try_here(entity: irori_types::Entity, start: Option<EntityState>) -> AnyView 
     view! {
         <section class="builder-preview">
             <header class="builder-preview-head">
-                <span class="builder-label">"Try it — only on this page, nothing is made or sent"</span>
+                <span class="builder-label">"Test it on this page. Nothing is created or sent."</span>
             </header>
             <div class="builder-try">
                 {crate::icons::entity(&entity.capabilities)}
@@ -2090,7 +2091,7 @@ fn check_line(checked: RwSignal<Checked>) -> impl IntoView {
                             {taken.then(|| view! {
                                 <span class="muted">
                                     {format!(
-                                        " — {} is taken, so it gets the next free id",
+                                        " ({} is in use, so the next free ID is used)",
                                         will.taken.join(", "),
                                     )}
                                 </span>

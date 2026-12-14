@@ -98,7 +98,7 @@ page's **Helpers** tab; they keep their state through restarts.
 
 **Config files.** Everything you set (rooms, device and entity names, extension settings, keys)
 is kept in plain TOML files in the config directory, and the page writes the same files you
-would. Never commit `secrets.toml`. Edit the files by hand if you like: Irori picks up changes
-within a couple of seconds. A file that doesn't parse is ignored, with the reason in the log, and
+would. Never commit `secrets.toml`. The files can also be edited by hand: Irori applies changes
+within a few seconds. A file that does not parse is ignored, with the reason in the log, and
 the last good version keeps running. [docs/specs/config.md](specs/config.md) describes each
 file.
