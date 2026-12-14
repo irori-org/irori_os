@@ -59,8 +59,8 @@ Vision: [INSPIRATION.md](INSPIRATION.md).
 | X9 | App contributions | Pages under `/apps/<id>/` beyond the sidebar slot that C31 delivered (config editor, log viewer, terminal) | - | C17, C26, C31 |
 | X10 | AI providers | `irori-assist`: Anthropic, OpenAI-compatible, and a local Ollama that Irori installs and manages. Settings, chats for the home, a device, an automation and Settings, and read-only tools are in, plus `propose_helper` and `propose_flow`, which fill a copy the person has open and do not write until Create or Save. No service calls | 🟠 | |
 | X11 | AI rule authoring | Natural language → validated flow; "why did/didn't this fire?". Explaining a run is in. Authoring is in for the automation open in the editor, saved or new, with a cloud model: the suggestion lands on the canvas, unsaved, and can be backtested | 🟠 | X10, X19 |
-| X12 | Dashboards & cards | Sandboxed HTML dashboards with `irori.js` bridge, installable as extensions | - | C17 |
-| X13 | AI dashboards | Generate dashboards from a prompt | - | X10, X12 |
+| X12 | Dashboards | Web pages laid out however their author wants, written by AI, that reach the home only through `irori.js` and the entities their `dashboard.toml` names (`docs/specs/dashboards.md`, #154). Kept in the config directory with versions; shown at `/d/<id>`, full-screen for a wall tablet; pushed from the command line. Still open: dashboards and cards shipped by extensions, live camera video, a ready-made dashboard | 🟠 | C17, C31 |
+| X13 | AI dashboards | Any AI writes a dashboard from the author's guide Irori serves (`/irori/v1/guide.md`). Still open: the assistant inside Irori writing one | 🟠 | X10, X12 |
 | X14 | HA backend adapter | Visualizer and AI features against an existing HA instance | - | X19 |
 | X15 | HA automation importer | HA YAML → Irori flows, with a report of what didn't convert | - | X19 |
 | X16 | Z-Wave | Via `zwave-js-server` | - | C17 |

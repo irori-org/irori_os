@@ -34,6 +34,7 @@ mod apps;
 mod assistant;
 mod auth;
 mod backups;
+mod dashboards;
 mod handover;
 mod live;
 mod people;
@@ -87,6 +88,8 @@ struct Inner {
     setup_code: setup_code::SetupCode,
     /// Live sockets and extension sockets, so a sign-out or a revocation can close them.
     sockets: live::Sockets,
+    /// The keys in dashboards' addresses, and the lock their writes take.
+    dashboards: dashboards::Boards,
     /// The questions the assistant is in the middle of answering, by conversation.
     #[cfg(feature = "assist")]
     turns: crate::assistant::Turns,
@@ -114,6 +117,7 @@ impl AppState {
             auth: auth::Auth::open(&db),
             setup_code: setup_code::SetupCode::new(db.path.parent().unwrap_or(&db.path)),
             sockets: live::Sockets::default(),
+            dashboards: dashboards::Boards::default(),
             db,
             build: BuildInfo::current(),
             core,
@@ -317,6 +321,7 @@ pub fn router(state: AppState) -> Router {
         );
     router
         .merge(backups::routes())
+        .merge(dashboards::routes())
         .fallback(get(ui::serve))
         // Over everything, the page included: one place decides who may ask for what.
         .layer(axum::middleware::from_fn_with_state(

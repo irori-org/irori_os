@@ -1,0 +1,704 @@
+//! Dashboards (`docs/specs/dashboards.md`): web pages kept in `$CONFIG/dashboards/<id>/`, each
+//! with a `dashboard.toml` saying what it may reach, and the API that reads, saves and restores
+//! them.
+//!
+//! A dashboard's page is served like an extension's page (`server/apps.rs`): into the shell's
+//! sandboxed frame, with no cookie and the same Content-Security-Policy. Its address carries a
+//! key Irori makes for each dashboard when it starts, so the files are not open to anyone who
+//! has not been given the dashboard. The shell checks every bridge message against the
+//! dashboard's lists, which it takes from this server and never from the page.
+
+use std::collections::BTreeMap;
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use irori_types::dashboard::{self, DESCRIPTION, Dashboard};
+use irori_types::{DashboardId, PackagePath, UserId};
+use serde::{Deserialize, Serialize};
+
+use super::auth::Actor;
+use super::trail::Trail;
+use super::{AppState, refused};
+
+/// The folder in the config directory that holds the dashboards.
+pub const FOLDER: &str = "dashboards";
+/// Where each dashboard's versions are kept, inside [`FOLDER`]. Hidden, so it is never taken for
+/// a dashboard and never served.
+const VERSIONS: &str = ".versions";
+/// How many versions of one dashboard are kept.
+const KEPT_VERSIONS: u32 = 50;
+/// The most a saved dashboard's request may be: its files, written as JSON.
+const MOST_BODY: usize = 4 * 1024 * 1024;
+
+/// The keys in the dashboards' addresses, made when Irori starts, and the lock every write takes.
+#[derive(Debug, Default)]
+pub struct Boards {
+    keys: Mutex<BTreeMap<DashboardId, String>>,
+    writing: tokio::sync::Mutex<()>,
+}
+
+impl Boards {
+    /// The key in `id`'s address, made the first time it is asked for.
+    fn key_for(&self, id: &DashboardId) -> String {
+        let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        keys.entry(id.clone())
+            .or_insert_with(|| {
+                let mut bytes = [0u8; 16];
+                getrandom::fill(&mut bytes).expect("the OS must be able to hand over random bytes");
+                super::auth::hex(&bytes)
+            })
+            .clone()
+    }
+
+    /// The dashboard a key belongs to.
+    fn id_for(&self, key: &str) -> Option<DashboardId> {
+        self.keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(_, known)| known.as_str() == key)
+            .map(|(id, _)| id.clone())
+    }
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/dashboards", get(list))
+        .route(
+            "/api/dashboards/{id}",
+            get(read)
+                .put(save)
+                .delete(remove)
+                .layer(axum::extract::DefaultBodyLimit::max(MOST_BODY)),
+        )
+        .route("/api/dashboards/{id}/versions", get(versions))
+        .route(
+            "/api/dashboards/{id}/versions/{version}/restore",
+            post(restore),
+        )
+        .route("/boards/{key}/", get(page_index))
+        .route("/boards/{key}/{*path}", get(page_file))
+        .route("/irori/v1/{file}", get(script))
+}
+
+// ---- What is on disk --------------------------------------------------------------------
+
+/// One dashboard as it is kept: its description and its page's files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saved {
+    pub dashboard: Dashboard,
+    pub files: BTreeMap<String, String>,
+}
+
+/// One kept version.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Version {
+    version: u32,
+    saved_at: jiff::Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<UserId>,
+    #[serde(flatten)]
+    saved: Saved,
+}
+
+fn folder(config: &FsPath) -> PathBuf {
+    config.join(FOLDER)
+}
+
+/// Every dashboard that can be read, by id. One whose description is broken is left out and
+/// said in the log, so one mistake doesn't hide the rest.
+pub fn all(config: &FsPath) -> Vec<(DashboardId, Dashboard)> {
+    let Ok(entries) = std::fs::read_dir(folder(config)) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(DashboardId, Dashboard)> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| {
+            let id =
+                DashboardId::try_from(entry.file_name().to_string_lossy().into_owned()).ok()?;
+            match description(&entry.path()) {
+                Ok(dashboard) => Some((id, dashboard)),
+                Err(why) => {
+                    tracing::warn!(dashboard = %id, "dashboard left out: {why}");
+                    None
+                }
+            }
+        })
+        .collect();
+    found.sort_by(|a, b| a.1.name.cmp(&b.1.name).then(a.0.cmp(&b.0)));
+    found
+}
+
+fn description(dir: &FsPath) -> Result<Dashboard, String> {
+    let text = std::fs::read_to_string(dir.join(DESCRIPTION))
+        .map_err(|error| format!("{DESCRIPTION} could not be read: {error}"))?;
+    let dashboard: Dashboard =
+        toml::from_str(&text).map_err(|error| format!("{DESCRIPTION}: {error}"))?;
+    dashboard
+        .check()
+        .map_err(|why| format!("{DESCRIPTION}: {why}"))?;
+    Ok(dashboard)
+}
+
+/// One dashboard, whole. `None` when there is none by that id, or it can't be read.
+pub fn one(config: &FsPath, id: &DashboardId) -> Option<Saved> {
+    let dir = folder(config).join(id.as_str());
+    let dashboard = description(&dir).ok()?;
+    let mut files = BTreeMap::new();
+    gather(&dir, &dir, &mut files).ok()?;
+    files.remove(DESCRIPTION);
+    Some(Saved { dashboard, files })
+}
+
+/// The page's text files under `dir`, by their path from `root`. Hidden names are left out, as
+/// they are never served.
+fn gather(
+    root: &FsPath,
+    dir: &FsPath,
+    files: &mut BTreeMap<String, String>,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            gather(root, &path, files)?;
+        } else if let (Ok(relative), Ok(text)) =
+            (path.strip_prefix(root), std::fs::read_to_string(&path))
+        {
+            let relative = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            files.insert(relative, text);
+        }
+    }
+    Ok(())
+}
+
+/// The newest version kept, or 0 for a dashboard made by hand and never saved through Irori.
+fn newest(config: &FsPath, id: &DashboardId) -> u32 {
+    kept(config, id).last().copied().unwrap_or(0)
+}
+
+/// The versions kept, oldest first.
+fn kept(config: &FsPath, id: &DashboardId) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(folder(config).join(VERSIONS).join(id.as_str())) else {
+        return Vec::new();
+    };
+    let mut numbers: Vec<u32> = entries
+        .flatten()
+        .filter_map(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .strip_suffix(".json")?
+                .parse()
+                .ok()
+        })
+        .collect();
+    numbers.sort_unstable();
+    numbers
+}
+
+fn version_file(config: &FsPath, id: &DashboardId, version: u32) -> PathBuf {
+    folder(config)
+        .join(VERSIONS)
+        .join(id.as_str())
+        .join(format!("{version}.json"))
+}
+
+/// Writes `saved` as dashboard `id`, replacing all of what was there, and keeps it as a new
+/// version. Saving what is already there changes nothing and answers the version it has.
+pub fn write(
+    config: &FsPath,
+    id: &DashboardId,
+    saved: &Saved,
+    by: Option<&UserId>,
+) -> Result<u32, String> {
+    saved.dashboard.check()?;
+    dashboard::check_files(&saved.files)?;
+    let current = newest(config, id);
+    if current > 0 && one(config, id).as_ref() == Some(saved) {
+        return Ok(current);
+    }
+    let root = folder(config);
+    let failed = |error: std::io::Error| format!("the dashboard could not be written: {error}");
+    std::fs::create_dir_all(&root).map_err(failed)?;
+    // Written beside it first, then swapped in, so a failure halfway leaves the old one whole.
+    let staged = root.join(format!(".{id}.new"));
+    let _ = std::fs::remove_dir_all(&staged);
+    std::fs::create_dir_all(&staged).map_err(failed)?;
+    let description = toml::to_string_pretty(&saved.dashboard)
+        .map_err(|error| format!("the description could not be written: {error}"))?;
+    std::fs::write(staged.join(DESCRIPTION), description).map_err(failed)?;
+    for (path, text) in &saved.files {
+        let path = PackagePath::try_from(path.clone()).map_err(|why| why.to_string())?;
+        let file = staged.join(path.as_str());
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).map_err(failed)?;
+        }
+        std::fs::write(file, text).map_err(failed)?;
+    }
+    let target = root.join(id.as_str());
+    let old = root.join(format!(".{id}.old"));
+    let _ = std::fs::remove_dir_all(&old);
+    if target.exists() {
+        std::fs::rename(&target, &old).map_err(failed)?;
+    }
+    std::fs::rename(&staged, &target).map_err(failed)?;
+    let _ = std::fs::remove_dir_all(&old);
+
+    let version = current + 1;
+    let kept_file = version_file(config, id, version);
+    if let Some(parent) = kept_file.parent() {
+        std::fs::create_dir_all(parent).map_err(failed)?;
+    }
+    let record = Version {
+        version,
+        saved_at: jiff::Timestamp::now(),
+        by: by.cloned(),
+        saved: saved.clone(),
+    };
+    let text = serde_json::to_string(&record)
+        .map_err(|error| format!("the version could not be written: {error}"))?;
+    std::fs::write(kept_file, text).map_err(failed)?;
+    for old in kept(config, id)
+        .into_iter()
+        .take_while(|old| *old + KEPT_VERSIONS <= version)
+    {
+        let _ = std::fs::remove_file(version_file(config, id, old));
+    }
+    Ok(version)
+}
+
+fn forget(config: &FsPath, id: &DashboardId) -> Result<bool, String> {
+    let root = folder(config);
+    let dir = root.join(id.as_str());
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    std::fs::remove_dir_all(&dir)
+        .map_err(|error| format!("the dashboard could not be removed: {error}"))?;
+    let _ = std::fs::remove_dir_all(root.join(VERSIONS).join(id.as_str()));
+    Ok(true)
+}
+
+fn version(config: &FsPath, id: &DashboardId, version: u32) -> Option<Version> {
+    let text = std::fs::read_to_string(version_file(config, id, version)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+// ---- The API --------------------------------------------------------------------------
+
+/// One dashboard in the list.
+#[derive(Debug, Serialize)]
+struct Entry {
+    id: DashboardId,
+    name: String,
+    theme: dashboard::Theme,
+    bridge: u32,
+    entities: Vec<String>,
+    control: Vec<String>,
+    /// Who may open it besides the owner. Only an owner is told.
+    people: Vec<UserId>,
+    version: u32,
+    /// Where the shell frames its page.
+    src: String,
+}
+
+/// Whether `who` may open `dashboard` (`docs/specs/dashboards.md` §3).
+fn may_open(who: &Actor, dashboard: &Dashboard) -> bool {
+    who.owner
+        || who.token.is_some()
+        || who
+            .user
+            .as_ref()
+            .is_some_and(|user| dashboard.open_to(&user.id))
+}
+
+async fn list(
+    State(state): State<AppState>,
+    axum::Extension(who): axum::Extension<Actor>,
+) -> Json<Vec<Entry>> {
+    let config = state.0.config.dir().await;
+    let boards = &state.0.dashboards;
+    Json(
+        all(&config)
+            .into_iter()
+            .filter(|(_, dashboard)| may_open(&who, dashboard))
+            .map(|(id, dashboard)| Entry {
+                src: format!("/boards/{}/", boards.key_for(&id)),
+                version: newest(&config, &id),
+                name: dashboard.name,
+                theme: dashboard.theme,
+                bridge: dashboard.bridge,
+                entities: dashboard.entities,
+                control: dashboard.control,
+                people: if who.owner {
+                    dashboard.people
+                } else {
+                    Vec::new()
+                },
+                id,
+            })
+            .collect(),
+    )
+}
+
+#[derive(Debug, Serialize)]
+struct Whole {
+    id: DashboardId,
+    #[serde(flatten)]
+    saved: Saved,
+    version: u32,
+}
+
+fn no_such(id: &DashboardId) -> Response {
+    refused(
+        StatusCode::NOT_FOUND,
+        format!("there is no dashboard `{id}`"),
+    )
+}
+
+async fn read(State(state): State<AppState>, Path(id): Path<DashboardId>) -> Response {
+    let config = state.0.config.dir().await;
+    match one(&config, &id) {
+        Some(saved) => Json(Whole {
+            version: newest(&config, &id),
+            saved,
+            id,
+        })
+        .into_response(),
+        None => no_such(&id),
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct SaveAnswer {
+    version: u32,
+    /// Patterns that match no entity the home has now.
+    warnings: Vec<String>,
+}
+
+async fn save(
+    State(state): State<AppState>,
+    axum::Extension(who): axum::Extension<Actor>,
+    axum::Extension(trail): axum::Extension<Trail>,
+    Path(id): Path<DashboardId>,
+    Json(saved): Json<Saved>,
+) -> Response {
+    trail.target(id.as_str());
+    let config = state.0.config.dir().await;
+    let written = {
+        let _writing = state.0.dashboards.writing.lock().await;
+        write(&config, &id, &saved, who.user.as_ref().map(|user| &user.id))
+    };
+    match written {
+        Ok(version) => {
+            let entities = state.0.core.entities();
+            let ids: Vec<&str> = entities.iter().map(|entity| entity.id.as_str()).collect();
+            let warnings = saved
+                .dashboard
+                .unmatched(&ids)
+                .into_iter()
+                .map(|pattern| format!("`{pattern}` matches no entity in the home now"))
+                .collect();
+            Json(SaveAnswer { version, warnings }).into_response()
+        }
+        Err(why) => refused(StatusCode::UNPROCESSABLE_ENTITY, why),
+    }
+}
+
+async fn remove(
+    State(state): State<AppState>,
+    axum::Extension(trail): axum::Extension<Trail>,
+    Path(id): Path<DashboardId>,
+) -> Response {
+    trail.target(id.as_str());
+    let config = state.0.config.dir().await;
+    let removed = {
+        let _writing = state.0.dashboards.writing.lock().await;
+        forget(&config, &id)
+    };
+    match removed {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => no_such(&id),
+        Err(why) => refused(StatusCode::INTERNAL_SERVER_ERROR, why),
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct VersionEntry {
+    version: u32,
+    saved_at: jiff::Timestamp,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    by: Option<UserId>,
+}
+
+async fn versions(State(state): State<AppState>, Path(id): Path<DashboardId>) -> Response {
+    let config = state.0.config.dir().await;
+    if one(&config, &id).is_none() {
+        return no_such(&id);
+    }
+    let mut entries: Vec<VersionEntry> = kept(&config, &id)
+        .into_iter()
+        .filter_map(|number| version(&config, &id, number))
+        .map(|kept| VersionEntry {
+            version: kept.version,
+            saved_at: kept.saved_at,
+            by: kept.by,
+        })
+        .collect();
+    entries.reverse();
+    Json(entries).into_response()
+}
+
+async fn restore(
+    State(state): State<AppState>,
+    axum::Extension(who): axum::Extension<Actor>,
+    axum::Extension(trail): axum::Extension<Trail>,
+    Path((id, number)): Path<(DashboardId, u32)>,
+) -> Response {
+    trail.target(id.as_str());
+    trail.detail(format!("version {number}"));
+    let config = state.0.config.dir().await;
+    let Some(kept) = version(&config, &id, number) else {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("dashboard `{id}` has no version {number}"),
+        );
+    };
+    let written = {
+        let _writing = state.0.dashboards.writing.lock().await;
+        write(
+            &config,
+            &id,
+            &kept.saved,
+            who.user.as_ref().map(|user| &user.id),
+        )
+    };
+    match written {
+        Ok(version) => Json(serde_json::json!({ "version": version })).into_response(),
+        Err(why) => refused(StatusCode::UNPROCESSABLE_ENTITY, why),
+    }
+}
+
+// ---- The page and the script ------------------------------------------------------------
+
+async fn page_index(
+    state: State<AppState>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    page(state, key, String::new(), &headers).await
+}
+
+async fn page_file(
+    state: State<AppState>,
+    Path((key, path)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    page(state, key, path, &headers).await
+}
+
+async fn page(
+    State(state): State<AppState>,
+    key: String,
+    path: String,
+    headers: &HeaderMap,
+) -> Response {
+    if super::apps::opened_on_its_own(headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            "This is part of a dashboard. Open it from IroriOS: /dashboards\n",
+        )
+            .into_response();
+    }
+    let gone = || refused(StatusCode::NOT_FOUND, "no such dashboard file".to_owned());
+    let Some(id) = state.0.dashboards.id_for(&key) else {
+        return gone();
+    };
+    let relative = if path.is_empty() {
+        dashboard::ENTRY.to_owned()
+    } else {
+        path
+    };
+    let Ok(relative) = PackagePath::try_from(relative) else {
+        return gone();
+    };
+    if relative.as_str() == DESCRIPTION {
+        return gone();
+    }
+    let config = state.0.config.dir().await;
+    let file = folder(&config).join(id.as_str()).join(relative.as_str());
+    match std::fs::read(&file) {
+        Ok(bytes) => {
+            let mut response = bytes.into_response();
+            let out = response.headers_mut();
+            out.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(super::apps::content_type(&file)),
+            );
+            if let Ok(policy) = HeaderValue::from_str(&super::apps::page_csp(headers)) {
+                out.insert(header::CONTENT_SECURITY_POLICY, policy);
+            }
+            out.insert(
+                header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                HeaderValue::from_static("*"),
+            );
+            out.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            response
+        }
+        Err(_) => gone(),
+    }
+}
+
+/// `irori.js`, its type definitions, and the guide for authors.
+pub const SCRIPT: &str = include_str!("../../dashboards/irori.js");
+pub const TYPES: &str = include_str!("../../dashboards/irori.d.ts");
+pub const GUIDE: &str = include_str!("../../dashboards/guide.md");
+
+async fn script(Path(file): Path<String>) -> Response {
+    let (body, kind) = match file.as_str() {
+        "irori.js" => (SCRIPT, "text/javascript; charset=utf-8"),
+        "irori.d.ts" => (TYPES, "text/plain; charset=utf-8"),
+        "guide.md" => (GUIDE, "text/markdown; charset=utf-8"),
+        _ => return refused(StatusCode::NOT_FOUND, format!("there is no `{file}`")),
+    };
+    let mut response = body.into_response();
+    let out = response.headers_mut();
+    out.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    // A dashboard's page has an origin of its own, so loading this module is a cross-origin
+    // fetch.
+    out.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    out.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn board(name: &str) -> Saved {
+        Saved {
+            dashboard: Dashboard {
+                name: name.to_owned(),
+                bridge: dashboard::BRIDGE,
+                theme: dashboard::Theme::Dark,
+                entities: vec!["light.*".to_owned()],
+                control: Vec::new(),
+                people: Vec::new(),
+            },
+            files: BTreeMap::from([
+                ("index.html".to_owned(), "<!doctype html>".to_owned()),
+                ("js/app.js".to_owned(), "export {}".to_owned()),
+            ]),
+        }
+    }
+
+    fn id(text: &str) -> DashboardId {
+        DashboardId::try_from(text.to_owned()).expect("an id")
+    }
+
+    #[test]
+    fn a_save_is_read_back_whole_and_kept_as_a_version() -> anyhow::Result<()> {
+        let config = tempfile::tempdir()?;
+        let hall = id("hall");
+        assert_eq!(write(config.path(), &hall, &board("Hall"), None), Ok(1));
+        assert_eq!(one(config.path(), &hall), Some(board("Hall")));
+        // The same again is no new version.
+        assert_eq!(write(config.path(), &hall, &board("Hall"), None), Ok(1));
+        assert_eq!(write(config.path(), &hall, &board("Hallway"), None), Ok(2));
+        assert_eq!(kept(config.path(), &hall), vec![1, 2]);
+        let first = version(config.path(), &hall, 1).expect("kept");
+        assert_eq!(first.saved, board("Hall"));
+        // A file that is no longer part of it is gone.
+        let mut smaller = board("Hallway");
+        smaller.files.remove("js/app.js");
+        write(config.path(), &hall, &smaller, None).map_err(anyhow::Error::msg)?;
+        assert!(!config.path().join("dashboards/hall/js/app.js").exists());
+        assert_eq!(all(config.path()).len(), 1, "versions are not a dashboard");
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_newest_versions_are_kept() -> anyhow::Result<()> {
+        let config = tempfile::tempdir()?;
+        let hall = id("hall");
+        for n in 0..(KEPT_VERSIONS + 3) {
+            write(config.path(), &hall, &board(&format!("Hall {n}")), None)
+                .map_err(anyhow::Error::msg)?;
+        }
+        let kept = kept(config.path(), &hall);
+        assert_eq!(kept.len(), KEPT_VERSIONS as usize);
+        assert_eq!(kept.first(), Some(&4));
+        Ok(())
+    }
+
+    #[test]
+    fn a_broken_dashboard_is_refused_and_one_on_disk_is_left_out() -> anyhow::Result<()> {
+        let config = tempfile::tempdir()?;
+        let mut broken = board("Hall");
+        broken.dashboard.entities = vec!["light".to_owned()];
+        assert!(write(config.path(), &id("hall"), &broken, None).is_err());
+        let mut no_page = board("Hall");
+        no_page.files.remove("index.html");
+        assert!(write(config.path(), &id("hall"), &no_page, None).is_err());
+
+        write(config.path(), &id("good"), &board("Good"), None).map_err(anyhow::Error::msg)?;
+        let bad = config.path().join("dashboards/bad");
+        std::fs::create_dir_all(&bad)?;
+        std::fs::write(bad.join("dashboard.toml"), "name = 3")?;
+        let found: Vec<String> = all(config.path())
+            .into_iter()
+            .map(|(id, _)| id.to_string())
+            .collect();
+        assert_eq!(found, vec!["good"]);
+        Ok(())
+    }
+
+    #[test]
+    fn removing_takes_the_versions_with_it() -> anyhow::Result<()> {
+        let config = tempfile::tempdir()?;
+        let hall = id("hall");
+        write(config.path(), &hall, &board("Hall"), None).map_err(anyhow::Error::msg)?;
+        assert_eq!(forget(config.path(), &hall), Ok(true));
+        assert!(one(config.path(), &hall).is_none());
+        assert!(kept(config.path(), &hall).is_empty());
+        assert_eq!(forget(config.path(), &hall), Ok(false));
+        Ok(())
+    }
+
+    #[test]
+    fn a_key_names_one_dashboard_and_is_the_same_until_restart() {
+        let boards = Boards::default();
+        let hall = id("hall");
+        let key = boards.key_for(&hall);
+        assert_eq!(key.len(), 32);
+        assert_eq!(boards.key_for(&hall), key);
+        assert_ne!(boards.key_for(&id("kitchen")), key);
+        assert_eq!(boards.id_for(&key), Some(hall));
+        assert_eq!(boards.id_for("guess"), None);
+    }
+}
