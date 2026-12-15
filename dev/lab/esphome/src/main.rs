@@ -1,8 +1,13 @@
 //! Four plaintext ESPHome boards, plus one encrypted board, announced on `_esphomelib._tcp`.
+//! The two "Bluetooth Proxy" boards are Bluetooth proxies too: subscribed to, each sends the
+//! adverts of the made-up SwitchBot meters it hears, every two seconds (`PROXIED`).
 //!
 //! Runs in the Pi container's network namespace (`dev/pi up --lab`). The ESPHome extension
 //! discovers them the same way it discovers a board on a desk. This crate is its own workspace
 //! so it is not linked into `irori` or the extension.
+//!
+//! `--loopback` runs it on this machine instead: the boards listen on 127.0.0.1 and are announced
+//! on the loopback interface only, so nothing on the home's network hears of them.
 
 mod frame;
 
@@ -20,11 +25,12 @@ use esphome_client::types::{
     ListEntitiesValveResponse, LockStateResponse, NumberStateResponse, SelectStateResponse,
     SensorStateResponse, SirenStateResponse, TextStateResponse, ValveStateResponse,
 };
+use esphome_client::types::{BluetoothLeRawAdvertisement, BluetoothLeRawAdvertisementsResponse};
 use esphome_client::types::{
     ListEntitiesUpdateResponse, ListEntitiesWaterHeaterResponse, UpdateStateResponse,
     WaterHeaterStateResponse,
 };
-use mdns_sd::{ServiceDaemon, ServiceInfo};
+use mdns_sd::{IfKind, ServiceDaemon, ServiceInfo};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -108,10 +114,86 @@ const BOARDS: &[Board] = &[
     },
 ];
 
+/// Proxy feature flags: passive scanning and raw adverts.
+const PROXY_FEATURES: u32 = 1 | (1 << 5);
+
+/// Made-up SwitchBot Meter Pro CO2s: which proxy hears each (by hostname), how loud, and the
+/// temperature it says in tenths of a degree. The second is heard by both proxies.
+const PROXIED: &[(&str, [u8; 6], i32, u8)] = &[
+    (
+        "lab-bt-d82104",
+        [0x02, 0x5B, 0x00, 0x00, 0x00, 0x01],
+        -64,
+        4,
+    ),
+    (
+        "lab-bt-d82104",
+        [0x02, 0x5B, 0x00, 0x00, 0x00, 0x02],
+        -83,
+        1,
+    ),
+    (
+        "lab-bt-2b0900",
+        [0x02, 0x5B, 0x00, 0x00, 0x00, 0x02],
+        -71,
+        1,
+    ),
+    (
+        "lab-bt-2b0900",
+        [0x02, 0x5B, 0x00, 0x00, 0x00, 0x03],
+        -58,
+        8,
+    ),
+];
+
+fn is_proxy(board: &Board) -> bool {
+    board.model == "bluetooth-proxy"
+}
+
+/// What a proxy hears: each meter's advert as ESPHome sends it raw, AD structures of the advert
+/// and its scan response.
+fn heard(board: &Board) -> EspHomeMessage {
+    let advertisements = PROXIED
+        .iter()
+        .filter(|(proxy, ..)| *proxy == board.hostname)
+        .map(|(_, mac, rssi, tenths)| {
+            let mut data = vec![0x02, 0x01, 0x06, 0x13, 0xFF, 0x69, 0x09];
+            data.extend(mac);
+            // 22.x °C, 40 % humidity, 1101 ppm, as the SwitchBot extension's own tests say.
+            data.extend([
+                0x3f, 0x4c, *tenths, 0x96, 0x3c, 0x00, 0x1a, 0x04, 0x4d, 0x20,
+            ]);
+            data.extend([0x06, 0x16, 0x3D, 0xFD, 0x35, 0x00, 0x4c]);
+            let mut address = [0_u8; 8];
+            address[2..].copy_from_slice(mac);
+            BluetoothLeRawAdvertisement {
+                address: u64::from_be_bytes(address),
+                rssi: *rssi,
+                address_type: 1,
+                data,
+            }
+        })
+        .collect();
+    EspHomeMessage::BluetoothLeRawAdvertisementsResponse(BluetoothLeRawAdvertisementsResponse {
+        advertisements,
+    })
+}
+
 #[tokio::main]
 async fn main() {
-    let ip = lan_v4().unwrap_or(Ipv4Addr::UNSPECIFIED);
+    let loopback = std::env::args().any(|arg| arg == "--loopback");
+    let ip = if loopback {
+        Ipv4Addr::LOCALHOST
+    } else {
+        lan_v4().unwrap_or(Ipv4Addr::UNSPECIFIED)
+    };
     let mdns = ServiceDaemon::new().expect("mDNS");
+    if loopback {
+        mdns.disable_interface(IfKind::All)
+            .expect("mDNS interfaces");
+        mdns.enable_interface(IfKind::LoopbackV4)
+            .expect("mDNS on loopback");
+    }
     println!("irori lab ESPHome on {ip}");
     println!(
         "encrypted device {} key {}",
@@ -121,7 +203,12 @@ async fn main() {
 
     let mut tasks = Vec::new();
     for board in BOARDS {
-        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+        let bind = if loopback {
+            Ipv4Addr::LOCALHOST
+        } else {
+            Ipv4Addr::UNSPECIFIED
+        };
+        let listener = TcpListener::bind(SocketAddr::from((bind, 0)))
             .await
             .expect("a port");
         let port = listener.local_addr().expect("addr").port();
@@ -185,10 +272,29 @@ async fn listen(listener: TcpListener, board: Board) {
 
 async fn serve_plain(mut stream: TcpStream, board: Board) {
     let mut buffer = Vec::new();
+    // A proxy someone subscribed to sends what it hears every two seconds.
+    let mut subscribed = false;
+    let mut every = tokio::time::interval(std::time::Duration::from_secs(2));
     loop {
-        let Some(message) = read_plain(&mut stream, &mut buffer).await else {
+        let message = tokio::select! {
+            message = read_plain(&mut stream, &mut buffer) => message,
+            _ = every.tick(), if subscribed => {
+                if stream.write_all(&frame::encode(heard(&board))).await.is_err() {
+                    return;
+                }
+                continue;
+            }
+        };
+        let Some(message) = message else {
             return;
         };
+        if matches!(
+            message,
+            EspHomeMessage::SubscribeBluetoothLeAdvertisementsRequest(_)
+        ) && is_proxy(&board)
+        {
+            subscribed = true;
+        }
         for answer in answers(message, &board) {
             if stream.write_all(&frame::encode(answer)).await.is_err() {
                 return;
@@ -347,6 +453,7 @@ fn device_info(board: &Board) -> DeviceInfoResponse {
         manufacturer: "Espressif".to_owned(),
         esphome_version: "2026.7.4".to_owned(),
         suggested_area: board.area.to_owned(),
+        bluetooth_proxy_feature_flags: if is_proxy(board) { PROXY_FEATURES } else { 0 },
         ..Default::default()
     }
 }

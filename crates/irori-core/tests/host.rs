@@ -3020,6 +3020,102 @@ async fn a_protocol_answers_only_the_extensions_it_names() {
     host.shutdown().await;
 }
 
+/// A built-in protocol asking another: it's the one asked that decides, by its `answers`.
+struct Asking;
+impl Protocol for Asking {
+    type Config = NoSettings;
+    const MANIFEST: &'static str = r#"
+        [extension]
+        id = "automations"
+        name = "Asking"
+        version = "0.1.0"
+        irori = ">=0.0.0"
+
+        [[contributes.protocol]]
+        iot_class = "local_push"
+        entity_kinds = ["light"]
+    "#;
+    async fn run(_: NoSettings, mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
+        let asker = ctx.asker();
+        let bridge = ExtensionId::try_from("bridge").expect("valid");
+        let answer = asker.ask(&bridge, "list", serde_json::json!({})).await;
+        // Said through its health, the one thing a test can read back from it.
+        let said = match answer {
+            Ok(value) if value["from"] == "automations" => "answered".to_owned(),
+            other => format!("{other:?}"),
+        };
+        ctx.set_health(Health::Degraded(said)).await;
+        while ctx.next().await.is_some() {}
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_protocol_asks_another_protocol_that_answers_it() {
+    let core = Core::new(Arc::new(SystemClock));
+    let host = ExtensionHost::start(
+        &core,
+        vec![
+            builtin::<Bridge>().expect("a builtin"),
+            builtin::<Asking>().expect("a builtin"),
+        ],
+        Timing::default(),
+    )
+    .expect("starts");
+    eventually("the asker got its answer", || {
+        status(&core, "automations")
+            == Some(ExtensionStatus::Degraded {
+                reason: "answered".into(),
+            })
+    })
+    .await;
+    host.shutdown().await;
+}
+
+/// A protocol running as its own process asks over the wire: `ask_extension` out, and the
+/// core's `answer` with the same id back.
+#[tokio::test]
+async fn a_process_protocol_asks_another_extension_over_the_wire() {
+    let core = Core::new(Arc::new(SystemClock));
+    let packages_dir = tempfile::tempdir().expect("temp dir");
+    let dir = packages_dir.path();
+    let answered = dir.join("answered");
+    // `bridge` answers only `automations`, so the process takes that id.
+    script_package(
+        dir,
+        "automations",
+        &format!(
+            r#"#!/bin/sh
+read hello
+echo '{{"type":"ask_extension","id":7,"extension":"bridge","method":"list","params":{{}}}}'
+while read line; do
+  case "$line" in *'"answer"'*) echo "$line" > '{}' ;; esac
+done
+"#,
+            answered.display()
+        ),
+    );
+    let host = ExtensionHost::start_with_packages(
+        &core,
+        vec![builtin::<Bridge>().expect("a builtin")],
+        Timing::default(),
+        dir.to_path_buf(),
+    )
+    .expect("starts");
+    eventually("the process got its answer", || {
+        std::fs::read_to_string(&answered).is_ok_and(|line| !line.is_empty())
+    })
+    .await;
+    let line: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&answered).expect("written")).expect("json");
+    assert_eq!(line["id"], 7);
+    assert_eq!(
+        line["value"],
+        serde_json::json!({ "from": "automations", "method": "list" })
+    );
+    host.shutdown().await;
+}
+
 // --- A protocol that tidies up before it's removed (`docs/specs/protocols.md` §5.6) --------
 
 /// Whether [`Tidy`] can undo what it changed: it can't while this is set.

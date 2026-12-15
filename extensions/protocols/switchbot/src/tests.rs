@@ -31,6 +31,7 @@ const FAST: Timing = Timing {
     refused: Duration::from_secs(3600),
     heard: Duration::from_secs(600),
     confirm: Duration::from_secs(3600),
+    redraw: Duration::from_millis(50),
     now: noon,
 };
 
@@ -48,6 +49,8 @@ struct Log {
     availability: Vec<(AvailabilityTarget, Availability)>,
     unmodeled: Vec<Unmodeled>,
     stored: BTreeMap<String, Value>,
+    /// The network map, as last drawn.
+    networks: Vec<irori_types::Network>,
 }
 
 struct World {
@@ -73,6 +76,7 @@ fn settings() -> Settings {
         daily_calls: 5_000,
         bluetooth: false,
         bluetooth_adapter: 0,
+        bluetooth_proxies: false,
     }
 }
 
@@ -114,10 +118,11 @@ async fn world_hearing(
                     let _ = reply.send(Ok(()));
                 }
                 host::Op::SetUnmodeled(unmodeled) => log.unmodeled = unmodeled,
+                host::Op::SetNetworks(networks) => log.networks = networks,
                 host::Op::SetWaiting(_)
                 | host::Op::SuggestLayout(_)
-                | host::Op::SetNetworks(_)
                 | host::Op::SetActionOpen(_, _)
+                | host::Op::Ask(..)
                 | host::Op::SetAvailableActions(_) => {}
                 host::Op::Load(key, reply) => {
                     let _ = reply.send(Ok(stored.get(&key).cloned()));
@@ -148,7 +153,13 @@ async fn world_hearing(
             daily_calls: 5_000,
             bluetooth: false,
             bluetooth_adapter: 0,
+            bluetooth_proxies: false,
         }
+    };
+    // The test is the radio: a world given one hears through it.
+    let settings = Settings {
+        bluetooth: radio.is_some(),
+        ..settings
     };
     let drive = tokio::spawn(drive(settings, ctx, cloud, radio, timing));
     World {
@@ -466,7 +477,7 @@ async fn a_refusal_after_the_token_worked_today_means_the_calls_ran_out() {
 #[tokio::test]
 async fn without_an_account_it_asks_for_the_token() {
     let world = world(None, BTreeMap::new(), FAST).await;
-    world.health("Add the SwitchBot token").await;
+    world.health("Enter the SwitchBot token").await;
     world.shutdown().await;
 }
 
@@ -719,6 +730,207 @@ async fn without_an_account_bluetooth_alone_finds_and_reads_devices() {
             (log.health.last() == Some(&Health::Running)).then_some(())
         })
         .await;
+    world.shutdown().await;
+}
+
+/// Out of this machine's range, a device heard through an ESPHome Bluetooth proxy is found and
+/// read the same way, and the extension works with no radio of its own.
+#[tokio::test]
+async fn a_device_heard_through_a_proxy_is_read_without_a_radio_of_its_own() {
+    let (radio, heard) = mpsc::channel(8);
+    let mut world = world_hearing(None, BTreeMap::new(), FAST, Some(heard)).await;
+    radio
+        .send(crate::ble::Radio::Failed(
+            "no Bluetooth adapter found".into(),
+        ))
+        .await
+        .expect("listening");
+    world
+        .health("Bluetooth is not working (no Bluetooth adapter found)")
+        .await;
+
+    radio
+        .send(crate::ble::Radio::Proxies(vec![crate::ble::Proxy {
+            device: "11:22:33:44:55:66".into(),
+            name: "Hall proxy".into(),
+            host: Some("hall-proxy.local".into()),
+            online: true,
+        }]))
+        .await
+        .expect("listening");
+    // A proxy gives the radio's real address, which must be the one the advert names.
+    let mut advert = meter_advert("AABBCCDDEE08");
+    advert.address = Some([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x08]);
+    radio
+        .send(crate::ble::Radio::Proxied {
+            advert,
+            proxy: "11:22:33:44:55:66".into(),
+            age: Duration::ZERO,
+        })
+        .await
+        .expect("listening");
+    let temperature = world
+        .state("AABBCCDDEE08:temperature", |r| r.state.is_some())
+        .await;
+    assert!(matches!(
+        temperature.state,
+        Some(State::Sensor(ref sensor)) if sensor.value == SensorValue::Number(22.9)
+    ));
+    world
+        .until("running, through the proxy", |log| {
+            (log.health.last() == Some(&Health::Running)).then_some(())
+        })
+        .await;
+
+    // An advert naming one device from another's address is refused through a proxy too.
+    let mut impostor = meter_advert("AABBCCDDEE09");
+    impostor.address = Some([0x02, 0, 0, 0, 0, 0x09]);
+    radio
+        .send(crate::ble::Radio::Proxied {
+            advert: impostor,
+            proxy: "11:22:33:44:55:66".into(),
+            age: Duration::ZERO,
+        })
+        .await
+        .expect("listening");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !world
+            .log
+            .lock()
+            .expect("log")
+            .devices
+            .iter()
+            .any(|d| d.unique_id.as_str() == "AABBCCDDEE09")
+    );
+    world.shutdown().await;
+}
+
+/// A proxy's advert is dated by the age ESPHome reports: one older than a device counts as
+/// nearby is dropped, and one older than the reading already taken in doesn't replace it.
+#[tokio::test]
+async fn a_proxied_advert_is_dated_by_its_age() {
+    let (radio, heard) = mpsc::channel(8);
+    let mut world = world_hearing(None, BTreeMap::new(), FAST, Some(heard)).await;
+    let proxied = |mac: &str, address: [u8; 6], tenths: u8, whole: u8, age: Duration| {
+        let mut advert = meter_advert(mac);
+        advert.address = Some(address);
+        let data = advert
+            .manufacturer
+            .get_mut(&crate::ble::advert::COMPANY)
+            .expect("manufacturer data");
+        data[8] = tenths;
+        data[9] = whole | 0x80;
+        crate::ble::Radio::Proxied {
+            advert,
+            proxy: "11:22:33:44:55:66".into(),
+            age,
+        }
+    };
+    let address = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x10];
+    // 21.4 °C, just heard.
+    radio
+        .send(proxied("AABBCCDDEE10", address, 4, 21, Duration::ZERO))
+        .await
+        .expect("listening");
+    world
+        .state("AABBCCDDEE10:temperature", |r| {
+            matches!(r.state, Some(State::Sensor(ref s)) if s.value == SensorValue::Number(21.4))
+        })
+        .await;
+    // 21.3 °C from a second earlier arrives after it: the reading stays.
+    radio
+        .send(proxied(
+            "AABBCCDDEE10",
+            address,
+            3,
+            21,
+            Duration::from_secs(1),
+        ))
+        .await
+        .expect("listening");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let temperature = world.state("AABBCCDDEE10:temperature", |_| true).await;
+    assert!(
+        matches!(temperature.state, Some(State::Sensor(ref s)) if s.value == SensorValue::Number(21.4)),
+        "{temperature:?}"
+    );
+
+    // A device last heard longer ago than `heard` isn't found at all.
+    radio
+        .send(proxied(
+            "AABBCCDDEE11",
+            [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x11],
+            0,
+            20,
+            FAST.heard + Duration::from_secs(1),
+        ))
+        .await
+        .expect("listening");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !world
+            .log
+            .lock()
+            .expect("log")
+            .devices
+            .iter()
+            .any(|d| d.unique_id.as_str() == "AABBCCDDEE11")
+    );
+    world.shutdown().await;
+}
+
+/// A proxy repeating an advert older than one it already gave doesn't change that proxy's link
+/// on the map: the newer signal stays.
+#[tokio::test]
+async fn an_older_repeat_from_a_proxy_leaves_its_newer_signal_on_the_map() {
+    let (radio, heard) = mpsc::channel(8);
+    let world = world_hearing(None, BTreeMap::new(), FAST, Some(heard)).await;
+    radio
+        .send(crate::ble::Radio::Proxies(vec![crate::ble::Proxy {
+            device: "11:22:33:44:55:66".into(),
+            name: "Hall proxy".into(),
+            host: Some("hall-proxy.local".into()),
+            online: true,
+        }]))
+        .await
+        .expect("listening");
+    let proxied = |rssi: i16, age: Duration| {
+        let mut advert = meter_advert("AABBCCDDEE12");
+        advert.address = Some([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x12]);
+        advert.rssi = Some(rssi);
+        crate::ble::Radio::Proxied {
+            advert,
+            proxy: "11:22:33:44:55:66".into(),
+            age,
+        }
+    };
+    let signal = |log: &Log| {
+        log.networks
+            .iter()
+            .flat_map(|network| &network.links)
+            .find(|link| link.from.contains("AABBCCDDEE12") || link.to.contains("AABBCCDDEE12"))
+            .and_then(|link| link.reading.clone())
+    };
+    radio
+        .send(proxied(-55, Duration::ZERO))
+        .await
+        .expect("listening");
+    world
+        .until("the proxy's link drawn at -55 dBm", |log| {
+            (signal(log).as_deref() == Some("-55 dBm")).then_some(())
+        })
+        .await;
+    // From two seconds earlier, much weaker: a different quality, so it would be redrawn.
+    radio
+        .send(proxied(-95, Duration::from_secs(2)))
+        .await
+        .expect("listening");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        signal(&world.log.lock().expect("log")).as_deref(),
+        Some("-55 dBm")
+    );
     world.shutdown().await;
 }
 

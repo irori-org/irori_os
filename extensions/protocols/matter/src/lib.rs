@@ -1295,6 +1295,7 @@ mod tests {
                     host::Op::SetWaiting(_)
                     | host::Op::SuggestLayout(_)
                     | host::Op::SetActionOpen(..)
+                    | host::Op::Ask(..)
                     | host::Op::SetNetworks(_) => continue,
                 };
                 lines.0.lock().expect("not poisoned").push(line);

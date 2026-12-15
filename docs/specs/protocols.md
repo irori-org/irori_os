@@ -295,6 +295,10 @@ own automations, so the owner can bring one over as a flow
   and says which one asked; nobody else's question reaches it, and no API scope is needed.
 - **An engine asks** with `ask_extension { id, extension, method, params }`
   ([automations.md](automations.md) §B2), answered with `answer` like its other requests.
+- **A protocol asks the same way**, with the same message and the same answer: SwitchBot asks
+  ESPHome for what its Bluetooth proxies heard (§5.7). In the SDK it is
+  `ProtocolContext::asker()`, a handle that can be cloned into the protocol's own tasks, whose
+  `ask` waits for the answer.
 - **The protocol receives it as `app_request`** with `from` set to the asker's id, and answers
   with `app_answer { id, value?, error? }`, the pair an engine's page uses. In the SDK it is
   `Incoming::Ask`, with `from`, `method` and `params`, answered with `reply`.
@@ -362,6 +366,59 @@ On the wire the request is `past_history { id, unique_id, since, until, hourly? 
 with `past_history_result { id, changes?, hours?, error? }`. In the SDK it is
 `Incoming::History`, from `ProtocolContext::next`; `next_action` refuses it for a protocol that
 doesn't read it.
+
+### 5.7 Bluetooth through ESPHome proxies
+
+One Bluetooth radio doesn't reach a whole house, so homes put ESPHome boards around it as
+Bluetooth proxies (issue #139). A Bluetooth extension hears and reaches devices through them as
+well as through the machine's own adapter.
+
+- **The ESPHome extension holds the proxies.** A proxy sends its adverts to one listener only:
+  a second one to subscribe takes them over and closes the proxy's Bluetooth connections. So one
+  extension holds each proxy, and it is the one already connected to it. Other extensions ask it
+  (§5.5); none connects to a proxy itself.
+- **Only the proxies the owner names** are used: `bluetooth_proxies` in the ESPHome settings,
+  by the board's name or Wi-Fi MAC address, empty by default. Not by friendly name: ready-made
+  proxy firmware gives every unit the same one. Taking a proxy takes it from any other
+  listener, Home Assistant included, so it's moved over one board at a time, on purpose.
+- **Who may ask** is ESPHome's manifest's `answers`. A new Bluetooth extension (EcoFlow, #134)
+  is added there.
+- **Asking is polling.** The asker asks every few seconds, and the answer holds what was heard
+  since it last asked. Adverts arrive a couple of seconds late, which suits sensors; one that
+  needs to react sooner uses a connection (below).
+
+`bluetooth.adverts`, params `{ run?, since?, manufacturers?, services? }`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `run` | integer | The `run` of the last answer. A different one (ESPHome restarted) is answered as if `since` were `0` |
+| `since` | integer | The `cursor` of the last answer; absent or `0` the first time |
+| `manufacturers` | list of company ids | Adverts with manufacturer data from one of these |
+| `services` | list of 128-bit UUIDs, lower case | Or with service data for one of these. At least one of the two lists is needed, so phones' and watches' adverts stay in ESPHome |
+
+The answer, `{ run, cursor, proxies, adverts }`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `run` | integer | Changes when the ESPHome extension restarts. Send it back as `run` |
+| `cursor` | integer | Pass it back as `since` |
+| `proxies[]` | `{ device, name, host?, online }` | Every proxy named in the settings that ESPHome has met: `device` is its `unique_id` in ESPHome (its MAC), `host` its mDNS host as `NetworkNode::host` keeps it (`living-room-proxy.local`), for the network map |
+| `adverts[]` | `{ address, proxy, rssi, age_ms, manufacturer, service }` | One per device and proxy that heard it since `since`: the latest, with manufacturer and service data merged across its adverts and scan responses, at most 8 company ids and 8 UUIDs (past that, only the latest advert's). `age_ms` is how long ago the proxy heard it; an asker dates the advert by it. `address` is `AA:BB:CC:DD:EE:FF`; `proxy` a `device` above; `manufacturer` maps a company id (decimal) and `service` a UUID to the data in hex |
+
+ESPHome keeps the latest advert of at most 2048 devices across its proxies, forgetting the oldest
+first, and one unheard for 5 minutes. It answers at most 1024 adverts at a time; the next ask gets
+the rest.
+
+**The network map** shows which proxy hears which device. The asker draws each proxy as a
+`border_router` with the `host` from `proxies`, the way into Bluetooth. ESPHome draws the same
+board, by the same host, as a device on Wi-Fi. The map joins the two (§6.8), so the board is one
+node with ESPHome's Wi-Fi link on one side and the asker's Bluetooth links, each with its signal,
+on the other.
+
+**Not yet: connections.** Commands to a lock (#140) and an EcoFlow (#134) need a connection
+through the proxy, not just its adverts. They will be more methods on the same path,
+`bluetooth.connect`, `bluetooth.write`, `bluetooth.read`, `bluetooth.notifications`, `bluetooth.disconnect`, with
+ESPHome holding the connection and the proxy's slots (3 by default). They aren't built yet.
 
 **What it can't do:** see or change other protocols' devices and entities (without the `api`
 permissions, [extensions.md](extensions.md) §7), touch rules, write history, or set timestamps and
@@ -587,7 +644,9 @@ What draws a map today:
 - **ESPHome**: every device on the home's Wi-Fi, each with its signal when it has a Wi-Fi signal
   sensor.
 - **SwitchBot**: Irori, then "SwitchBot cloud" over the internet, then each hub and each device on
-  Wi-Fi of its own, and the devices behind a hub hanging off it over Bluetooth.
+  Wi-Fi of its own, and the devices behind a hub hanging off it over Bluetooth. A device heard
+  nearby hangs off Irori over Bluetooth, and one heard through an ESPHome Bluetooth proxy off that
+  proxy (§5.7), each with its signal.
 - **ONVIF Cameras**: each camera, wired straight to Irori or on the home's Wi-Fi. A Reolink says which
   through its own API; another camera through ONVIF's network interfaces when it gives their
   type, and one that doesn't say is drawn on Wi-Fi.
@@ -924,7 +983,7 @@ answered with the same `id`. Sample conversations are in
 | → core | `get_reach` | `id`, `user` | What a person can see and do now. |
 | → core | `subscribe` | `id`, `states`?, `registry`? | Start receiving the two messages below. |
 | → core | `call_service` | `id`, `entity_id`, `command`, `data`?, `run_id`, `parent_id`? | Ask an entity to do something, as a run of the engine. |
-| → core | `ask_extension` | `id`, `extension`, `method`, `params`? | Ask another extension something it answers this one (§5.5). No scope: the one asked names this extension in `answers`. |
+| → core | `ask_extension` | `id`, `extension`, `method`, `params`? | Ask another extension something it answers this one (§5.5). No scope: the one asked names this extension in `answers`. A protocol may send it too, and gets the same `answer`. |
 | → core | `note` | `action`, `target`, `detail` | Something the engine did, for the activity log. Not answered. |
 | core → | `answer` | `id`, `value`?, `error`? | The answer to the operations above. |
 | core → | `state_changed` | `entity_id`, `old_state`?, `new_state` | A state changed (after `subscribe` with `states`). |

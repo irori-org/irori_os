@@ -36,6 +36,22 @@ pub struct Commands {
     pub lights: Vec<LightCommandRequest>,
     pub switches: Vec<SwitchCommandRequest>,
     pub numbers: Vec<esphome_client::types::NumberCommandRequest>,
+    /// The flags of each Bluetooth advert subscription: the device is a Bluetooth proxy too.
+    pub bluetooth: Vec<u32>,
+}
+
+/// The made-up address of the SwitchBot meter the fake proxy hears.
+pub const HEARD: u64 = 0x0000_0200_0000_0001;
+
+/// One raw advert as the fake proxy sends it: a SwitchBot meter's manufacturer data, then its
+/// service data from the scan response, padded to ESPHome's 62 bytes.
+pub fn meter_advert() -> Vec<u8> {
+    let mut data = vec![0x02, 0x01, 0x06];
+    data.extend([0x0D, 0xFF, 0x69, 0x09]);
+    data.extend([0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x10, 0x64, 0x05, 0x96]);
+    data.extend([0x09, 0x16, 0x3D, 0xFD, 0x69, 0x00, 0xE4, 0x05, 0x96, 0x2A]);
+    data.resize(62, 0);
+    data
 }
 
 /// Starts the device on a port of the operating system's choosing.
@@ -256,6 +272,23 @@ fn answer(message: EspHomeMessage, commands: &Mutex<Commands>) -> Vec<EspHomeMes
                     },
                 )]
             }
+            EspHomeMessage::SubscribeBluetoothLeAdvertisementsRequest(request) => {
+                commands
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .bluetooth
+                    .push(request.flags);
+                vec![EspHomeMessage::BluetoothLeRawAdvertisementsResponse(
+                    esphome_client::types::BluetoothLeRawAdvertisementsResponse {
+                        advertisements: vec![esphome_client::types::BluetoothLeRawAdvertisement {
+                            address: HEARD,
+                            rssi: -72,
+                            address_type: 1,
+                            data: meter_advert(),
+                        }],
+                    },
+                )]
+            }
             EspHomeMessage::PingRequest(_) => vec![EspHomeMessage::PingResponse(
                 esphome_client::types::PingResponse {},
             )],
@@ -273,6 +306,8 @@ fn device_info() -> DeviceInfoResponse {
         model: "esp32".to_owned(),
         manufacturer: "Espressif".to_owned(),
         esphome_version: "2026.8.2".to_owned(),
+        // A Bluetooth proxy too: passive scanning and raw adverts.
+        bluetooth_proxy_feature_flags: 1 | crate::bluetooth::RAW_ADVERTISEMENTS,
         ..Default::default()
     }
 }

@@ -10,6 +10,7 @@
 //! (`docs/specs/protocols.md` §6.6), where the UI offers to take the key, and a new key
 //! restarts the protocol.
 
+mod bluetooth;
 #[cfg(test)]
 mod fake_device;
 mod map;
@@ -26,7 +27,7 @@ use irori_protocol::types::{
     SensorValue, State, UniqueId, Unmodeled, Waiting,
 };
 use irori_protocol::{
-    AvailabilityTarget, Health, IncomingCall, Protocol, ProtocolContext, ProtocolError,
+    AvailabilityTarget, Health, Incoming, IncomingCall, Protocol, ProtocolContext, ProtocolError,
     ServiceError,
 };
 
@@ -114,6 +115,9 @@ struct Devices {
     /// Devices that need a key before they can be used, by MAC. Not retried in this run: the
     /// settings can't change without the protocol being restarted.
     waiting: BTreeMap<Mac, Waiting>,
+    /// The Bluetooth proxies the owner named, and what they hear.
+    wanted: bluetooth::Wanted,
+    ears: bluetooth::Ears,
 }
 
 /// What a device says about itself on the network, before anyone connects to it.
@@ -151,7 +155,16 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
     let (events_tx, mut events) = mpsc::channel(EVENT_QUEUE);
     let (discovered, listener) = discovery()?;
     let mut discovered = discovered;
-    let mut devices = Devices::default();
+    let mut devices = Devices {
+        wanted: bluetooth::Wanted::new(&settings.bluetooth_proxies),
+        ..Devices::default()
+    };
+    if !devices.wanted.is_empty() {
+        tracing::info!(
+            proxies = settings.bluetooth_proxies.len(),
+            "Bluetooth proxies named"
+        );
+    }
     if !settings.keys.is_empty() {
         tracing::info!(keys = settings.keys.len(), "encryption keys configured");
     }
@@ -164,10 +177,20 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
 
     let outcome = loop {
         tokio::select! {
-            call = ctx.next_call() => {
-                let Some(incoming) = call else { break Ok(()) };
-                route(incoming, &devices.nodes).await;
-            }
+            incoming = ctx.next() => match incoming {
+                None => break Ok(()),
+                Some(Incoming::Call(incoming)) => route(incoming, &devices.nodes).await,
+                // Another extension asking what the Bluetooth proxies heard (§5.7).
+                Some(Incoming::Ask(ask)) => {
+                    let answer = if ask.method == bluetooth::ADVERTS {
+                        devices.ears.answer(&ask.params, std::time::Instant::now())
+                    } else {
+                        Err(format!("ESPHome does not support `{}`", ask.method))
+                    };
+                    ask.reply(answer);
+                }
+                Some(other) => refuse(other),
+            },
             found = discovered.recv() => {
                 match found {
                     Some(Ok(announced)) => {
@@ -229,6 +252,23 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
     outcome
 }
 
+/// Answers what this protocol doesn't do. The core sends none of these to it: it has no
+/// actions, pictures, video or talk, and doesn't unpair or tidy up.
+fn refuse(incoming: Incoming) {
+    const NO: &str = "Not supported by ESPHome";
+    match incoming {
+        Incoming::Call(call) => call.reply(Err(ServiceError::unavailable(NO))),
+        Incoming::Action(action) => action.reply(Err(NO.into())),
+        Incoming::Unpair(unpair) => unpair.reply(Err(NO.into())),
+        Incoming::Picture(picture) => picture.reply(Err(NO.into())),
+        Incoming::Live(live) => live.feed.end(Some(NO.into())),
+        Incoming::Talk(talk) => talk.line.end(Some(NO.into())),
+        Incoming::Ask(ask) => ask.reply(Err(NO.into())),
+        Incoming::History(history) => history.reply(Err(NO.into())),
+        Incoming::Removing(removing) => removing.reply(Ok(())),
+    }
+}
+
 /// Starts talking to a device that announced itself — unless it needs a key it doesn't have, in
 /// which case it's listed as waiting instead.
 fn arrive(
@@ -286,7 +326,13 @@ fn connect(
         address,
     };
     let (commands, commands_rx) = mpsc::channel(COMMAND_QUEUE);
-    let handle = tokio::spawn(node::run(connection, key, events.clone(), commands_rx));
+    let handle = tokio::spawn(node::run(
+        connection,
+        key,
+        devices.wanted.clone(),
+        events.clone(),
+        commands_rx,
+    ));
     devices.tasks.insert(
         address,
         Task {
@@ -543,6 +589,7 @@ async fn apply(
             }
             tracing::info!(%device, %why, "lost an ESPHome device");
             node.online = false;
+            devices.ears.gone(&device);
             // Its entities stay, showing their last value, marked unavailable.
             ctx.set_availability(
                 AvailabilityTarget::Device(device),
@@ -570,6 +617,30 @@ async fn apply(
                 None => tracing::warn!(%address, %why,
                     "an ESPHome device is locked, and did not announce a MAC address to attach a \
                      key to"),
+            }
+        }
+        node::Event::Proxy {
+            connection,
+            device,
+            proxy,
+        } => {
+            if current(devices, connection) {
+                devices.ears.proxy(device, proxy);
+            }
+        }
+        node::Event::Adverts {
+            connection,
+            device,
+            adverts,
+        } => {
+            if !current(devices, connection) {
+                return Ok(());
+            }
+            let now = std::time::Instant::now();
+            for advert in adverts {
+                devices
+                    .ears
+                    .hear(&device, advert.address, advert.rssi, &advert.data, now);
             }
         }
         node::Event::Unreachable { connection, why } => {
@@ -601,6 +672,7 @@ fn members(devices: &Devices) -> Vec<network::Member> {
             model: node.model.clone(),
             online: node.online,
             rssi: node.rssi.filter(|_| node.online),
+            proxy: devices.ears.host(device),
         })
         .collect()
 }
@@ -894,6 +966,7 @@ mod tests {
                     | irori_protocol::host::Op::SuggestLayout(_)
                     | irori_protocol::host::Op::SetNetworks(_)
                     | irori_protocol::host::Op::SetActionOpen(_, _)
+                    | irori_protocol::host::Op::Ask(..)
                     | irori_protocol::host::Op::SetAvailableActions(_) => {}
                     irori_protocol::host::Op::Load(_, reply) => {
                         let _ = reply.send(Ok(None));
@@ -1024,6 +1097,7 @@ mod tests {
                     | irori_protocol::host::Op::SuggestLayout(_)
                     | irori_protocol::host::Op::SetNetworks(_)
                     | irori_protocol::host::Op::SetActionOpen(_, _)
+                    | irori_protocol::host::Op::Ask(..)
                     | irori_protocol::host::Op::SetAvailableActions(_) => {}
                     irori_protocol::host::Op::Load(_, reply) => {
                         let _ = reply.send(Ok(None));
@@ -1143,6 +1217,7 @@ mod tests {
                     | irori_protocol::host::Op::SuggestLayout(_)
                     | irori_protocol::host::Op::SetNetworks(_)
                     | irori_protocol::host::Op::SetActionOpen(_, _)
+                    | irori_protocol::host::Op::Ask(..)
                     | irori_protocol::host::Op::SetAvailableActions(_) => {}
                     irori_protocol::host::Op::Load(_, reply) => {
                         let _ = reply.send(Ok(None));
