@@ -10708,6 +10708,25 @@ mod tests {
                         )
                             .into_response();
                     }
+                    // Calls propose_dashboard without ever writing the page, for as long as it is
+                    // offered tools; then says it is done.
+                    if body["model"] == "never-writes" {
+                        let line = if body["tools"].is_null() {
+                            serde_json::json!({"choices": [{"delta": {"content": "Done."}}]})
+                        } else {
+                            serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+                                "index": 0, "id": "a", "function": {
+                                    "name": "propose_dashboard",
+                                    "arguments": serde_json::json!({"id": "dashboard_1",
+                                        "dashboard": {"name": "Hall", "bridge": 1}}).to_string(),
+                                }}]}}]})
+                        };
+                        return (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            format!("data: {line}\n\ndata: [DONE]\n\n"),
+                        )
+                            .into_response();
+                    }
                     // A model that was never taught tools, and says so the way Ollama does.
                     if body["model"] == "no-tools" && !body["tools"].is_null() {
                         return (
@@ -11087,6 +11106,34 @@ mod tests {
                 assert!(!answer.contains("<button"), "{model}: {answer}");
                 assert!(!answer.contains("```"), "{model}: {answer}");
             }
+            Ok(())
+        }
+
+        /// A model that never gets its dashboard drafted does not end as if it had.
+        #[tokio::test]
+        async fn a_dashboard_never_drafted_is_said_to_be_so() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "never-writes"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (status, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            events(&server, "dashboard:dashboard_1", "A hall page").await?;
+            let kept = server
+                .read("/api/assistant/transcript/dashboard:dashboard_1")
+                .await?;
+            let answer = kept["turns"][1]["body"].as_str().unwrap_or_default();
+            assert!(answer.starts_with("Done."), "{answer}");
+            assert!(
+                answer.contains(
+                    "The dashboard was not drafted. The last try was refused: it has no files"
+                ),
+                "{answer}"
+            );
             Ok(())
         }
 

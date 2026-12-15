@@ -211,7 +211,7 @@ moves to the right and the page is built beside it. **Ask**, or the dashboard's 
 The model is given the author's guide, the home's entities by room (those a device keeps for
 diagnosis or setup left out), the dashboard as it is now (its draft if there is one, otherwise
 the saved one; nothing for a new one), and the tools `read_dashboard` and `propose_dashboard`,
-with four rounds of tools so a refused proposal can be put right. It writes each of the page's
+with six rounds of tools (four elsewhere) so a refused proposal can be put right. An answer that ends without a draft after a refused proposal says so, with the reason. It writes each of the page's
 files in its answer, between a line `` ```file:<path> `` and a line `` ``` ``, then calls
 `propose_dashboard` with the id and `dashboard` only. The server takes the files out of the
 answer, so they are not shown as chat, and streams what has been written so far to the page as

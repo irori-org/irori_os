@@ -238,7 +238,7 @@ const TOOLS: [Tool; 18] = [
     },
     Tool {
         name: "propose_dashboard",
-        description: "Show a new version of the dashboard, for the person to look at and save. Nothing is saved until they press Save. Give the whole dashboard every time, its files written in full in the answer before the call. What comes back says it is showing, or what is wrong, to put right and propose again.",
+        description: "Show a new version of the dashboard, for the person to look at and save. Nothing is saved until they press Save. Give the whole dashboard every time. Call it only after writing every file in full in the answer: a call made before the files are written is refused. What comes back says it is showing, or what is wrong, to put right and propose again.",
         params: &[
             (
                 "id",

@@ -1281,6 +1281,10 @@ async fn answer(
     // The files of the last dashboard the model wrote, so a call that only puts its
     // dashboard.toml right needs not write the whole page again.
     let mut last_files: Option<Value> = None;
+    // Whether this answer drafted the dashboard, and if not, why its last try was refused: an
+    // answer that ends with neither says so, rather than ending as if it had.
+    let mut drafted_once = false;
+    let mut refused: Option<String> = None;
     loop {
         if tx.is_closed() {
             return;
@@ -1293,7 +1297,12 @@ async fn answer(
             || writes_dashboard(&scope);
         let with_tools = tools_work
             && if authoring {
-                rounds < PLAN_ROUNDS
+                rounds
+                    < if writes_dashboard(&scope) {
+                        BOARD_ROUNDS
+                    } else {
+                        PLAN_ROUNDS
+                    }
             } else {
                 execute_round(rounds)
             };
@@ -1318,6 +1327,18 @@ async fn answer(
         }) {
             Ok(Outcome::Text(said)) => {
                 text.push_str(&said);
+                if let Some(why) = refused.filter(|_| !drafted_once) {
+                    let note = format!(
+                        "\n\nThe dashboard was not drafted. The last try was refused: {}. Ask \
+                         again to have the assistant try once more.",
+                        why.trim_start_matches("The draft was not shown: ")
+                            .trim_end_matches('.')
+                    );
+                    if tx.send(ChatEvent::Delta(note.clone())).await.is_err() {
+                        return;
+                    }
+                    text.push_str(&note);
+                }
                 break;
             }
             Ok(Outcome::Tools { said, calls }) => {
@@ -1375,6 +1396,15 @@ async fn answer(
                         && tx.send(ChatEvent::Flow(flow)).await.is_err()
                     {
                         return;
+                    }
+                    if call.name == "propose_dashboard" {
+                        if drafted.is_some() {
+                            drafted_once = true;
+                            refused = None;
+                        } else {
+                            tracing::info!(%scope, %result, "a dashboard proposal was refused");
+                            refused = Some(result.clone());
+                        }
                     }
                     if let Some(draft) = drafted
                         && tx.send(ChatEvent::Dashboard(draft)).await.is_err()
@@ -2392,6 +2422,9 @@ const MOST_ADDED: usize = 12;
 
 /// How many times the model may reach for a tool in the Floorplan's chat.
 const PLAN_ROUNDS: u8 = 4;
+/// A dashboard's chat has a few more: a model may call `propose_dashboard` before it has
+/// written the page, and each refusal costs a round.
+const BOARD_ROUNDS: u8 = 6;
 
 /// One change to how the home is arranged, asked for from the Floorplan's chat.
 #[derive(Debug, serde::Deserialize)]
