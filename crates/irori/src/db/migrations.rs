@@ -177,9 +177,9 @@ impl std::fmt::Display for Error {
                 error,
             } => write!(
                 f,
-                "couldn't update the database to version {version} ({what}): {error}"
+                "could not update the database to version {version} ({what}): {error}"
             ),
-            Self::Sqlite(error) => write!(f, "couldn't update the database: {error}"),
+            Self::Sqlite(error) => write!(f, "could not update the database: {error}"),
         }
     }
 }

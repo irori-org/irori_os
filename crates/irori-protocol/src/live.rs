@@ -256,7 +256,7 @@ pub fn decode(data: &str) -> Result<Vec<u8>, String> {
     }
     base64::engine::general_purpose::STANDARD
         .decode(data)
-        .map_err(|e| format!("live video that isn't base64: {e}"))
+        .map_err(|e| format!("live video that is not base64: {e}"))
 }
 
 /// What the core checks of `accepts` before asking a protocol: a few short codec names.
@@ -270,7 +270,7 @@ pub fn check_accepts(accepts: &[String]) -> Result<(), String> {
     if let Some(odd) = accepts.iter().find(|codec| {
         codec.is_empty() || codec.len() > 8 || !codec.bytes().all(|b| b.is_ascii_alphanumeric())
     }) {
-        return Err(format!("`{odd}` isn't a codec name like `avc1`"));
+        return Err(format!("`{odd}` is not a codec name like `avc1`"));
     }
     Ok(())
 }

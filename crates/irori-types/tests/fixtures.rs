@@ -92,7 +92,7 @@ where
         let expected = expected.trim();
 
         match value {
-            Ok(v) => bail!("{what}: accepted by Rust, but it's in invalid/: {v:?}"),
+            Ok(v) => bail!("{what}: accepted by Rust, but it is in invalid/: {v:?}"),
             Err(e) => ensure!(
                 e.contains(expected),
                 "{what}: error {e:?} does not contain {expected:?}"
@@ -104,7 +104,7 @@ where
             .is_some_and(|stem| stem.to_string_lossy().ends_with(".schema-allows"));
         match (validator.is_valid(&json), schema_allows) {
             (true, false) => bail!(
-                "{what}: accepted by the JSON Schema. If the schema can't express this rule, add `.schema-allows` before the extension"
+                "{what}: accepted by the JSON Schema. If the schema cannot express this rule, add `.schema-allows` before the extension"
             ),
             (false, true) => bail!(
                 "{what}: the JSON Schema now rejects this; drop `.schema-allows` from the file name"
@@ -189,8 +189,8 @@ fn manifest_warnings_name_ignored_contributions() -> anyhow::Result<()> {
     assert_eq!(
         manifest.warnings(),
         [
-            "extension `home_overview`: `contributes.dashboard` isn't supported by this version of Irori yet; ignoring it",
-            "extension `home_overview`: `contributes.theme` isn't a contribution kind this version of Irori knows; ignoring it",
+            "extension `home_overview`: `contributes.dashboard` is not supported by this version of Irori yet; ignoring it",
+            "extension `home_overview`: `contributes.theme` is not a contribution kind this version of Irori knows; ignoring it",
         ]
     );
     assert_eq!(
@@ -334,7 +334,7 @@ fn the_plans_schema_refuses_what_the_plan_refuses() -> anyhow::Result<()> {
         match says {
             Says::Both => ensure!(
                 !validator.is_valid(&document),
-                "{what}: the schema accepts what the plan refuses. If JSON Schema really can't \
+                "{what}: the schema accepts what the plan refuses. If JSON Schema really cannot \
                  say this rule, move the case to `Says::OnlyRust` and say why"
             ),
             Says::OnlyRust => ensure!(

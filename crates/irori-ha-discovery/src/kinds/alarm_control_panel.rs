@@ -195,7 +195,7 @@ pub(crate) fn decode(panel: &AlarmTopics, message: Message) -> Option<Result<Sta
         decode_text(message.payload, &panel.value_template).and_then(|said| {
             AlarmStatus::parse(said.trim())
                 .map(|state| State::AlarmControlPanel(AlarmState { state }))
-                .ok_or_else(|| format!("{said:?} isn't a state an alarm panel says"))
+                .ok_or_else(|| format!("{said:?} is not a state an alarm panel says"))
         })
     })
 }
@@ -223,7 +223,7 @@ pub(crate) fn encode(panel: &AlarmTopics, service: &Service) -> Result<Vec<Publi
         && !given.is_empty()
         && given != code
     {
-        return Err("that isn't its code".to_owned());
+        return Err("that is not its code".to_owned());
     }
     let sent = if panel.code.is_some() { "" } else { given };
     Ok(vec![text_publish(
@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(caps.code_format, Some(CodeFormat::Number));
         assert_eq!(
             crate::state::encode(&parsed.topics, &Service::AlarmDisarm(code("1111"))),
-            Err("that isn't its code".to_owned())
+            Err("that is not its code".to_owned())
         );
         let sent = crate::state::encode(&parsed.topics, &Service::AlarmDisarm(code("4321")))
             .expect("disarms");

@@ -11,9 +11,9 @@ use irori_protocol::types::{
     Availability, BinarySensorCapabilities, BinarySensorState, Capabilities, CoverCapabilities,
     CoverState, Entity, EntityId, EntityKind, EntityState, FanCapabilities, FanState,
     LightCapabilities, LightState, LockCapabilities, LockState, LockStatus, Name, ObjectId,
-    OpenState, SensorCapabilities, SensorState, SensorValue, SensorValueType, SirenCapabilities,
-    SirenState, State, StateClass, SwitchCapabilities, SwitchState, Timestamp, Typed,
-    ValveCapabilities, ValveState,
+    OpenState, SensorCapabilities, SensorClass, SensorState, SensorValue, SensorValueType,
+    SirenCapabilities, SirenState, State, StateClass, SwitchCapabilities, SwitchState, Timestamp,
+    Typed, ValveCapabilities, ValveState,
 };
 use jiff::tz::TimeZone;
 use schemars::JsonSchema;
@@ -78,6 +78,24 @@ pub struct Combined {
     /// What their readings come to. The average unless said.
     #[serde(default)]
     pub of: Option<SensorGroup>,
+}
+
+/// `[mould_risk.<id>]`: how damp the coldest spot of an outside wall is, from the room's
+/// temperature and humidity and the temperature outside: Home Assistant's mould indicator.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MouldRisk {
+    pub name: Name,
+    /// The room's temperature, in °C.
+    pub indoor_temperature: EntityId,
+    /// The room's relative humidity, in %.
+    pub indoor_humidity: EntityId,
+    /// The temperature outside, in °C.
+    pub outdoor_temperature: EntityId,
+    /// How much colder than the room the wall's coldest spot is: the room's difference from
+    /// outside divided by the spot's. Measured once, on a cold day, with a thermometer on the
+    /// spot: 20 °C in, 0 °C out and 10 °C on the spot is 2.
+    pub calibration_factor: f64,
 }
 
 /// `[switch_as.<id>]`: a switch shown as what it powers: a lamp's plug as a light, a fan's as
@@ -282,6 +300,7 @@ pub(crate) enum Spec {
     Derivative(DerivativeSettings),
     Statistics(StatisticsSettings),
     History(HistorySettings),
+    MouldRisk(MouldRisk),
 }
 
 impl Spec {
@@ -298,6 +317,11 @@ impl Spec {
             Self::Derivative(s) => vec![&s.source],
             Self::Statistics(s) => vec![&s.source],
             Self::History(s) => vec![&s.source],
+            Self::MouldRisk(s) => vec![
+                &s.indoor_temperature,
+                &s.indoor_humidity,
+                &s.outdoor_temperature,
+            ],
         }
     }
 
@@ -312,7 +336,8 @@ impl Spec {
             | Self::Combined(_)
             | Self::SwitchAs(_)
             | Self::Meter(_)
-            | Self::History(_) => None,
+            | Self::History(_)
+            | Self::MouldRisk(_) => None,
         }
     }
 
@@ -346,7 +371,7 @@ impl Spec {
                 let wanted = group_kind(group.kind);
                 if let Some(other) = group.members.iter().find(|member| member.kind() != wanted) {
                     return Err(format!(
-                        "it's a group of {wanted}s, and {other} is a {}",
+                        "it is a group of {wanted}s, and {other} is a {}",
                         other.kind()
                     ));
                 }
@@ -383,7 +408,7 @@ impl Spec {
             Self::Threshold(s) => match (s.above, s.below) {
                 (None, None) => Err("a threshold needs `above`, `below`, or both".to_owned()),
                 (Some(above), Some(below)) if above >= below => Err(format!(
-                    "`above` {above} has to be less than `below` {below}: it's on between them"
+                    "`above` {above} has to be less than `below` {below}: it is on between them"
                 )),
                 _ if !s.hysteresis.is_finite() || s.hysteresis < 0.0 => {
                     Err("`hysteresis` is nought or more".to_owned())
@@ -410,6 +435,25 @@ impl Spec {
                 }
             }
             Self::Meter(_) | Self::Integral(_) => Ok(()),
+            Self::MouldRisk(s) => {
+                if let Some(other) = self.sources().into_iter().find(|source| {
+                    !matches!(source.kind(), EntityKind::Sensor | EntityKind::Number)
+                }) {
+                    return Err(format!(
+                        "it reads sensors and numbers, and {other} is a {}",
+                        other.kind()
+                    ));
+                }
+                if s.calibration_factor.is_finite() && s.calibration_factor >= 1.0 {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "`calibration_factor` is 1 or more: the coldest spot is between the room \
+                         and outside, not {}",
+                        s.calibration_factor
+                    ))
+                }
+            }
         }
     }
 }
@@ -500,6 +544,13 @@ pub(crate) fn capabilities(spec: &Spec, unit: Option<&str>) -> Capabilities {
             Some(StateClass::Measurement),
         ),
         Spec::Statistics(_) => number_sensor(unit, Some(StateClass::Measurement)),
+        Spec::MouldRisk(_) => Capabilities::Sensor(SensorCapabilities {
+            value_type: SensorValueType::Number,
+            device_class: Some(SensorClass::Humidity),
+            unit: Some("%".to_owned()),
+            state_class: Some(StateClass::Measurement),
+            options: Vec::new(),
+        }),
         Spec::History(s) => number_sensor(
             match s.measure {
                 Measure::Time => Some("h".to_owned()),
@@ -639,7 +690,11 @@ impl Running {
                 integral.add(state.last_updated, n, s.per.seconds());
                 self.kept = Some(Kept::Integral(integral));
             }
-            Spec::Group(_) | Spec::Combined(_) | Spec::SwitchAs(_) | Spec::Threshold(_) => {}
+            Spec::Group(_)
+            | Spec::Combined(_)
+            | Spec::SwitchAs(_)
+            | Spec::Threshold(_)
+            | Spec::MouldRisk(_) => {}
             _ => {
                 // The same value again isn't a new reading for the kinds that look back.
                 if self.samples.last().is_none_or(|(_, last)| *last != value) {
@@ -667,17 +722,32 @@ impl Running {
         match spec {
             Spec::Group(group) => group_outcome(group, states),
             Spec::Combined(s) => combined(&s.sources, s.of, states).map(reading),
+            Spec::MouldRisk(s) => {
+                let read = |source: &EntityId| {
+                    let state = states(source).ok_or_else(|| waiting(source))?;
+                    number(value_of(&state, None))
+                        .ok_or_else(|| format!("{source} isn't saying a number"))
+                };
+                maths::mould_risk(
+                    read(&s.indoor_temperature)?,
+                    read(&s.indoor_humidity)?,
+                    read(&s.outdoor_temperature)?,
+                    s.calibration_factor,
+                )
+                .map(reading)
+                .ok_or_else(|| "the calibration puts the spot past absolute zero".to_owned())
+            }
             Spec::SwitchAs(s) => {
                 let state = states(&s.switch).ok_or_else(|| waiting(&s.switch))?;
                 let Some(Typed::Bool(on)) = value_of(&state, None) else {
-                    return Err(format!("{} isn't saying whether it's on", s.switch));
+                    return Err(format!("{} is not saying whether it is on", s.switch));
                 };
                 Ok(shown_as(s.shown_as, on != s.invert))
             }
             Spec::Threshold(s) => {
                 let state = states(&s.source).ok_or_else(|| waiting(&s.source))?;
                 let value = number(value_of(&state, s.field.as_ref()))
-                    .ok_or_else(|| format!("{} isn't saying a number", s.source))?;
+                    .ok_or_else(|| format!("{} is not saying a number", s.source))?;
                 let on = maths::threshold(
                     value,
                     s.above,
@@ -751,7 +821,7 @@ fn group_outcome(group: &Group, states: &dyn Fn(&EntityId) -> Option<EntityState
         .filter_map(|member| states(member).and_then(|state| value_of(&state, None)))
         .collect();
     if values.is_empty() {
-        return Err("none of its members has said anything yet".to_owned());
+        return Err("none of its members has reported a value yet".to_owned());
     }
     let ons: Vec<bool> = values
         .iter()
@@ -910,7 +980,8 @@ pub(crate) fn source_unit(spec: &Spec, entities: &[Entity]) -> Option<String> {
         | Spec::SwitchAs(_)
         | Spec::History(_)
         | Spec::Threshold(_)
-        | Spec::Trend(_) => return None,
+        | Spec::Trend(_)
+        | Spec::MouldRisk(_) => return None,
         _ => spec.sources().into_iter().next()?,
     };
     // A field's unit isn't known: only the main value has one.
@@ -1066,6 +1137,54 @@ mod tests {
                 .expect_err("refused")
                 .contains("light.b is a light")
         );
+    }
+
+    /// A mould risk reads the room and outside, and says what's missing until it can.
+    #[test]
+    fn a_mould_risk_reads_the_room_and_outside() {
+        let risk = |calibration_factor| MouldRisk {
+            name: Name::try_from("Bedroom wall").expect("valid"),
+            indoor_temperature: "sensor.room_temperature".parse().expect("id"),
+            indoor_humidity: "sensor.room_humidity".parse().expect("id"),
+            outdoor_temperature: "number.outside".parse().expect("id"),
+            calibration_factor,
+        };
+        let readings = [
+            reading_of("sensor.room_temperature", 20.0, 0),
+            reading_of("sensor.room_humidity", 50.0, 0),
+            reading_of("number.outside", 0.0, 0),
+        ];
+        let states = |id: &EntityId| readings.iter().find(|r| &r.entity_id == id).cloned();
+        let zone = TimeZone::UTC;
+        let spec = Spec::MouldRisk(risk(2.0));
+        assert!(spec.check().is_ok());
+        assert_eq!(
+            Running::default().outcome(&spec, &states, at(0), &zone),
+            Ok(reading(95.13))
+        );
+        assert!(matches!(
+            capabilities(&spec, Some("°C")),
+            Capabilities::Sensor(SensorCapabilities { unit: Some(unit), .. }) if unit == "%"
+        ));
+        // Until outside says, it waits for it.
+        let indoors = |id: &EntityId| {
+            (id.as_str() != "number.outside")
+                .then(|| states(id))
+                .flatten()
+        };
+        let waiting = Running::default()
+            .outcome(&spec, &indoors, at(0), &zone)
+            .expect_err("waiting");
+        assert!(waiting.contains("number.outside"), "{waiting}");
+        // The spot is between the room and outside, so the factor is 1 or more.
+        for wrong in [0.5, 0.0, f64::NAN] {
+            let error = Spec::MouldRisk(risk(wrong)).check().expect_err("refused");
+            assert!(error.contains("calibration_factor"), "{error}");
+        }
+        let mut light = risk(2.0);
+        light.indoor_humidity = "light.b".parse().expect("id");
+        let error = Spec::MouldRisk(light).check().expect_err("refused");
+        assert!(error.contains("light.b is a light"), "{error}");
     }
 
     /// A switch shown as a light is on while it is; a lock, locked; and what each is asked

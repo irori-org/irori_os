@@ -29,7 +29,7 @@ pub async fn login(args: LoginArgs) -> Result<(), String> {
     output::show(json, &session, || {
         println!("signed in as {who}");
         if !session.owner {
-            println!("this session can't change how the home is set up");
+            println!("this session cannot change how the home is set up");
         }
     })
 }
@@ -53,7 +53,7 @@ pub async fn logout(remote: &Remote) -> Result<(), String> {
         };
         if let Err(error) = told {
             eprintln!(
-                "forgot the session on this machine, but couldn't sign it out of {}: {error}",
+                "forgot the session on this machine, but could not sign it out of {}: {error}",
                 saved.origin
             );
         }
@@ -178,7 +178,7 @@ fn parse_scope(text: &str) -> Result<ApiScope, String> {
         "history:read" => Ok(ApiScope::HistoryRead),
         "events:read" => Ok(ApiScope::EventsRead),
         other => Err(format!(
-            "`{other}` isn't a scope. They are registry:read, states:read, services:call, history:read, events:read."
+            "`{other}` is not a scope. They are registry:read, states:read, services:call, history:read, events:read."
         )),
     }
 }
@@ -440,7 +440,7 @@ fn since_from(text: &str, now: jiff::Timestamp) -> Result<irori_types::Timestamp
             .map(irori_types::Timestamp::from_jiff)
             .map_err(|_| format!("`{text}` reaches back further than there is a clock for")),
         None => text.parse::<irori_types::Timestamp>().map_err(|_| {
-            format!("`{text}` isn't a time like 2026-10-19T08:00:00Z, or a span like 12h or 7d")
+            format!("`{text}` is not a time like 2026-10-19T08:00:00Z, or a span like 12h or 7d")
         }),
     }
 }

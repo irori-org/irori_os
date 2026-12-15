@@ -63,7 +63,7 @@ impl HumidityRange {
             || self.min > self.max
         {
             return Err(InvariantError(format!(
-                "{whose} humidity range is {}-{}%, which isn't within 0-100%",
+                "{whose} humidity range is {}-{}%, which is not within 0-100%",
                 self.min, self.max
             )));
         }
@@ -91,7 +91,7 @@ pub(crate) fn validate_temperatures(
 ) -> Result<(), InvariantError> {
     if !(min.is_finite() && max.is_finite()) || min > max {
         return Err(InvariantError(format!(
-            "{whose} temperatures go from {min} to {max} °C, which isn't a range"
+            "{whose} temperatures go from {min} to {max} °C, which is not a range"
         )));
     }
     if let Some(step) = step
@@ -257,7 +257,7 @@ impl ClimateState {
                 && !value.is_finite()
             {
                 return Err(InvariantError(format!(
-                    "{what} {value} isn't a temperature"
+                    "{what} {value} is not a temperature"
                 )));
             }
         }
@@ -329,7 +329,7 @@ impl ClimateSetTemperature {
         .flatten()
         {
             if !value.is_finite() {
-                return Err(InvariantError(format!("{value} isn't a temperature")));
+                return Err(InvariantError(format!("{value} is not a temperature")));
             }
         }
         Ok(())
@@ -408,7 +408,7 @@ pub(crate) fn supports_mode(caps: &ClimateCapabilities, mode: HvacMode) -> Resul
 }
 
 pub(crate) fn supports_turn_off(caps: &ClimateCapabilities) -> Result<(), String> {
-    supports_mode(caps, HvacMode::Off).map_err(|_| "can't be turned off".into())
+    supports_mode(caps, HvacMode::Off).map_err(|_| "cannot be turned off".into())
 }
 
 pub(crate) fn supports_turn_on(caps: &ClimateCapabilities) -> Result<(), String> {

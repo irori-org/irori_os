@@ -70,8 +70,8 @@ pub fn hole_lines(holes: &Holes) -> Vec<String> {
         .iter()
         .map(|gap| {
             format!(
-                "Irori fell behind {} and lost up to {} {} on the way to history, so changes \
-                 from then may be missing here.",
+                "Irori was overloaded {} and did not record up to {} {}. Changes from that time \
+                 may be missing here.",
                 when(gap.from, gap.to),
                 grouped(gap.count),
                 if gap.count == 1 { "change" } else { "changes" },
@@ -80,7 +80,7 @@ pub fn hole_lines(holes: &Holes) -> Vec<String> {
         .collect();
     if holes.truncated {
         lines.push(
-            "This day had more changes than one view holds: only the newest 2,000 are shown."
+            "This day has more changes than one view can show. Only the newest 2,000 are shown."
                 .to_owned(),
         );
     }
@@ -106,8 +106,8 @@ pub fn episode_line(episode: &FellBehind) -> String {
     let when = when_by(episode.from, episode.to, local_minute);
     match episode.lost.as_str() {
         "history" => format!(
-            "{when}: up to {count} {} didn't reach history. Charts of that time may be \
-             missing them.",
+            "{when}: up to {count} {} were not recorded in history. Charts of that period may be \
+             incomplete.",
             if episode.count == 1 {
                 "change"
             } else {
@@ -115,12 +115,12 @@ pub fn episode_line(episode: &FellBehind) -> String {
             }
         ),
         "automations" => format!(
-            "{when}: an automation engine missed {count} of the home's events. A flow waiting \
-             for one of them may not have run; its near-misses say which."
+            "{when}: an automation engine missed {count} events. A flow that waited for one of \
+             them may not have run; see its near-misses."
         ),
         "reports" => format!(
-            "{when}: {count} state {} from an extension came faster than Irori could take \
-             them in, and were dropped.",
+            "{when}: {count} state {} from an extension arrived faster than Irori could process \
+             them and were dropped.",
             if episode.count == 1 {
                 "report"
             } else {
@@ -144,7 +144,7 @@ pub fn Notice() -> impl IntoView {
         (!episodes.is_empty()).then(|| {
             view! {
                 <div class="banner fell-behind" role="status">
-                    <strong>"Irori fell behind in the last day and lost some of what happened."</strong>
+                    <strong>"Irori was overloaded in the last 24 hours and did not record some events."</strong>
                     <ul>
                         {episodes
                             .iter()
@@ -153,8 +153,8 @@ pub fn Notice() -> impl IntoView {
                             .collect_view()}
                     </ul>
                     <p class="muted small">
-                        "Usually a burst of changes, such as a large bridge starting. Kept until \
-                         Irori restarts."
+                        "This is usually caused by a burst of changes, such as a large bridge \
+                         starting. Shown until Irori restarts."
                     </p>
                 </div>
             }

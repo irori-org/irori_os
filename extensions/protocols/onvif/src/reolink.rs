@@ -110,7 +110,9 @@ impl Api {
                     )));
                 }
                 Err(Answered::Unreadable) => {
-                    return Err(ApiError::Failed("the camera's answer can't be read".into()));
+                    return Err(ApiError::Failed(
+                        "the camera's answer cannot be read".into(),
+                    ));
                 }
                 Ok(value) => return Ok(value),
             }
@@ -140,8 +142,8 @@ impl Api {
         // again with HTTPS on.
         if self.camera.certificate.is_none() {
             return Err(ApiError::Failed(
-                "the camera's HTTPS wasn't on when it was added, so Irori doesn't know its \
-                 certificate and won't send its password there"
+                "the camera's HTTPS was not on when it was added, so Irori does not know its \
+                 certificate and will not send its password there"
                     .into(),
             ));
         }
@@ -161,7 +163,7 @@ impl Api {
             }
             Err(Answered::Unreadable) => {
                 return Err(ApiError::Failed(
-                    "the camera's login answer can't be read".into(),
+                    "the camera's login answer cannot be read".into(),
                 ));
             }
         };
@@ -194,7 +196,7 @@ impl Api {
             )));
         }
         serde_json::from_slice(&response.body)
-            .map_err(|_| ApiError::Failed("the camera's answer isn't JSON".into()))
+            .map_err(|_| ApiError::Failed("the camera's answer is not JSON".into()))
     }
 }
 
@@ -358,12 +360,12 @@ async fn read(api: &mut Api, part: Part, dimmable: bool) -> Result<Now, ApiError
             Ok(Now::On(state != "Off"))
         }
         // The camera can't say whether it's sounding: it's what was last asked.
-        Part::Siren => Err(ApiError::Failed("a siren can't be read".into())),
+        Part::Siren => Err(ApiError::Failed("a siren cannot be read".into())),
     }
 }
 
 fn unreadable() -> ApiError {
-    ApiError::Failed("the camera's answer can't be read".into())
+    ApiError::Failed("the camera's answer cannot be read".into())
 }
 
 /// Asks a camera what it has: its abilities, then each light that answers.
@@ -388,7 +390,7 @@ async fn offers(api: &mut Api) -> Result<Offers, ApiError> {
     let wired = match api.call("GetLocalLink", 0, json!({})).await {
         Ok(value) => link_wired(&value),
         Err(error) => {
-            tracing::debug!("a Reolink didn't say how it's connected: {error}");
+            tracing::debug!("a Reolink did not say how it is connected: {error}");
             None
         }
     };
@@ -431,7 +433,7 @@ pub async fn run(
                 return;
             }
             Err(error) => {
-                tracing::info!(%ip, "a Reolink's own API couldn't be asked what it has: {error}");
+                tracing::info!(%ip, "a Reolink's own API could not be asked what it has: {error}");
                 let wait = AGAIN[attempt.min(AGAIN.len() - 1)];
                 attempt += 1;
                 tokio::select! {
@@ -469,7 +471,7 @@ pub async fn run(
                         return;
                     }
                     Err(error) => {
-                        tracing::debug!(%ip, "a Reolink's lights couldn't be read: {error}")
+                        tracing::debug!(%ip, "a Reolink's lights could not be read: {error}")
                     }
                 }
             }
@@ -516,7 +518,7 @@ pub async fn run(
                         tell(&reports, &mut known, part, now).await;
                     }
                     Err(error) => {
-                        tracing::debug!(%ip, "a Reolink's light couldn't be read back: {error}")
+                        tracing::debug!(%ip, "a Reolink's light could not be read back: {error}")
                     }
                 }
             }
@@ -594,7 +596,7 @@ async fn carry_out(
     service: &Service,
     siren_until: &mut Option<Instant>,
 ) -> Result<Option<Now>, ApiError> {
-    let unsupported = || Err(ApiError::Failed("it can't do that".into()));
+    let unsupported = || Err(ApiError::Failed("it cannot do that".into()));
     match (part, service) {
         (Part::Spotlight, Service::LightTurnOn(on)) => {
             let mut led = json!({ "channel": 0, "state": 1 });

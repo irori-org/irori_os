@@ -101,7 +101,7 @@ pub fn start(
 ) {
     if !request.caller.owner {
         request.answer(Err(
-            "only the home's owner can bring Home Assistant's automations over".to_owned(),
+            "only the home's owner can import Home Assistant's automations".to_owned(),
         ));
         return;
     }
@@ -117,7 +117,7 @@ pub fn start(
     tokio::spawn(async move {
         let bridge = ExtensionId::try_from(BRIDGE).expect("a valid id");
         let deadline = asked + WITHIN;
-        let late = || "Home Assistant didn't answer in time; nothing was brought over".to_owned();
+        let late = || "Home Assistant did not respond in time; nothing was imported".to_owned();
         let list = tokio::time::timeout_at(
             deadline,
             client.ask_extension(bridge.clone(), "automations.list", json!({})),
@@ -224,8 +224,8 @@ pub const WITHIN: Duration = Duration::from_secs(25);
 pub const SAVE_WITHIN: Duration = Duration::from_secs(28);
 
 /// Why one without an id can't come over.
-const NO_ID: &str = "it's written in Home Assistant's YAML without an `id`, so Home Assistant \
-    keeps no setup of it to read";
+const NO_ID: &str = "it is defined in Home Assistant's YAML without an `id`, so Home Assistant \
+ has no stored configuration to read";
 
 /// The automations in the Home Assistant extension's list.
 pub fn listed(list: &Value) -> Vec<Listed> {
@@ -341,10 +341,10 @@ impl<'a> Home<'a> {
         }
         if self.by_ha.contains_key(ha) {
             Err(format!(
-                "`{ha}` isn't in this home yet: add its device on the Devices page first"
+                "`{ha}` is not in this home yet: add its device on the Devices page first"
             ))
         } else {
-            Err(format!("`{ha}` isn't brought over from Home Assistant"))
+            Err(format!("`{ha}` is not imported from Home Assistant"))
         }
     }
 }
@@ -373,7 +373,7 @@ pub fn translate(
     // Made from a blueprint: its triggers and actions are in the blueprint, not here.
     if setup.get("use_blueprint").is_some() {
         return Err(NotTranslated::Untranslatable(vec![
-            "it's made from a blueprint, which this import can't bring over yet".to_owned(),
+            "it uses a blueprint, which this import does not support yet".to_owned(),
         ]));
     }
     let mut build = Build {
@@ -466,7 +466,7 @@ pub fn translate(
         flow["description"] = json!(clip(description, 500));
     }
     serde_json::from_value::<Flow>(flow).map_err(|why| {
-        NotTranslated::Untranslatable(vec![format!("Irori couldn't make a flow of it: {why}")])
+        NotTranslated::Untranslatable(vec![format!("Irori could not make a flow of it: {why}")])
     })
 }
 
@@ -523,7 +523,7 @@ fn number(value: &Value) -> Option<f64> {
 /// Home Assistant's duration (`"00:05:00"`, `{"minutes": 5}`, or seconds) as a compact one
 /// (`5m`). `None` for none at all.
 fn duration(value: &Value) -> Result<Option<String>, String> {
-    let bad = || format!("the duration {value} isn't one Irori can read");
+    let bad = || format!("the duration {value} is not one Irori can read");
     let millis: i64 = match value {
         Value::Null => return Ok(None),
         Value::Number(n) => (n.as_f64().ok_or_else(bad)? * 1000.0).round() as i64,
@@ -619,7 +619,7 @@ fn weekdays(value: &Value) -> Result<Option<Value>, String> {
     if value.is_null() {
         return Ok(None);
     }
-    let days = texts(value).ok_or("its weekdays aren't readable")?;
+    let days = texts(value).ok_or("its weekdays are not readable")?;
     for day in &days {
         if !["mon", "tue", "wed", "thu", "fri", "sat", "sun"].contains(&day.as_str()) {
             return Err(format!("the weekday `{day}`"));
@@ -681,7 +681,7 @@ impl Build<'_, '_> {
         // home, zones included, so it would match more than Home Assistant does.
         if ha_state == "not_home" {
             self.miss(format!(
-                "it looks for `{}` to be `not_home`: Irori only knows home or away, not Home \
+                "it checks for `{}` to be `not_home`: Irori supports only home or away, not Home \
                  Assistant's zones",
                 entity.id
             ));
@@ -701,7 +701,7 @@ impl Build<'_, '_> {
         };
         if found.is_none() {
             self.miss(format!(
-                "it looks for `{}` to be `{ha_state}`, which Irori can't watch for",
+                "it checks for `{}` to be `{ha_state}`, which Irori cannot detect",
                 entity.id
             ));
         }
@@ -738,7 +738,7 @@ impl Build<'_, '_> {
             .unwrap_or("");
         if templated(trigger) {
             self.miss(format!(
-                "its `{kind}` trigger uses a template, which Irori doesn't run"
+                "its `{kind}` trigger uses a template, which Irori does not run"
             ));
             return Vec::new();
         }
@@ -821,7 +821,7 @@ impl Build<'_, '_> {
                     }
                 };
                 let Some(at) = at else {
-                    self.miss("a time trigger at a time Irori can't read");
+                    self.miss("a time trigger at a time Irori cannot read");
                     return Vec::new();
                 };
                 let mut nodes = Vec::new();
@@ -835,7 +835,7 @@ impl Build<'_, '_> {
                             nodes.push(json!({ "type": "trigger", "trigger": node }));
                         }
                         None => self.miss(format!(
-                            "a time trigger at `{at}`: Irori can't follow a time kept in an entity yet"
+                            "a time trigger at `{at}`: Irori does not support a time stored in an entity yet"
                         )),
                     }
                 }
@@ -909,12 +909,12 @@ impl Build<'_, '_> {
                 vec![json!({ "type": "trigger", "trigger": node })]
             }
             "" => {
-                self.miss("a trigger Irori can't read");
+                self.miss("a trigger Irori cannot read");
                 Vec::new()
             }
             other => {
                 self.miss(format!(
-                    "Home Assistant's `{other}` trigger, which Irori flows don't have"
+                    "Home Assistant's `{other}` trigger, which Irori flows do not have"
                 ));
                 Vec::new()
             }
@@ -929,7 +929,7 @@ impl Build<'_, '_> {
         let out = self.condition_of(condition);
         if out.is_none() && self.missing.len() == said {
             self.miss(format!(
-                "a `{}` condition Irori can't read",
+                "a `{}` condition Irori cannot read",
                 condition["condition"].as_str().unwrap_or("?")
             ));
         }
@@ -938,7 +938,7 @@ impl Build<'_, '_> {
 
     fn condition_of(&mut self, condition: &Value) -> Option<Value> {
         if condition.is_string() || templated(condition) {
-            self.miss("a condition that's a template, which Irori doesn't run");
+            self.miss("a condition that is a template, which Irori does not run");
             return None;
         }
         let kind = condition["condition"].as_str().unwrap_or("");
@@ -955,7 +955,7 @@ impl Build<'_, '_> {
                 let entity_ids = texts(&condition["entity_id"]);
                 let states = texts(&condition["state"]);
                 let (Some(entity_ids), Some(states)) = (entity_ids, states) else {
-                    self.miss("a state condition Irori can't read");
+                    self.miss("a state condition Irori cannot read");
                     return None;
                 };
                 let mut all = Vec::new();
@@ -1005,7 +1005,7 @@ impl Build<'_, '_> {
                     if let Some(at) = condition.get(side).and_then(Value::as_str) {
                         let Some(at) = time_of_day(at) else {
                             self.miss(format!(
-                                "a time condition {side} `{at}`: Irori can't follow a time kept in an entity yet"
+                                "a time condition {side} `{at}`: Irori does not support a time stored in an entity yet"
                             ));
                             return None;
                         };
@@ -1097,7 +1097,7 @@ impl Build<'_, '_> {
             }
             other => {
                 self.miss(format!(
-                    "Home Assistant's `{other}` condition, which Irori flows don't have"
+                    "Home Assistant's `{other}` condition, which Irori flows do not have"
                 ));
                 None
             }
@@ -1107,7 +1107,7 @@ impl Build<'_, '_> {
     /// One action, after `tails`: answers where the next one goes.
     fn action(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
         if templated(action) {
-            self.miss("an action that uses a template, which Irori doesn't run");
+            self.miss("an action that uses a template, which Irori does not run");
             return tails;
         }
         if let Some(service) = action
@@ -1139,7 +1139,7 @@ impl Build<'_, '_> {
             // A setting beside it (a brightness, a colour) would be lost.
             if let Some(extra) = unknown_key(action, DEVICE_ACTION_KEYS) {
                 self.miss(format!(
-                    "the `{domain}` device action `{event}` with `{extra}`, which this import can't bring over yet"
+                    "the `{domain}` device action `{event}` with `{extra}`, which this import does not support yet"
                 ));
                 return tails;
             }
@@ -1186,14 +1186,14 @@ impl Build<'_, '_> {
             .map_or("an action", String::as_str);
         self.miss(match what {
             "choose" | "if" => {
-                "a choice between actions (`choose`/`if`), which this import can't bring over yet"
+                "a choice between actions (`choose`/`if`), which this import does not support yet"
                     .to_owned()
             }
-            "repeat" => "a repeat, which Irori flows don't have yet".to_owned(),
+            "repeat" => "a repeat, which Irori flows do not have yet".to_owned(),
             "wait_for_trigger" | "wait_template" => {
-                format!("a `{what}`, which this import can't bring over yet")
+                format!("a `{what}`, which this import does not support yet")
             }
-            other => format!("Home Assistant's `{other}` action, which Irori flows don't have"),
+            other => format!("Home Assistant's `{other}` action, which Irori flows do not have"),
         });
         tails
     }
@@ -1206,7 +1206,7 @@ impl Build<'_, '_> {
         };
         if let Some(extra) = unknown_key(action, CALL_KEYS) {
             self.miss(format!(
-                "`{service}` with `{extra}`, which this import can't bring over yet"
+                "`{service}` with `{extra}`, which this import does not support yet"
             ));
             return tails;
         }
@@ -1272,7 +1272,7 @@ impl Build<'_, '_> {
             }
             let Some(rule_service) = RuleService::of(kind, name) else {
                 self.miss(format!(
-                    "`{service}`: Irori can't ask a {} to `{name}`",
+                    "`{service}`: Irori cannot ask a {} to `{name}`",
                     kind.domain()
                 ));
                 continue;
@@ -1503,7 +1503,7 @@ fn cron(trigger: &Value) -> Result<String, String> {
         seconds = Some("0".to_owned());
     }
     if seconds.as_deref() != Some("0") {
-        return Err("that fires on seconds, which Irori's time triggers don't".to_owned());
+        return Err("that fires on seconds, which Irori's time triggers do not".to_owned());
     }
     Ok(format!(
         "{} {} * * *",

@@ -60,7 +60,7 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
             )
             .await?;
             if !approved {
-                return output::done(link.json, "didn't install it");
+                return output::done(link.json, "did not install it");
             }
             let body = json!({
                 "approve_full_access": entry.full_access || approve_full_access,
@@ -84,9 +84,9 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
         ExtensionsCmd::Uninstall { id } => uninstall(&link.client, id, link.json, link.yes).await,
         ExtensionsCmd::Settings { id, file } => {
             let text = std::fs::read_to_string(&file)
-                .map_err(|error| format!("couldn't read {}: {error}", file.display()))?;
+                .map_err(|error| format!("could not read {}: {error}", file.display()))?;
             let body: Value = serde_json::from_str(&text)
-                .map_err(|error| format!("that file isn't JSON: {error}"))?;
+                .map_err(|error| format!("that file is not JSON: {error}"))?;
             if !body.is_object() {
                 return Err("settings are a JSON object".to_owned());
             }
@@ -145,7 +145,7 @@ fn find<'a>(catalog: &'a [CatalogEntry], id: &str) -> Result<&'a CatalogEntry, S
                 .map(|entry| entry.id.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("`{id}` isn't in the catalog. It has: {ids}")
+            format!("`{id}` is not in the catalog. It has: {ids}")
         })
 }
 
@@ -227,7 +227,7 @@ async fn install_url(client: &Client, url: &str, flag: bool, json: bool) -> Resu
         {
             let name = "This package";
             if !approve(client, name, true, false, json).await? {
-                return output::done(json, "didn't install it");
+                return output::done(json, "did not install it");
             }
             let body = json!({ "url": url, "approve_full_access": true });
             client
@@ -268,7 +268,7 @@ async fn uninstall(
                 } else {
                     format!("installed: {ids}")
                 };
-                return Err(format!("`{id}` isn't installed. {ids}"));
+                return Err(format!("`{id}` is not installed. {ids}"));
             }
             id
         }
@@ -277,7 +277,7 @@ async fn uninstall(
                 return output::done(json, "no extensions are installed");
             }
             if json {
-                return Err("pass the extension id. --json doesn't open the menu.".to_owned());
+                return Err("pass the extension id. --json does not open the menu.".to_owned());
             }
             let rows = installed
                 .iter()
@@ -404,7 +404,7 @@ fn helper_fields(kind: HelperKind, settings: HelperSettings) -> Result<Map<Strin
         }),
         (HelperKind::Number | HelperKind::Counter, Some(text)) => Some(json!(
             text.parse::<f64>()
-                .map_err(|_| format!("`{text}` isn't a number to start at"))?
+                .map_err(|_| format!("`{text}` is not a number to start at"))?
         )),
         (_, Some(text)) => Some(json!(text)),
     };
@@ -412,7 +412,7 @@ fn helper_fields(kind: HelperKind, settings: HelperSettings) -> Result<Map<Strin
     for setting in settings.set {
         let (key, value) = setting
             .split_once('=')
-            .ok_or_else(|| format!("`--set {setting}` isn't a setting: write it as key=value"))?;
+            .ok_or_else(|| format!("`--set {setting}` is not a setting: write it as key=value"))?;
         let value = value.trim();
         fields.insert(
             key.trim().to_owned(),

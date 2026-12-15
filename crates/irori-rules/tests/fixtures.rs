@@ -74,7 +74,7 @@ where
             .with_context(|| format!("{what}: missing {}", expected_path.display()))?;
         let expected = expected.trim();
         match value {
-            Ok(v) => bail!("{what}: accepted by Rust, but it's in invalid/: {v:?}"),
+            Ok(v) => bail!("{what}: accepted by Rust, but it is in invalid/: {v:?}"),
             Err(e) => ensure!(
                 e.contains(expected),
                 "{what}: error {e:?} does not contain {expected:?}"
@@ -85,7 +85,7 @@ where
             .is_some_and(|stem| stem.to_string_lossy().ends_with(".schema-allows"));
         match (validator.is_valid(&json), schema_allows) {
             (true, false) => bail!(
-                "{what}: accepted by the JSON Schema. If the schema can't express this rule, add `.schema-allows` before the extension"
+                "{what}: accepted by the JSON Schema. If the schema cannot express this rule, add `.schema-allows` before the extension"
             ),
             (false, true) => bail!(
                 "{what}: the JSON Schema now rejects this; drop `.schema-allows` from the file name"

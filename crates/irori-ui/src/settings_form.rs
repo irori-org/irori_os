@@ -63,7 +63,7 @@ fn tied_secret_notice(
     }
     if saved && opened.trim() != now.trim() {
         Some(format!(
-            "\"{setting}\" changed, so the saved {label} is cleared when you save and is never sent to the new one. Enter it again."
+            "\"{setting}\" changed, so the saved {label} is cleared on save and is not sent to the new value. Enter it again."
         ))
     } else if !saved && !opened.trim().is_empty() {
         Some(format!("Enter the {label} again for this {setting}."))
@@ -796,8 +796,8 @@ pub fn SettingsForm(
                     let body = view! {
                         <div class="settings-group-body">
                             <p class="muted small">
-                                "Everything here has a sensible default. Leave it blank unless "
-                                "you have a reason not to."
+                                "All fields have default values. Leave a field blank to use its "
+                                "default."
                             </p>
                             {folded.iter().map(Row::view).collect_view()}
                         </div>

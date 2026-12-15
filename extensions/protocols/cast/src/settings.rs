@@ -14,14 +14,14 @@ const LOCAL_DOMAINS: [&str; 6] = ["local", "localhost", "home.arpa", "internal",
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
-    /// Receivers to connect to by address, as well as anything found on the network. Empty means
-    /// the network announcement is the whole list. Each one has to be a private, loopback, or
-    /// link-local address, or a name under `.local`, `.home.arpa`, `.internal`, `.lan`, or
-    /// `.home`. A port, a bare name, a public address, or an internet hostname is refused.
+    /// Receivers to connect to by address, in addition to those found on the network. If empty,
+    /// only receivers found on the network are used. Each entry must be a private, loopback or
+    /// link-local address, or a name under `.local`, `.home.arpa`, `.internal`, `.lan` or `.home`.
+    /// A port, a bare name, a public address or an internet hostname is refused.
     #[serde(default, deserialize_with = "known_hosts")]
     pub known_hosts: Vec<String>,
-    /// Which receivers to adopt, as 32 lowercase hex characters with no dashes. Empty adopts
-    /// every one that announces itself.
+    /// The receivers to add, as 32 lowercase hex characters without dashes. If empty, all receivers
+    /// found on the network are added.
     #[serde(default, deserialize_with = "uuids")]
     pub uuids: Vec<String>,
     /// Receivers whose HDMI standby and active-input flags are ignored, each a device id or the
@@ -72,7 +72,7 @@ fn ignore_cec<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>,
         }
         if value.contains('*') {
             return Err(serde::de::Error::custom(
-                "ignore_cec doesn't take a wildcard",
+                "ignore_cec does not take a wildcard",
             ));
         }
         let stored = uuid_of(value).unwrap_or_else(|| value.to_owned());
@@ -119,7 +119,7 @@ fn normalize_host(host: &str) -> Result<String, String> {
         };
     }
     if host.contains(':') {
-        return Err("a known host can't include a port".into());
+        return Err("a known host cannot include a port".into());
     }
     let name = host.to_ascii_lowercase();
     if is_lan_name(&name) {

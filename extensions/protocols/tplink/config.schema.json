@@ -4,7 +4,7 @@
   "type": "object",
   "properties": {
     "known_hosts": {
-      "description": "Devices to ask by address, as well as anything that answers the broadcast. Each one has to\nbe a private, loopback, or link-local IPv4 address, or a name under `.local`, `.home.arpa`,\n`.internal`, `.lan`, or `.home`. A port, a bare name, an IPv6 address, a public address, or\nan internet hostname is refused: TP-Link devices are found over IPv4.",
+      "description": "Devices to connect to by address, in addition to those that respond to the broadcast. Each\nentry must be a private, loopback or link-local IPv4 address, or a name under `.local`,\n`.home.arpa`, `.internal`, `.lan` or `.home`. A port, a bare name, an IPv6 address, a public\naddress or an internet hostname is refused, because TP-Link devices use IPv4.",
       "type": "array",
       "default": [],
       "items": {
@@ -20,7 +20,7 @@
       "default": null
     },
     "poll_seconds": {
-      "description": "Seconds between readings of each device, 5 to 300. 15 when left out.",
+      "description": "Seconds between readings of each device, 5 to 300. Default: 15.",
       "type": [
         "integer",
         "null"

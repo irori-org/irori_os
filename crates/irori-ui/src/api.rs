@@ -233,12 +233,12 @@ pub async fn fetch_apps() -> Result<Vec<AppEntry>, String> {
         .await
         .map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("/api/apps answered {}", response.status()));
+        return Err(format!("/api/apps returned {}", response.status()));
     }
     response
         .json::<Vec<AppEntry>>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// Asks an extension's engine something for its page. Answers the engine's value, or its
@@ -259,7 +259,7 @@ pub async fn app_rpc(
         let status = response.status();
         return Err(match response.json::<Refused>().await {
             Ok(refused) => refused.error,
-            Err(_) => format!("the extension didn't answer ({status})"),
+            Err(_) => format!("the extension did not respond ({status})"),
         });
     }
     #[derive(Deserialize)]
@@ -271,7 +271,7 @@ pub async fn app_rpc(
         .json::<Answer>()
         .await
         .map(|answer| answer.value)
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// A timed action that's open, as of when the extension was read.
@@ -288,8 +288,8 @@ pub struct ProtocolActionInfo {
     pub label: String,
     #[serde(default)]
     pub seconds: Option<u32>,
-    /// The ways it can be done, each a small form (Matter's "It's set up in another app" and
-    /// "It's new, or reset"). Empty for a plain button.
+    /// The ways it can be done, each a small form (Matter's "It is set up in another app" and
+    /// "It is new, or reset"). Empty for a plain button.
     #[serde(default)]
     pub ways: Vec<irori_types::ActionWay>,
     /// Where its button is: "+ Add device", or the network map (Zigbee's scan).
@@ -326,7 +326,7 @@ fn delete(url: &str) -> gloo_net::http::RequestBuilder {
 /// person can act on, so they go to the console and the page says what it means instead.
 fn unreachable(error: gloo_net::Error) -> String {
     leptos::logging::error!("{error}");
-    "Can't reach Irori. Is it still running?".to_owned()
+    "Cannot connect to Irori. Check that it is running.".to_owned()
 }
 
 /// What Irori says about itself. Changes rarely, so the page asks once.
@@ -474,23 +474,23 @@ pub async fn fetch_usage() -> Result<Usage, String> {
     let url = "/api/system/usage";
     let response = Request::get(url).send().await.map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("{url} answered {}", response.status()));
+        return Err(format!("{url} returned {}", response.status()));
     }
     response
         .json::<Usage>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 pub async fn fetch_system() -> Result<System, String> {
     let response = Request::get(SYSTEM_URL).send().await.map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("{SYSTEM_URL} answered {}", response.status()));
+        return Err(format!("{SYSTEM_URL} returned {}", response.status()));
     }
     response
         .json::<System>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// Asks Irori to restart itself. It answers before it goes; the page finds out it's back from
@@ -532,23 +532,23 @@ pub async fn restart() -> RestartSent {
 pub async fn fetch_health() -> Result<Health, String> {
     let response = Request::get(HEALTH_URL).send().await.map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("{HEALTH_URL} answered {}", response.status()));
+        return Err(format!("{HEALTH_URL} returned {}", response.status()));
     }
     response
         .json::<Health>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 pub async fn fetch_home() -> Result<Home, String> {
     let response = Request::get(HOME_URL).send().await.map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("{HOME_URL} answered {}", response.status()));
+        return Err(format!("{HOME_URL} returned {}", response.status()));
     }
     response
         .json::<Home>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 #[derive(Debug, Serialize)]
@@ -594,7 +594,7 @@ async fn command(
     response
         .json::<Option<EntityState>>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// Turns an entity on or off.
@@ -1026,7 +1026,7 @@ pub async fn save_floorplan(plan: &Floorplan) -> Result<PlanSaved, String> {
     response
         .json()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 pub async fn remove_area(id: &AreaId) -> Result<(), String> {
@@ -1504,7 +1504,7 @@ pub async fn entity_history(entity_id: &EntityId) -> Result<EntityHistory, Strin
     response
         .json::<EntityHistory>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// How long history is kept. `summary_days` is absent when hourly summaries are kept.
@@ -1916,7 +1916,7 @@ pub async fn entity_summary(
         .json::<SummaryResponse>()
         .await
         .map(|summary| (summary.points, summary.borrowed))
-        .map_err(|error| format!("Irori sent something this page can't read: {error}"))
+        .map_err(|error| format!("The response from Irori could not be read: {error}"))
 }
 
 /// Whether a model can answer, and the fields the Settings card edits. The key itself is absent.
@@ -2343,10 +2343,10 @@ async fn read_stream(
         return Err(format!("Irori refused that ({status})"));
     }
     let Some(body) = response.body() else {
-        return Err("Irori answered with nothing.".to_owned());
+        return Err("Irori returned an empty response.".to_owned());
     };
     let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().unchecked_into();
-    let lost = |_| "The answer stopped early.".to_owned();
+    let lost = |_| "The response ended before it was complete.".to_owned();
     let mut events = Events::default();
     loop {
         let chunk = wasm_bindgen_futures::JsFuture::from(reader.read())
@@ -2357,7 +2357,7 @@ async fn read_stream(
             .and_then(|done| done.as_bool())
             .unwrap_or(true);
         if done {
-            return Err("The answer stopped early.".to_owned());
+            return Err("The response ended before it was complete.".to_owned());
         }
         let Ok(value) = Reflect::get(&chunk, &JsValue::from_str("value")) else {
             continue;
@@ -2614,7 +2614,7 @@ async fn read<T: for<'de> Deserialize<'de>>(
     response
         .json::<T>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 pub async fn fetch_session() -> Result<Session, String> {
@@ -2817,11 +2817,11 @@ pub async fn find_address(query: &str) -> Result<Vec<Found>, String> {
     let url = format!("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q={asked}");
     let offline = |error: gloo_net::Error| {
         leptos::logging::error!("{error}");
-        "Can't reach the address search. Is this browser online?".to_owned()
+        "Cannot reach the address search. Is this browser online?".to_owned()
     };
     let response = Request::get(&url).send().await.map_err(offline)?;
     if !response.ok() {
-        return Err(format!("The address search answered {}", response.status()));
+        return Err(format!("The address search returned {}", response.status()));
     }
     let hits: Vec<Hit> = response.json().await.map_err(offline)?;
     Ok(hits

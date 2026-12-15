@@ -129,9 +129,9 @@ impl Bridge {
         // own policy (`frame-ancestors 'self'`) already means only Irori can frame it.
         parent
             .post_message(&text.into(), "*")
-            .map_err(|_| "couldn't reach Irori".to_owned())?;
+            .map_err(|_| "could not reach Irori".to_owned())?;
         rx.await
-            .unwrap_or_else(|_| Err("Irori didn't answer".to_owned()))
+            .unwrap_or_else(|_| Err("Irori did not answer".to_owned()))
     }
 
     async fn call_as<T: DeserializeOwned>(
@@ -140,7 +140,7 @@ impl Bridge {
         args: serde_json::Value,
     ) -> Result<T, String> {
         let value = self.call(op, args).await?;
-        serde_json::from_value(value).map_err(|e| format!("Irori's answer didn't fit: {e}"))
+        serde_json::from_value(value).map_err(|e| format!("Irori's answer did not fit: {e}"))
     }
 
     /// The theme and where the page should start.

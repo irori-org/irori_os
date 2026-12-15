@@ -17,15 +17,15 @@
 ## What it does today
 
 - **Devices:** everything in the home on one page, live, and switchable. Extensions bring the
-  devices; ESPHome ones are found on your network by themselves.
+  devices; ESPHome devices on your network are found automatically.
 - **Floorplan:** the home drawn with its walls, doors and windows, and the devices live on it.
 - **Automations:** flows drawn on a canvas. Every run is traced, near-misses are kept, and a flow
   can be dry-run or tested against the last 24 hours ([flows](docs/specs/flows.md)).
-- **People and rooms:** give a person some rooms and the rest of the home doesn't exist for
-  them. An owner-only log records every change and every refusal
+- **People and rooms:** a person who is given only some rooms cannot see or use the rest of
+  the home. An owner-only log records every change and every refusal
   ([access](docs/specs/access.md)).
 - **API and command line:** programs use scoped tokens ([API](docs/specs/api.md)), and the same
-  binary talks to a running Irori ([CLI](docs/specs/cli.md)).
+  binary controls a running Irori ([CLI](docs/specs/cli.md)).
 
 ## Install
 

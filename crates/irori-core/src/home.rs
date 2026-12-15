@@ -719,7 +719,7 @@ impl Home {
         let via = match &via_unique_id {
             Some(via) => Some(self.device_id(protocol, via).cloned().ok_or_else(|| {
                 Rejected(format!(
-                    "device `{unique_id}`: via_device_unique_id `{via}` isn't a device this protocol described"
+                    "device `{unique_id}`: via_device_unique_id `{via}` is not a device this protocol described"
                 ))
             })?),
             None => None,
@@ -882,7 +882,7 @@ impl Home {
         let kind = description.kind();
         if !kinds.contains(&kind) {
             return Err(Rejected(format!(
-                "entity `{unique_id}` is a {kind}, but the manifest's entity_kinds doesn't list {kind}"
+                "entity `{unique_id}` is a {kind}, but the manifest's entity_kinds does not list {kind}"
             )));
         }
         if let Some(device) = &description.device_unique_id {
@@ -901,7 +901,7 @@ impl Home {
             Some(device) => {
                 let id = self.device_id(protocol, device).ok_or_else(|| {
                     Rejected(format!(
-                        "entity `{unique_id}`: device_unique_id `{device}` isn't a device this protocol described (describe the device first)"
+                        "entity `{unique_id}`: device_unique_id `{device}` is not a device this protocol described (describe the device first)"
                     ))
                 })?;
                 Some(&self.devices[id])
@@ -914,7 +914,7 @@ impl Home {
             let entity = self.entities.get_mut(&id).expect("keys and entities agree");
             if entity.id.kind() != kind {
                 return Err(Rejected(format!(
-                    "entity `{unique_id}` is already a {}; it can't become a {kind} (use a different unique_id)",
+                    "entity `{unique_id}` is already a {}; it cannot become a {kind} (use a different unique_id)",
                     entity.id.kind()
                 )));
             }
@@ -1107,7 +1107,7 @@ impl Home {
         }
         let id = self.entity_keys.remove(&key).ok_or_else(|| {
             Rejected(format!(
-                "can't remove entity `{unique_id}`: this protocol has no such entity"
+                "cannot remove entity `{unique_id}`: this protocol has no such entity"
             ))
         })?;
         self.entity_descriptions.remove(&id);
@@ -1228,7 +1228,7 @@ impl Home {
         }
         let id = self.device_keys.remove(&key).ok_or_else(|| {
             Rejected(format!(
-                "can't remove device `{unique_id}`: this protocol has no such device"
+                "cannot remove device `{unique_id}`: this protocol has no such device"
             ))
         })?;
         self.device_descriptions.remove(&id);
@@ -1292,7 +1292,7 @@ impl Home {
         if self.found.contains_key(id) {
             return Ok(vec![]);
         }
-        Err(Rejected(format!("there's no device `{id}`")))
+        Err(Rejected(format!("there is no device `{id}`")))
     }
 
     /// Whose a device is and what that protocol calls it, for one in the home or only found.
@@ -1379,7 +1379,7 @@ impl Home {
             }
             Some(caused_by) => {
                 return Err(Rejected(format!(
-                    "state report for `{unique_id}`: caused_by `{caused_by}` isn't a service call sent to this protocol in the last 5 minutes"
+                    "state report for `{unique_id}`: caused_by `{caused_by}` is not a service call sent to this protocol in the last 5 minutes"
                 )));
             }
             None => None,
@@ -1468,7 +1468,7 @@ impl Home {
             AvailabilityTarget::Device(device) => {
                 let device_id = self.device_id(protocol, device).ok_or_else(|| {
                     Rejected(format!(
-                        "can't set availability of device `{device}`: this protocol has no such device"
+                        "cannot set availability of device `{device}`: this protocol has no such device"
                     ))
                 })?;
                 self.entities
@@ -1482,7 +1482,7 @@ impl Home {
                 .map(|u| {
                     self.entity_id(protocol, u).cloned().ok_or_else(|| {
                         Rejected(format!(
-                            "can't set availability of entity `{u}`: this protocol has no such entity"
+                            "cannot set availability of entity `{u}`: this protocol has no such entity"
                         ))
                     })
                 })
@@ -1577,7 +1577,7 @@ impl Home {
                     .map(State::primary)
             });
             kind.toggle(current.as_ref())
-                .ok_or_else(|| not_supported(format!("is a {kind}; it can't be toggled")))?
+                .ok_or_else(|| not_supported(format!("is a {kind}; it cannot be toggled")))?
         } else {
             ServiceName::of(kind, &command.action).ok_or_else(|| {
                 not_supported(format!("is a {kind}; it has no `{}`", command.action))
@@ -1990,7 +1990,7 @@ mod tests {
         );
         assert!(
             !home.keeps_history(&lamp_id()),
-            "it's back, nothing is kept"
+            "it is back, nothing is kept"
         );
     }
 
@@ -2195,7 +2195,7 @@ mod tests {
         assert_eq!(restarted.devices.keys().collect::<Vec<_>>(), [&id]);
         assert!(
             restarted.entities.contains_key(&lamp_id()),
-            "the entity id didn't move either"
+            "the entity id did not move either"
         );
         assert_eq!(device_named(&restarted, "demo_lamp"), "Reading lamp");
     }
@@ -2342,7 +2342,7 @@ mod tests {
         assert!(home.devices.is_empty(), "still out of the home");
         assert!(
             home.resolve(&lamp_id(), Command::toggle()).is_err(),
-            "a found device's entity can't be commanded"
+            "a found device's entity cannot be commanded"
         );
 
         home.settle(asking(&["lamp"]));
@@ -2633,7 +2633,7 @@ mod tests {
         ));
         assert!(
             home.resolve(&id, Command::new("open")).is_err(),
-            "it can't open the door"
+            "it cannot open the door"
         );
     }
 
@@ -2828,14 +2828,14 @@ mod tests {
             home.resolve(&id, Command::toggle())
                 .expect_err("not a toggle")
                 .to_string(),
-            "`number.demo_lamp_timeout` is a number; it can't be toggled"
+            "`number.demo_lamp_timeout` is a number; it cannot be toggled"
         );
         // Counting needs a value to count from.
         assert_eq!(
             home.resolve(&id, Command::new("increment"))
                 .expect_err("no value yet")
                 .to_string(),
-            "`number.demo_lamp_timeout` hasn't said its value yet, so there's nothing to count from"
+            "`number.demo_lamp_timeout` has not said its value yet, so there is nothing to count from"
         );
         let report = StateReport {
             unique_id: uid("lamp-timeout"),
@@ -3470,7 +3470,7 @@ mod tests {
             .expect_err("kind change");
         assert!(
             err.0
-                .contains("is already a light; it can't become a switch"),
+                .contains("is already a light; it cannot become a switch"),
             "{err}"
         );
     }
@@ -3488,7 +3488,7 @@ mod tests {
             .expect_err("kind not in manifest");
         assert!(
             err.0
-                .contains("the manifest's entity_kinds doesn't list light"),
+                .contains("the manifest's entity_kinds does not list light"),
             "{err}"
         );
 
@@ -3523,7 +3523,7 @@ mod tests {
             )
             .expect_err("foreign device");
         assert!(
-            err.0.contains("isn't a device this protocol described"),
+            err.0.contains("is not a device this protocol described"),
             "{err}"
         );
     }
@@ -3581,7 +3581,7 @@ mod tests {
             .expect_err("wrong kind");
         assert!(
             err.0
-                .contains("it's a light, but the report is for a switch"),
+                .contains("it is a light, but the report is for a switch"),
             "{err}"
         );
 
@@ -3592,7 +3592,7 @@ mod tests {
         let err = home
             .report_state(&protocol(), report("lamp-light", Some(rgb)), &stamp(1))
             .expect_err("no rgb");
-        assert!(err.0.contains("doesn't support RGB color"), "{err}");
+        assert!(err.0.contains("does not support RGB color"), "{err}");
 
         home.describe_entity(
             &protocol(),
@@ -3648,7 +3648,7 @@ mod tests {
             .expect_err("no rgb");
         assert!(
             err.0
-                .contains("it's in rgb mode, but doesn't support RGB color"),
+                .contains("it is in rgb mode, but does not support RGB color"),
             "{err}"
         );
     }
@@ -4418,7 +4418,7 @@ mod tests {
             .expect("second bridge");
         assert_eq!(home.devices[&chosen].duplicate_of, None);
         assert_eq!(home.devices[&chosen].also_through, [ext("alpha")]);
-        assert!(held_ids(&home).is_empty(), "the newcomer isn't offered");
+        assert!(held_ids(&home).is_empty(), "the newcomer is not offered");
 
         home.settle(asking(&[]));
         assert_eq!(held_ids(&home), [chosen.to_string()]);

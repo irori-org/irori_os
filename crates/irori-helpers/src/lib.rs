@@ -70,7 +70,7 @@ use serde::Deserialize;
 pub use button::Button;
 pub use computed::{
     Combined, DerivativeSettings, Group, HistorySettings, IntegralSettings, MeterSettings,
-    StatisticsSettings, SwitchAs, Threshold, Trend,
+    MouldRisk, StatisticsSettings, SwitchAs, Threshold, Trend,
 };
 pub use counter::Counter;
 pub use guide::{GUIDE, Guide, guide};
@@ -155,6 +155,9 @@ pub struct Settings {
     /// How long, how often or how much of the time something was a value: `sensor.<id>`.
     #[serde(default)]
     pub history: BTreeMap<ObjectId, HistorySettings>,
+    /// How damp the coldest spot of an outside wall is, in %: `sensor.<id>`.
+    #[serde(default)]
+    pub mould_risk: BTreeMap<ObjectId, MouldRisk>,
 }
 
 impl Protocol for Helpers {
@@ -286,6 +289,11 @@ pub const KINDS: &[HelperKind] = &[
         word: "history",
         prefixes: &["history"],
     },
+    HelperKind {
+        table: "mould_risk",
+        word: "mould risk",
+        prefixes: &["mouldrisk"],
+    },
 ];
 
 impl HelperKind {
@@ -347,6 +355,7 @@ impl HelperKind {
             "derivatives" => computed_made(id, computed::Spec::Derivative(read(settings)?)),
             "statistics" => computed_made(id, computed::Spec::Statistics(read(settings)?)),
             "history" => computed_made(id, computed::Spec::History(read(settings)?)),
+            "mould_risk" => computed_made(id, computed::Spec::MouldRisk(read(settings)?)),
             other => return Err(format!("there are no helpers called `{other}`")),
         }
         .map_err(|e| e.to_string())?;
@@ -357,7 +366,7 @@ impl HelperKind {
                 && one.holding(initial).is_none()
             {
                 return Err(format!(
-                    "`initial` isn't something this {} can be",
+                    "`initial` is not something this {} can be",
                     self.word
                 ));
             }
@@ -537,6 +546,7 @@ fn computed_made(id: &ObjectId, spec: computed::Spec) -> Result<Vec<Made>, Proto
         computed::Spec::Derivative(s) => ("derivative", &s.name),
         computed::Spec::Statistics(s) => ("statistics", &s.name),
         computed::Spec::History(s) => ("history", &s.name),
+        computed::Spec::MouldRisk(s) => ("mouldrisk", &s.name),
     };
     let name = name.clone();
     computed::made(what, id, &name, spec)
@@ -636,6 +646,12 @@ fn all(settings: &Settings) -> Result<Vec<Made>, ProtocolError> {
                 .history
                 .iter()
                 .map(|(id, s)| (id, computed::Spec::History(s.clone()))),
+        )
+        .chain(
+            settings
+                .mould_risk
+                .iter()
+                .map(|(id, s)| (id, computed::Spec::MouldRisk(s.clone()))),
         );
     for (id, spec) in computed {
         made.extend(computed_made(id, spec)?);
@@ -820,7 +836,7 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                 Some(state) => ctx.report_state(report(unique.clone(), state, None)),
                 None => tracing::warn!(
                     helper = %unique,
-                    "its `initial` isn't a value it can have, so it has none until it's set"
+                    "its `initial` is not a value it can have, so it has none until it is set"
                 ),
             },
         }
@@ -828,7 +844,7 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
     let described: Vec<&str> = helpers.keys().map(UniqueId::as_str).collect();
     ctx.store(DESCRIBED, serde_json::json!(described)).await?;
     if home.is_none() && !running.is_empty() {
-        tracing::warn!("helpers worked out from other entities can't read the home");
+        tracing::warn!("helpers worked out from other entities cannot read the home");
     }
     for (unique, helper) in &helpers {
         if let (Role::Computed(spec), Some(run)) = (&helper.role, running.get_mut(unique)) {
@@ -921,7 +937,7 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
         let unique = incoming.call.unique_id.clone();
         let caused_by = Some(incoming.call.context.id.clone());
         let Some(helper) = helpers.get(&unique) else {
-            let why = format!("`{unique}` isn't a helper any more");
+            let why = format!("`{unique}` is not a helper any more");
             incoming.reply(Err(ServiceError::failed(why)));
             continue;
         };
@@ -938,10 +954,10 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                     .and_then(|()| {
                         let value = service
                             .asks_for()
-                            .ok_or_else(|| format!("`{unique}` can't do `{}`", service.name()))?;
+                            .ok_or_else(|| format!("`{unique}` cannot do `{}`", service.name()))?;
                         let state = helper
                             .holding(&value)
-                            .ok_or_else(|| format!("`{unique}` can't be that"))?;
+                            .ok_or_else(|| format!("`{unique}` cannot be that"))?;
                         Ok((value, state))
                     });
                 let (value, state) = match asked {
@@ -958,7 +974,7 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                     .await
                 {
                     incoming.reply(Err(ServiceError::failed(format!(
-                        "couldn't keep the value: {e}"
+                        "could not keep the value: {e}"
                     ))));
                     continue;
                 }
@@ -991,7 +1007,7 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                 // something it had been told to stop would be worse than one that didn't start.
                 if let Err(e) = keep_timer(&ctx, &unique, &state).await {
                     incoming.reply(Err(ServiceError::failed(format!(
-                        "couldn't keep the timer: {e}"
+                        "could not keep the timer: {e}"
                     ))));
                     continue;
                 }
@@ -1004,18 +1020,18 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
             }
             Role::Happens => {
                 incoming.reply(Err(ServiceError::failed(
-                    "nothing can be asked of it: it says when something happened",
+                    "it accepts no commands: it reports events",
                 )));
             }
             Role::Schedule(_) => {
                 incoming.reply(Err(ServiceError::failed(
-                    "nothing can be asked of it: it follows its week",
+                    "it accepts no commands: it follows its weekly schedule",
                 )));
             }
             Role::Computed(spec) => {
                 let Some(home) = &home else {
                     incoming.reply(Err(ServiceError::failed(
-                        "nothing can be asked of it: it's worked out from other entities",
+                        "it accepts no commands: it is calculated from other entities",
                     )));
                     continue;
                 };
@@ -1047,7 +1063,7 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                 }
                 let computed::Spec::Group(group) = spec.as_ref() else {
                     incoming.reply(Err(ServiceError::failed(
-                        "nothing can be asked of it: it's worked out from other entities",
+                        "it accepts no commands: it is calculated from other entities",
                     )));
                     continue;
                 };
@@ -1330,6 +1346,51 @@ mod tests {
         );
     }
 
+    /// Wall switches driving lamps are lights: in a group of lights, as a light, and a mould
+    /// risk beside them is a humidity in %.
+    #[test]
+    fn a_switch_shown_as_a_light_joins_a_light_group_and_a_mould_risk_is_a_sensor() {
+        let made = all(&settings(
+            r#"
+            [switch_as.hall_lamp]
+            name = "Hall lamp"
+            switch = "switch.hall_wall_channel_1"
+            as = "light"
+            [groups.downstairs]
+            name = "Downstairs lights"
+            kind = "light"
+            members = ["light.hall_lamp", "light.lounge"]
+            [mould_risk.bedroom_wall]
+            name = "Bedroom wall"
+            indoor_temperature = "sensor.bedroom_temperature"
+            indoor_humidity = "sensor.bedroom_humidity"
+            outdoor_temperature = "sensor.outside_temperature"
+            calibration_factor = 2.0
+            "#,
+        ))
+        .expect("all three");
+        let ids: Vec<String> = made.iter().map(Made::entity_id).collect();
+        for id in ["light.hall_lamp", "light.downstairs", "sensor.bedroom_wall"] {
+            assert!(ids.iter().any(|made| made == id), "{id} in {ids:?}");
+        }
+        let risk = HelperKind::of_table("mould_risk").expect("a kind");
+        let id = ObjectId::try_from("wall").expect("valid");
+        let wrong = serde_json::json!({
+            "name": "Wall",
+            "indoor_temperature": "sensor.t",
+            "indoor_humidity": "sensor.h",
+            "outdoor_temperature": "sensor.o",
+            "calibration_factor": 0.5
+        });
+        let error = risk.check(&id, &wrong).expect_err("refused");
+        assert!(
+            error.contains("`wall`") && error.contains("calibration_factor"),
+            "{error}"
+        );
+        let (kind, of, main) = HelperKind::of_unique("mouldrisk-wall").expect("a helper");
+        assert_eq!((kind.table, of, main), ("mould_risk", "wall", true));
+    }
+
     #[test]
     fn a_range_that_makes_no_sense_names_its_helper() {
         let error = all(&settings(
@@ -1358,7 +1419,7 @@ mod tests {
         let wrong = serde_json::json!({"name": "Mode", "options": ["home"], "initial": "away"});
         assert_eq!(
             select.check(&id, &wrong),
-            Err("`initial` isn't something this choice can be".to_owned())
+            Err("`initial` is not something this choice can be".to_owned())
         );
         let number = HelperKind::of_table("numbers").expect("a kind");
         let error = number

@@ -260,6 +260,31 @@ pub(crate) fn history<T>(
 }
 
 /// `value` to `places` decimals, so a worked-out value doesn't show 21.111111.
+/// Water vapour's pressure in air saturated at `celsius`, in hPa: the Magnus formula over water
+/// (Sonntag 1990), the one Home Assistant's mould indicator uses.
+fn saturated(celsius: f64) -> f64 {
+    6.112 * (17.62 * celsius / (243.12 + celsius)).exp()
+}
+
+/// The relative humidity, in %, at the coldest spot of an outside wall: the room's air, at
+/// `indoor` °C and `humidity` %, cooled to that spot without losing any of its water. The spot
+/// is as much colder than the room as `calibration` says: the room's difference from outside
+/// divided by it, so 2 puts it halfway between the room and outside. From 70 % or so mould can
+/// grow; at 100 % water condenses there. `None` while the spot would be at or below absolute
+/// zero, which only a mistaken calibration gives.
+pub(crate) fn mould_risk(
+    indoor: f64,
+    humidity: f64,
+    outdoor: f64,
+    calibration: f64,
+) -> Option<f64> {
+    let spot = outdoor + (indoor - outdoor) / calibration;
+    if !spot.is_finite() || spot <= -243.12 {
+        return None;
+    }
+    Some((humidity * saturated(indoor) / saturated(spot)).clamp(0.0, 100.0))
+}
+
 pub(crate) fn round(value: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
     (value * scale).round() / scale
@@ -271,6 +296,27 @@ mod tests {
 
     fn at(second: i64) -> Timestamp {
         Timestamp::from_second(1_790_000_000 + second).expect("an instant")
+    }
+
+    #[test]
+    fn mould_risk_is_the_rooms_air_at_the_walls_coldest_spot() {
+        let near = |got: Option<f64>, want: f64| {
+            assert!(
+                got.is_some_and(|got| (got - want).abs() < 0.01),
+                "{got:?}, not {want}"
+            );
+        };
+        // 20 °C at 50 % inside, 0 °C outside: halfway, the spot is 10 °C.
+        near(mould_risk(20.0, 50.0, 0.0, 2.0), 95.13);
+        near(mould_risk(21.0, 55.0, 5.0, 1.8), 86.15);
+        // A spot as warm as the room is the room's own humidity.
+        near(mould_risk(20.0, 50.0, 0.0, 1.0), 50.0);
+        // Warmer outside, the spot is warmer and drier.
+        near(mould_risk(20.0, 50.0, 30.0, 2.0), 36.91);
+        // Wetter than the air can hold there: water condenses, and it's 100 %.
+        near(mould_risk(20.0, 70.0, 0.0, 2.0), 100.0);
+        // A calibration that puts the spot past absolute zero is no reading.
+        assert_eq!(mould_risk(20.0, 50.0, 0.0, -0.05), None);
     }
 
     #[test]

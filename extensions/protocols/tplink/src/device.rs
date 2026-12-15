@@ -219,7 +219,7 @@ pub fn spawn(
                 Err(error) => {
                     session = None;
                     misses = misses.saturating_add(1);
-                    tracing::debug!("a TP-Link device didn't answer: {error}");
+                    tracing::debug!("a TP-Link device did not answer: {error}");
                     if misses == MISSES {
                         let event = Event::Offline {
                             generation,
@@ -301,7 +301,7 @@ async fn switch(
     } = command;
     if Instant::now() >= deadline {
         call.reply(Err(ServiceError::unavailable(
-            "the TP-Link device was busy for too long; nothing was sent to it",
+            "the TP-Link device was busy for too long; nothing was sent",
         )));
         return None;
     }
@@ -321,7 +321,7 @@ async fn switch(
             // Cut off mid-exchange: this session's numbering can't be trusted any more.
             *session = None;
             call.reply(Err(ServiceError::unavailable(
-                "the TP-Link device didn't answer in time",
+                "the TP-Link device did not answer in time",
             )));
             None
         }
@@ -371,13 +371,13 @@ async fn send_switch(
 fn unanswered(error: KlapError) -> ServiceError {
     match error {
         KlapError::Io(error) => {
-            ServiceError::unavailable(format!("the TP-Link device can't be reached: {error}"))
+            ServiceError::unavailable(format!("the TP-Link device cannot be reached: {error}"))
         }
         KlapError::Account => ServiceError::failed(
-            "the device doesn't accept the TP-Link account in this extension's settings",
+            "the device does not accept the TP-Link account in this extension's settings",
         ),
         KlapError::Expired => {
-            ServiceError::unavailable("the TP-Link device turned the request away; try again")
+            ServiceError::unavailable("the TP-Link device rejected the request; try again")
         }
         KlapError::Device(message) => ServiceError::failed(message),
     }
@@ -484,7 +484,7 @@ async fn read(
         .get(smart::DEVICE_INFO)
         .and_then(|answer| answer.as_ref().ok())
         .and_then(smart::info)
-        .ok_or_else(|| KlapError::Device("the device didn't say what it is".into()))?;
+        .ok_or_else(|| KlapError::Device("the device did not say what it is".into()))?;
     let meter = if plan.energy {
         meter_of(&answers)
     } else {

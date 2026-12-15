@@ -197,7 +197,10 @@ mod tests {
             code: Some("1234".into()),
         };
         assert!(supports(&front_door, &with, false).is_ok());
-        assert!(supports(&front_door, &with, true).is_err(), "it can't open");
+        assert!(
+            supports(&front_door, &with, true).is_err(),
+            "it cannot open"
+        );
         assert_eq!(LockStatus::parse("jammed"), Some(LockStatus::Jammed));
         assert!(
             !format!("{with:?}").contains("1234"),

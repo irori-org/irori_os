@@ -418,7 +418,7 @@ pub(super) fn Peek(
             <button
                 type="button"
                 class="peek-picture"
-                aria-label=format!("{name} is ringing — see who's there")
+                aria-label=format!("{name} is ringing: open the camera")
                 on:click=move |_| on_open.run(())
             >
                 <img

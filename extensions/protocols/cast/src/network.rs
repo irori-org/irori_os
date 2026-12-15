@@ -134,7 +134,7 @@ pub fn draw(members: &[Member]) -> Network {
             detail: match (member.wifi, wifi.rssi) {
                 (_, Some(_)) => None,
                 (None, None) => Some("Not asked for its Wi-Fi signal yet".to_owned()),
-                (Some(_), None) => Some("It doesn't report its Wi-Fi signal".to_owned()),
+                (Some(_), None) => Some("It does not report its Wi-Fi signal".to_owned()),
             },
         });
     }
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(link("cast-hub").to, "wifi");
         assert_eq!(
             link("cast-hub").detail.as_deref(),
-            Some("It doesn't report its Wi-Fi signal")
+            Some("It does not report its Wi-Fi signal")
         );
         assert_eq!(
             link("cast-new").detail.as_deref(),

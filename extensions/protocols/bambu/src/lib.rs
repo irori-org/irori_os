@@ -57,7 +57,7 @@ async fn remembered(ctx: &ProtocolContext, serial: &str) -> Option<String> {
     let value = match ctx.load(PIN).await {
         Ok(value) => value?,
         Err(error) => {
-            tracing::warn!("the printer's certificate couldn't be loaded: {}", error.0);
+            tracing::warn!("the printer's certificate could not be loaded: {}", error.0);
             return None;
         }
     };
@@ -108,7 +108,7 @@ pub(crate) async fn drive(
                         match ctx.store(PIN, value).await {
                             Ok(()) => pin = Some(certificate),
                             Err(error) => tracing::warn!(
-                                "the printer's certificate couldn't be remembered: {}", error.0
+                                "the printer's certificate could not be remembered: {}", error.0
                             ),
                         }
                     }
@@ -144,18 +144,18 @@ async fn show(ctx: &ProtocolContext, serial: &str, printer: &mut Printer) {
     ) {
         (Ok(described), Ok(readings)) => (described, readings),
         (Err(error), _) | (_, Err(error)) => {
-            tracing::warn!("the printer's status couldn't be used: {error}");
+            tracing::warn!("the printer's status could not be used: {error}");
             return;
         }
     };
     if printer.described.as_ref() != Some(&described) {
         if let Err(error) = ctx.describe_device(described.device.clone()).await {
-            tracing::warn!("the printer couldn't be added: {}", error.0);
+            tracing::warn!("the printer could not be added: {}", error.0);
             return;
         }
         for entity in &described.entities {
             if let Err(error) = ctx.describe_entity(entity.clone()).await {
-                tracing::warn!("a printer entity couldn't be added: {}", error.0);
+                tracing::warn!("a printer entity could not be added: {}", error.0);
                 return;
             }
         }

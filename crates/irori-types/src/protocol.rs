@@ -165,7 +165,7 @@ impl SecretRequest {
         }
         if self.path.iter().any(|key| key.is_empty()) {
             return Err(InvariantError(
-                "a secret request's path can't have an empty key in it".into(),
+                "a secret request's path cannot have an empty key in it".into(),
             ));
         }
         Ok(())
@@ -330,7 +330,7 @@ impl DeviceDescription {
     pub fn validate(&self) -> Result<(), InvariantError> {
         if self.via_device_unique_id.as_ref() == Some(&self.unique_id) {
             return Err(InvariantError(format!(
-                "device `{}` can't be reached via itself (via_device_unique_id is its own unique_id)",
+                "device `{}` cannot be reached via itself (via_device_unique_id is its own unique_id)",
                 self.unique_id
             )));
         }
@@ -1289,7 +1289,7 @@ fn some_object<'de, D: serde::Deserializer<'de>>(
     match serde_json::Value::deserialize(deserializer)? {
         serde_json::Value::Object(map) => Ok(Some(map)),
         other => Err(serde::de::Error::custom(format!(
-            "`data` must be an object, not {}; leave `data` out when there's nothing to send",
+            "`data` must be an object, not {}; leave `data` out when there is nothing to send",
             json_type(&other)
         ))),
     }

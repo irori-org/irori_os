@@ -1,14 +1,14 @@
 [extension]
 id = "homeassistant"
 name = "Home Assistant"
-version = "0.8.0"
+version = "0.8.1"
 irori = ">=1.9.0"
 # 1.9.0 is the first core that reads `answers`, `tidies_up` and `history` below, passes on other
 # extensions' questions (bringing an automation over) and asks a bridge for history from before it
 # recorded an entity; an older one refuses this manifest. 1.7.0 is the first core that takes rooms and floors an extension proposes (`suggest_layout`) and
 # a device's `connections`, and the first with images, notify targets, remotes, weather, calendars
 # and to-do lists; an older one would drop this extension's link at its first message.
-description = "Try Irori on the home your Home Assistant already runs: its devices, rooms and floors, while Home Assistant keeps running them. By default Irori can control your devices through it; turn that off in its settings for a read-only try. Turning on a flow brought over from Home Assistant switches its automation off there, after asking. Use an https:// address if you can: over http://, your Home Assistant administrator's access token travels unencrypted on your local network."
+description = "Use Irori with an existing Home Assistant installation: its devices, rooms and floors, while Home Assistant continues to control them. By default Irori can control devices through Home Assistant; turn this off in the settings for read-only access. Turning on a flow imported from Home Assistant turns off its automation there, after confirmation. Use an https:// address if possible: over http://, the administrator access token is sent unencrypted on the local network."
 config_schema = "config.schema.json"
 icon = "icon.svg"
 

@@ -685,7 +685,7 @@ impl RuleService {
             // `docs/specs/automations.md` §B6.7: a code belongs in `secrets.toml`, and a rule
             // file is something people put in git.
             return Err(inv(format!(
-                "{self} can't carry a `code` yet: a rule file is no place to keep one"
+                "{self} cannot carry a `code` yet: a rule file is no place to keep one"
             )));
         }
         self.service(data).map(|_| ())
@@ -796,12 +796,12 @@ impl std::str::FromStr for RuleService {
     type Err = InvariantError;
 
     fn from_str(text: &str) -> Result<Self, InvariantError> {
-        let unknown = || inv(format!("there's no service `{text}`"));
+        let unknown = || inv(format!("there is no service `{text}`"));
         let (domain, action) = text.split_once('.').ok_or_else(unknown)?;
         let kind = irori_types::EntityKind::from_domain(domain).ok_or_else(unknown)?;
         Self::of(kind, action).ok_or_else(|| {
             if action == TOGGLE {
-                inv(format!("a {kind} can't be toggled"))
+                inv(format!("a {kind} cannot be toggled"))
             } else {
                 unknown()
             }

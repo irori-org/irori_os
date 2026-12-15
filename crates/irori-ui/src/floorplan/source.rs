@@ -42,11 +42,10 @@ pub(super) fn Source(
             <div class="plan-source">
                 <p class="muted small">
                     {if apply.is_some() {
-                        "Every floor, in whole centimetres. Change it and press Apply: it lands \
-                         in the plan you're editing as one step to undo, and nothing is saved \
-                         until you press Save."
+                        "All floors, in whole centimetres. Select Apply to update the plan as one \
+                         step that can be undone. Nothing is saved until you select Save."
                     } else {
-                        "Every floor, in whole centimetres. Press Edit on the plan to change it \
+                        "All floors, in whole centimetres. Select Edit on the plan to change them \
                          here."
                     }}
                 </p>
@@ -91,7 +90,7 @@ pub(super) fn Source(
                     <button type="button" on:click=copy>
                         {move || match copied.get() {
                             Some(true) => "Copied",
-                            Some(false) => "Couldn't copy",
+                            Some(false) => "Could not copy",
                             None => "Copy",
                         }}
                     </button>

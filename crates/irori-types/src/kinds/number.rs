@@ -74,7 +74,7 @@ impl NumberCapabilities {
     /// does so itself; the step is a hint for pages, not a rule.
     fn takes(&self, value: f64) -> Result<(), String> {
         if !value.is_finite() {
-            return Err(format!("{value} isn't a number it can have"));
+            return Err(format!("{value} is not a number it can have"));
         }
         if value < self.min || value > self.max {
             return Err(format!(
@@ -175,7 +175,7 @@ pub fn stepped(
     };
     let Some(current) = current else {
         return Some(Err(
-            "hasn't said its value yet, so there's nothing to count from".to_owned(),
+            "has not said its value yet, so there is nothing to count from".to_owned(),
         ));
     };
     let by = data.by.unwrap_or(caps.step);

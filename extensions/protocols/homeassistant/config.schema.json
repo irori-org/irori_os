@@ -5,73 +5,73 @@
   "properties": {
     "certificate": {
       "title": "Trust this certificate",
-      "description": "For a certificate no public authority issued, like Home Assistant's self-signed one: its\nSHA-256 fingerprint, or your certificate or CA certificate as PEM. Enter `none` to stop\ntrusting it.",
+      "description": "For a certificate not issued by a public authority, such as a self-signed one: its SHA-256\nfingerprint, or the certificate or CA certificate as PEM. Enter `none` to remove the trust.",
       "type": "string",
       "default": "",
       "x-irori-group": "Secure connection"
     },
     "commands": {
       "title": "Let Irori control devices",
-      "description": "On by default: Irori can switch, unlock, disarm and send commands through Home Assistant,\nand Automations flows can do the same. Turning on a flow brought over from Home\nAssistant also switches off that one automation there (after asking you), until the flow\nis turned off, deleted, or this extension removed. Turn it off for a read-only try: Irori\nthen only reads Home Assistant and answers every command \"read-only\".",
+      "description": "On by default: Irori and Automations flows can send commands through Home Assistant,\nincluding unlocking locks and disarming alarms. Turning on a flow imported from Home\nAssistant turns off the original automation there, after confirmation, until the flow is\nturned off or deleted or this extension is removed. Turn this off for read-only access:\nIrori then refuses every command with \"read-only\".",
       "type": "boolean",
       "default": true
     },
     "exclude_areas": {
       "title": "Leave out these areas",
-      "description": "Never bring over entities in these areas (by name).",
+      "description": "Never import entities in these areas (by name).",
       "type": "array",
       "default": [],
       "items": {
         "type": "string"
       },
-      "x-irori-group": "What comes over"
+      "x-irori-group": "Imported entities"
     },
     "exclude_integrations": {
       "title": "Leave out these integrations",
-      "description": "Never bring over entities of these integrations.",
+      "description": "Never import entities of these integrations.",
       "type": "array",
       "default": [],
       "items": {
         "type": "string"
       },
-      "x-irori-group": "What comes over"
+      "x-irori-group": "Imported entities"
     },
     "include_areas": {
-      "title": "Also bring over these areas",
-      "description": "Also bring over every entity in these areas (by name), as for integrations above.",
+      "title": "Also import these areas",
+      "description": "Also import every entity in these areas (by name), as for integrations above.",
       "type": "array",
       "default": [],
       "items": {
         "type": "string"
       },
-      "x-irori-group": "What comes over"
+      "x-irori-group": "Imported entities"
     },
     "include_integrations": {
-      "title": "Also bring over these integrations",
-      "description": "Also bring over every entity of these integrations (`hue`, `zha`, `mqtt`…), even ones\nIrori leaves out by default: those on no device, and hidden ones. Disabled entities never\ncome over.",
+      "title": "Also import these integrations",
+      "description": "Also import every entity of these integrations (`hue`, `zha`, `mqtt`…), including entities\nthat are excluded by default: entities without a device, and hidden entities. Disabled\nentities are never imported.",
       "type": "array",
       "default": [],
       "items": {
         "type": "string"
       },
-      "x-irori-group": "What comes over"
+      "x-irori-group": "Imported entities"
     },
     "resolves_locally": {
       "title": "This name resolves locally",
-      "description": "Turn on if this `https://` address is a public name that your network's DNS points at\nHome Assistant's local address. Irori then connects only if it resolves to a local one.",
+      "description": "Turn on if this `https://` address is a public name that the local DNS resolves to Home\nAssistant's local address. Irori then connects only if the name resolves to a local address.",
       "type": "boolean",
       "default": false,
       "x-irori-group": "Secure connection"
     },
     "token": {
       "title": "Access token",
-      "description": "A long-lived access token of an administrator: in Home Assistant, your profile →\nSecurity → Long-lived access tokens → Create token. An administrator's, because only\nthey can read Home Assistant's devices, areas and entities.",
+      "description": "A long-lived access token of an administrator. In Home Assistant, open your profile →\nSecurity → Long-lived access tokens → Create token. Only an administrator token can read\ndevices, areas and entities.",
       "$ref": "#/$defs/Secret",
       "x-irori-secret-for": "url"
     },
     "url": {
       "title": "Home Assistant address",
-      "description": "Home Assistant's local address, as you open it in a browser on this network:\n`https://homeassistant.local:8123`, or `http://` if it doesn't use a certificate. Leave it\nempty when Home Assistant runs on this same machine: Irori then uses\n`http://127.0.0.1:8123`, and the token never leaves the machine.",
+      "description": "Home Assistant's local address, as used in a browser on this network:\n`https://homeassistant.local:8123`, or `http://` without a certificate. Leave it empty if\nHome Assistant runs on this machine: Irori then uses `http://127.0.0.1:8123`, and the token\nstays on the machine.",
       "type": "string",
       "default": "",
       "x-irori-warn": {
@@ -81,7 +81,7 @@
           "http://[::1]"
         ],
         "starts_with": "http://",
-        "text": "Not encrypted: your Home Assistant administrator's access token travels unencrypted on your local network. Use https:// if your Home Assistant has a certificate."
+        "text": "Not encrypted: the administrator access token is sent unencrypted on the local network. Use https:// if Home Assistant has a certificate."
       }
     }
   },

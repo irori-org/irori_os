@@ -181,18 +181,18 @@ pub struct ParsedConfig {
 /// a reason to fail every other entity a protocol has already found.
 pub fn parse(component: Component, payload: &[u8]) -> Result<ParsedConfig, String> {
     let root: serde_json::Value =
-        serde_json::from_slice(payload).map_err(|e| format!("payload isn't JSON: {e}"))?;
+        serde_json::from_slice(payload).map_err(|e| format!("payload is not JSON: {e}"))?;
 
     let unique_id = str_field(&root, "unique_id")
         .ok_or("no `unique_id`; nothing safe to key this entity by")?;
     let unique_id =
-        UniqueId::try_from(unique_id).map_err(|e| format!("`unique_id` isn't usable: {e}"))?;
+        UniqueId::try_from(unique_id).map_err(|e| format!("`unique_id` is not usable: {e}"))?;
 
     let device = parse_device(&root)?;
     let name = str_field(&root, "name")
         .map(Name::try_from)
         .transpose()
-        .map_err(|e| format!("`name` isn't usable: {e}"))?;
+        .map_err(|e| format!("`name` is not usable: {e}"))?;
     if name.is_none() && device.is_none() {
         return Err("no `name` and no `device`; nothing to call this entity".to_owned());
     }
@@ -282,16 +282,16 @@ pub(crate) fn parse_device(root: &serde_json::Value) -> Result<Option<ParsedDevi
         return Ok(None); // no identifiers at all: treat the entity as deviceless
     };
     let unique_id = UniqueId::try_from(identifier)
-        .map_err(|e| format!("device `identifiers` isn't usable: {e}"))?;
+        .map_err(|e| format!("device `identifiers` is not usable: {e}"))?;
     let name = str_field(device, "name")
         .map(Name::try_from)
         .transpose()
-        .map_err(|e| format!("device `name` isn't usable: {e}"))?
+        .map_err(|e| format!("device `name` is not usable: {e}"))?
         .unwrap_or_else(|| Name::try_from(identifier).unwrap_or_else(|_| unnamed_device()));
     let via_device_unique_id = str_field(device, "via_device")
         .map(UniqueId::try_from)
         .transpose()
-        .map_err(|e| format!("device `via_device` isn't usable: {e}"))?;
+        .map_err(|e| format!("device `via_device` is not usable: {e}"))?;
     Ok(Some(ParsedDevice {
         unique_id,
         name,

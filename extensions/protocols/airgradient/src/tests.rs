@@ -343,7 +343,7 @@ async fn a_monitor_that_stops_answering_goes_unavailable_and_comes_back() {
             log.availability.last() == Some(&(FIRST.to_owned(), Availability::Unavailable))
                 && log.health.last()
                     == Some(&Health::Degraded(
-                        "1 AirGradient monitor isn't answering".to_owned(),
+                        "1 AirGradient monitor is not responding".to_owned(),
                     ))
         })
         .await;

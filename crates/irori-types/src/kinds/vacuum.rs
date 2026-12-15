@@ -213,7 +213,7 @@ pub(crate) fn supports_service(caps: &VacuumCapabilities, service: &Service) -> 
     if can {
         Ok(())
     } else {
-        Err(format!("can't {what}"))
+        Err(format!("cannot {what}"))
     }
 }
 
@@ -237,7 +237,7 @@ mod tests {
         assert_eq!(supports_service(&caps, &Service::VacuumStart), Ok(()));
         assert_eq!(
             supports_service(&caps, &Service::VacuumLocate),
-            Err("can't be made to say where it is".to_owned())
+            Err("cannot be made to say where it is".to_owned())
         );
         let speed = |speed: &str| {
             Service::VacuumSetFanSpeed(VacuumFanSpeed {

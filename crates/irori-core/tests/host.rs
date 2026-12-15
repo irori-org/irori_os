@@ -147,7 +147,7 @@ async fn devices_appear_and_commands_round_trip_with_their_context() {
     let mut events = core.subscribe();
     let host = start(&core, builtin::<Lamp>().expect("valid"));
 
-    eventually("the lamp reports it's on", || {
+    eventually("the lamp reports it is on", || {
         core.state(&lamp_id("lamp"))
             .and_then(|s| s.state)
             .is_some_and(|s| matches!(s, State::Light(LightState { on: true, .. })))
@@ -160,7 +160,7 @@ async fn devices_appear_and_commands_round_trip_with_their_context() {
     core.call_service(&lamp_id("lamp"), Command::toggle(), context.clone())
         .await
         .expect("toggle works");
-    eventually("the lamp reports it's off", || {
+    eventually("the lamp reports it is off", || {
         core.state(&lamp_id("lamp"))
             .and_then(|s| s.state)
             .is_some_and(|s| matches!(s, State::Light(LightState { on: false, .. })))
@@ -862,7 +862,7 @@ async fn a_failures_reason_is_what_the_extension_itself_said() {
     let program = package.join("bin/prog");
     std::fs::write(
         &program,
-        "#!/bin/sh\necho \"couldn't open /dev/ttyUSB0: No such file or directory\" >&2\nexit 1\n",
+        "#!/bin/sh\necho \"could not open /dev/ttyUSB0: No such file or directory\" >&2\nexit 1\n",
     )
     .expect("wrote the program");
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
@@ -889,7 +889,7 @@ async fn a_failures_reason_is_what_the_extension_itself_said() {
     assert!(
         core.log(&id)
             .iter()
-            .any(|line| line.contains("couldn't open /dev/ttyUSB0")),
+            .any(|line| line.contains("could not open /dev/ttyUSB0")),
         "{:?}",
         core.log(&id)
     );
@@ -1130,7 +1130,7 @@ async fn new_settings_restart_only_their_own_extension_and_what_was_waiting_clea
     let host = start(&core, builtin::<Keyed>().expect("valid"));
 
     eventually(
-        "it starts with no key and says what it's waiting for",
+        "it starts with no key and says what it is waiting for",
         || started_with() == [None] && waiting(&core) == 1,
     )
     .await;
@@ -1145,7 +1145,7 @@ async fn new_settings_restart_only_their_own_extension_and_what_was_waiting_clea
     );
 
     core.apply_extension_settings(keyed_settings("keyed", serde_json::json!({"key": "k"})));
-    eventually("it's restarted with the key and stops waiting", || {
+    eventually("it is restarted with the key and stops waiting", || {
         started_with() == [None, Some("k".into())]
             && waiting(&core) == 0
             && status(&core, "keyed") == Some(ExtensionStatus::Running)
@@ -1278,7 +1278,7 @@ async fn an_extension_missing_a_required_setting_waits_for_it_instead_of_crash_l
     assert_eq!(
         NEEDY_RUNS.load(Ordering::SeqCst),
         0,
-        "started without the setting it can't run without"
+        "started without the setting it cannot run without"
     );
 
     core.apply_extension_settings(keyed_settings(
@@ -1567,7 +1567,7 @@ async fn updating_replaces_the_package_and_keeps_what_it_fetched_for_itself() {
     assert!(
         host.install_package(stage.clone())
             .is_err_and(|why| why.contains("already")),
-        "a plain install doesn't replace what's there"
+        "a plain install does not replace what is there"
     );
 
     let id = host.update_package(stage.clone()).await.expect("updates");
@@ -1730,7 +1730,7 @@ async fn an_offer_is_refused_unless_the_extension_is_waiting() {
         .offer_inbound(&missing, link)
         .expect_err("not installed");
     assert!(
-        absent.contains("there's no extension `missing` waiting to connect"),
+        absent.contains("there is no extension `missing` waiting to connect"),
         "{absent}"
     );
 
@@ -2127,14 +2127,14 @@ sleep 1000
     let host = ExtensionHost::start_with_packages(&core, vec![], quick_pings(), dir.to_path_buf())
         .expect("starts");
 
-    eventually("it's reported as stopped answering", || {
+    eventually("it is reported as stopped answering", || {
         matches!(
             status(&core, "hangs"),
             Some(ExtensionStatus::Failed { reason, .. }) if reason.contains("stopped answering")
         )
     })
     .await;
-    eventually("it's restarted", || pids_in(&starts).len() >= 2).await;
+    eventually("it is restarted", || pids_in(&starts).len() >= 2).await;
 
     host.shutdown().await;
 }
@@ -2160,7 +2160,7 @@ while read line; do echo \"$line\" >> '{}'; done
     let host = ExtensionHost::start_with_packages(&core, vec![], quick_pings(), dir.to_path_buf())
         .expect("starts");
 
-    eventually("it's running", || {
+    eventually("it is running", || {
         status(&core, "quiet") == Some(ExtensionStatus::Running)
     })
     .await;
@@ -2360,7 +2360,7 @@ done
     let host = ExtensionHost::start_with_packages(&core, vec![], timing, dir.to_path_buf())
         .expect("starts");
 
-    eventually("it's running", || {
+    eventually("it is running", || {
         status(&core, "engine") == Some(ExtensionStatus::Running)
     })
     .await;
@@ -2430,7 +2430,7 @@ echo '{{\"type\":\"pong\"}}'
     let host = ExtensionHost::start_with_packages(&core, vec![], timing, dir.to_path_buf())
         .expect("starts");
 
-    eventually("it's running", || {
+    eventually("it is running", || {
         status(&core, "answers") == Some(ExtensionStatus::Running)
     })
     .await;
@@ -3004,7 +3004,10 @@ async fn a_protocol_answers_only_the_extensions_it_names() {
             serde_json::json!({}),
         )
         .await;
-    assert_eq!(refused, Err("`bridge` doesn't answer `someone`".to_owned()));
+    assert_eq!(
+        refused,
+        Err("`bridge` does not accept requests from `someone`".to_owned())
+    );
     let nobody = core
         .ask_extension(
             &id("automations"),
