@@ -24,6 +24,109 @@ use web_sys::wasm_bindgen::closure::Closure;
 use crate::api::{self, DashboardEntry};
 use crate::{Live, Motion, Session};
 
+/// The dashboards this person may open, for the sidebar: each is a tab of its own. For an owner
+/// it holds those being made too.
+#[derive(Debug, Clone, Copy)]
+pub struct BoardList(pub RwSignal<Vec<DashboardEntry>>);
+
+impl BoardList {
+    /// Reads the list again: after one is made, drafted, saved, restored or deleted.
+    pub fn refresh(self) {
+        spawn_local(async move {
+            if let Ok(found) = api::fetch_dashboards().await {
+                let _ = self.0.try_set(found);
+            }
+        });
+    }
+}
+
+/// The glyph of a dashboard that has none of its own: four panes.
+const BOARD_GLYPH: &str = r#"<rect x="3.5" y="4" width="7.5" height="9" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="4" width="7.5" height="5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="11" width="7.5" height="9" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3.5" y="15" width="7.5" height="5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/>"#;
+
+/// A dashboard's glyph: its own shape, drawn by the shell as a line, or the plain one. The
+/// shape is only ever the `d` of a path the shell makes, and the server let through nothing
+/// but path data, so it can be no more than a shape.
+#[component]
+pub fn BoardGlyph(icon: String) -> impl IntoView {
+    if icon.trim().is_empty() {
+        view! { <svg viewBox="0 0 24 24" aria-hidden="true" inner_html=BOARD_GLYPH></svg> }
+            .into_any()
+    } else {
+        view! {
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d=icon fill="none" stroke="currentColor" stroke-width="1.8"
+                    stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+        }
+        .into_any()
+    }
+}
+
+/// The sidebar's tabs for the dashboards, first under the mark.
+#[component]
+pub fn BoardLinks() -> impl IntoView {
+    let list = expect_context::<BoardList>();
+    let Session(session) = expect_context::<Session>();
+    // Read again whenever who is signed in is known or changes.
+    Effect::new(move |_| {
+        session.track();
+        list.refresh();
+    });
+    view! {
+        <For
+            each=move || list.0.get()
+            key=|entry| (entry.id.clone(), entry.name.clone(), entry.icon.clone())
+            children=move |entry| {
+                let name = entry.name.clone();
+                let title = entry.name.clone();
+                let icon = entry.icon.clone();
+                view! {
+                    <A href=format!("/d/{}", entry.id) attr:title=title>
+                        <BoardGlyph icon=icon />
+                        <span class="label">{name}</span>
+                    </A>
+                }
+            }
+        />
+    }
+}
+
+/// Starts a new dashboard and opens it: a tab of its own in the sidebar, with the assistant in
+/// the middle of it, waiting to be told what to draw.
+#[component]
+pub fn CreateDashboard() -> impl IntoView {
+    let list = expect_context::<BoardList>();
+    let navigate = use_navigate();
+    let trouble = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let create = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        let navigate = navigate.clone();
+        spawn_local(async move {
+            match api::create_dashboard().await {
+                Ok(id) => {
+                    trouble.set(None);
+                    list.refresh();
+                    navigate(&format!("/d/{id}"), Default::default());
+                }
+                Err(why) => trouble.set(Some(why)),
+            }
+            let _ = busy.try_set(false);
+        });
+    };
+    view! {
+        <button type="button" class="add create-dashboard" disabled=move || busy.get() on:click=create
+            title="Start a new dashboard and describe it to the assistant">
+            <svg viewBox="0 0 24 24" aria-hidden="true" inner_html=BOARD_GLYPH></svg>
+            "Create dashboard"
+        </button>
+        {move || trouble.get().map(|why| view! { <span class="why" role="alert">{why}</span> })}
+    }
+}
+
 /// `/dashboards`: the dashboards this person may open, and for the owner the assistant's
 /// drafts that nobody has saved yet.
 #[component]
@@ -43,19 +146,13 @@ pub fn Dashboards() -> impl IntoView {
         <div class="page-head">
             <h1>"Dashboards"</h1>
             {move || owner().then(|| view! {
-                <div class="page-actions">
-                    <crate::assistant::Ask
-                        scope="new-dashboard".to_owned()
-                        title="New dashboard".to_owned()
-                        label="New dashboard"
-                    />
-                </div>
+                <div class="page-actions"><CreateDashboard /></div>
             })}
         </div>
         <p class="lede">
             {move || if owner() {
                 "Screens for a wall tablet, a phone or a computer, laid out any way you like. To \
-                 make one, click New dashboard and describe the screen: what it is for, and what \
+                 make one, click Create dashboard and describe the screen: what it is for, and what \
                  it shows and controls. The assistant draws it, and you save it. A dashboard \
                  reaches only the devices it names, and only in the rooms of the person who \
                  opens it."
@@ -384,8 +481,23 @@ fn local_time(rfc3339: &str) -> String {
     String::from(date.to_locale_string("default", &web_sys::wasm_bindgen::JsValue::UNDEFINED))
 }
 
+/// Questions offered in the chat of a dashboard that has nothing in it yet.
+const EXAMPLES: &[&str] = &[
+    "A phone page with my main lights as big buttons, each with a glyph for what it lights, \
+     glowing when on",
+    "A wall tablet by the front door: a big clock, the door lock, the doorbell camera and the \
+     hall lights",
+    "The living room at a glance: temperature, humidity, the TV and a button to turn \
+     everything off",
+    "A bedside screen, dark and quiet: the time, the bedroom lights and the alarm",
+];
+
 /// `/d/<id>`: one dashboard. `?kiosk` shows it with nothing around it; `?theme=dark` or
-/// `?theme=light` overrides its theme on this screen.
+/// `?theme=light` overrides its theme on this screen; `?chat` opens its chat beside it.
+///
+/// A dashboard that was only just started has nothing in it: its chat sits in the middle of the
+/// page, with questions to start from. Once something is asked the chat moves to the right and
+/// the dashboard appears on the left as the assistant writes it.
 #[component]
 pub fn DashboardPage() -> impl IntoView {
     let params = use_params_map();
@@ -415,6 +527,10 @@ pub fn DashboardPage() -> impl IntoView {
     });
     let Session(session) = expect_context::<Session>();
     let owner = Memo::new(move |_| session.with(|s| s.as_ref().is_none_or(|s| s.owner)));
+    let list = expect_context::<BoardList>();
+    let chats = StoredValue::new(expect_context::<crate::assistant::Chats>());
+    let scope = Memo::new(move |_| format!("dashboard:{}", id.get()));
+    let chat = move || chats.with_value(|chats| chats.board_chat(&scope.get()));
     // `?draft=<n>`: the assistant's draft, shown in place of the saved dashboard until it is
     // saved or discarded.
     let drafting = Memo::new(move |_| query.read().get("draft").is_some());
@@ -432,7 +548,7 @@ pub fn DashboardPage() -> impl IntoView {
             let saved = api::fetch_dashboards()
                 .await
                 .map(|list| list.into_iter().find(|entry| entry.id.as_str() == id));
-            // A new dashboard the assistant drafted is only ever shown as its draft.
+            // A new dashboard is only ever shown as its draft.
             let never_saved = matches!(&saved, Ok(Some(entry)) if entry.version == 0);
             let saved = if never_saved { Ok(None) } else { saved };
             let found = match (drafting || never_saved, id.parse::<irori_types::DashboardId>()) {
@@ -455,6 +571,53 @@ pub fn DashboardPage() -> impl IntoView {
             entry.set(Some(found));
         });
     });
+    // Nothing in it yet: started, and waiting for its first draft.
+    let blank = Memo::new(move |_| {
+        draft.with(|draft| draft.as_ref().is_some_and(|draft| draft.n == 0))
+            && entry.with(|found| {
+                matches!(found, Some(Ok(Some(found))) if found.version == 0)
+            })
+    });
+    // The chat beside the dashboard: open from `?chat`, from Ask, or from the page's own
+    // button; always, while there is nothing else to show.
+    let chat_open = RwSignal::new(query.read_untracked().get("chat").is_some());
+    Effect::new(move |before: Option<String>| {
+        let now = id.get();
+        if before.is_some_and(|before| before != now) {
+            chat_open.set(query.read_untracked().get("chat").is_some());
+        }
+        now
+    });
+    let centered = Memo::new(move |_| blank.get() && !chat().started());
+    let docked = Memo::new(move |_| {
+        !kiosk.get() && owner.get() && !centered.get() && (chat_open.get() || blank.get())
+    });
+    let chat_shown = Memo::new(move |_| centered.get() || docked.get());
+    // How far the chat travels to its place on the right, for its move to be drawn: from the
+    // middle when the first question was just asked, and otherwise a short way in from the
+    // right, as when Ask opens it.
+    let studio = NodeRef::<leptos::html::Div>::new();
+    let shift = RwSignal::new(-32.0f64);
+    Effect::new(move |before: Option<bool>| {
+        let now = centered.get();
+        if before == Some(true) && !now {
+            // Asked from the middle: the chat stays beside what it draws, draft after draft.
+            chat_open.set(true);
+            if let Some(studio) = studio.get_untracked() {
+                let width = f64::from(studio.client_width());
+                shift.set(((width - 416.0) / 2.0).max(0.0));
+            }
+        } else if !now {
+            shift.set(-32.0);
+        }
+        now
+    });
+    Effect::new(move |_| {
+        if !docked.get() && !centered.get_untracked() {
+            shift.set(-32.0);
+        }
+    });
+
     let navigate = use_navigate();
     let trouble = RwSignal::new(None::<String>);
     let save = {
@@ -473,92 +636,306 @@ pub fn DashboardPage() -> impl IntoView {
                         trouble.set(None);
                         navigate(&format!("/d/{dashboard_id}"), Default::default());
                         reload.update(|n| *n += 1);
+                        list.refresh();
                     }
                     Err(why) => trouble.set(Some(why)),
                 }
             });
         }
     };
-    // Throwing the draft away shows the saved dashboard again, or the list when there is none.
-    let discard = move |_| {
-        let Ok(dashboard_id) = id.get_untracked().parse::<irori_types::DashboardId>() else {
-            return;
-        };
+    // Throwing the draft away shows the saved dashboard again. One that was never saved is
+    // gone with it, and the assistant's page, where dashboards are started, is shown.
+    let discard = {
         let navigate = navigate.clone();
-        spawn_local(async move {
-            match api::discard_dashboard_draft(&dashboard_id).await {
-                Ok(()) => {
-                    let saved = api::fetch_dashboards().await.is_ok_and(|list| {
-                        list.iter().any(|entry| entry.id == dashboard_id && entry.version > 0)
-                    });
-                    if saved {
-                        navigate(&format!("/d/{dashboard_id}"), Default::default());
-                        reload.update(|n| *n += 1);
-                    } else {
-                        navigate("/dashboards", Default::default());
+        move |_| {
+            let Ok(dashboard_id) = id.get_untracked().parse::<irori_types::DashboardId>() else {
+                return;
+            };
+            let navigate = navigate.clone();
+            spawn_local(async move {
+                match api::discard_dashboard_draft(&dashboard_id).await {
+                    Ok(()) => {
+                        let saved = api::fetch_dashboards().await.is_ok_and(|list| {
+                            list.iter().any(|entry| entry.id == dashboard_id && entry.version > 0)
+                        });
+                        list.refresh();
+                        if saved {
+                            navigate(&format!("/d/{dashboard_id}"), Default::default());
+                            reload.update(|n| *n += 1);
+                        } else {
+                            navigate("/assistant", Default::default());
+                        }
                     }
+                    Err(why) => trouble.set(Some(why)),
                 }
-                Err(why) => trouble.set(Some(why)),
-            }
-        });
-    };
-    let bar = move || {
-        let save = save.clone();
-        let discard = discard.clone();
-        (!kiosk.get()).then(|| {
-            let name = entry.with(|found| {
-                found
-                    .as_ref()
-                    .and_then(|found| found.as_ref().ok().cloned().flatten())
-                    .map(|found| found.name)
-                    .unwrap_or_default()
             });
-            let full_screen = format!("/d/{}?kiosk", id.get());
-            view! {
-                <div class="page-head dashboard-head">
-                    <A href="/dashboards" attr:class="dashboard-back">"Dashboards"</A>
-                    <span class="dashboard-back" aria-hidden="true">"/"</span>
-                    <h1>{name.clone()}</h1>
-                    <div class="page-actions">
-                        <a class="quiet-button" href=full_screen>"Full screen"</a>
-                        {move || owner.get().then(|| view! {
-                            <crate::assistant::Ask
-                                scope=format!("dashboard:{}", id.get())
-                                title=name.clone()
-                            />
-                        })}
+        }
+    };
+    let details = RwSignal::new(false);
+    let bar = {
+        let discard = discard.clone();
+        move || {
+            let save = save.clone();
+            let discard = discard.clone();
+            (!kiosk.get() && !centered.get()).then(|| {
+                let shown = entry.with(|found| {
+                    found
+                        .as_ref()
+                        .and_then(|found| found.as_ref().ok().cloned().flatten())
+                });
+                let name = shown.as_ref().map(|found| found.name.clone()).unwrap_or_default();
+                let icon = shown.as_ref().map(|found| found.icon.clone()).unwrap_or_default();
+                let saved = shown.as_ref().is_some_and(|found| found.version > 0);
+                let full_screen = format!("/d/{}?kiosk", id.get());
+                view! {
+                    <div class="page-head dashboard-head">
+                        <span class="dashboard-glyph"><BoardGlyph icon=icon /></span>
+                        <h1>{name}</h1>
+                        <div class="page-actions">
+                            {(saved || !owner.get()).then(|| view! {
+                                <button type="button" class="quiet-button"
+                                    on:click=move |_| details.set(true)>
+                                    "Details"
+                                </button>
+                            })}
+                            {saved.then(|| view! {
+                                <a class="quiet-button" href=full_screen>"Full screen"</a>
+                            })}
+                            {move || owner.get().then(|| view! {
+                                <button
+                                    type="button"
+                                    class="ask"
+                                    class:on=move || docked.get()
+                                    aria-expanded=move || docked.get().to_string()
+                                    title="Change this dashboard with the assistant"
+                                    on:click=move |_| chat_open.update(|open| *open = !*open)
+                                >
+                                    <crate::assistant::Spark />
+                                    "Ask"
+                                </button>
+                            })}
+                        </div>
                     </div>
-                </div>
-                {move || draft.get().is_some().then(|| view! {
-                    <div class="banner dashboard-draft" role="status">
-                        <span>"Drafted by the assistant. It is not saved yet."</span>
-                        <button type="button" class="add" on:click=save.clone()>"Save"</button>
-                        <button type="button" class="quiet-button" on:click=discard.clone()>
-                            "Discard"
-                        </button>
-                    </div>
-                })}
-                {move || trouble.get().map(|why| view! { <p class="banner" role="alert">{why}</p> })}
+                    {move || draft.with(|draft| draft.as_ref().is_some_and(|draft| draft.n > 0)).then(|| view! {
+                        <div class="banner dashboard-draft" role="status">
+                            <span>"Drafted by the assistant. It is not saved yet."</span>
+                            <button type="button" class="add" on:click=save.clone()>"Save"</button>
+                            <button type="button" class="quiet-button" on:click=discard.clone()>
+                                "Discard"
+                            </button>
+                        </div>
+                    })}
+                    {move || trouble.get().map(|why| view! { <p class="banner" role="alert">{why}</p> })}
+                }
+            })
+        }
+    };
+    // The page's own button: the chat beside it, or — full screen — the page with its chat.
+    let on_ask = {
+        let navigate = navigate.clone();
+        Callback::new(move |()| {
+            if kiosk.get_untracked() {
+                navigate(&format!("/d/{}?chat", id.get_untracked()), Default::default());
+            } else {
+                chat_open.set(true);
             }
         })
     };
-    let shown = move || match entry.get() {
-        None => ().into_any(),
-        Some(Err(why)) => view! {
-            <section class="card"><h1>"Dashboard"</h1><p class="why">{why}</p></section>
+    let shown = move || {
+        // The dashboard as it is being written, over whatever was there.
+        if let Some(files) = chat().building.with(|building| building.as_ref().map(files_of))
+            && !files.is_empty()
+        {
+            return view! { <BuildPreview files /> }.into_any();
         }
-        .into_any(),
-        Some(Ok(None)) => view! {
-            <section class="card">
-                <h1>"Dashboard not found"</h1>
-                <p class="muted">"There is no dashboard at this address that you may open."</p>
-                <p><A href="/dashboards" attr:class="quiet-button">"All dashboards"</A></p>
-            </section>
+        if blank.get() {
+            return view! {
+                <div class="dashboard-building" role="status">
+                    <span class="dashboard-building-pane"></span>
+                    <span class="dashboard-building-pane"></span>
+                    <span class="dashboard-building-pane"></span>
+                    <p>"Reading the home and planning the page…"</p>
+                </div>
+            }
+            .into_any();
         }
-        .into_any(),
-        Some(Ok(Some(found))) => view! { <Board entry=found theme=theme.get() /> }.into_any(),
+        match entry.get() {
+            None => ().into_any(),
+            Some(Err(why)) => view! {
+                <section class="card"><h1>"Dashboard"</h1><p class="why">{why}</p></section>
+            }
+            .into_any(),
+            Some(Ok(None)) => view! {
+                <section class="card">
+                    <h1>"Dashboard not found"</h1>
+                    <p class="muted">"There is no dashboard at this address that you may open."</p>
+                </section>
+            }
+            .into_any(),
+            Some(Ok(Some(found))) => {
+                let may_ask = owner.get_untracked().then_some(on_ask);
+                view! { <Board entry=found theme=theme.get() on_ask=may_ask /> }.into_any()
+            }
+        }
     };
-    view! { {bar} {shown} }
+    let details_modal = move || {
+        details.get().then(|| {
+            entry.with(|found| found.as_ref().and_then(|found| found.as_ref().ok().cloned().flatten()))
+                .map(|found| view! {
+                    <crate::modal::Modal title=found.name.clone() on_close=move || details.set(false)>
+                        <More entry=found owner=owner.get_untracked() reload=move || {
+                            details.set(false);
+                            list.refresh();
+                            reload.update(|n| *n += 1);
+                        } />
+                    </crate::modal::Modal>
+                })
+        })
+    };
+    let close_chat = Callback::new(move |()| chat_open.set(false));
+    let discard_blank = discard.clone();
+    view! {
+        <div
+            class="studio"
+            class:centered=move || centered.get()
+            class:docked=move || docked.get()
+            style=move || format!("--shift: {}px", shift.get())
+            node_ref=studio
+        >
+            <div class="studio-stage">{bar} {shown}</div>
+            {move || chat_shown.get().then(|| {
+                let discard_blank = discard_blank.clone();
+                view! {
+                    <aside class="studio-chat">
+                        {move || centered.get().then(|| {
+                            let discard_blank = discard_blank.clone();
+                            view! {
+                                <div class="studio-intro">
+                                    <span class="studio-glyph"><BoardGlyph icon=String::new() /></span>
+                                    <h1>"New dashboard"</h1>
+                                    <button type="button" class="quiet-button" on:click=discard_blank>
+                                        "Cancel"
+                                    </button>
+                                </div>
+                            }
+                        })}
+                        <crate::assistant::Chat
+                            scope=scope.get_untracked()
+                            title="Dashboard".to_owned()
+                            on_close=close_chat
+                            examples=EXAMPLES
+                        />
+                    </aside>
+                }
+            })}
+        </div>
+        {details_modal}
+    }
+}
+
+/// The files of a dashboard as the model is writing it: `[[path, text, open]]`.
+fn files_of(building: &serde_json::Value) -> Vec<(String, String)> {
+    building["files"]
+        .as_array()
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|file| Some((file[0].as_str()?.to_owned(), file[1].as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The page as it would look so far, from the files the model has written: its HTML, with its
+/// style sheets in front, and nothing it would fetch. No script runs in it, and nothing from
+/// anywhere: its own policy says so, on top of the frame's sandbox.
+fn preview_document(files: &[(String, String)], dark: bool) -> String {
+    let html = files
+        .iter()
+        .find(|(path, _)| path == irori_types::dashboard::ENTRY)
+        .map(|(_, text)| text.as_str())
+        .unwrap_or_default();
+    // Its own doctype is dropped: after the policy it would come too late, and the page would
+    // be drawn in quirks mode.
+    let trimmed = html.trim_start();
+    let body = if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("<!doctype") {
+        trimmed.find('>').map_or("", |end| &trimmed[end + 1..])
+    } else {
+        trimmed
+    };
+    let styles: String = files
+        .iter()
+        .filter(|(path, _)| path.ends_with(".css"))
+        .map(|(_, text)| text.replace("</style", "<\\/style"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut tokens = shell_tokens();
+    for (name, value) in themed(dark) {
+        tokens.insert(name.to_owned(), value.to_owned());
+    }
+    let tokens: String = tokens
+        .iter()
+        .filter(|(name, value)| {
+            name.starts_with("--")
+                && !value.contains(['<', '>', '{', '}', ';'])
+        })
+        .map(|(name, value)| format!("{name}: {value};"))
+        .collect();
+    let theme = if dark { "dark" } else { "light" };
+    format!(
+        "<!doctype html><html data-theme=\"{theme}\" data-motion=\"on\"><meta \
+         http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src \
+         'unsafe-inline'; img-src data:; font-src data:\"><style>:root {{ color-scheme: \
+         {theme}; {tokens} }}</style><style>{styles}</style>{body}"
+    )
+}
+
+/// The dashboard taking shape as the model writes it. Two frames take turns, so each new
+/// piece is drawn in the hidden one and shown once it has loaded, without a blank between.
+#[component]
+fn BuildPreview(files: Vec<(String, String)>) -> impl IntoView {
+    let chats = StoredValue::new(expect_context::<crate::assistant::Chats>());
+    let params = use_params_map();
+    let scope = Memo::new(move |_| format!("dashboard:{}", params.read().get("id").unwrap_or_default()));
+    let dark = media("(prefers-color-scheme: dark)");
+    let first = preview_document(&files, dark);
+    let pages = [RwSignal::new(first), RwSignal::new(String::new())];
+    let front = RwSignal::new(0usize);
+    Effect::new(move |_| {
+        let files = chats.with_value(|chats| {
+            chats
+                .board_chat(&scope.get())
+                .building
+                .with(|building| building.as_ref().map(files_of))
+        });
+        let Some(files) = files else {
+            return;
+        };
+        let document = preview_document(&files, dark);
+        let back = 1 - front.get_untracked();
+        if pages[front.get_untracked()].with_untracked(|shown| *shown != document) {
+            pages[back].set(document);
+        }
+    });
+    view! {
+        <div class="dashboard-preview" aria-label="The dashboard as it is being written">
+            {(0..2).map(|n| view! {
+                <iframe
+                    class="app-frame dashboard-frame"
+                    class:front=move || front.get() == n
+                    sandbox=""
+                    srcdoc=move || pages[n].get()
+                    on:load=move |_| {
+                        if pages[n].with_untracked(|page| !page.is_empty()) {
+                            front.set(n);
+                        }
+                    }
+                    title="Preview"
+                ></iframe>
+            }).collect_view()}
+            <span class="dashboard-preview-badge">"Writing…"</span>
+        </div>
+    }
 }
 
 thread_local! {
@@ -570,6 +947,7 @@ thread_local! {
 /// While a Dashboards page is open, a draft the assistant writes opens on this screen.
 fn lay_desk() {
     let desk = expect_context::<crate::assistant::Chats>().dashboard_desk();
+    let list = expect_context::<BoardList>();
     let navigate = use_navigate();
     let mine = LAID.with(|laid| {
         laid.set(laid.get().wrapping_add(1));
@@ -579,6 +957,7 @@ fn lay_desk() {
         let (Some(id), Some(n)) = (draft["id"].as_str(), draft["n"].as_u64()) else {
             return;
         };
+        list.refresh();
         navigate(&format!("/d/{id}?draft={n}"), Default::default());
     })));
     on_cleanup(move || {
@@ -600,6 +979,7 @@ fn drafted(
         id: id.clone(),
         name: description.name.clone(),
         description: description.description.clone(),
+        icon: description.icon.clone(),
         theme: description.theme,
         bridge: description.bridge,
         entities: description.entities.clone(),
@@ -614,7 +994,13 @@ fn drafted(
 
 /// The page of one dashboard, and the end of the bridge that answers it.
 #[component]
-fn Board(entry: DashboardEntry, theme: Option<Theme>) -> impl IntoView {
+fn Board(
+    entry: DashboardEntry,
+    theme: Option<Theme>,
+    /// What the page's ask button does, for somebody who may change the dashboard: open the
+    /// assistant about it. Without it the page is told it can't ask, and hides the button.
+    on_ask: Option<Callback<()>>,
+) -> impl IntoView {
     let live = expect_context::<Live>();
     let motion = expect_context::<Motion>();
     let board = StoredValue::new(entry.as_dashboard());
@@ -753,7 +1139,11 @@ fn Board(entry: DashboardEntry, theme: Option<Theme>) -> impl IntoView {
                         .collect()
                 }));
                 let can = board.with_value(|b| {
-                    serde_json::json!({ "entities": b.entities, "control": b.control })
+                    serde_json::json!({
+                        "entities": b.entities,
+                        "control": b.control,
+                        "ask": on_ask.is_some(),
+                    })
                 });
                 post(&Reply::answer(
                     request.id,
@@ -834,6 +1224,16 @@ fn Board(entry: DashboardEntry, theme: Option<Theme>) -> impl IntoView {
                 };
                 post(&Reply::answer(request.id, result));
             }),
+            "ask" => {
+                let result = match on_ask {
+                    Some(ask) => {
+                        ask.run(());
+                        Ok(serde_json::Value::Null)
+                    }
+                    None => Err("only somebody who may change this dashboard can ask".to_owned()),
+                };
+                post(&Reply::answer(request.id, result));
+            }
             "log" => leptos::logging::error!("dashboard {id}: {}", request.args),
             _ => {}
         }

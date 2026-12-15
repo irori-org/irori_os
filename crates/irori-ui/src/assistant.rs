@@ -48,6 +48,8 @@ struct Thread {
     for_new_flow: bool,
     /// The Dashboards pages, while one is open: they open a draft the model wrote.
     dashboard_page: StoredValue<Option<Callback<serde_json::Value>>>,
+    /// The dashboard as the model is writing it, while it is (`Streamed::Building`).
+    building: RwSignal<Option<serde_json::Value>>,
     /// The picture or PDF that will go with the next question.
     attached: RwSignal<Option<api::Attachment>>,
     /// Floors and rooms the assistant asked to have removed, waiting on a yes or a no.
@@ -101,6 +103,21 @@ impl BuilderDesk {
     pub fn lay(self, builder: Option<Callback<serde_json::Value>>) {
         self.filled.set_value(None);
         self.builder.set_value(builder);
+    }
+}
+
+/// A dashboard's chat, as its page sees it.
+#[derive(Debug, Clone, Copy)]
+pub struct BoardChat {
+    messages: RwSignal<Vec<api::AssistantMessage>>,
+    asking: RwSignal<bool>,
+    pub building: RwSignal<Option<serde_json::Value>>,
+}
+
+impl BoardChat {
+    /// Whether anything has been asked in it, or is being.
+    pub fn started(&self) -> bool {
+        self.asking.get() || self.messages.with(|turns| !turns.is_empty())
     }
 }
 
@@ -159,6 +176,17 @@ impl Chats {
         }
     }
 
+    /// What a dashboard's page shows of its chat: whether anything has been asked in it yet,
+    /// and the dashboard as the model is writing it.
+    pub fn board_chat(&self, scope: &str) -> BoardChat {
+        let thread = self.thread(scope);
+        BoardChat {
+            messages: thread.messages,
+            asking: thread.asking,
+            building: thread.building,
+        }
+    }
+
     fn thread(&self, scope: &str) -> Thread {
         if let Some(thread) = self
             .threads
@@ -186,6 +214,7 @@ impl Chats {
             flow_page: self.flow_page,
             for_new_flow: scope == "new-automation",
             dashboard_page: self.dashboard_page,
+            building: RwSignal::new(None),
         });
         self.threads.update_value(|threads| {
             threads.insert(scope.to_owned(), thread);
@@ -262,10 +291,12 @@ impl Thread {
             }
             // A Dashboards page, which opens the draft.
             Streamed::Dashboard(draft) => {
+                self.building.set(None);
                 if let Some(send) = self.dashboard_page.get_value() {
                     send.run(draft);
                 }
             }
+            Streamed::Building(building) => self.building.set(Some(building)),
             Streamed::Failed(_) | Streamed::Done => {}
         }
     }
@@ -289,6 +320,7 @@ impl Thread {
             self.unanswered.set(Some(question));
         }
         self.writing.set(String::new());
+        self.building.set(None);
         self.asking.set(false);
     }
 
@@ -645,6 +677,9 @@ pub fn Page() -> impl IntoView {
     view! {
         <div class="page-head">
             <h1>"Assistant"</h1>
+            {move || owner().then(|| view! {
+                <div class="page-actions"><crate::dashboards::CreateDashboard /></div>
+            })}
         </div>
         {move || {
             assistant.0.get().filter(|status| !status.ready).map(|status| view! {
@@ -695,7 +730,7 @@ impl Phase {
                 "read_flow" => "Reading the automation",
                 "propose_flow" => "Suggesting a change",
                 "read_dashboard" => "Reading the dashboard",
-                "propose_dashboard" => "Writing the dashboard",
+                "propose_dashboard" => "Writing",
                 _ => "Searching",
             },
             Self::Writing => "Writing",
@@ -709,6 +744,9 @@ pub fn Chat(
     scope: String,
     title: String,
     #[prop(optional)] on_close: Option<Callback<()>>,
+    /// Questions to start from, offered while nothing has been asked: pressing one asks it.
+    #[prop(optional)]
+    examples: Option<&'static [&'static str]>,
 ) -> impl IntoView {
     let thread = expect_context::<Chats>().thread(&scope);
     let Thread {
@@ -724,6 +762,7 @@ pub fn Chat(
         attached,
         asked,
         answered,
+        building: being_written,
         ..
     } = thread;
     let live = expect_context::<crate::Live>();
@@ -991,6 +1030,30 @@ pub fn Chat(
                             "Describe the screen: what it is for, and what it shows and controls.                              For example \"a wall tablet by the front door with a clock, the door                              lock and the hall lights\". The draft opens here. Nothing is saved                              until you select Save."
                         </p>
                     }.into_any()
+                } else if let Some(examples) = examples {
+                    view! {
+                        <div class="chat-start">
+                            <p class="chat-empty">
+                                "Describe the screen you want: what it is for, and what it shows \
+                                 and controls. The assistant picks the devices, names the \
+                                 dashboard and draws it here as you watch. Nothing is saved \
+                                 until you select Save."
+                            </p>
+                            <ul class="chat-examples">
+                                {examples.iter().map(|example| view! {
+                                    <li>
+                                        <button type="button" on:click=move |_| {
+                                            draft.set((*example).to_owned());
+                                            send.run(());
+                                        }>
+                                            <Spark />
+                                            {*example}
+                                        </button>
+                                    </li>
+                                }).collect_view()}
+                            </ul>
+                        </div>
+                    }.into_any()
                 } else if on_board {
                     view! {
                         <p class="chat-empty">
@@ -1061,6 +1124,18 @@ pub fn Chat(
                         <p class="chat-phase" aria-live="polite">
                             <span class="dots"><i></i><i></i><i></i></span>
                             {move || phase.get().words()}
+                            // A dashboard on its way: which file, and how much of it.
+                            {move || being_written.with(|building| {
+                                let building = building.as_ref()?;
+                                let bytes = building["bytes"].as_u64().unwrap_or(0);
+                                let file = building["files"]
+                                    .as_array()
+                                    .and_then(|files| files.last())
+                                    .and_then(|file| file[0].as_str())
+                                    .map(|file| format!(" {file}"))
+                                    .unwrap_or_default();
+                                Some(format!("{file} · {} KB", bytes.div_ceil(1024)))
+                            })}
                             {move || {
                                 let seconds = waited.get();
                                 (seconds >= 5).then(|| view! {

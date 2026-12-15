@@ -97,6 +97,7 @@ pub fn what(entry: &AuditEntry) -> String {
         "dashboard_saved" => named("saved the dashboard"),
         "dashboard_deleted" => named("deleted the dashboard"),
         "dashboard_restored" => named("restored an earlier version of the dashboard"),
+        "dashboard_started" => named("started a new dashboard"),
         "dashboard_draft_discarded" => named("discarded the assistant's draft of the dashboard"),
         "flow_saved" => named("saved the automation"),
         "flow_turned_on" => named("turned on the automation"),

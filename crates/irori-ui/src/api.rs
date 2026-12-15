@@ -2101,6 +2101,9 @@ pub enum Streamed {
     /// The model wrote a draft of a dashboard: `{id, n}`. Nothing has been saved; the
     /// dashboard's page shows it for the person to Save or discard.
     Dashboard(serde_json::Value),
+    /// The dashboard as the model is writing it: `{files: [[path, text, open]], bytes}`. Not
+    /// checked and not kept: only for showing it take shape.
+    Building(serde_json::Value),
     Failed(String),
     Done,
 }
@@ -2417,6 +2420,8 @@ impl Events {
                 events.push(Streamed::Flow(flow.clone()));
             } else if let Some(draft) = value.get("dashboard") {
                 events.push(Streamed::Dashboard(draft.clone()));
+            } else if let Some(building) = value.get("building") {
+                events.push(Streamed::Building(building.clone()));
             } else if value["done"] == true {
                 events.push(Streamed::Done);
             }
@@ -2871,6 +2876,9 @@ pub struct DashboardEntry {
     /// What the screen is for, in a sentence. May be empty.
     #[serde(default)]
     pub description: String,
+    /// Its glyph in the sidebar: SVG path data, checked by the server. May be empty.
+    #[serde(default)]
+    pub icon: String,
     #[serde(default)]
     pub theme: irori_types::dashboard::Theme,
     pub bridge: u32,
@@ -2897,6 +2905,7 @@ impl DashboardEntry {
         irori_types::dashboard::Dashboard {
             name: self.name.clone(),
             description: self.description.clone(),
+            icon: self.icon.clone(),
             bridge: self.bridge,
             theme: self.theme,
             entities: self.entities.clone(),
@@ -2959,6 +2968,16 @@ pub async fn delete_dashboard(id: &irori_types::DashboardId) -> Result<(), Strin
 }
 
 /// Throws the assistant's draft of a dashboard away.
+/// Starts a new, empty dashboard for the assistant to write. Answers its id.
+pub async fn create_dashboard() -> Result<irori_types::DashboardId, String> {
+    #[derive(Deserialize)]
+    struct Created {
+        id: irori_types::DashboardId,
+    }
+    let created: Created = read(post("/api/dashboards").send().await.map_err(unreachable)?).await?;
+    Ok(created.id)
+}
+
 pub async fn discard_dashboard_draft(id: &irori_types::DashboardId) -> Result<(), String> {
     checked(
         delete(&format!("/api/dashboards/{id}/draft"))

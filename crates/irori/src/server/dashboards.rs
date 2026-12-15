@@ -89,7 +89,7 @@ impl Boards {
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/dashboards", get(list))
+        .route("/api/dashboards", get(list).post(create))
         .route(
             "/api/dashboards/{id}",
             get(read)
@@ -331,6 +331,11 @@ pub fn save_draft(data: &FsPath, id: &DashboardId, saved: &Saved) -> Result<u32,
     saved.dashboard.check()?;
     dashboard::check_files(&saved.files)?;
     let n = read_draft_file(data, id).map_or(1, |draft| draft.n + 1);
+    write_draft(data, id, saved, n)?;
+    Ok(n)
+}
+
+fn write_draft(data: &FsPath, id: &DashboardId, saved: &Saved, n: u32) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("the draft could not be written: {error}");
     let dir = draft_folder(data, id);
     let _ = std::fs::remove_dir_all(&dir);
@@ -349,7 +354,44 @@ pub fn save_draft(data: &FsPath, id: &DashboardId, saved: &Saved) -> Result<u32,
     };
     let text = serde_json::to_string(&record).map_err(|error| error.to_string())?;
     std::fs::write(dir.join("draft.json"), text).map_err(failed)?;
-    Ok(n)
+    Ok(())
+}
+
+/// What a dashboard is called before the assistant names it.
+pub const UNNAMED: &str = "Dashboard";
+
+/// A dashboard that has just been started and has nothing in it: draft 0, which the assistant's
+/// first draft replaces.
+fn blank() -> Saved {
+    Saved {
+        dashboard: Dashboard {
+            name: UNNAMED.to_owned(),
+            description: String::new(),
+            icon: String::new(),
+            bridge: dashboard::BRIDGE,
+            theme: dashboard::Theme::Auto,
+            entities: Vec::new(),
+            control: Vec::new(),
+            people: Vec::new(),
+        },
+        files: BTreeMap::from([(
+            dashboard::ENTRY.to_owned(),
+            "<!doctype html>\n<title>Dashboard</title>\n".to_owned(),
+        )]),
+    }
+}
+
+/// Whether dashboard `id` has only just been started: nothing saved, and no draft yet but the
+/// blank one.
+pub fn is_blank(config: &FsPath, data: &FsPath, id: &DashboardId) -> bool {
+    one(config, id).is_none() && read_draft_file(data, id).is_some_and(|draft| draft.n == 0)
+}
+
+/// The draft of dashboard `id`, when the assistant has written one.
+pub fn draft_of(data: &FsPath, id: &DashboardId) -> Option<Saved> {
+    read_draft_file(data, id)
+        .filter(|draft| draft.n > 0)
+        .map(|draft| draft.saved)
 }
 
 fn read_draft_file(data: &FsPath, id: &DashboardId) -> Option<Draft> {
@@ -391,6 +433,8 @@ struct Entry {
     name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     description: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    icon: String,
     theme: dashboard::Theme,
     bridge: u32,
     entities: Vec<String>,
@@ -411,6 +455,7 @@ impl Entry {
         Entry {
             name: dashboard.name,
             description: dashboard.description,
+            icon: dashboard.icon,
             theme: dashboard.theme,
             bridge: dashboard.bridge,
             entities: dashboard.entities,
@@ -655,6 +700,36 @@ async fn read_draft(State(state): State<AppState>, Path(id): Path<DashboardId>) 
     }
 }
 
+#[derive(Debug, Serialize)]
+struct Created {
+    id: DashboardId,
+}
+
+/// Starts a new dashboard, empty, for the assistant to write: its id, chosen here, and a blank
+/// draft, so it has a place in the shell before anything is in it. Discarding the draft ends it.
+async fn create(
+    State(state): State<AppState>,
+    axum::Extension(trail): axum::Extension<Trail>,
+) -> Response {
+    let config = state.0.config.dir().await;
+    let data = data_dir(&state);
+    let _writing = state.0.dashboards.writing.lock().await;
+    let free = (1..10_000u32)
+        .filter_map(|n| DashboardId::try_from(format!("dashboard_{n}")).ok())
+        .find(|id| one(&config, id).is_none() && read_draft_file(data, id).is_none());
+    let Some(id) = free else {
+        return refused(
+            StatusCode::CONFLICT,
+            "there are too many dashboards".to_owned(),
+        );
+    };
+    trail.target(id.as_str());
+    match write_draft(data, &id, &blank(), 0) {
+        Ok(()) => (StatusCode::CREATED, Json(Created { id })).into_response(),
+        Err(why) => refused(StatusCode::INTERNAL_SERVER_ERROR, why),
+    }
+}
+
 /// Throws the assistant's draft away. The saved dashboard, if there is one, stays as it is.
 async fn discard_draft(
     State(state): State<AppState>,
@@ -812,6 +887,7 @@ mod tests {
             dashboard: Dashboard {
                 name: name.to_owned(),
                 description: String::new(),
+                icon: String::new(),
                 bridge: dashboard::BRIDGE,
                 theme: dashboard::Theme::Dark,
                 entities: vec!["light.*".to_owned()],

@@ -16,8 +16,8 @@ export interface Hello {
   bridge: 1;
   dashboard: { id: string; name: string };
   theme: Theme;
-  /** The patterns from dashboard.toml. */
-  can: { entities: string[]; control: string[] };
+  /** The patterns from dashboard.toml, and whether this person may ask to change it. */
+  can: { entities: string[]; control: string[]; ask: boolean };
 }
 
 export interface Entity {
@@ -78,6 +78,8 @@ export interface Irori {
   on(event: "state", listener: (change: { entity_id: EntityId; state: EntityState }) => void): () => void;
   on(event: "changed", listener: () => void): () => void;
   on(event: "theme", listener: (theme: Theme) => void): () => void;
+  /** Opens Irori's assistant beside the dashboard, to change it. Refused when `can.ask` is false. */
+  ask(): Promise<null>;
   log(text: string): void;
 }
 

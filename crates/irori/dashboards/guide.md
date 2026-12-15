@@ -23,6 +23,7 @@ living_room/
 ```toml
 name = "Living room"
 description = "The wall tablet by the sofa: lights, climate and the TV."   # one sentence
+icon = "M4 20V10l8-6 8 6v10M9 20v-6h6v6"   # its glyph in Irori's sidebar
 bridge = 1
 theme = "dark"                 # "auto" (follow the device), "dark" or "light"
 entities = ["sensor.living_room_*", "binary_sensor.living_room_*"]   # may read
@@ -36,6 +37,10 @@ A pattern is `*` (everything), an entity id, or the start of one followed by `*`
 `description` is shown under the name in Irori's list of dashboards. Say in one sentence which
 screen it is for and what it shows, so the person can tell it from the others. At most 200
 characters.
+
+`icon` is the dashboard's glyph in Irori's sidebar: SVG path data in a 24 by 24 box, drawn as a
+1.8-wide line in the sidebar's colour, with no fill. Only path commands and numbers. Draw
+something that says what the dashboard is for. Leave it out for a plain glyph.
 
 ## Rules the page must follow
 
@@ -70,6 +75,20 @@ await irori.command("light.living_room_lamp", "toggle");
 const day = await irori.history("sensor.living_room_temperature");   // last day, oldest first
 const src = await irori.picture("camera.front_door");                // a data: URL for <img>
 ```
+
+### The button to ask for changes
+
+Give the page one button with the attribute `data-irori-ask`, drawn in the page's own style, to
+open Irori's assistant beside the dashboard and change it:
+
+```html
+<button class="ask" data-irori-ask>Change this dashboard</button>
+```
+
+`irori.js` shows it only to somebody who may change the dashboard (an owner, not in full
+screen on someone else's tablet), and opens the assistant when it is pressed. Elsewhere it is
+hidden, so leave room for it without counting on it. `irori.ask()` does the same from a script.
+The assistant's dashboards always have one.
 
 A call for an entity outside the dashboard's lists, or outside the rooms of the person looking,
 is refused with an error. Catch errors and show them on the page.
@@ -114,7 +133,10 @@ Temperatures are °C. Timestamps are RFC 3339 in UTC; show them in the device's 
    control, only if you cannot tell. Read the home first, so the entity ids are real.
 2. Write the folder. Keep the page responsive: it may be shown full-screen on a tablet and in a
    narrow phone screen.
-3. Inside Irori's assistant, call `propose_dashboard` with the whole dashboard. It opens on the
+3. Inside Irori's assistant, call `propose_dashboard` with the whole dashboard: `dashboard`
+   first, then `files` with `index.html` first. The person sees the page appear as you write
+   it, so put the `<style>` block at the top and every card, button and label in the HTML,
+   and leave the script for last, only to fill in values and handle presses. It opens on the
    person's screen as a draft, and they save it. To change it, propose it again.
 4. Outside Irori, with a shell on the Irori machine: `irori dashboards push ./living_room`. Each
    save or push is kept as a version, and a version can be restored.

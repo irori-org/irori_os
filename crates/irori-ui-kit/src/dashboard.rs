@@ -17,7 +17,7 @@ pub enum Needs {
 /// What `op` needs.
 pub fn needs(op: &str) -> Needs {
     match op {
-        "hello" | "home" | "log" => Needs::Nothing,
+        "hello" | "home" | "log" | "ask" => Needs::Nothing,
         "history" | "summary" | "picture" => Needs::Read,
         "command" => Needs::Control,
         _ => Needs::Unknown,

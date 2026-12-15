@@ -20,6 +20,8 @@ pub const MOST_BYTES: usize = 1_500_000;
 pub const NAME_MAX: usize = 80;
 /// The longest description, in characters.
 pub const DESCRIBED_MAX: usize = 200;
+/// The longest glyph, in characters of SVG path data.
+pub const ICON_MAX: usize = 2_000;
 /// The file a dashboard's page starts from.
 pub const ENTRY: &str = "index.html";
 /// The file that describes a dashboard. It is not one of the page's files.
@@ -65,6 +67,10 @@ pub struct Dashboard {
     /// What the screen is for, in a sentence, shown with its name in the list.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// The dashboard's glyph in Irori's sidebar: SVG path data in a 24 by 24 box, drawn as a
+    /// line in the sidebar's colour. Only the shape: the shell draws it, never the dashboard.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
     pub bridge: u32,
     #[serde(default)]
     pub theme: Theme,
@@ -94,6 +100,7 @@ impl Dashboard {
                 "`description` must be at most {DESCRIBED_MAX} characters"
             ));
         }
+        check_icon(&self.icon)?;
         if self.bridge != BRIDGE {
             return Err(format!(
                 "`bridge` must be {BRIDGE}: this version of Irori has no bridge {}",
@@ -132,6 +139,29 @@ impl Dashboard {
             .map(String::as_str)
             .collect()
     }
+}
+
+/// Whether `icon` is SVG path data and nothing else: path commands, numbers and the spaces and
+/// commas between them. The shell draws it inside its own `<path>`, so it can be no more than a
+/// shape.
+pub fn check_icon(icon: &str) -> Result<(), String> {
+    if icon.chars().count() > ICON_MAX {
+        return Err(format!("`icon` must be at most {ICON_MAX} characters"));
+    }
+    let path_data = |c: char| {
+        c.is_ascii_digit()
+            || c.is_ascii_whitespace()
+            || matches!(c, '.' | ',' | '-' | '+' | 'e' | 'E')
+            || "MmLlHhVvCcSsQqTtAaZz".contains(c)
+    };
+    if !icon.chars().all(path_data) {
+        return Err(
+            "`icon` must be SVG path data only, like \"M4 20h16M12 4v12\": path commands and \
+             numbers"
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 /// Whether `pattern` is one: `*`, an entity id, or an entity id cut short and ending in `*`.
@@ -211,6 +241,7 @@ mod tests {
         Dashboard {
             name: "Living room".to_owned(),
             description: String::new(),
+            icon: String::new(),
             bridge: BRIDGE,
             theme: Theme::Auto,
             entities: entities.iter().map(|p| (*p).to_owned()).collect(),
@@ -323,6 +354,19 @@ mod tests {
         let mut big = page(&["index.html"]);
         big.insert("index.html".to_owned(), "x".repeat(MOST_BYTES + 1));
         assert!(check_files(&big).is_err());
+    }
+
+    #[test]
+    fn an_icon_is_path_data_and_nothing_else() {
+        let mut board = dashboard(&["*"], &[]);
+        board.icon = "M4 20h16M12 4v12 l-3.5e1,2 z".into();
+        assert!(board.check().is_ok());
+        for bad in ["<script>", "M4 4\" onload=\"x", "url(#a)", "M0 0;"] {
+            board.icon = bad.into();
+            assert!(board.check().is_err(), "{bad}");
+        }
+        board.icon = "M1 1".repeat(ICON_MAX);
+        assert!(board.check().is_err());
     }
 
     #[test]

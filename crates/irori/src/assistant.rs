@@ -81,21 +81,29 @@ const NEW_DASHBOARD: &str = "new-dashboard";
 /// What the model is told in a chat about a dashboard (`docs/specs/dashboards.md`). A cloud
 /// model is handed the authors' guide and the home's entities, `home`, and writes drafts; a
 /// model on this machine has no tools and only explains.
-fn dashboard_brief(scope: &str, home: Option<&str>) -> String {
-    let mut brief = if scope == NEW_DASHBOARD {
-        "The person is making a new dashboard: a web page that shows and controls part of the \
-         home. Ask which screen it is for and what it should show and control only if you \
-         cannot tell. Pick the entities from the list below, then call `propose_dashboard` \
-         with an id of your choosing and the whole dashboard, including a one-sentence \
-         `description` of which screen it is for and what it shows. Use only entities in the \
-         list. Make the draft now, in this answer: do not stop to say what you are going to \
-         do.\n"
-            .to_owned()
+fn dashboard_brief(scope: &str, fresh: bool, home: Option<&str>) -> String {
+    let own = scope.strip_prefix("dashboard:").unwrap_or_default();
+    let mut brief = if scope == NEW_DASHBOARD || fresh {
+        let id = if own.is_empty() {
+            "an id of your choosing".to_owned()
+        } else {
+            format!("the id `{own}`")
+        };
+        format!(
+            "The person is making a new dashboard: a web page that shows and controls part of \
+             the home. It is empty. Ask which screen it is for and what it should show and \
+             control only if you cannot tell. Pick the entities from the list below, then call \
+             `propose_dashboard` with {id} and the whole dashboard. Give it a short `name` of \
+             its own from what the person asked for (never \"Dashboard\"), a one-sentence \
+             `description` of which screen it is for and what it shows, and an `icon` for \
+             Irori's sidebar. Use only entities in the list. Make the draft now, in this \
+             answer: do not stop to say what you are going to do.\n"
+        )
     } else {
         "The person is looking at one of their dashboards: a web page that shows and controls \
          part of the home. Call `read_dashboard` to see it before changing it. To change it, \
-         call `propose_dashboard` with the same id and the whole dashboard. Use only entities \
-         in the list below.\n"
+         call `propose_dashboard` with the same id and the whole dashboard. Keep its name and \
+         icon unless the person asks for others. Use only entities in the list below.\n"
             .to_owned()
     };
     if let Some(home) = home {
@@ -103,7 +111,13 @@ fn dashboard_brief(scope: &str, home: Option<&str>) -> String {
             "Nothing is saved until the person presses Save, so say in a sentence what you \
              made or changed. If `propose_dashboard` refuses it, put right what it says and \
              call it again. Follow this guide exactly; above all, no inline scripts and no \
-             files from the internet.\n\n",
+             files from the internet.\n\
+             The person watches the page appear on their screen as you write it, so write it \
+             in this order: `dashboard` before `files`; `index.html` first, with its <style> \
+             block at the top and then every card, button and label in the page itself, with \
+             their words and glyphs; the script last, only to fill in values and handle \
+             presses. Always include one button with the attribute `data-irori-ask`, drawn in \
+             the page's own style, to ask you for changes.\n\n",
         );
         brief.push_str(home);
         brief.push('\n');
@@ -258,6 +272,9 @@ pub enum ChatEvent {
     /// The model has written a draft of a dashboard: `{id, n}`, `n` counting the drafts of this
     /// answer, so the page shows each new one. Nothing has been saved.
     Dashboard(Value),
+    /// The dashboard as the model is writing it, before its call has ended: `{files: [[path,
+    /// text, open]], bytes}`, for the page to show taking shape. Unchecked and never kept.
+    Building(Value),
     Error(String),
     Done,
 }
@@ -1755,7 +1772,12 @@ async fn complete(
             let mut body = json!({
                 "model": model,
                 // A whole floor is a long list of walls: drawing gets room to finish one.
-                "max_tokens": if tools_for.is_some_and(|(_, drawing, _)| drawing) { 4096 } else { 1024 },
+                // A whole dashboard, a page with its script, longer still.
+                "max_tokens": match tools_for {
+                    Some((scope, _, _)) if writes_dashboard(scope) => 32_000,
+                    Some((_, true, _)) => 4096,
+                    _ => 1024,
+                },
                 "stream": true,
                 "system": conversation.system,
                 "messages": anthropic_messages(conversation),
@@ -1813,6 +1835,9 @@ async fn complete(
     let mut openai = OpenAiParser::default();
     let mut ollama = OllamaParser::default();
     let mut anthropic = AnthropicParser::default();
+    // A dashboard being written: its call's index, its arguments so far, and when what it held
+    // was last sent, so the page sees it take shape without being sent it on every piece.
+    let mut board: Option<(usize, String, Option<Instant>)> = None;
     while let Some(chunk) = waited(tx, quiet, stream.next()).await? {
         let chunk = chunk.map_err(|error| error.to_string())?;
         let pieces: Vec<Piece> = match provider {
@@ -1833,7 +1858,35 @@ async fn complete(
                     id,
                     name,
                     arguments,
-                } => parts.push((index, id, name, arguments)),
+                } => {
+                    if name.as_deref() == Some("propose_dashboard") {
+                        board = Some((index, String::new(), None));
+                        if tx
+                            .send(ChatEvent::Step("propose_dashboard".into()))
+                            .await
+                            .is_err()
+                        {
+                            return Err(CLIENT_LEFT.to_owned());
+                        }
+                    }
+                    if let Some((at, so_far, sent)) = board.as_mut()
+                        && *at == index
+                    {
+                        so_far.push_str(&arguments);
+                        if sent.is_none_or(|sent| sent.elapsed() >= BUILDING_EVERY) {
+                            *sent = Some(Instant::now());
+                            let files: Vec<Value> = irori_assist::partial_files(so_far)
+                                .into_iter()
+                                .map(|(path, text, open)| json!([path, text, open]))
+                                .collect();
+                            let building = json!({ "files": files, "bytes": so_far.len() });
+                            if tx.send(ChatEvent::Building(building)).await.is_err() {
+                                return Err(CLIENT_LEFT.to_owned());
+                            }
+                        }
+                    }
+                    parts.push((index, id, name, arguments));
+                }
                 Piece::Usage { prompt, output } => {
                     counted = (prompt.or(counted.0), output.or(counted.1));
                 }
@@ -1862,6 +1915,9 @@ async fn complete(
         Ok((Outcome::Tools { said: text, calls }, used))
     }
 }
+
+/// How often the page is sent a dashboard as the model writes it.
+const BUILDING_EVERY: Duration = Duration::from_millis(700);
 
 /// Waits for `work`, but not past the page leaving or the far end going quiet.
 async fn waited<T>(
@@ -2117,10 +2173,19 @@ async fn run_tool(
             else {
                 return "read_dashboard is only for one dashboard.".to_owned();
             };
+            // The draft on the person's screen, when there is one: a change is to that.
+            let data = env.db.parent().unwrap_or(env.db);
+            if let Some(draft) = crate::server::dashboards::draft_of(data, &id) {
+                return format!(
+                    "The draft on the person's screen, not saved yet: {}",
+                    serde_json::to_string(&draft).unwrap_or_default()
+                );
+            }
             let config = env.config.dir().await;
             return match crate::server::dashboards::one(&config, &id) {
                 Some(saved) => serde_json::to_string(&saved).unwrap_or_default(),
-                None => format!("There is no dashboard `{id}` saved yet."),
+                None => "Nothing is in this dashboard yet: write it from what the person asks."
+                    .to_owned(),
             };
         }
         "propose_dashboard" => return propose_dashboard(env, scope, &args, drafted).await,
@@ -2730,6 +2795,13 @@ async fn propose_dashboard(
         }
     };
     let data = env.db.parent().unwrap_or(env.db);
+    if let Some(why) = unfit(
+        &saved,
+        scope == NEW_DASHBOARD
+            || crate::server::dashboards::is_blank(&env.config.dir().await, data, &id),
+    ) {
+        return format!("The draft was not shown: {why} Put it right and propose again.");
+    }
     match crate::server::dashboards::save_draft(data, &id, &saved) {
         Ok(n) => {
             *drafted = Some(json!({ "id": id, "n": n }));
@@ -2755,6 +2827,40 @@ async fn propose_dashboard(
         }
         Err(why) => format!("The draft was not shown: {why}. Put it right and propose again."),
     }
+}
+
+/// What the assistant's dashboards must have that a hand-written one need not, in a sentence,
+/// when one is missing: a name of its own, a glyph for the sidebar, and a button to ask for
+/// changes. `first` is whether this is the dashboard's first draft.
+fn unfit(saved: &crate::server::dashboards::Saved, first: bool) -> Option<String> {
+    let name = saved.dashboard.name.trim();
+    if first && name.eq_ignore_ascii_case(crate::server::dashboards::UNNAMED) {
+        return Some(
+            "Give the dashboard a name of its own, from what the person asked for, not \
+             \"Dashboard\"."
+                .to_owned(),
+        );
+    }
+    if saved.dashboard.icon.trim().is_empty() {
+        return Some(
+            "Give the dashboard an `icon`: SVG path data for a line glyph in a 24 by 24 box \
+             that says what it is for."
+                .to_owned(),
+        );
+    }
+    let asks = saved
+        .files
+        .values()
+        .any(|text| text.contains("data-irori-ask") || text.contains("irori.ask("));
+    if !asks {
+        return Some(
+            "The page has no button to ask for changes. Add a button with the attribute \
+             `data-irori-ask`, drawn in the page's own style; irori.js shows it to those who \
+             may change the dashboard and opens the chat when it is pressed."
+                .to_owned(),
+        );
+    }
+    None
 }
 
 /// Fills the canvas in with a new version of the automation this chat is about. The file is
@@ -3530,7 +3636,18 @@ async fn system_prompt(
     }
     if scope == NEW_DASHBOARD || scope.starts_with("dashboard:") {
         let home = local.is_none().then(|| dashboard_home(env, DASHBOARD_HOME));
-        prompt.push_str(&dashboard_brief(scope, home.as_deref()));
+        let fresh = match scope
+            .strip_prefix("dashboard:")
+            .and_then(|id| irori_types::DashboardId::try_from(id.to_owned()).ok())
+        {
+            Some(id) => crate::server::dashboards::is_blank(
+                &env.config.dir().await,
+                env.db.parent().unwrap_or(env.db),
+                &id,
+            ),
+            None => false,
+        };
+        prompt.push_str(&dashboard_brief(scope, fresh, home.as_deref()));
         return Ok(prompt);
     }
     if scope == NEW_AUTOMATION {
@@ -4234,6 +4351,8 @@ pub struct Progress {
     pub flow: Option<Value>,
     /// The dashboard draft the model last wrote, `{id, n}`, when it has. Nothing has been saved.
     pub dashboard: Option<Value>,
+    /// The dashboard as the model is writing it, when it is.
+    pub building: Option<Value>,
     pub ended: Option<Ended>,
 }
 
@@ -4289,6 +4408,7 @@ impl Pending {
             let mut proposed = None;
             let mut suggested = None;
             let mut drafted = None;
+            let mut built = None;
             let mut asked = 0usize;
             loop {
                 let now = progress.borrow_and_update().clone();
@@ -4324,6 +4444,14 @@ impl Pending {
                     suggested = now.flow.clone();
                     if let Some(flow) = now.flow
                         && tx.send(ChatEvent::Flow(flow)).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                if now.building != built {
+                    built = now.building.clone();
+                    if let Some(building) = now.building
+                        && tx.send(ChatEvent::Building(building)).await.is_err()
                     {
                         return;
                     }
@@ -4475,9 +4603,15 @@ impl Turns {
                             .send_modify(|progress| progress.flow = Some(flow));
                     }
                     ChatEvent::Dashboard(draft) => {
+                        pending.progress.send_modify(|progress| {
+                            progress.dashboard = Some(draft);
+                            progress.building = None;
+                        });
+                    }
+                    ChatEvent::Building(building) => {
                         pending
                             .progress
-                            .send_modify(|progress| progress.dashboard = Some(draft));
+                            .send_modify(|progress| progress.building = Some(building));
                     }
                     ChatEvent::Error(why) => return Ended::Failed(why),
                     ChatEvent::Done => return Ended::Done,

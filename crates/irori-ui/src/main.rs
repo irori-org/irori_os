@@ -174,6 +174,7 @@ fn App() -> impl IntoView {
     provide_context(Assistant(assistant));
     provide_context(assistant::Asking(RwSignal::new(None)));
     provide_context(assistant::Chats::new());
+    provide_context(dashboards::BoardList(RwSignal::new(Vec::new())));
     provide_context(assistant::ModelSide(RwSignal::new(None)));
     let model_log = RwSignal::new(false);
     provide_context(assistant::ModelLog(model_log));
@@ -327,6 +328,7 @@ fn App() -> impl IntoView {
                         </button>
                     </div>
                     <nav aria-label="Sections">
+                        <dashboards::BoardLinks />
                         {move || {
                             // The Extensions page is about the home as a whole; a person who has
                             // only some rooms is not offered it.
@@ -529,12 +531,7 @@ const MOTION_KEY: &str = "irori.motion";
 /// The pages the sidebar links to, besides Settings: address, name, and an icon drawn in 24×24
 /// strokes. Written here, not taken from any extension, so `inner_html` only ever holds these
 /// literals.
-const SECTIONS: [(&str, &str, &str); 4] = [
-    (
-        "/dashboards",
-        "Dashboards",
-        r#"<rect x="3.5" y="4" width="7.5" height="9" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="4" width="7.5" height="5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13" y="11" width="7.5" height="9" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3.5" y="15" width="7.5" height="5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/>"#,
-    ),
+const SECTIONS: [(&str, &str, &str); 3] = [
     (
         "/floorplan",
         "Floorplan",

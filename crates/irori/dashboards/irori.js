@@ -107,6 +107,15 @@ export const irori = {
     listeners.get(event).add(listener);
     return () => listeners.get(event).delete(listener);
   },
+  /**
+   * Opens Irori's assistant beside the dashboard, to change it. Only for those who may change
+   * it: `can.ask` in `ready()` says whether this person may. Every element with the attribute
+   * `data-irori-ask` does this when pressed, and is hidden from everybody else.
+   */
+  async ask() {
+    await this.ready();
+    return ask("ask");
+  },
   /** Writes a line to the console of the Irori page around the dashboard. */
   log(text) {
     post({ irori: BRIDGE, id: 0, op: "log", args: String(text) });
@@ -119,6 +128,20 @@ addEventListener("unhandledrejection", (event) =>
   irori.log(`unhandled rejection: ${event.reason && event.reason.message ? event.reason.message : event.reason}`),
 );
 
-irori.ready();
+// The button that asks for changes: hidden until the shell says this person may change the
+// dashboard, and then opening the assistant when pressed, wherever the page puts it.
+const asking = document.createElement("style");
+asking.textContent = 'html:not([data-irori-ask="on"]) [data-irori-ask] { display: none !important; }';
+document.head.append(asking);
+document.addEventListener("click", (event) => {
+  const button = event.target instanceof Element ? event.target.closest("[data-irori-ask]") : null;
+  if (!button) return;
+  event.preventDefault();
+  irori.ask().catch((error) => irori.log(`ask: ${error.message}`));
+});
+
+irori.ready().then((hello) => {
+  if (hello && hello.can && hello.can.ask) document.documentElement.dataset.iroriAsk = "on";
+});
 
 export default irori;

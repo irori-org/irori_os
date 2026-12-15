@@ -313,6 +313,7 @@ fn events(
             ChatEvent::Helper(helper) => serde_json::json!({ "helper": helper }),
             ChatEvent::Flow(flow) => serde_json::json!({ "flow": flow }),
             ChatEvent::Dashboard(draft) => serde_json::json!({ "dashboard": draft }),
+            ChatEvent::Building(building) => serde_json::json!({ "building": building }),
             ChatEvent::Done => serde_json::json!({ "done": true }),
         };
         Ok(Event::default().data(data.to_string()))

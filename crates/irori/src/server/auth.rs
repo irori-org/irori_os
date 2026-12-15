@@ -1190,6 +1190,7 @@ mod tests {
             (Method::GET, "/boards/0123abcd/index.html", Nothing),
             (Method::GET, "/irori/v1/irori.js", Nothing),
             (Method::GET, "/api/dashboards", Use),
+            (Method::POST, "/api/dashboards", Run),
             (Method::GET, "/api/dashboards/hall", Run),
             (Method::GET, "/api/dashboards/hall/versions", Run),
             (Method::GET, "/drafts/0123abcd/index.html", Nothing),

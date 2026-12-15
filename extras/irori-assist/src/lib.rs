@@ -5,6 +5,7 @@
 //! that can be checked without a server. The core does not depend on it.
 
 mod config;
+mod partial;
 mod prompt;
 mod stream;
 mod tools;
@@ -15,6 +16,7 @@ pub use config::{
     LOCAL_CONTEXT, Mode, Shape, cloud_ready, context_scale, library_page, local_context,
     local_fits, local_needs, model_tag,
 };
+pub use partial::partial_files;
 pub use prompt::{
     AutomationLine, BriefLine, ExtensionLine, HOME_CAP, Place, SettingsPicture, automations_brief,
     device_brief, home_brief, settings_brief,
