@@ -940,8 +940,8 @@ async fn a_monitor_a_known_host_reads_is_left_to_it_until_it_stops_answering_the
     tokio::time::sleep(POLL * 4).await;
     assert_eq!(asked(&announcing), 0, "read through its known host only");
 
-    // The known host stops answering: the announced address is read instead, and it is still
-    // the one device, back as soon as it is read there.
+    // The known host stops answering: the address announced earlier takes over without needing a
+    // second announcement, and it is still the one device, back as soon as it is read there.
     known.gone(true);
     world
         .until("unavailable", |log| {
@@ -950,10 +950,6 @@ async fn a_monitor_a_known_host_reads_is_left_to_it_until_it_stops_answering_the
             })
         })
         .await;
-    found
-        .send(announced("a", &announcing, Some(FIRST)))
-        .await
-        .expect("running");
     world
         .until("available again", |log| {
             log.availability
@@ -1039,7 +1035,7 @@ async fn monitors_found_on_the_network_are_bounded() {
         found.send(announcement).await.expect("running");
     }
     let most = format!(
-        "{} AirGradient monitors aren't answering",
+        "{} AirGradient monitors are not responding",
         crate::settings::MAX_HOSTS
     );
     world

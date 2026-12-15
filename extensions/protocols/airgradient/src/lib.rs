@@ -200,7 +200,28 @@ pub(crate) async fn drive(
                 None => found = None,
             },
             event = events.recv() => match event {
-                Some(event) => apply(&ctx, &mut monitors, event).await,
+                Some(event) => {
+                    if let Some(serial) = apply(&ctx, &mut monitors, event).await {
+                        let waiting: Vec<String> = readers
+                            .deferred
+                            .iter()
+                            .filter(|(_, ann)| ann.serial.as_deref() == Some(serial.as_str()))
+                            .map(|(instance, _)| instance.clone())
+                            .collect();
+                        for instance in waiting {
+                            if let Some(announcement) = readers.deferred.remove(&instance) {
+                                found_one(
+                                    &mut monitors,
+                                    &mut readers,
+                                    announcement,
+                                    discovered_port,
+                                    poll,
+                                    &events_tx,
+                                );
+                            }
+                        }
+                    }
+                }
                 None => break Err(ProtocolError::new("stopped reading AirGradient monitors")),
             },
         }
@@ -229,6 +250,9 @@ struct Readers {
     handles: Vec<tokio::task::JoinHandle<()>>,
     /// Hosts found on the network, by the instance that announced them.
     by_instance: BTreeMap<String, usize>,
+    /// Announcements left to a known host while it was answering, kept so discovery can take over
+    /// if that host goes quiet without needing a second announcement.
+    deferred: BTreeMap<String, Announcement>,
 }
 
 impl Readers {
@@ -298,9 +322,10 @@ fn found_one(
         });
         return;
     }
-    // Found both ways: a monitor a known host reads, and still answers at, is left to it. The
-    // serial number announced is only trusted this far; a monitor's identity is what it says in
-    // its readings.
+    // Found both ways: a monitor a known host reads, and still answers at, is left to it, and the
+    // announcement is kept in case that known host goes quiet (mdns-sd does not send the same
+    // announcement twice). The serial number announced is only trusted this far; a monitor's
+    // identity is what it says in its readings.
     if let Some(serial) = &announcement.serial
         && monitors.by_serial.get(serial).is_some_and(|monitor| {
             monitor.host < monitors.known
@@ -310,8 +335,16 @@ fn found_one(
                     .is_some_and(|host| !host.silent)
         })
     {
+        if readers.deferred.contains_key(&announcement.instance)
+            || readers.deferred.len() < settings::MAX_HOSTS
+        {
+            readers
+                .deferred
+                .insert(announcement.instance.clone(), announcement);
+        }
         return;
     }
+    readers.deferred.remove(&announcement.instance);
     // Already asked there, as a known host or under another announced name.
     if readers.places.iter().any(|place| *place.borrow() == target) {
         return;
@@ -374,25 +407,30 @@ fn command(call: IncomingCall, monitors: &Monitors, commands: &[mpsc::Sender<Com
     }
 }
 
-async fn apply(ctx: &ProtocolContext, monitors: &mut Monitors, event: Event) {
+async fn apply(ctx: &ProtocolContext, monitors: &mut Monitors, event: Event) -> Option<String> {
     match event {
         Event::Read {
             host,
             reading,
             config,
-        } => read(ctx, monitors, host, &reading, config).await,
+        } => {
+            read(ctx, monitors, host, &reading, config).await;
+            None
+        }
         Event::Changed {
             serial,
             config,
             answers,
-        } => changed(ctx, monitors, &serial, config, answers),
+        } => {
+            changed(ctx, monitors, &serial, config, answers);
+            None
+        }
         Event::Silent { host } => {
-            let Some(entry) = monitors.hosts.get_mut(host) else {
-                return;
-            };
+            let entry = monitors.hosts.get_mut(host)?;
             entry.silent = true;
             let serial = entry.serial.clone();
             leave(ctx, monitors, host, serial.as_deref()).await;
+            (host < monitors.known).then_some(serial).flatten()
         }
     }
 }
