@@ -106,9 +106,27 @@ fn keep<T: PartialEq + Send + Sync + 'static>(signal: RwSignal<T>, value: T) {
     }
 }
 
-/// Where a dashboard's page remembers whether its chat was open.
+/// Where a dashboard's page remembers that its chat was open. Closed is no entry at all.
 fn chat_key(id: &str) -> String {
     format!("irori.dashboard-chat.{id}")
+}
+
+/// Takes `key` out of the browser's storage.
+fn forget(key: &str) {
+    if let Ok(Some(storage)) = window().local_storage() {
+        let _ = storage.remove_item(key);
+    }
+}
+
+/// How many pixels a rem is in this browser, which its own text size sets.
+fn root_rem() -> f64 {
+    document()
+        .document_element()
+        .and_then(|root| window().get_computed_style(&root).ok().flatten())
+        .and_then(|style| style.get_property_value("font-size").ok())
+        .and_then(|size| size.trim().trim_end_matches("px").parse::<f64>().ok())
+        .filter(|rem| *rem > 0.0)
+        .unwrap_or(16.0)
 }
 
 thread_local! {
@@ -353,7 +371,10 @@ fn More(
                     api::discard_dashboard_draft(&id).await
                 };
                 match done {
-                    Ok(()) => reload(),
+                    Ok(()) => {
+                        forget(&chat_key(id.as_str()));
+                        reload();
+                    }
                     Err(why) => trouble.set(Some(why)),
                 }
             });
@@ -614,6 +635,9 @@ pub fn DashboardPage() -> impl IntoView {
             Some(started)
         });
     let reload = RwSignal::new(0u32);
+    // Each load is numbered: one that comes back after a later one began, for this dashboard
+    // or the one shown before it, is dropped rather than drawn over the newer.
+    let loads = StoredValue::new(0u32);
     Effect::new(move |before: Option<()>| {
         let id = id.get();
         let drafting = drafting.get();
@@ -623,6 +647,9 @@ pub fn DashboardPage() -> impl IntoView {
         if before.is_none() && started.as_deref() == Some(id.as_str()) {
             return;
         }
+        loads.update_value(|n| *n = n.wrapping_add(1));
+        let this = loads.get_value();
+        let current = move || loads.try_get_value() == Some(this);
         spawn_local(async move {
             let saved = api::fetch_dashboards()
                 .await
@@ -633,7 +660,7 @@ pub fn DashboardPage() -> impl IntoView {
             let waiting = matches!(&saved, Ok(Some(entry)) if entry.draft.is_some());
             let drafting = drafting && (waiting || query.read_untracked().get("draft").is_some());
             let saved = if never_saved { Ok(None) } else { saved };
-            let found = match (
+            let (the_draft, found) = match (
                 drafting || never_saved,
                 id.parse::<irori_types::DashboardId>(),
             ) {
@@ -644,20 +671,17 @@ pub fn DashboardPage() -> impl IntoView {
                             &found,
                             saved.as_ref().ok().cloned().flatten(),
                         );
-                        keep(draft, Some(found));
-                        Ok(Some(shown))
+                        (Some(found), Ok(Some(shown)))
                     }
-                    Err(_) => {
-                        keep(draft, None);
-                        saved
-                    }
+                    Err(_) => (None, saved),
                 },
-                _ => {
-                    keep(draft, None);
-                    saved
-                }
+                _ => (None, saved),
             };
+            if !current() {
+                return;
+            }
             // Read again and found as it was: the page is not drawn again.
+            keep(draft, the_draft);
             keep(entry, Some(found));
         });
     });
@@ -683,10 +707,12 @@ pub fn DashboardPage() -> impl IntoView {
     });
     Effect::new(move |_| {
         let open = chat_open.get();
-        crate::devices::remember(
-            &chat_key(&id.get_untracked()),
-            if open { "open" } else { "" },
-        );
+        let key = chat_key(&id.get_untracked());
+        if open {
+            crate::devices::remember(&key, "open");
+        } else {
+            forget(&key);
+        }
     });
     // An answer that ends while this dashboard is on show: what it drafted is read again here,
     // whatever this page heard or missed of it, as when it was left and come back to.
@@ -715,12 +741,13 @@ pub fn DashboardPage() -> impl IntoView {
         if before == Some(true) && !now {
             // Asked from the page's column: the chat stays beside what it draws, draft after
             // draft. It was where a page's column starts (index.html), 56rem wide in the
-            // middle, and goes to the right edge, 26rem wide.
+            // middle, and goes to the right edge, 26rem wide, in the browser's own rem.
             chat_open.set(true);
             if let Some(studio) = studio.get_untracked() {
                 let width = f64::from(studio.client_width());
-                let was = ((width - 896.0) / 2.0).max(0.0) + 20.0;
-                shift.set((width - 416.0 - was).max(0.0));
+                let rem = root_rem();
+                let was = ((width - 56.0 * rem) / 2.0).max(0.0) + 1.25 * rem;
+                shift.set((width - 26.0 * rem - was).max(0.0));
             }
         } else if !now {
             shift.set(-32.0);
@@ -779,6 +806,7 @@ pub fn DashboardPage() -> impl IntoView {
                             navigate(&format!("/d/{dashboard_id}"), Default::default());
                             reload.update(|n| *n += 1);
                         } else {
+                            forget(&chat_key(dashboard_id.as_str()));
                             navigate("/assistant", Default::default());
                         }
                     }
@@ -961,7 +989,11 @@ pub fn DashboardPage() -> impl IntoView {
             node_ref=studio
         >
             <div class="studio-stage">{bar} {shown}</div>
-            {move || chat_shown.get().then(|| {
+            {move || {
+            // Its own for each dashboard: going from one to another in the sidebar keeps this
+            // page, so the chat is built again for the one now shown.
+            scope.track();
+            chat_shown.get().then(|| {
                 let discard_blank = discard_blank.clone();
                 view! {
                     <aside class="studio-chat">
@@ -1039,7 +1071,8 @@ pub fn DashboardPage() -> impl IntoView {
                         />
                     </aside>
                 }
-            })}
+            })
+            }}
         </div>
         {details_modal}
     }
