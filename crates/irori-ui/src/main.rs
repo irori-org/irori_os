@@ -385,7 +385,9 @@ fn App() -> impl IntoView {
 ///
 /// Its own component so that it can ask the router where we are, which only works inside
 /// `<Router>`. What it asks for: the Floorplan is a canvas rather than a column of cards, so it
-/// takes the whole width the sidebar leaves and sets its own margins.
+/// takes the whole width the sidebar leaves and sets its own margins. A dashboard does too, by
+/// what it draws (index.html), so the width changes with the page shown, not ahead of it with
+/// the address: the page change pictures the old page as it was.
 #[component]
 fn Page(live: Live) -> impl IntoView {
     let location = use_location();
@@ -396,7 +398,7 @@ fn Page(live: Live) -> impl IntoView {
     view! {
         <main class:full=move || {
             let path = location.pathname.get();
-            path == "/floorplan" || path.starts_with("/apps/") || path.starts_with("/d/")
+            path == "/floorplan" || path.starts_with("/apps/")
         }>
             {move || live.trouble.get().map(|why| view! { <p class="banner">{why}</p> })}
             <Routes fallback=NotFound transition=true>

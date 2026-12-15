@@ -68,7 +68,10 @@ mod tests {
     #[test]
     fn the_themes_are_the_stylesheets_own() {
         let sheet = include_str!("../../irori-ui/index.html");
-        let light = sheet.split("@media (prefers-color-scheme: dark)").next().unwrap_or("");
+        let light = sheet
+            .split("@media (prefers-color-scheme: dark)")
+            .next()
+            .unwrap_or("");
         let dark_block = sheet
             .split("@media (prefers-color-scheme: dark) {")
             .nth(1)
@@ -90,7 +93,12 @@ mod tests {
             }
         }
         assert!(light.contains("--ink: #1c1714") && light.contains("--paper: #faf7f4"));
-        assert!(dark_block.contains("--fg: var(--paper)") && dark_block.contains("--bg: var(--ink)"));
-        assert_eq!(themed(true).find(|(n, _)| *n == "--bg"), Some(("--bg", "#1c1714")));
+        assert!(
+            dark_block.contains("--fg: var(--paper)") && dark_block.contains("--bg: var(--ink)")
+        );
+        assert_eq!(
+            themed(true).find(|(n, _)| *n == "--bg"),
+            Some(("--bg", "#1c1714"))
+        );
     }
 }

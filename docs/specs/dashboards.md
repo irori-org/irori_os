@@ -211,7 +211,8 @@ needs no sign-in and `list` needs any. The others need an owner signed in with `
 
 This is how a dashboard is normally made. With a cloud model set up, an owner asks the assistant
 to write one: **Create dashboard** starts a new one (`POST /api/dashboards`) and opens its tab,
-with the dashboard's chat in the middle and example requests. After the first request the chat
+with the dashboard's chat and example requests where the assistant's own chat was, so nothing
+moves but what is written in it. After the first request the chat
 moves to the right and the page is built beside it. **Ask**, or the dashboard's own
 `data-irori-ask` button, opens the chat again to change it. Each dashboard has its own chat.
 

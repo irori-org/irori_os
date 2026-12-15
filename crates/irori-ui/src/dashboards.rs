@@ -80,8 +80,16 @@ pub fn BoardLinks() -> impl IntoView {
                 let name = entry.name.clone();
                 let title = entry.name.clone();
                 let icon = entry.icon.clone();
+                let arriving = ARRIVING.with_borrow_mut(|arriving| {
+                    if arriving.as_deref() == Some(entry.id.as_str()) {
+                        arriving.take().is_some()
+                    } else {
+                        false
+                    }
+                });
                 view! {
-                    <A href=format!("/d/{}", entry.id) attr:title=title>
+                    <A href=format!("/d/{}", entry.id) attr:title=title
+                        attr:class=arriving.then_some("arriving")>
                         <BoardGlyph icon=icon />
                         <span class="label">{name}</span>
                     </A>
@@ -96,6 +104,8 @@ thread_local! {
     /// start from instead of reading them again.
     static STARTED: std::cell::RefCell<Option<(String, api::DashboardDraft)>> =
         const { std::cell::RefCell::new(None) };
+    /// The id of the dashboard just started, for its sidebar tab to open up rather than appear.
+    static ARRIVING: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Starts a new dashboard and opens it: a tab of its own in the sidebar, with the assistant in
@@ -123,11 +133,17 @@ pub fn CreateDashboard() -> impl IntoView {
                             *started = Some((id.as_str().to_owned(), found));
                         });
                     }
+                    ARRIVING.with_borrow_mut(|arriving| *arriving = Some(id.as_str().to_owned()));
                     match api::fetch_dashboards().await {
                         Ok(listed) => {
                             let _ = list.0.try_set(listed);
                         }
                         Err(_) => list.refresh(),
+                    }
+                    // The heading and the chat stay where they are and become the new
+                    // dashboard's, rather than the page fading out and its chat rising again.
+                    if let Some(root) = document().document_element() {
+                        let _ = root.set_attribute("data-hint", "create");
                     }
                     navigate(&format!("/d/{id}"), Default::default());
                 }
@@ -653,18 +669,21 @@ pub fn DashboardPage() -> impl IntoView {
     });
     let chat_shown = Memo::new(move |_| centered.get() || docked.get());
     // How far the chat travels to its place on the right, for its move to be drawn: from the
-    // middle when the first question was just asked, and otherwise a short way in from the
-    // right, as when Ask opens it.
+    // page's column when the first question was just asked, and otherwise a short way in from
+    // the right, as when Ask opens it.
     let studio = NodeRef::<leptos::html::Div>::new();
     let shift = RwSignal::new(-32.0f64);
     Effect::new(move |before: Option<bool>| {
         let now = centered.get();
         if before == Some(true) && !now {
-            // Asked from the middle: the chat stays beside what it draws, draft after draft.
+            // Asked from the page's column: the chat stays beside what it draws, draft after
+            // draft. It was where a page's column starts (index.html), 56rem wide in the
+            // middle, and goes to the right edge, 26rem wide.
             chat_open.set(true);
             if let Some(studio) = studio.get_untracked() {
                 let width = f64::from(studio.client_width());
-                shift.set(((width - 416.0) / 2.0).max(0.0));
+                let was = ((width - 896.0) / 2.0).max(0.0) + 20.0;
+                shift.set((width - 416.0 - was).max(0.0));
             }
         } else if !now {
             shift.set(-32.0);
