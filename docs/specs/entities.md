@@ -148,14 +148,15 @@ a remote control, the weather, a calendar and a to-do list. Home Assistant's voi
 not something in the home, and has no kind. Adding a kind is an
 additive change: a file in `crates/irori-types/src/kinds/` with its capabilities, state, service
 data and checks, and a new tag in `Capabilities`, `State` and `Service`.
-A new kind also needs its place in `EntityKind::takes_commands`: it doesn't build until it has one.
+A new kind also needs its place in `EntityKind::takes_commands`: it doesn't build until it has one,
+and a test fails if that place doesn't match whether the kind has a service.
 
 **Groups on a device's page.** A device's page lists its entities in four groups, in this order,
 each under its heading and only when it has something in it:
 
 | Group | Which entities |
 |---|---|
-| Controls | No `entity_category`, and a kind that takes commands: `light`, `switch`, `number`, `select`, `text`, `button`, `cover`, `lock`, `fan`, `valve`, `siren`, `climate`, `water_heater`, `humidifier`, `media_player`, `update`, `alarm_control_panel`, `date`, `time`, `datetime`, `vacuum`, `lawn_mower`, `scene`, `timer`, `notify`, `remote`, `todo` |
+| Controls | No `entity_category`, and a kind that takes commands: `light`, `switch`, `number`, `select`, `text`, `button`, `cover`, `lock`, `fan`, `valve`, `siren`, `climate`, `water_heater`, `humidifier`, `media_player`, `update`, `alarm_control_panel`, `date`, `time`, `datetime`, `vacuum`, `lawn_mower`, `scene`, `timer`, `notify`, `remote`, `todo`, `camera` |
 | Sensors | No `entity_category`, and a kind that is only read: `sensor`, `binary_sensor`, `event`, `device_tracker`, `schedule`, `image`, `weather`, `calendar` |
 | Settings | `entity_category` is `config`, whatever the kind |
 | Diagnostics | `entity_category` is `diagnostic`, whatever the kind. Folded by default, with its count, unless it's the page's only group |
@@ -164,7 +165,7 @@ The rule is `EntityGroup::of` in `irori-types`; a protocol sends nothing new for
 group, the device's own entity (the one named after the device) comes first, then the rest by
 name. Entities that share a `table` are drawn as one grid in the group of the first of them, so
 a table is never split. When the page has only Controls or only Sensors, the group's heading is
-left out. Cameras and images keep a card of their own above the groups. Home Assistant has the
+left out. Cameras and images keep a card of their own above the groups, whatever group their kind is in. Home Assistant has the
 same groups under its own names (Configuration, Diagnostic) and three more of its own (Notifications,
 Events, Assist): here a `notify` is a control and an `event` a sensor.
 

@@ -313,6 +313,18 @@ mod tests {
         }
     }
 
+    /// What takes commands is exactly what has a service: a kind that gains its first service
+    /// (a calendar's `create_event`, say) moves to Controls, or this fails.
+    #[test]
+    fn a_kind_takes_commands_when_it_has_a_service() {
+        for kind in EntityKind::ALL {
+            let has_service = crate::ServiceName::ALL
+                .iter()
+                .any(|name| name.kind() == *kind);
+            assert_eq!(kind.takes_commands(), has_service, "{kind}");
+        }
+    }
+
     #[test]
     fn groups_are_ordered_as_a_page_lists_them() {
         let mut groups = [
