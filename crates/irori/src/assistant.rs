@@ -1278,6 +1278,9 @@ async fn answer(
     let mut text = String::new();
     // How much of its context the model had used by the end of its last round.
     let mut used = None;
+    // The files of the last dashboard the model wrote, so a call that only puts its
+    // dashboard.toml right needs not write the whole page again.
+    let mut last_files: Option<Value> = None;
     loop {
         if tx.is_closed() {
             return;
@@ -1328,9 +1331,20 @@ async fn answer(
                     }
                     conversation.items.push(Item::Assistant(said));
                 }
-                for call in calls {
+                for mut call in calls {
                     if tx.send(ChatEvent::Step(call.name.clone())).await.is_err() {
                         return;
+                    }
+                    if call.name == "propose_dashboard"
+                        && let Ok(mut args) = serde_json::from_str::<Value>(&call.arguments)
+                        && args.is_object()
+                    {
+                        if has_files(&args) {
+                            last_files = args.get("files").cloned();
+                        } else if let Some(files) = &last_files {
+                            args["files"] = files.clone();
+                            call.arguments = args.to_string();
+                        }
                     }
                     let before = drawing.clone();
                     let mut removals = Vec::new();
@@ -1945,6 +1959,18 @@ async fn complete(
     } else {
         Vec::new()
     };
+    // Files written in the words with no call after them still make a draft: the call is
+    // made for the model, and a dashboard.toml it left out is taken from what is there.
+    if !written.is_empty()
+        && !calls.iter().any(|call| call.name == "propose_dashboard")
+        && let Some(id) = tools_for.and_then(|(scope, _, _)| scope.strip_prefix("dashboard:"))
+    {
+        calls.push(ToolCall {
+            id: format!("irori_files_{}", calls.len()),
+            name: "propose_dashboard".to_owned(),
+            arguments: json!({ "id": id }).to_string(),
+        });
+    }
     // A dashboard's files written in the words go with the call that names the dashboard,
     // unless the call carries files of its own.
     if !written.is_empty() {
@@ -1953,12 +1979,7 @@ async fn complete(
             .filter(|call| call.name == "propose_dashboard")
         {
             let mut args: Value = serde_json::from_str(&call.arguments).unwrap_or(json!({}));
-            let has_files = args.get("files").is_some_and(|files| match files {
-                Value::Object(files) => !files.is_empty(),
-                Value::String(files) => !files.trim().is_empty(),
-                _ => false,
-            });
-            if !has_files && args.is_object() {
+            if !has_files(&args) && args.is_object() {
                 args["files"] = written
                     .iter()
                     .map(|(path, text)| (path.clone(), Value::String(text.clone())))
@@ -1982,6 +2003,15 @@ async fn complete(
     } else {
         Ok((Outcome::Tools { said: text, calls }, used))
     }
+}
+
+/// Whether a `propose_dashboard` call carries files of its own.
+fn has_files(args: &Value) -> bool {
+    args.get("files").is_some_and(|files| match files {
+        Value::Object(files) => !files.is_empty(),
+        Value::String(files) => !files.trim().is_empty(),
+        _ => false,
+    })
 }
 
 /// Takes what a piece of an answer turned out to be: words go to the page and into `text`,
@@ -2658,6 +2688,10 @@ fn find_device(env: &Env<'_>, asked: &str) -> Option<irori_types::Device> {
     devices.into_iter().find(|device| device.id == owner)
 }
 
+/// How large a dashboard's files may be, in all, to be put in its chat's prompt as they are.
+/// A larger one is read with `read_dashboard`.
+const DASHBOARD_SHOWN: usize = 60_000;
+
 /// The dashboard a chat is about as it is now, written as the model is asked to write it.
 fn dashboard_now(
     id: &irori_types::DashboardId,
@@ -2669,6 +2703,14 @@ fn dashboard_now(
          {}\n",
         serde_json::to_string(&saved.dashboard).unwrap_or_default()
     );
+    let size: usize = saved.files.values().map(String::len).sum();
+    if size > DASHBOARD_SHOWN {
+        out.push_str(&format!(
+            "Its {} files are too large to show here: call read_dashboard to see them.\n",
+            saved.files.len()
+        ));
+        return out;
+    }
     for (path, text) in &saved.files {
         out.push_str(&format!("```file:{path}\n{text}"));
         if !text.ends_with('\n') {
@@ -2933,8 +2975,25 @@ async fn propose_dashboard(
                 propose_dashboard again."
             .to_owned();
     }
+    let data = env.db.parent().unwrap_or(env.db);
+    let config = env.config.dir().await;
+    let mut dashboard = object("dashboard");
+    if dashboard.is_null() {
+        // Files with no dashboard.toml: a change keeps the one there is.
+        let now = crate::server::dashboards::draft_of(data, &id)
+            .or_else(|| crate::server::dashboards::one(&config, &id));
+        match now {
+            Some(now) => dashboard = serde_json::to_value(&now.dashboard).unwrap_or_default(),
+            None => {
+                return "The draft was not shown: it has no `dashboard`. The files you wrote \
+                        are kept: call propose_dashboard again with the id and `dashboard`, \
+                        and leave `files` out."
+                    .to_owned();
+            }
+        }
+    }
     let saved = serde_json::from_value::<crate::server::dashboards::Saved>(json!({
-        "dashboard": object("dashboard"),
+        "dashboard": dashboard,
         "files": object("files"),
     }));
     let saved = match saved {
@@ -2946,13 +3005,15 @@ async fn propose_dashboard(
             );
         }
     };
-    let data = env.db.parent().unwrap_or(env.db);
     if let Some(why) = unfit(
         &saved,
-        scope == NEW_DASHBOARD
-            || crate::server::dashboards::is_blank(&env.config.dir().await, data, &id),
+        scope == NEW_DASHBOARD || crate::server::dashboards::is_blank(&config, data, &id),
     ) {
-        return format!("The draft was not shown: {why} Put it right and propose again.");
+        return format!(
+            "The draft was not shown: {why} Put it right and call propose_dashboard again. \
+             When only `dashboard` changes, leave `files` out: the files you wrote last are \
+             kept."
+        );
     }
     match crate::server::dashboards::save_draft(data, &id, &saved) {
         Ok(n) => {

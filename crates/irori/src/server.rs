@@ -10656,6 +10656,58 @@ mod tests {
                     if body["model"] == "broken" {
                         return (StatusCode::BAD_GATEWAY, "the provider said no").into_response();
                     }
+                    // Writes a dashboard's page in its words. `writes-board` then calls
+                    // propose_dashboard with no icon, and once refused, again with only the
+                    // corrected dashboard.toml. `writes-only` never calls it at first, and once
+                    // told, calls it with only the dashboard.toml. Then each says what it was told.
+                    if body["model"] == "writes-board" || body["model"] == "writes-only" {
+                        let told: Vec<String> = body["messages"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|m| m["role"] == "tool")
+                            .filter_map(|m| m["content"].as_str().map(str::to_owned))
+                            .collect();
+                        let call = |dashboard: serde_json::Value| {
+                            serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+                                "index": 0, "id": format!("c{}", told.len()), "function": {
+                                    "name": "propose_dashboard",
+                                    "arguments": serde_json::json!({
+                                        "id": "dashboard_1", "dashboard": dashboard,
+                                    }).to_string(),
+                                }}]}}]})
+                        };
+                        let said = |text: &str| {
+                            serde_json::json!({"choices": [{"delta": {"content": text}}]})
+                        };
+                        let board = serde_json::json!({"name": "Hall", "bridge": 1,
+                            "icon": "M4 4h16v16H4z"});
+                        let lines = match told.len() {
+                            0 => {
+                                let mut lines = vec![
+                                    said("Making the hall page.\n```file:index.html\n<button "),
+                                    said("data-irori-ask>Change</button>\n```\n"),
+                                ];
+                                if body["model"] == "writes-board" {
+                                    lines.push(call(serde_json::json!({"name": "Hall",
+                                        "bridge": 1})));
+                                }
+                                lines
+                            }
+                            1 => vec![call(board)],
+                            _ => vec![said(&format!("Told: {}", told.join(" / ")))],
+                        };
+                        let stream: String = lines
+                            .iter()
+                            .map(|line| format!("data: {line}\n\n"))
+                            .chain(["data: [DONE]\n\n".to_owned()])
+                            .collect();
+                        return (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            stream,
+                        )
+                            .into_response();
+                    }
                     // A model that was never taught tools, and says so the way Ollama does.
                     if body["model"] == "no-tools" && !body["tools"].is_null() {
                         return (
@@ -10975,6 +11027,66 @@ mod tests {
             assert!(reply.contains("Nothing is on."), "{reply}");
             let home = server.read("/api/assistant/transcript/general").await?;
             assert_eq!(home["turns"][1]["body"], "Let me check.\n\nNothing is on.");
+            Ok(())
+        }
+
+        /// The page is written in the answer's words and shown as it comes, kept out of the
+        /// chat, and still drafted when the model's call leaves the files out or never comes.
+        #[tokio::test]
+        async fn a_dashboard_written_in_the_words_is_drafted_after_a_refusal() -> anyhow::Result<()>
+        {
+            let base = cloud().await;
+            for model in ["writes-board", "writes-only"] {
+                let server = Server::new(core())?;
+                let (status, body) = server
+                    .json("PUT", "/api/assistant", configure(&base, model))
+                    .await?;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let (status, body) = server
+                    .json("POST", "/api/dashboards", serde_json::json!({}))
+                    .await?;
+                assert_eq!(status, StatusCode::CREATED, "{body}");
+                assert_eq!(body["id"], "dashboard_1");
+
+                let reply = events(&server, "dashboard:dashboard_1", "A hall page").await?;
+                let events: Vec<serde_json::Value> = reply
+                    .lines()
+                    .filter_map(|line| {
+                        serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()
+                    })
+                    .collect();
+                assert!(
+                    events
+                        .iter()
+                        .any(|event| event["building"]["files"][0][0] == "index.html"),
+                    "{model}: {reply}"
+                );
+                assert!(
+                    events
+                        .iter()
+                        .any(|event| event["dashboard"]["id"] == "dashboard_1"),
+                    "{model}: {reply}"
+                );
+                let draft = server.read("/api/dashboards/dashboard_1/draft").await?;
+                assert_eq!(draft["dashboard"]["name"], "Hall", "{model}: {draft}");
+                assert!(
+                    draft["files"]["index.html"]
+                        .as_str()
+                        .is_some_and(|page| page.contains("data-irori-ask")),
+                    "{model}: {draft}"
+                );
+                // The page went to the frame, not into the chat.
+                let kept = server
+                    .read("/api/assistant/transcript/dashboard:dashboard_1")
+                    .await?;
+                let answer = kept["turns"][1]["body"].as_str().unwrap_or_default();
+                assert!(
+                    answer.contains("Making the hall page."),
+                    "{model}: {answer}"
+                );
+                assert!(!answer.contains("<button"), "{model}: {answer}");
+                assert!(!answer.contains("```"), "{model}: {answer}");
+            }
             Ok(())
         }
 

@@ -218,7 +218,12 @@ answer, so they are not shown as chat, and streams what has been written so far 
 `building` events, `{ files: [[path, text, finished]], bytes }`, at most every 0.7 seconds. The
 shell draws them in a sandboxed frame with no scripts and no network, so the page appears while
 it is written; the real draft replaces it when the proposal is accepted. Files written this way
-are put into a `propose_dashboard` call that has none. A proposal is refused if a new
+are put into a `propose_dashboard` call that has none, and a later call in the same answer
+that has none gets the last files written, so a refused proposal is put right without writing
+the page again. Files written with no call after them are proposed anyway, with the
+dashboard's `dashboard.toml` as it is; a new dashboard has none, so the model is asked for it.
+The dashboard as it is now goes into the prompt only up to 60,000 characters of files; past
+that the model reads it with `read_dashboard`. A proposal is refused if a new
 dashboard keeps the name "Dashboard", if it has no `icon`, or if no file has a `data-irori-ask`
 button or calls `irori.ask()`; the model gives the dashboard a name and icon of its own the
 first time, and keeps them on later changes unless asked. `get_device` finds a device by its name or by one of its
