@@ -637,10 +637,10 @@ fn SidebarGlide(sidebar: NodeRef<leptos::html::Aside>) -> impl IntoView {
 fn NotFound() -> impl IntoView {
     view! {
         <section class="card">
-            <h1>"There's no page here"</h1>
+            <h1>"Page not found"</h1>
             <p class="muted">
-                "IroriOS has a Floorplan, a Devices page, an Extensions page, an assistant "
-                "and a Settings page. The rest is still to come."
+                "IroriOS has a Floorplan, a Devices page, an Extensions page, an assistant and a "
+                "Settings page."
             </p>
             <p><A href="/settings" attr:class="quiet-button">"Back to Settings"</A></p>
         </section>
@@ -657,8 +657,9 @@ fn live_url() -> Option<String> {
 }
 
 fn cant_reach(live: Live) {
-    live.trouble
-        .set(Some("Can't reach Irori. Is it still running?".to_owned()));
+    live.trouble.set(Some(
+        "Cannot connect to Irori. Check that it is running.".to_owned(),
+    ));
 }
 
 /// Reads the socket until it closes. The caller waits and opens it again.
@@ -690,7 +691,7 @@ async fn follow_home(live: Live, session: RwSignal<Option<api::Session>>) {
             }
         };
         let Ok(message) = serde_json::from_str::<irori_types::LiveMessage>(&text) else {
-            leptos::logging::error!("a live message this page can't read");
+            leptos::logging::error!("a live message that could not be read");
             continue;
         };
         match message {

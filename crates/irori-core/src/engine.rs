@@ -178,7 +178,7 @@ impl EngineLink {
         if self.scopes.contains(&scope) {
             Ok(())
         } else {
-            Err(format!("this extension didn't ask for {scope}"))
+            Err(format!("this extension did not request {scope}"))
         }
     }
 
@@ -308,7 +308,7 @@ impl EngineLink {
                 let result = if core.limits_people(extension) {
                     serde_json::to_value(core.person_reach(&user)).map_err(|e| e.to_string())
                 } else {
-                    Err("this extension isn't one that limits what people can do".to_owned())
+                    Err("this extension does not provide access control".to_owned())
                 };
                 self.answer(id, result);
             }

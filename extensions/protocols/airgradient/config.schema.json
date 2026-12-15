@@ -13,7 +13,7 @@
       "maxItems": 32
     },
     "poll_seconds": {
-      "description": "Seconds between readings of each monitor, 10 to 3600. 60 when left out.",
+      "description": "Seconds between readings of each monitor, 10 to 3600. Default: 60.",
       "type": [
         "integer",
         "null"

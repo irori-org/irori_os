@@ -126,7 +126,7 @@ impl TokenStore {
             Ok(tokens) => {
                 *store.tokens.lock().unwrap_or_else(PoisonError::into_inner) = tokens;
             }
-            Err(error) => tracing::warn!(%error, "couldn't read access tokens"),
+            Err(error) => tracing::warn!(%error, "could not read access tokens"),
         }
         store
     }
@@ -310,7 +310,7 @@ impl TokenStore {
             transaction.commit()
         });
         if let Err(error) = dropped {
-            tracing::warn!(%error, "couldn't revoke an access token");
+            tracing::warn!(%error, "could not revoke an access token");
             return Err(error.to_string());
         }
         for hash in &gone {
@@ -409,7 +409,7 @@ pub async fn create(
         }
         Err(IssueError::Taken) => refused(
             StatusCode::CONFLICT,
-            "there's already a token with that name".to_owned(),
+            "a token with this name already exists".to_owned(),
         ),
         Err(IssueError::Full) => refused(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -417,7 +417,7 @@ pub async fn create(
         ),
         Err(IssueError::Store(why)) => refused(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("couldn't write it down: {why}"),
+            format!("could not save the change: {why}"),
         ),
     }
 }
@@ -446,11 +446,11 @@ pub async fn revoke(
         }
         Ok(false) => refused(
             StatusCode::NOT_FOUND,
-            format!("there's no token called `{id}`"),
+            format!("there is no token called `{id}`"),
         ),
         Err(why) => refused(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("couldn't write it down: {why}"),
+            format!("could not save the change: {why}"),
         ),
     }
 }
@@ -534,7 +534,7 @@ pub(super) fn extension_actor(
     if token.extension.is_none() {
         return Err(Box::new(refused(
             StatusCode::FORBIDDEN,
-            "this token isn't for connecting an extension".to_owned(),
+            "this token is not for connecting an extension".to_owned(),
         )));
     }
     Ok(who)
@@ -551,7 +551,7 @@ pub(super) fn bearer_actor(
     let denied = || {
         Box::new(refused(
             StatusCode::UNAUTHORIZED,
-            "that access token isn't one Irori issued".to_owned(),
+            "the access token was not issued by Irori".to_owned(),
         ))
     };
     let secret = presented(headers).map_err(|()| denied())?;
@@ -575,11 +575,13 @@ pub(super) fn bearer_actor(
     match auth::token_access(method, path) {
         TokenAccess::Scopes(need) => {
             if let Some(missing) = missing_scope(need, &token.scopes) {
-                return Err(no(format!("this token doesn't include {missing}")));
+                return Err(no(format!("this token does not include {missing}")));
             }
         }
         TokenAccess::Closed => {
-            return Err(no("a token can't change how the home is set up".to_owned()));
+            return Err(no(
+                "a token cannot change the home's configuration".to_owned()
+            ));
         }
         TokenAccess::Open => {}
     }

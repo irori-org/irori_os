@@ -603,7 +603,7 @@ fn state_of(gadget: &dyn Gadget, entity: &'static str) -> Option<State> {
 
 /// The error for a service one of these entities doesn't take.
 fn cannot(unique_id: &str, service: &Service) -> String {
-    format!("the demo's `{unique_id}` can't {}", service.name())
+    format!("the demo's `{unique_id}` cannot {}", service.name())
 }
 
 /// The id an entity asks for, from its device's name and its own: `light.living_room_lamp`,
@@ -733,7 +733,7 @@ mod tests {
                 assert!(seen.insert(entity.unique_id), "{}", entity.unique_id);
                 assert!(
                     entity.unique_id.starts_with(device.unique_id),
-                    "{} isn't named for its device",
+                    "{} is not named for its device",
                     entity.unique_id
                 );
             }

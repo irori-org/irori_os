@@ -49,10 +49,10 @@ impl Drop for Relay {
 pub async fn start(camera: SocketAddr) -> Result<Relay, String> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
-        .map_err(|error| format!("the camera's video couldn't be relayed: {error}"))?;
+        .map_err(|error| format!("the camera's video could not be relayed: {error}"))?;
     let here = listener
         .local_addr()
-        .map_err(|error| format!("the camera's video couldn't be relayed: {error}"))?;
+        .map_err(|error| format!("the camera's video could not be relayed: {error}"))?;
     let why = Arc::new(Mutex::new(None));
     let said = Arc::clone(&why);
     let task = tokio::spawn(async move {
@@ -112,7 +112,7 @@ async fn filtered(
                     let Some(kept) = without_basic(&read[at..at + head]) else {
                         return Err(Hangup(
                             "the camera's video only takes the kind of login that sends the \
-                             password as it is (Basic), so Irori won't send it"
+                             password as it is (Basic), so Irori will not send it"
                                 .into(),
                         ));
                     };
@@ -123,7 +123,7 @@ async fn filtered(
                 Next::More => break,
                 Next::Unreadable => {
                     return Err(Hangup(
-                        "the camera sent something that isn't RTSP, so its video was closed".into(),
+                        "the camera sent data that is not RTSP, so its video was closed".into(),
                     ));
                 }
             }
@@ -378,7 +378,7 @@ mod tests {
                 b"RTSP/1.0 401 Unauthorized\r\nCSeq: 1\r\nWWW-Authenticate: Basic realm=\"cam\"\r\n\r\n",
                 "Basic",
             ),
-            (b"\x00\x01garbage", "isn't RTSP"),
+            (b"\x00\x01garbage", "is not RTSP"),
         ];
         for (sent, why) in cases {
             let camera = TcpListener::bind(("127.0.0.1", 0)).await.expect("a port");

@@ -260,7 +260,7 @@ fn Restored(done: api::BackupRestored) -> impl IntoView {
                 </p>
             })}
             {(!done.reinstall_failed.is_empty()).then(|| view! {
-                <p class="why">"Couldn't reinstall: "{done.reinstall_failed.join("; ")}</p>
+                <p class="why">"Could not reinstall: "{done.reinstall_failed.join("; ")}</p>
             })}
             {done.warnings.iter().map(|w| view! { <p class="muted small">"Note: "{w.clone()}</p> }).collect_view()}
             <button type="button" class="press" on:click=dismiss>"Dismiss"</button>
@@ -387,7 +387,7 @@ fn Item(
                 if asking() {
                     view! {
                         <span class="token-sure">
-                            <span class="muted small">"This can't be undone."</span>
+                            <span class="muted small">"This cannot be undone."</span>
                             <button type="button" class="press danger" on:click=delete>"Delete"</button>
                             <button type="button" class="press"
                                 on:click=move |_| {
@@ -485,7 +485,7 @@ fn RestoreForm(entry: BackupEntry) -> impl IntoView {
             || chosen.history
             || chosen.activity)
         {
-            trouble.set(Some("Choose something to put back.".to_owned()));
+            trouble.set(Some("Select at least one item to restore.".to_owned()));
             return;
         }
         let Some(boot) = live.health.get_untracked().map(|h| h.boot_id) else {
@@ -548,11 +548,11 @@ fn RestoreForm(entry: BackupEntry) -> impl IntoView {
                         prop:value=move || key.get()
                         on:input=move |e| { key.set(event_target_value(&e)); checked.set(None); } />
                     <span class="muted small">
-                        "This backup is encrypted. Leave this empty to use the key saved on this Irori, or enter the key if the backup came from elsewhere."
+                        "This backup is encrypted. Leave this empty to use the key stored on this Irori, or enter the key of the Irori that created the backup."
                     </span>
                 </label>
             })}
-            <div class="scope-picks" role="group" aria-label="What to put back">
+            <div class="scope-picks" role="group" aria-label="Items to restore">
                 {pick("Settings", "Rooms, names, automations, people and their passwords, the https certificate.",
                     |p| p.settings, |p| &mut p.settings, true)}
                 {pick("Extension data", "What extensions store, such as Zigbee pairings and keys.",
@@ -561,13 +561,13 @@ fn RestoreForm(entry: BackupEntry) -> impl IntoView {
                     |p| p.state, |p| &mut p.state, true)}
                 {pick(
                     "History",
-                    if has_history { "Sensor readings and state changes. Turn off to keep the history Irori has now." }
+                    if has_history { "Sensor readings and state changes. Turn off to keep the current history." }
                     else { "This backup was made without history." },
                     |p| p.history, |p| &mut p.history, has_history,
                 )}
                 {pick(
                     "Activity log",
-                    if has_activity { "Who changed what, as the backup had it. Turn on only to wind the record back too; off keeps the one Irori has now." }
+                    if has_activity { "The record of changes in the backup. Turn on to replace the current activity log with it. Turn off to keep the current log." }
                     else { "This backup has no activity log." },
                     |p| p.activity, |p| &mut p.activity, has_activity,
                 )}
@@ -583,8 +583,8 @@ fn RestoreForm(entry: BackupEntry) -> impl IntoView {
             })}
             {move || trouble.get().map(|why| view! { <p class="why">{why}</p> })}
             <p class="muted small">
-                "Irori will save your current setup (it appears in this list), restart, and apply this backup. \
-                 If the backup has different users or passwords, sign in with those afterwards."
+                "Irori backs up the current configuration (shown in this list), restarts and \
+                 applies this backup. Then sign in with the users and passwords from the backup."
             </p>
             <div class="settings-form-actions">
                 <button type="button" disabled=move || busy.get() on:click=check>"Verify"</button>
@@ -672,8 +672,9 @@ fn Plan() -> impl IntoView {
                         <span class="scope-words">
                             <span>"Back up automatically"</span>
                             <span class="muted small">
-                                "The oldest backups are deleted as new ones are made. If this machine is off at the \
-                                 scheduled time, the backup runs when it starts again."
+                                "The oldest backups are deleted when new ones are created. If \
+                                 this machine is off at the scheduled time, the backup runs at \
+                                 the next start."
                             </span>
                         </span>
                     </button>
@@ -726,8 +727,8 @@ fn Plan() -> impl IntoView {
                         <span class="scope-words">
                             <span>"Include history"</span>
                             <span class="muted small">
-                                "All sensor readings and state changes. Without it backups are much \
-                                 smaller, and a restore starts the history over."
+                                "All sensor readings and state changes. Without history, backups \
+                                 are much smaller, and a restore starts with an empty history."
                             </span>
                         </span>
                     </button>
@@ -741,8 +742,8 @@ fn Plan() -> impl IntoView {
                         <span class="scope-words">
                             <span>"Back up before updates"</span>
                             <span class="muted small">
-                                "Before Irori or an extension is updated. If the backup fails, the update \
-                                 doesn't start. The last three are kept."
+                                "Before Irori or an extension is updated. If the backup fails, \
+                                 the update does not start. The last three are kept."
                             </span>
                         </span>
                     </button>
@@ -876,14 +877,14 @@ fn Seal() -> impl IntoView {
                 <span class="scope-words">
                     <span>"Encrypt backups"</span>
                     <span class="muted small">
-                        "A backup contains password hashes and every secret in the home. Encrypted, \
-                         the file can't be read without the recovery key."
+                        "A backup contains password hashes and all secrets in the home. An \
+                         encrypted backup cannot be read without the recovery key."
                     </span>
                 </span>
             </button>
             {move || (!encrypt()).then(|| view! {
                 <p class="why">
-                    "Anyone who gets a backup file can read it. Backups can't be copied to \
+                    "Anyone with access to a backup file can read it. Backups cannot be copied to \
                      other locations while encryption is off."
                 </p>
             })}
@@ -907,7 +908,7 @@ fn Seal() -> impl IntoView {
             })}
             {move || shown.get().map(|key| {
                 let file = format!(
-                    "data:text/plain;charset=utf-8,Irori backup recovery key%0A%0A{key}%0A%0AKeep this somewhere that isn't the machine Irori runs on. Without it, an encrypted backup can't be opened.%0A"
+                    "data:text/plain;charset=utf-8,Irori backup recovery key%0A%0A{key}%0A%0AStore this key on a different machine from the one that runs Irori. Without it, an encrypted backup cannot be opened.%0A"
                 );
                 view! {
                     <div class="token-secret" role="status">
@@ -917,8 +918,8 @@ fn Seal() -> impl IntoView {
                                 <path d="M7.5 12.5l3 3 6-6.5" pathLength="1" />
                             </svg>
                             <span>
-                                "This is the recovery key. If this machine is lost, it is the only way \
-                                 to open your backups. Keep a copy somewhere else."
+                                "This is the recovery key. If this machine is lost, it is the \
+                                 only way to open the backups. Store a copy on another device."
                             </span>
                         </p>
                         <div class="token-secret-row">

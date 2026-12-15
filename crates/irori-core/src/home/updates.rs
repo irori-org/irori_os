@@ -132,16 +132,14 @@ impl Home {
         let refuse = |what: &str| CallError::NotSupported(format!("`{id}` {what}"));
         let update = self
             .update(id)
-            .ok_or_else(|| refuse("hasn't said what version it has"))?;
+            .ok_or_else(|| refuse("has not reported its version"))?;
         if update.in_progress {
-            return Err(refuse("is installing; there's nothing to skip"));
+            return Err(refuse("is installing; there is nothing to skip"));
         }
         let Some(version) = update.latest_version.clone().filter(|_| update.available) else {
             return Err(refuse("has no update to skip"));
         };
-        let key = self
-            .key_of(id)
-            .ok_or_else(|| refuse("isn't here any more"))?;
+        let key = self.key_of(id).ok_or_else(|| refuse("no longer exists"))?;
         self.skipped.insert(key, version.clone());
         self.skips_changed = true;
         Ok(self.change_update(id, context.clone(), stamp, |update| {
@@ -327,7 +325,7 @@ mod tests {
         );
         assert_eq!(kept.title.map(|title| title.len()), Some(TEXT_MAX));
         assert_eq!(kept.skipped_version, None);
-        assert!(kept.available, "and so it's a report the core accepts");
+        assert!(kept.available, "and so it is a report the core accepts");
         for not_a_web_address in [
             "javascript:alert(1)",
             "JavaScript:alert(1)",
@@ -348,14 +346,14 @@ mod tests {
     fn a_protocol_can_say_why_it_failed_but_not_what_was_skipped() {
         let reported = UpdateState {
             skipped_version: Some("9".into()),
-            last_error: Some("The device didn't answer.".into()),
+            last_error: Some("The device did not answer.".into()),
             ..at("1", "2")
         };
         let folded = fold(None, reported, &mut None);
         assert_eq!(folded.skipped_version, None);
         assert_eq!(
             folded.last_error.as_deref(),
-            Some("The device didn't answer.")
+            Some("The device did not answer.")
         );
         assert!(folded.available);
     }

@@ -82,7 +82,7 @@ fn answer(ha: &mut Ha, method: &str, params: &Value) -> Result<Value, String> {
             "twins": ha.held.iter().map(|e| json!({ "entity_id": e, "name": e })).collect::<Vec<_>>()
         })),
         "twin.hand_over" if ha.refuse => {
-            Err("Home Assistant didn't switch it off: locked".to_owned())
+            Err("Home Assistant did not switch it off: locked".to_owned())
         }
         "twin.hand_over" => {
             if ha.on.get(&entity_id) == Some(&true) {
@@ -290,7 +290,7 @@ async fn hands_over_and_back() {
     page.ask("flows.save", json!({ "flow": flow(true) }))
         .await
         .expect("saved");
-    assert!(!enabled(dir.path()), "a save doesn't turn it on");
+    assert!(!enabled(dir.path()), "a save does not turn it on");
     assert!(ha.lock().expect("ha").asked.is_empty());
 
     // Home Assistant refuses: the flow stays off, and the page hears why.

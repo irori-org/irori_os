@@ -1,13 +1,13 @@
 [extension]
 id = "automations"
 name = "Automations"
-version = "0.11.1"
+version = "0.11.2"
 irori = ">=1.9.0"
 # 1.9.0 passes its questions on to the Home Assistant extension (`ask_extension`), and its page
 # can ask the shell to add devices (`add_devices`); an older core doesn't know the message and would
 # drop this extension's link at it. 1.5.0 has people with rooms (`users = true` below, `get_reach`, who is asking). 1.4.0 has the
 # `update` kind, and entity format 17 with it.
-description = "Build automations as flows on a canvas, watch them run, and see why one didn't."
+description = "Build automations as flows on a canvas, follow their runs, and see why a flow did not run."
 icon = "icon.svg"
 # Format 29 lets a water heater name modes of its own (an ECHONET Lite heater's `auto`,
 # `manual_heating`, `manual_no_heating`); the engine reads its mode as text, as before.

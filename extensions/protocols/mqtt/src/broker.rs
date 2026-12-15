@@ -230,8 +230,8 @@ pub fn connect(
                                 "mqtt broker connection lost; reconnecting",
                             );
                             format!(
-                                "the broker connection dropped or failed ({error}); waiting for \
-                                 it to hold"
+                                "the broker connection was lost or failed ({error}); waiting for \
+                                 a stable connection"
                             )
                         }
                     };
@@ -276,7 +276,7 @@ fn resubscribe(client: &AsyncClient, topics: &Topics) {
     tokio::spawn(async move {
         for batch in batches {
             if let Err(error) = client.subscribe_many(batch).await {
-                tracing::warn!(%error, "couldn't subscribe again after reconnecting");
+                tracing::warn!(%error, "could not subscribe again after reconnecting");
             }
         }
     });
@@ -326,8 +326,8 @@ fn oversized(error: &ConnectionError) -> Option<usize> {
 /// What the extension's card says when a message is over the limit.
 fn too_big(size: usize, limit: usize) -> String {
     format!(
-        "a message of {} is over the {} limit (max_message_kib), so the broker connection \
-         drops each time it's sent",
+        "a message of {} exceeds the {} limit (max_message_kib), so the broker connection closes \
+         each time it is sent",
         human_size(size),
         human_size(limit),
     )
@@ -362,8 +362,8 @@ mod tests {
         assert_eq!(oversized(&error), Some(51_233));
         assert_eq!(
             too_big(51_233, 10 * 1024),
-            "a message of 51 KB is over the 10 KB limit (max_message_kib), so the broker \
-             connection drops each time it's sent"
+            "a message of 51 KB exceeds the 10 KB limit (max_message_kib), so the broker \
+             connection closes each time it is sent"
         );
 
         let other = ConnectionError::MqttState(StateError::Deserialization(

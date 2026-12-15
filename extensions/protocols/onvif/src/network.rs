@@ -82,9 +82,9 @@ pub fn draw(members: &[Member]) -> Network {
             quality: None,
             reading: None,
             detail: Some(if member.wired.is_none() {
-                "It didn't say how it's connected".to_owned()
+                "It did not say how it is connected".to_owned()
             } else {
-                "It doesn't report its Wi-Fi signal".to_owned()
+                "It does not report its Wi-Fi signal".to_owned()
             }),
         });
     }
@@ -195,7 +195,7 @@ mod tests {
         assert!(
             link.detail
                 .as_deref()
-                .is_some_and(|why| why.contains("didn't say"))
+                .is_some_and(|why| why.contains("did not say"))
         );
     }
 

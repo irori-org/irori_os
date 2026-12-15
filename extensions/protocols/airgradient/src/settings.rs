@@ -32,7 +32,7 @@ pub struct Settings {
     #[serde(default, deserialize_with = "known_hosts")]
     #[schemars(length(max = 32))]
     pub known_hosts: Vec<String>,
-    /// Seconds between readings of each monitor, 10 to 3600. 60 when left out.
+    /// Seconds between readings of each monitor, 10 to 3600. Default: 60.
     #[serde(default, deserialize_with = "poll_seconds")]
     #[schemars(range(min = 10, max = 3600))]
     pub poll_seconds: Option<u32>,
@@ -86,13 +86,13 @@ fn normalize_host(host: &str) -> Result<String, String> {
         .parse::<IpAddr>()
     {
         return match ip {
-            IpAddr::V6(_) => Err("a known host has to be an IPv4 address or a name".into()),
+            IpAddr::V6(_) => Err("a known host must be an IPv4 address or a name".into()),
             IpAddr::V4(_) if is_lan_ip(ip) => Ok(ip.to_string()),
             IpAddr::V4(_) => Err("a known host is not on the local network".into()),
         };
     }
     if host.contains(':') {
-        return Err("a known host can't include a port".into());
+        return Err("a known host cannot include a port".into());
     }
     let name = host.to_ascii_lowercase();
     if is_lan_name(&name) {

@@ -163,7 +163,7 @@ engine that awaits an answer while changes pour in still gets it. A request unan
 fails with an error.
 
 A request outside the extension's declared scopes is answered with an error naming the missing
-scope, e.g. `this extension didn't ask for services:call`. **Scopes are enforced here**, on every
+scope, e.g. `this extension did not request services:call`. **Scopes are enforced here**, on every
 request.
 
 `call_service` takes what a person's command takes: `command`, one of the entity's kind's

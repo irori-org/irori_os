@@ -73,16 +73,15 @@ pub fn RemoveDevice(
             <div class="confirm">
                 {(!found).then(|| view! {
                     <p>
-                        "Irori deletes everything it keeps about it — its name, room, "
-                        "entities, spot on the floorplan and history — and nothing can use it "
-                        "any more."
+                        "This permanently deletes the device's name, room, entities, floorplan "
+                        "position and history. Nothing can use the device after removal."
                     </p>
                 })}
                 {if unpairs {
                     view! {
                         <p class=if found { "" } else { "muted small" }>
-                            {format!("It also leaves your {network} network. To use it again, \
-                                      open the network with ")}
+                            {format!("It is also removed from the {network} network. To use it \
+                             again, open the network with ")}
                             <strong>"Permit joining"</strong>
                             " and pair it like a new device."
                         </p>
@@ -91,9 +90,9 @@ pub fn RemoveDevice(
                 } else {
                     view! {
                         <p class="muted small">
-                            "The device itself isn't touched. It'll be listed under "
+                            "The device itself is not changed. To add it again, use "
                             <strong>"+ Add device"</strong>
-                            " if you want it back."
+                            "."
                         </p>
                     }
                         .into_any()
@@ -102,13 +101,12 @@ pub fn RemoveDevice(
                     let again = again.clone();
                     view! {
                         <div class="confirm-refused" role="alert">
-                            <p><strong>"It's still paired. "</strong>{why}</p>
+                            <p><strong>"The device is still paired. "</strong>{why}</p>
                             <p class="muted small">
-                                {format!("Or remove it anyway: it leaves your home, and {again} \
-                                          forgets it without the device agreeing, if {again} can \
-                                          be reached. The device still thinks it's paired, so it \
-                                          may need a factory reset before it joins a network \
-                                          again.")}
+                                {format!("To remove it anyway, {again} removes it without the \
+                                 device's confirmation, if {again} is reachable. The device \
+                                 remains paired on its side and may need a factory reset before \
+                                 it can join a network again.")}
                             </p>
                         </div>
                     }

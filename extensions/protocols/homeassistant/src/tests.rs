@@ -229,7 +229,7 @@ impl Running {
         let ended = tokio::time::timeout(Duration::from_secs(5), self.drive)
             .await
             .expect("stopped in time")
-            .expect("didn't panic");
+            .expect("did not panic");
         assert!(ended.is_ok(), "{ended:?}");
     }
 }
@@ -641,13 +641,13 @@ async fn a_refused_token_says_so_and_commands_meanwhile_are_unavailable() {
     let world = world_with(settings).await;
     world
         .until("health saying so", |log| match log.health.last() {
-            Some(Health::Degraded(why)) if why.contains("refused the access token") => Some(()),
+            Some(Health::Degraded(why)) if why.contains("rejected the access token") => Some(()),
             _ => None,
         })
         .await;
     let answer = world.ask("e-light", Service::LightTurnOff, 5).await;
     assert!(
-        matches!(answer, Err(ref e) if e.message.contains("isn't connected")),
+        matches!(answer, Err(ref e) if e.message.contains("is not connected")),
         "{answer:?}"
     );
     assert!(fake.calls().is_empty());
@@ -1132,12 +1132,12 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
         )
         .await
         .expect_err("refused");
-    assert!(odd.contains("isn't an automation id"), "{odd}");
+    assert!(odd.contains("is not an automation id"), "{odd}");
     let stranger = world
         .asked("someone", "automations.list", json!({}))
         .await
         .expect_err("refused");
-    assert!(stranger.contains("can't ask"), "{stranger}");
+    assert!(stranger.contains("cannot ask"), "{stranger}");
     let other = world
         .asked(
             "automations",
@@ -1146,7 +1146,7 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
         )
         .await
         .expect_err("refused");
-    assert!(other.contains("doesn't answer"), "{other}");
+    assert!(other.contains("does not answer"), "{other}");
     world.stop().await;
 
     assert_eq!(
@@ -1272,14 +1272,14 @@ async fn a_twin_is_switched_off_and_given_back_and_nothing_else() {
         .await
         .expect_err("not an automation");
     assert!(
-        light.contains("isn't a Home Assistant automation"),
+        light.contains("is not a Home Assistant automation"),
         "{light}"
     );
     let stranger = world
         .asked("someone", "twin.give_back", hall.clone())
         .await
         .expect_err("refused");
-    assert!(stranger.contains("can't ask"), "{stranger}");
+    assert!(stranger.contains("cannot ask"), "{stranger}");
 
     let on = world
         .asked("automations", "twin.give_back", hall)
@@ -1326,7 +1326,7 @@ async fn a_refused_or_read_only_hand_over_leaves_it_on() {
         )
         .await
         .expect_err("refused");
-    assert!(why.contains("didn't switch it off"), "{why}");
+    assert!(why.contains("did not switch it off"), "{why}");
     assert_eq!(store.lock().expect("store")["twins"], json!([]));
     world.stop().await;
 
@@ -1532,9 +1532,9 @@ fn the_bridge_asks_for_the_local_network_and_nothing_else() {
 #[test]
 fn with_no_address_an_unreachable_home_assistant_is_looked_for_on_this_machine() {
     let here: Settings = serde_json::from_value(json!({ "token": TOKEN })).expect("settings");
-    let said = crate::unreachable(&here, "couldn't reach Home Assistant: refused".into());
+    let said = crate::unreachable(&here, "could not reach Home Assistant: refused".into());
     assert!(
-        said.contains("couldn't reach the Home Assistant on this machine (http://127.0.0.1:8123)"),
+        said.contains("could not reach the Home Assistant on this machine (http://127.0.0.1:8123)"),
         "{said}"
     );
     assert!(said.contains("enter its address"), "{said}");

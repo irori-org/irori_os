@@ -154,7 +154,7 @@ impl Outgoing {
     /// Switches the automation `entity_id` off or on; refused for anything but one automation.
     pub fn twin_switch(entity_id: &str, on: bool) -> Result<Self, String> {
         if !is_automation(entity_id) {
-            return Err(format!("`{entity_id}` isn't a Home Assistant automation"));
+            return Err(format!("`{entity_id}` is not a Home Assistant automation"));
         }
         Ok(Self::TwinSwitch {
             entity_id: entity_id.to_owned(),
@@ -347,7 +347,7 @@ pub async fn connect(transport: &Transport, token: &str) -> Result<Connection, C
         .await
         .map_err(|_| {
             ConnectError::Unreachable(format!(
-                "Home Assistant at {} didn't answer in time",
+                "Home Assistant at {} did not respond in time",
                 transport.authority()
             ))
         })?
@@ -368,7 +368,7 @@ async fn connect_now(transport: &Transport, token: &str) -> Result<Connection, C
         Some(config),
     )
     .await
-    .map_err(|e| ConnectError::Unreachable(format!("couldn't reach Home Assistant: {e}")))?;
+    .map_err(|e| ConnectError::Unreachable(format!("could not reach Home Assistant: {e}")))?;
     let (mut sink, mut stream) = socket.split();
     let mut next = async || -> Result<Value, ConnectError> {
         loop {
@@ -387,7 +387,7 @@ async fn connect_now(transport: &Transport, token: &str) -> Result<Connection, C
     let hello = next().await?;
     if hello["type"] != "auth_required" {
         return Err(ConnectError::Unreachable(
-            "that address doesn't answer like Home Assistant".into(),
+            "the address did not respond as Home Assistant".into(),
         ));
     }
     let version = hello["ha_version"].as_str().map(str::to_owned);
@@ -403,12 +403,12 @@ async fn connect_now(transport: &Transport, token: &str) -> Result<Connection, C
         Some("auth_ok") => {}
         Some("auth_invalid") => {
             return Err(ConnectError::Refused(
-                "Home Assistant refused the access token. Make a new long-lived token and enter it in the settings.".into(),
+                "Home Assistant rejected the access token. Create a new long-lived token and enter it in the settings.".into(),
             ));
         }
         _ => {
             return Err(ConnectError::Unreachable(
-                "Home Assistant answered signing in with something unexpected".into(),
+                "Home Assistant returned an unexpected response to sign-in".into(),
             ));
         }
     }
@@ -569,7 +569,7 @@ impl Client {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 let Some(waiting) = waiting.as_mut() else {
-                    return Err(HaError::local("Home Assistant isn't connected"));
+                    return Err(HaError::local("Home Assistant is not connected"));
                 };
                 waiting.insert(id, tx);
             }
@@ -581,7 +581,7 @@ impl Client {
                 drop(sink);
                 self.forget(id);
                 return Err(HaError::local(format!(
-                    "couldn't reach Home Assistant: {e}"
+                    "could not reach Home Assistant: {e}"
                 )));
             }
             id
@@ -589,11 +589,11 @@ impl Client {
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(answer)) => answer.map(|answer| (id, answer)),
             Ok(Err(_)) => Err(HaError::local(
-                "Home Assistant closed the connection before answering",
+                "Home Assistant closed the connection before it responded",
             )),
             Err(_) => {
                 self.forget(id);
-                Err(HaError::local("Home Assistant didn't answer in time"))
+                Err(HaError::local("Home Assistant did not answer in time"))
             }
         }
     }
@@ -696,7 +696,7 @@ mod tests {
                 // The one exception: checked on its own below.
                 Outgoing::TwinSwitch { .. } => {}
             }
-            assert!(allowed(message.kind()), "{} isn't allowed", message.kind());
+            assert!(allowed(message.kind()), "{} is not allowed", message.kind());
             assert_eq!(message.body(7)["type"], message.kind());
         }
         let kinds: Vec<&str> = every_outgoing().iter().map(Outgoing::kind).collect();
@@ -720,7 +720,7 @@ mod tests {
                     || history
                     || *kind == "auth"
                     || *kind == "call_service",
-                "{kind} isn't a read, a subscription or a service call"
+                "{kind} is not a read, a subscription or a service call"
             );
         }
         for write in [

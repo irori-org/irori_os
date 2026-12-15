@@ -125,7 +125,7 @@ impl std::str::FromStr for CivilDate {
             })
             .ok_or_else(|| {
                 InvariantError(format!(
-                    "{text:?} isn't a date: a day that exists, written like 2026-10-14"
+                    "{text:?} is not a date: a day that exists, written like 2026-10-14"
                 ))
             })
     }
@@ -148,7 +148,7 @@ impl std::str::FromStr for ClockTime {
             })
             .ok_or_else(|| {
                 InvariantError(format!(
-                    "{text:?} isn't a time of day: written like 06:45:00, from 00:00:00 to 23:59:59"
+                    "{text:?} is not a time of day: written like 06:45:00, from 00:00:00 to 23:59:59"
                 ))
             })
     }

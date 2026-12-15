@@ -70,7 +70,7 @@ impl Transport {
         let (host, port, authority) = settings.host_port();
         let tls = if settings.is_secure() {
             let name = ServerName::try_from(host.clone())
-                .map_err(|_| format!("`{host}` can't be checked against a certificate"))?;
+                .map_err(|_| format!("`{host}` cannot be checked against a certificate"))?;
             Some((connector(&settings.trust()?)?, name))
         } else {
             None
@@ -109,11 +109,11 @@ impl Transport {
                 {
                     Some(rustls::Error::InvalidCertificate(reason)) => {
                         OpenError::Untrusted(format!(
-                            "Home Assistant's certificate can't be trusted ({reason:?}), so the token wasn't sent. If it's your own certificate, enter its SHA-256 fingerprint or your CA certificate in this extension's settings."
+                            "Home Assistant's certificate is not trusted ({reason:?}), so the token was not sent. For a self-managed certificate, enter its SHA-256 fingerprint or the CA certificate in this extension's settings."
                         ))
                     }
                     _ => OpenError::Unreachable(format!(
-                        "couldn't set up an encrypted connection to Home Assistant: {why}"
+                        "could not set up an encrypted connection to Home Assistant: {why}"
                     )),
                 },
             ),
@@ -122,7 +122,7 @@ impl Transport {
 
     async fn tcp(&self) -> Result<TcpStream, OpenError> {
         let unreachable = |why: std::io::Error| {
-            OpenError::Unreachable(format!("couldn't reach Home Assistant: {why}"))
+            OpenError::Unreachable(format!("could not reach Home Assistant: {why}"))
         };
         if !self.lan_only {
             return TcpStream::connect((self.host.as_str(), self.port))
@@ -136,7 +136,7 @@ impl Transport {
             .collect();
         if local.is_empty() {
             return Err(OpenError::Untrusted(format!(
-                "`{}` doesn't resolve to an address on the local network here, so the token wasn't sent",
+                "`{}` does not resolve to a local network address, so the token was not sent",
                 self.host
             )));
         }
@@ -150,7 +150,7 @@ fn connector(trust: &Trust) -> Result<TlsConnector, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
-        .map_err(|why| format!("couldn't set up encryption: {why}"))?;
+        .map_err(|why| format!("could not set up encryption: {why}"))?;
     let config = match trust {
         Trust::Public => {
             let mut roots = RootCertStore::empty();
@@ -178,7 +178,7 @@ fn connector(trust: &Trust) -> Result<TlsConnector, String> {
                         Arc::clone(&provider),
                     )
                     .build()
-                    .map_err(|why| format!("couldn't use that certificate: {why}"))?,
+                    .map_err(|why| format!("could not use that certificate: {why}"))?,
                 )
             } else {
                 None

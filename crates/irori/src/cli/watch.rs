@@ -21,7 +21,7 @@ pub async fn run(client: &Client, json: bool) -> Result<(), String> {
     let (url, headers) = client.websocket("/api/ws");
     let mut request = url
         .into_client_request()
-        .map_err(|error| format!("couldn't open the socket: {error}"))?;
+        .map_err(|error| format!("could not open the socket: {error}"))?;
     for (name, value) in headers {
         let name = name
             .parse::<tokio_tungstenite::tungstenite::http::header::HeaderName>()
@@ -40,7 +40,7 @@ pub async fn run(client: &Client, json: bool) -> Result<(), String> {
         _ => connect_async(request).await,
     };
     let (mut socket, _) =
-        opened.map_err(|error| format!("couldn't reach {}: {error}", client.origin()))?;
+        opened.map_err(|error| format!("could not reach {}: {error}", client.origin()))?;
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => return Ok(()),
@@ -54,7 +54,7 @@ pub async fn run(client: &Client, json: bool) -> Result<(), String> {
                     _ => continue,
                 };
                 let frame: LiveMessage = serde_json::from_str(&text)
-                    .map_err(|error| format!("Irori sent something this client can't read: {error}"))?;
+                    .map_err(|error| format!("Irori sent something this client cannot read: {error}"))?;
                 match frame {
                     LiveMessage::Snapshot { home } => {
                         if json {
@@ -98,10 +98,10 @@ fn trusting(pem: &[u8]) -> Result<Connector, String> {
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let mut added = 0;
     for cert in rustls_pemfile::certs(&mut &*pem) {
-        let cert = cert.map_err(|error| format!("couldn't read the CA certificate: {error}"))?;
+        let cert = cert.map_err(|error| format!("could not read the CA certificate: {error}"))?;
         roots
             .add(cert)
-            .map_err(|error| format!("couldn't use the CA certificate: {error}"))?;
+            .map_err(|error| format!("could not use the CA certificate: {error}"))?;
         added += 1;
     }
     if added == 0 {
@@ -112,7 +112,7 @@ fn trusting(pem: &[u8]) -> Result<Connector, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .map_err(|error| format!("couldn't prepare TLS: {error}"))?
+        .map_err(|error| format!("could not prepare TLS: {error}"))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(Connector::Rustls(Arc::new(config)))

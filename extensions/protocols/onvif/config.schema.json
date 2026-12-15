@@ -4,7 +4,7 @@
   "type": "object",
   "properties": {
     "hosts": {
-      "description": "Cameras to ask directly, as well as any that answer on the network. For a network where\ndiscovery doesn't reach, such as a container's. Each one is a private, loopback or\nlink-local address, or a name under `.local`, `.home.arpa`, `.internal`, `.lan` or\n`.home`. A port, a public address or an internet hostname is refused.",
+      "description": "Cameras to connect to by address, in addition to those found on the network. Use this where\ndiscovery does not work, such as in a container. Each entry must be a private, loopback or\nlink-local address, or a name under `.local`, `.home.arpa`, `.internal`, `.lan` or `.home`.\nA port, a public address or an internet hostname is refused.",
       "type": "array",
       "default": [],
       "items": {

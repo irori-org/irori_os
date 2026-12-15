@@ -150,10 +150,10 @@ fn walk_triggers_one(
                     (
                         hold.is_some(),
                         "for",
-                        "it happens and is over, so it can't hold for a time",
+                        "it happens and is over, so it cannot hold for a time",
                     ),
-                    (above.is_some(), "above", "it isn't a number"),
-                    (below.is_some(), "below", "it isn't a number"),
+                    (above.is_some(), "above", "it is not a number"),
+                    (below.is_some(), "below", "it is not a number"),
                 ] {
                     if given {
                         problems.push(problem(
@@ -208,7 +208,7 @@ fn walk_triggers_one(
                     here,
                     match field {
                         Some(field) => format!(
-                            "above and below are for a number, and {entity}'s {field} isn't one"
+                            "above and below are for a number, and {entity}'s {field} is not one"
                         ),
                         None => format!(
                             "above and below are for a sensor with numbers, and {entity} is a {}",
@@ -672,14 +672,14 @@ fn walk_ast(
             "unknown name {name:?}; use num/on/… with a string literal entity id"
         )),
         Expr::List(_) | Expr::Map(_) | Expr::Struct(_) => {
-            Err("lists, maps, and structs aren't allowed in rule expressions".into())
+            Err("lists, maps, and structs are not allowed in rule expressions".into())
         }
-        Expr::Select(_) => Err("field access isn't allowed; use num/on/text/…".into()),
-        Expr::Comprehension(_) => Err("macros like map/filter/exists aren't allowed".into()),
+        Expr::Select(_) => Err("field access is not allowed; use num/on/text/…".into()),
+        Expr::Comprehension(_) => Err("macros like map/filter/exists are not allowed".into()),
         Expr::Call(call) => {
             let name = crate::expr::author_name(call.func_name.as_str());
             if name == "has" || name == "duration" || name == "timestamp" {
-                return Err(format!("{name}() isn't allowed in rule expressions"));
+                return Err(format!("{name}() is not allowed in rule expressions"));
             }
             if name == "map"
                 || name == "filter"
@@ -687,7 +687,7 @@ fn walk_ast(
                 || name == "exists_one"
                 || name == "all"
             {
-                return Err("macros like map/filter/exists aren't allowed".into());
+                return Err("macros like map/filter/exists are not allowed".into());
             }
             if CLOCK_FNS.contains(&name) {
                 *uses_clock = true;
@@ -910,7 +910,7 @@ fn infer_type(expr: &IdedExpr, sets: &BTreeMap<String, ExprKind>) -> Result<Expr
         }
         Expr::Literal(LiteralValue::String(_)) => Ok(ExprKind::String),
         Expr::Literal(LiteralValue::Null | LiteralValue::Bytes(_)) => {
-            Err("null and bytes literals aren't allowed in rule expressions".into())
+            Err("null and bytes literals are not allowed in rule expressions".into())
         }
         Expr::Call(call) => {
             let name = crate::expr::author_name(call.func_name.as_str());
@@ -961,7 +961,7 @@ fn infer_type(expr: &IdedExpr, sets: &BTreeMap<String, ExprKind>) -> Result<Expr
             })
         }
         Expr::Unspecified => Err("empty expression".into()),
-        _ => Err("this expression shape isn't allowed".into()),
+        _ => Err("this expression shape is not allowed".into()),
     }
 }
 
@@ -988,7 +988,7 @@ fn check_state_match(
             problems.push(problem(
                 path,
                 format!(
-                    "{id} is a {what}: each one happens and is over, so there's nothing it \
+                    "{id} is a {what}: each one happens and is over, so there is nothing it \
                      stays at to check. Start the flow from it with a trigger instead"
                 ),
             ));

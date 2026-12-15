@@ -158,7 +158,7 @@ impl AppRequest {
                 value: None,
                 error: Some(format!(
                     "the answer to `{}` is too large to send ({:.1} MiB; an answer can be at most \
-                     {:.0} MiB), so it wasn't sent. Try asking for less at a time.",
+                     {:.0} MiB), so it was not sent. Try asking for less at a time.",
                     self.method,
                     size as f64 / MIB,
                     MAX_LINE as f64 / MIB,
@@ -258,7 +258,7 @@ impl EngineClient {
                     .answers
                     .remove(&id);
                 Err(EngineError(
-                    "the core didn't answer within 30 seconds".into(),
+                    "the core did not answer within 30 seconds".into(),
                 ))
             }
         }
@@ -270,7 +270,7 @@ impl EngineClient {
     ) -> Result<T, EngineError> {
         let value = self.ask(build).await?;
         serde_json::from_value(value)
-            .map_err(|e| EngineError(format!("the core's answer didn't fit: {e}")))
+            .map_err(|e| EngineError(format!("the core's answer did not fit: {e}")))
     }
 
     pub async fn get_registry(&self) -> Result<Registry, EngineError> {
@@ -676,7 +676,7 @@ mod tests {
             panic!("an answer should go out");
         };
         assert_eq!(id, 2);
-        assert!(value.is_none(), "the answer itself shouldn't be sent");
+        assert!(value.is_none(), "the answer itself should not be sent");
         let error = error.expect("an error instead");
         assert!(
             error.contains("`backtest`") && error.contains("too large"),

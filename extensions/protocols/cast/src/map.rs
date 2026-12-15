@@ -538,7 +538,7 @@ pub fn plan(service: &Service, snap: &Snap) -> Outcome {
         Service::MediaPlayerNextTrack => media_step(snap, "QUEUE_NEXT", None),
         Service::MediaPlayerPreviousTrack => media_step(snap, "QUEUE_PREV", None),
         Service::MediaPlayerPlayMedia(media) => play(snap, media),
-        _ => Outcome::Fail("this Cast device can't do that".into()),
+        _ => Outcome::Fail("this Cast device cannot do that".into()),
     }
 }
 

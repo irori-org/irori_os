@@ -127,8 +127,8 @@ it needs and no others.
 | `events:read`, with the two reads above | `GET /api/ws` |
 
 Anything else — users, extensions, the floorplan's edits, restart, the assistant, tokens, the
-activity log (`GET /api/audit`) — answers `403` to a token. The message names the limit: `this token doesn't include
-states:read`, or `a token can't change how the home is set up`.
+activity log (`GET /api/audit`) — answers `403` to a token. The message names the limit: `this token does not include
+states:read`, or `a token cannot change the home's configuration`.
 
 A service call made with a token is recorded as `origin.type = "api"` and that token's id
 (`docs/specs/entities.md` §6). A call from the page stays `user`.

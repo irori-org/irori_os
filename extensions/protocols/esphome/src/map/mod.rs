@@ -46,8 +46,7 @@ pub fn device_id(info: &DeviceInfoResponse) -> Result<UniqueId, ProtocolError> {
     };
     if id.is_empty() {
         return Err(ProtocolError::new(
-            "the device reported neither a MAC address nor a name, so there's nothing stable to \
-             identify it by",
+            "the device reported neither a MAC address nor a name, so it cannot be identified",
         ));
     }
     Ok(UniqueId::try_from(id.as_str())?)

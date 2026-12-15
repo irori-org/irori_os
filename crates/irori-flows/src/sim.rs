@@ -36,7 +36,7 @@ pub fn dry_run(
     for (entity, value) in overrides {
         let state = states
             .get_mut(entity)
-            .ok_or_else(|| format!("{entity} isn't in the home"))?;
+            .ok_or_else(|| format!("{entity} is not in the home"))?;
         pretend(state, value)?;
     }
     engine.load_states(states.into_values());
@@ -52,7 +52,7 @@ pub fn dry_run(
     let mut records = settle(&mut engine, None);
     let mut record = records
         .pop()
-        .ok_or_else(|| "the run didn't finish".to_owned())?;
+        .ok_or_else(|| "the run did not complete".to_owned())?;
     record.assumptions = assumptions(&record);
     Ok(record)
 }
@@ -193,7 +193,7 @@ fn assumptions(record: &RunRecord) -> Vec<String> {
 /// Makes `state` say `value`, the way its kind holds it.
 fn pretend(state: &mut EntityState, value: &serde_json::Value) -> Result<(), String> {
     let entity = state.entity_id.clone();
-    let wrong = || format!("{value} isn't a value {entity} can have");
+    let wrong = || format!("{value} is not a valid value for {entity}");
     state.availability = Availability::Available;
     let typed = match value {
         serde_json::Value::Null => {

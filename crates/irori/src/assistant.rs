@@ -151,7 +151,7 @@ impl Status {
                 with the names and states of the devices in your rooms and your own automations."
                 .to_owned(),
             (true, false) => "Answers come from a model on this machine.".to_owned(),
-            (false, _) => "The assistant isn't set up yet. An owner of the home sets it up in \
+            (false, _) => "The assistant is not set up yet. An owner of the home sets it up in \
                 Settings."
                 .to_owned(),
         };
@@ -248,7 +248,7 @@ impl Attachment {
     fn check(&self) -> Result<(), String> {
         if !Self::KINDS.contains(&self.media_type.as_str()) {
             return Err(
-                "That file isn't a picture or a PDF. A PNG, JPEG, WebP, GIF or PDF can be read."
+                "That file is not a picture or a PDF. A PNG, JPEG, WebP, GIF or PDF can be read."
                     .into(),
             );
         }
@@ -257,7 +257,7 @@ impl Attachment {
         }
         let base64 = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=');
         if self.data.is_empty() || !self.data.chars().all(base64) {
-            return Err("That file didn't arrive whole. Try attaching it again.".into());
+            return Err("That file did not arrive whole. Try attaching it again.".into());
         }
         Ok(())
     }
@@ -405,7 +405,7 @@ async fn status(env: &Env<'_>, data_dir: &Path) -> Status {
         match file.mode {
             Mode::Off => "Choose a model on this machine, or a cloud API.".to_owned(),
             Mode::Local if !ollama_up => format!(
-                "Ollama isn't running on this machine yet. Install and download puts it here along with {DEFAULT_TAG}."
+                "Ollama is not running on this machine yet. Install and download puts it here along with {DEFAULT_TAG}."
             ),
             Mode::Local if active.is_none() => {
                 format!("Download {} to this machine.", file.local.tag)
@@ -554,7 +554,7 @@ pub async fn save(
 async fn room_for(data_dir: &Path, tag: &str, had: u64, asked: u64) -> Result<(), String> {
     let models = tags()
         .await
-        .map_err(|()| "Ollama isn't running on this machine.".to_owned())?;
+        .map_err(|()| "Ollama is not running on this machine.".to_owned())?;
     let Some(model) = models.iter().find(|model| model.name == tag) else {
         return Ok(());
     };
@@ -738,7 +738,7 @@ async fn ready_ollama(data_dir: &Path, tx: &mpsc::Sender<ChatEvent>) -> bool {
             Ok(false) => {
                 let _ = tx
                     .send(ChatEvent::Error(
-                        "Ollama isn't running on this machine, so there's nowhere to download the model."
+                        "Ollama is not running on this machine, so there is nowhere to download the model."
                             .into(),
                     ))
                     .await;
@@ -793,7 +793,7 @@ pub async fn pull(config: &Config, data_dir: &Path, tag: &str, tx: mpsc::Sender<
         Ok(Err(_)) | Err(_) => {
             let _ = tx
                 .send(ChatEvent::Error(
-                    "Ollama isn't running on this machine, so there's nowhere to download the model."
+                    "Ollama is not running on this machine, so there is nowhere to download the model."
                         .into(),
                 ))
                 .await;
@@ -897,11 +897,11 @@ pub async fn hold(data_dir: &Path, tag: &str, load: bool, context: u64) -> Resul
     if load {
         let models = tags()
             .await
-            .map_err(|()| "Ollama isn't running on this machine.".to_owned())?;
+            .map_err(|()| "Ollama is not running on this machine.".to_owned())?;
         let model = models
             .iter()
             .find(|model| model.name == tag)
-            .ok_or_else(|| format!("{tag} hasn't been downloaded."))?;
+            .ok_or_else(|| format!("{tag} has not been downloaded."))?;
         let described = described(model).await;
         context = local_context(context, described.context_most);
         let needs = irori_assist::local_needs(model.size, described.shape, context);
@@ -926,7 +926,7 @@ pub async fn hold(data_dir: &Path, tag: &str, load: bool, context: u64) -> Resul
         .json(&body)
         .send()
         .await
-        .map_err(|_| "Ollama isn't running on this machine.".to_owned())?;
+        .map_err(|_| "Ollama is not running on this machine.".to_owned())?;
     if response.status().is_success() {
         // Ollama answers before it has finished letting go, and the status read next must
         // not catch the model half out.
@@ -940,7 +940,7 @@ pub async fn hold(data_dir: &Path, tag: &str, load: bool, context: u64) -> Resul
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         return Err(if load {
-            format!("{tag} was asked to load and isn't in memory.")
+            format!("{tag} was asked to load and is not in memory.")
         } else {
             format!("{tag} was asked to unload and is still in memory.")
         });
@@ -992,7 +992,7 @@ pub async fn forget(config: &Config, tag: &str) -> Result<(), String> {
         .json(&json!({ "model": tag }))
         .send()
         .await
-        .map_err(|_| "Ollama isn't running on this machine.".to_owned())?;
+        .map_err(|_| "Ollama is not running on this machine.".to_owned())?;
     if !response.status().is_success() && response.status() != reqwest::StatusCode::NOT_FOUND {
         return Err(format!(
             "Ollama refused to delete it ({}).",
@@ -1011,7 +1011,7 @@ pub async fn forget(config: &Config, tag: &str) -> Result<(), String> {
 /// Removes the Ollama Irori installed, and every model it downloaded.
 pub async fn uninstall(config: &Config, data_dir: &Path) -> Result<(), String> {
     if !ollama::installed(data_dir) {
-        return Err("This Ollama wasn't installed by Irori, so it is yours to remove.".to_owned());
+        return Err("This Ollama was not installed by Irori, so it is yours to remove.".to_owned());
     }
     ollama::uninstall(data_dir).await?;
     let dir = config.dir().await;
@@ -1146,7 +1146,7 @@ async fn answer(
     if provider.local() && attachment.as_ref().is_some_and(Attachment::is_pdf) {
         let _ = tx
             .send(ChatEvent::Error(
-                "A model on this machine can't read a PDF. Attach a picture of the plan, or \
+                "A model on this machine cannot read a PDF. Attach a picture of the plan, or \
                  choose a cloud model in Settings."
                     .into(),
             ))
@@ -1161,7 +1161,7 @@ async fn answer(
              centimetres, start at [0,0] unless there is already a drawing to sit beside, keep \
              walls square to each other where the picture's are, make walls that meet share \
              their corner exactly, and put doors and windows where it shows them. Where it \
-             shows rooms the home doesn't have yet, make them first with `edit_home`, then \
+             shows rooms the home does not have yet, make them first with `edit_home`, then \
              trace each by the id you are given back.\n"
         )
     } else {
@@ -1169,8 +1169,8 @@ async fn answer(
     };
     let system = if provider.local() {
         format!(
-            "{system}Answer only from what is written above. When the answer isn't there, say \
-             you can't see it.\n"
+            "{system}Answer only from what is written above. When the answer is not there, say \
+             you cannot see it.\n"
         )
     } else {
         system
@@ -1317,7 +1317,7 @@ async fn answer(
     }
     if text.is_empty() {
         let _ = tx
-            .send(ChatEvent::Error("The model didn't answer.".into()))
+            .send(ChatEvent::Error("The model did not answer.".into()))
             .await;
         return;
     }
@@ -1345,7 +1345,7 @@ async fn answer(
             Ok(true) => {
                 let _ = tx
                     .send(ChatEvent::Error(
-                        "Your rooms changed while this was being answered, so it isn't kept. \
+                        "Your rooms changed while this was being answered, so it is not kept. \
                          Ask again."
                             .to_owned(),
                     ))
@@ -1385,7 +1385,7 @@ pub async fn check(config: &Config) -> Result<(), String> {
     match tokio::time::timeout(Duration::from_secs(30), asked).await {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(error)) => Err(explained(&scrub(&error, &key))),
-        Err(_) => Err("The provider didn't answer within half a minute.".to_owned()),
+        Err(_) => Err("The provider did not answer within half a minute.".to_owned()),
     }
 }
 
@@ -1971,7 +1971,7 @@ async fn run_tool(
                 return "get_device needs an id.".to_owned();
             };
             let Ok(id) = id.parse::<DeviceId>() else {
-                return format!("there's no device `{id}`");
+                return format!("there is no device `{id}`");
             };
             match env.devices().into_iter().find(|device| device.id == id) {
                 Some(device) => {
@@ -1983,7 +1983,7 @@ async fn run_tool(
                         .unwrap_or_default();
                     device_brief(device.name.as_ref(), &area, &lines(env, Some(&device.id)))
                 }
-                None => format!("there's no device `{id}`"),
+                None => format!("there is no device `{id}`"),
             }
         }
         "recent_states" => {
@@ -1991,7 +1991,7 @@ async fn run_tool(
                 return "recent_states needs an entity_id.".to_owned();
             };
             let Ok(id) = id.parse::<EntityId>() else {
-                return format!("there's no entity `{id}`");
+                return format!("there is no entity `{id}`");
             };
             // A thing outside their rooms has no changes to tell, like one that isn't there.
             let states = if env.reach.sees_entity(&id) {
@@ -2017,7 +2017,7 @@ async fn run_tool(
             let asked = args.get("floor").and_then(|floor| floor.as_str());
             let floors: Vec<FloorId> = match asked.map(str::parse::<FloorId>) {
                 Some(Ok(floor)) => vec![floor],
-                Some(Err(_)) => return format!("there's no floor `{}`", asked.unwrap_or("")),
+                Some(Err(_)) => return format!("there is no floor `{}`", asked.unwrap_or("")),
                 None => match floor_of(scope) {
                     Some(floor) => vec![floor],
                     None => env.floors().into_iter().map(|floor| floor.id).collect(),
@@ -2048,7 +2048,7 @@ async fn run_tool(
             };
             return match automations_call(env, "flow.source", json!({ "id": id })).await {
                 Ok(value) => value["flow"].to_string(),
-                Err(error) => format!("The flow can't be read ({error})."),
+                Err(error) => format!("The flow cannot be read ({error})."),
             };
         }
         "propose_flow" => return propose_flow(env, scope, &args, suggested).await,
@@ -2066,7 +2066,7 @@ async fn run_tool(
                     Ok(id) if env.core.extensions().contains_key(&id) => env.core.log(&id),
                     _ => {
                         return format!(
-                            "there's no log `{other}`. A source is irori, model, or an \
+                            "there is no log `{other}`. A source is irori, model, or an \
                              extension's id."
                         );
                     }
@@ -2151,7 +2151,9 @@ async fn arrange(
     let ops = match ops {
         Ok(ops) if ops.len() <= 40 => ops,
         Ok(_) => return "That is more than 40 changes at once. Nothing was changed.".to_owned(),
-        Err(error) => return format!("those changes can't be read: {error}. Nothing was changed."),
+        Err(error) => {
+            return format!("those changes cannot be read: {error}. Nothing was changed.");
+        }
     };
     let here = floor_of(scope);
     let mut said = Vec::new();
@@ -2187,7 +2189,7 @@ async fn arrange(
                     .await;
                 said.push(match made {
                     Ok(floor) => format!("Added the floor `{}` ({}), saved.", floor.id, floor.name),
-                    Err(error) => format!("Couldn't add the floor {name}: {}.", edit_error(error)),
+                    Err(error) => format!("Could not add the floor {name}: {}.", edit_error(error)),
                 });
             }
             HomeOp::AddArea { name, floor } => {
@@ -2199,7 +2201,7 @@ async fn arrange(
                             && settings.floor(floor).is_none()
                         {
                             return Err(crate::config::Refused(format!(
-                                "there's no floor `{floor}`"
+                                "there is no floor `{floor}`"
                             )));
                         }
                         let area = irori_types::Area {
@@ -2217,7 +2219,7 @@ async fn arrange(
                         "Added the room `{}` ({}), saved. It can be traced now, by that id.",
                         area.id, area.name
                     ),
-                    Err(error) => format!("Couldn't add the room {name}: {}.", edit_error(error)),
+                    Err(error) => format!("Could not add the room {name}: {}.", edit_error(error)),
                 });
             }
             HomeOp::RemoveFloor { floor } => {
@@ -2238,7 +2240,7 @@ async fn arrange(
                              It is still there until they say yes."
                         ));
                     }
-                    None => said.push(format!("There's no floor `{floor}`.")),
+                    None => said.push(format!("There is no floor `{floor}`.")),
                 }
             }
             HomeOp::RemoveArea { area } => {
@@ -2255,7 +2257,7 @@ async fn arrange(
                              is still there until they say yes."
                         ));
                     }
-                    None => said.push(format!("There's no room `{area}`.")),
+                    None => said.push(format!("There is no room `{area}`.")),
                 }
             }
         }
@@ -2278,7 +2280,7 @@ async fn arrange(
 fn edit_error(error: EditError) -> String {
     match error {
         EditError::Refused(why) => why.to_string(),
-        EditError::Io(error) => format!("the config directory couldn't be written ({error})"),
+        EditError::Io(error) => format!("the config directory could not be written ({error})"),
     }
 }
 
@@ -2395,7 +2397,10 @@ async fn propose(env: &Env<'_>, args: &Value, proposed: &mut Option<Value>) -> S
     };
     let Some(kind) = irori_helpers::HelperKind::of_table(table) else {
         let kinds: Vec<&str> = irori_helpers::KINDS.iter().map(|kind| kind.table).collect();
-        return format!("there's no kind `{table}`; there are: {}", kinds.join(", "));
+        return format!(
+            "there is no kind `{table}`; there are: {}",
+            kinds.join(", ")
+        );
     };
     let Some(name) = args
         .get("name")
@@ -2417,16 +2422,16 @@ async fn propose(env: &Env<'_>, args: &Value, proposed: &mut Option<Value>) -> S
     };
     settings.insert("name".to_owned(), json!(name));
     let Ok(parsed) = name.parse::<irori_types::Name>() else {
-        return format!("`{name}` can't be a name.");
+        return format!("`{name}` cannot be a name.");
     };
     let id = irori_core::new_area_id(&parsed, &[]).to_string();
     let Ok(object) = irori_types::ObjectId::try_from(id.as_str()) else {
-        return format!("`{name}` can't be made into an id.");
+        return format!("`{name}` cannot be made into an id.");
     };
     let entities = match kind.check(&object, &Value::Object(settings.clone())) {
         Ok(entities) => entities,
         Err(why) => {
-            return format!("That wouldn't be made: {why}. Put it right and propose it again.");
+            return format!("That would not be made: {why}. Put it right and propose it again.");
         }
     };
     // A source that isn't in the home is said now, rather than found as a problem later.
@@ -2449,7 +2454,7 @@ async fn propose(env: &Env<'_>, args: &Value, proposed: &mut Option<Value>) -> S
         .collect();
     if !missing.is_empty() {
         return format!(
-            "These aren't entities in the home: {}. Pick from list_entities and propose it again.",
+            "These are not entities in the home: {}. Pick from list_entities and propose it again.",
             missing
                 .iter()
                 .map(|s| s.as_str())
@@ -2492,16 +2497,16 @@ fn suggested_flow(answer: &Value) -> Result<(Value, Vec<String>), String> {
     }
     if answer["ok"] != true || !errors.is_empty() {
         return Err(if errors.is_empty() {
-            "That isn't a flow. Put it right and propose it again.".to_owned()
+            "That is not a flow. Put it right and propose it again.".to_owned()
         } else {
             format!(
-                "That wouldn't be saved: {}. Put it right and propose it again.",
+                "That would not be saved: {}. Put it right and propose it again.",
                 errors.join(" ")
             )
         });
     }
     let Some(flow) = answer.get("flow").filter(|flow| flow.is_object()).cloned() else {
-        return Err("Automations didn't hand back a flow.".to_owned());
+        return Err("Automations did not hand back a flow.".to_owned());
     };
     Ok((flow, warnings))
 }
@@ -2536,7 +2541,7 @@ async fn propose_flow(
         match automations_call(env, "flows.propose", json!({ "id": id, "flow": flow })).await {
             Ok(answer) => answer,
             Err(error) => {
-                return format!("The suggestion wasn't checked ({error}). Nothing was changed.");
+                return format!("The suggestion was not checked ({error}). Nothing was changed.");
             }
         };
     match suggested_flow(&answer) {
@@ -2559,12 +2564,12 @@ async fn propose_flow(
 
 fn draw(env: &Env<'_>, scope: &str, args: &Value, drawing: &mut Option<Floorplan>) -> String {
     let (Some(plan), Some(floor)) = (drawing.as_mut(), floor_of(scope)) else {
-        return "The plan isn't open for editing. Ask the person to press Edit on the Floorplan \
+        return "The plan is not open for editing. Ask the person to press Edit on the Floorplan \
                 page, then ask again."
             .to_owned();
     };
     if !env.floors().iter().any(|known| known.id == floor) {
-        return format!("there's no floor `{floor}`");
+        return format!("there is no floor `{floor}`");
     }
     // The array itself, or the array written out as text: models send either.
     let ops: Result<Vec<PlanOp>, _> = match args.get("ops") {
@@ -2574,7 +2579,9 @@ fn draw(env: &Env<'_>, scope: &str, args: &Value, drawing: &mut Option<Floorplan
     };
     let ops = match ops {
         Ok(ops) => ops,
-        Err(error) => return format!("those changes can't be read: {error}. Nothing was changed."),
+        Err(error) => {
+            return format!("those changes cannot be read: {error}. Nothing was changed.");
+        }
     };
     if ops.is_empty() {
         return "There were no changes in that. Nothing was changed.".to_owned();
@@ -2593,7 +2600,7 @@ fn draw(env: &Env<'_>, scope: &str, args: &Value, drawing: &mut Option<Floorplan
                 .collect::<Vec<_>>()
                 .join(", ");
             return format!(
-                "there's no room `{area}`, and rooms are made in Settings, not here. The rooms \
+                "there is no room `{area}`, and rooms are made in Settings, not here. The rooms \
                  are: {known}. Nothing was changed."
             );
         }
@@ -2624,7 +2631,7 @@ fn plan_brief(env: &Env<'_>, plan: &Floorplan, floor: &FloorId) -> String {
         .find(|known| &known.id == floor)
         .map(|known| known.name.to_string());
     let Some(name) = name else {
-        return format!("there's no floor `{floor}`\n");
+        return format!("there is no floor `{floor}`\n");
     };
     let nothing = Level::default();
     let level = plan.level(floor).unwrap_or(&nothing);
@@ -2749,7 +2756,7 @@ async fn automations_call(env: &Env<'_>, method: &str, params: Value) -> Result<
         .await
         .map_err(|error| match error {
             irori_core::AppRequestError::NotRunning(_) => {
-                "the Automations extension isn't installed, or isn't running".to_owned()
+                "the Automations extension is not installed, or is not running".to_owned()
             }
             other => other.to_string(),
         })
@@ -2768,7 +2775,7 @@ async fn automation_brief(env: &Env<'_>, id: &str, budget: usize) -> String {
         .await
     {
         Ok(value) => value["text"].as_str().unwrap_or("").to_owned(),
-        Err(error) => format!("Automations isn't available ({error})."),
+        Err(error) => format!("Automations is not available ({error})."),
     }
 }
 
@@ -2786,7 +2793,7 @@ async fn automations(env: &Env<'_>) -> Result<Vec<AutomationLine>, String> {
         .await
         .map_err(|error| match error {
             irori_core::AppRequestError::NotRunning(_) => {
-                "the Automations extension isn't installed, or isn't running".to_owned()
+                "the Automations extension is not installed, or is not running".to_owned()
             }
             other => other.to_string(),
         })?;
@@ -2808,7 +2815,7 @@ fn automation_line(flow: &Value, now: u64) -> AutomationLine {
     let state = match flow["state"].as_str() {
         Some("armed") => "on".to_owned(),
         Some("disabled") => "turned off".to_owned(),
-        _ => format!("can't run: {}", text(&flow["reason"])),
+        _ => format!("cannot run: {}", text(&flow["reason"])),
     };
     let last = &flow["last_run"];
     let last_run = last.is_object().then(|| {
@@ -3168,7 +3175,7 @@ async fn system_prompt(
         prompt.push_str(
             "Below are the devices in this person's rooms and their own automations, so you \
              can answer about those. That is all of the home they have: if they ask about \
-             anything else, say you can't see it. Never guess at what is not written here.\n",
+             anything else, say you cannot see it. Never guess at what is not written here.\n",
         );
         if local.is_none() {
             prompt.push_str(
@@ -3209,7 +3216,7 @@ async fn system_prompt(
     }
     // Helpers and Settings are how the home is set up: an owner's.
     if matches!(scope, "helpers" | "settings") && !env.owner {
-        return Err("that conversation doesn't exist".into());
+        return Err("the conversation does not exist".into());
     }
     if scope == "helpers" {
         prompt.push_str(
@@ -3219,7 +3226,7 @@ async fn system_prompt(
              to use, by their exact ids, and `helper_kinds` for what each kind does. When you \
              know what to make, call `propose_helper`: it fills in the builder for them to look \
              over and make. Never say a helper has been made; they make it with Create. If \
-             what they ask for needs something a helper can't do, say so, and suggest the \
+             what they ask for needs something a helper cannot do, say so, and suggest the \
              nearest one, or an automation.\n",
         );
         if local.is_some() {
@@ -3251,12 +3258,12 @@ async fn system_prompt(
     if let Some(id) = scope.strip_prefix("device:") {
         let id: DeviceId = id
             .parse()
-            .map_err(|_| format!("there's no device `{id}`"))?;
+            .map_err(|_| format!("there is no device `{id}`"))?;
         let device = env
             .devices()
             .into_iter()
             .find(|device| device.id == id)
-            .ok_or_else(|| format!("there's no device `{id}`"))?;
+            .ok_or_else(|| format!("there is no device `{id}`"))?;
         let area = device
             .area_id
             .as_ref()
@@ -3321,10 +3328,10 @@ async fn system_prompt(
             )),
             (true, false) => prompt.push_str(
                 "Here you may draw on the plan with `edit_floorplan`, whether or not the \
-                 person has pressed Edit — drawing opens the plan for editing if it wasn't: walls, doors, windows, and the outlines of rooms the home \
+                 person has pressed Edit — drawing opens the plan for editing if it was not: walls, doors, windows, and the outlines of rooms the home \
                  already has. Put everything a request needs into one call. Draw a room as \
                  walls that share their corners exactly, and trace the room on those same \
-                 corners. When the person doesn't say where, draw beside what is there, not \
+                 corners. When the person does not say where, draw beside what is there, not \
                  over it, and say where you put it. What you draw shows on their plan at once \
                  as one step they can undo, and is saved only when they press Save: say so in \
                  a few words. You cannot move devices.\n\
@@ -3363,7 +3370,7 @@ async fn system_prompt(
         ));
         return Ok(prompt);
     }
-    Err("that conversation doesn't exist".into())
+    Err("the conversation does not exist".into())
 }
 
 fn lines(env: &Env<'_>, only: Option<&DeviceId>) -> Vec<BriefLine> {
@@ -3629,7 +3636,7 @@ pub fn check_scope(scope: &str) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err("that conversation doesn't exist".into())
+        Err("the conversation does not exist".into())
     }
 }
 
@@ -4200,7 +4207,7 @@ impl Turns {
                     ChatEvent::Done => return Ended::Done,
                 }
             }
-            Ended::Failed("The model didn't answer.".to_owned())
+            Ended::Failed("The model did not answer.".to_owned())
         };
         let ended = tokio::select! {
             () = pending.stop.notified() => Ended::Stopped,

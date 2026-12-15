@@ -123,13 +123,13 @@ impl ExtensionManifest {
         ] {
             if !entries.is_empty() {
                 warnings.push(format!(
-                    "extension `{id}`: `contributes.{kind}` isn't supported by this version of Irori yet; ignoring it"
+                    "extension `{id}`: `contributes.{kind}` is not supported by this version of Irori yet; ignoring it"
                 ));
             }
         }
         for kind in self.contributes.other.keys() {
             warnings.push(format!(
-                "extension `{id}`: `contributes.{kind}` isn't a contribution kind this version of Irori knows; ignoring it"
+                "extension `{id}`: `contributes.{kind}` is not a contribution kind this version of Irori knows; ignoring it"
             ));
         }
         warnings
@@ -489,7 +489,7 @@ pub struct ActionWay {
     /// slug, unique within the action.
     #[schemars(length(min = 1, max = 64), pattern(r"^[a-z0-9]+(_[a-z0-9]+)*$"))]
     pub id: String,
-    /// What the choice says, e.g. "It's new, or reset".
+    /// What the choice says, e.g. "It is new, or reset".
     #[schemars(length(min = 1), pattern(r"\S"))]
     pub label: String,
     /// A sentence under the choice saying when it's the one to pick.
@@ -764,7 +764,7 @@ fn parse_version(value: &str) -> Result<(Release, Option<&str>), IdError> {
             return Err(err(
                 WHAT,
                 value,
-                "build metadata (`+...`) isn't allowed; use a pre-release (`-...`) instead",
+                "build metadata (`+...`) is not allowed; use a pre-release (`-...`) instead",
             ));
         }
     }
@@ -949,7 +949,7 @@ impl JsonSchema for PackagePath {
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
             "type": "string",
-            "description": "A path relative to the extension package root, e.g. `bin/esphome`. Segments use letters, digits, `.`, `_`, `-` and don't start with `.`.",
+            "description": "A path relative to the extension package root, e.g. `bin/esphome`. Segments use letters, digits, `.`, `_`, `-` and do not start with `.`.",
             "pattern": format!("^{SEGMENT}(/{SEGMENT})*$"),
             "maxLength": 255,
         })
@@ -1361,11 +1361,11 @@ mod tests {
             }))
         };
         let shared = serde_json::json!({
-            "id": "shared", "label": "It's set up in another app",
+            "id": "shared", "label": "It is set up in another app",
             "fields": [{"id": "code", "label": "Pairing code", "placeholder": "3497-011-2332"}]
         });
         let new = serde_json::json!({
-            "id": "new", "label": "It's new", "hint": "Fresh out of its box",
+            "id": "new", "label": "It is new", "hint": "Fresh out of its box",
             "settings": ["bluetooth", "wifi_ssid"],
             "fields": [{"id": "code", "label": "Pairing code", "hint": "On the device"}]
         });

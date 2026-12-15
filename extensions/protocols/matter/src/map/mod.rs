@@ -755,7 +755,7 @@ pub fn command(
                 "off",
                 json!({}),
             )]),
-            other => Err(format!("a switch doesn't take {}", other.name())),
+            other => Err(format!("a switch does not take {}", other.name())),
         },
         Reading::Lock(_) => lock::command(endpoint, service),
         Reading::Cover(_) => cover::command(endpoint, service),
@@ -772,16 +772,16 @@ pub fn command(
                 let (_, raw) = POWER_ON
                     .iter()
                     .find(|(option, _)| *option == choice.option)
-                    .ok_or_else(|| format!("power-on behaviour can't be {:?}", choice.option))?;
+                    .ok_or_else(|| format!("power-on behaviour cannot be {:?}", choice.option))?;
                 Ok(vec![Command::Write {
                     path: Path::new(endpoint, cluster::ON_OFF, START_UP_ON_OFF),
                     value: raw.map_or(serde_json::Value::Null, |raw| json!(raw)),
                 }])
             }
-            other => Err(format!("power-on behaviour doesn't take {}", other.name())),
+            other => Err(format!("power-on behaviour does not take {}", other.name())),
         },
         Reading::Sensor(_) | Reading::Binary(_) | Reading::Update => {
-            Err(format!("it doesn't take {}", service.name()))
+            Err(format!("it does not take {}", service.name()))
         }
     }
 }
