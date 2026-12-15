@@ -6,6 +6,7 @@ mod audit;
 mod backup;
 mod banner;
 mod build_info;
+mod claude;
 mod cli;
 mod config;
 mod db;

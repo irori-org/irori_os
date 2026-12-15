@@ -14,9 +14,9 @@ mod transcript;
 
 pub use blocks::{Block, FileBlocks};
 pub use config::{
-    AssistantFile, CONTEXT_MAX, CONTEXT_MIN, CloudPreset, DEFAULT_TAG, INSTRUCTIONS_MAX,
-    LOCAL_CONTEXT, Mode, Shape, cloud_ready, context_scale, library_page, local_context,
-    local_fits, local_needs, model_tag,
+    AssistantFile, CONTEXT_MAX, CONTEXT_MIN, CloudPreset, DEFAULT_TAG, EFFORTS, INSTRUCTIONS_MAX,
+    LOCAL_CONTEXT, Mode, Shape, SubscriptionFile, cloud_ready, context_scale, library_page,
+    local_context, local_fits, local_needs, model_tag,
 };
 pub use partial::partial_files;
 pub use prompt::{

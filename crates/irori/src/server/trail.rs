@@ -147,6 +147,8 @@ pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("POST", "/api/assistant/pull", Later("assistant_changed")),
     ("POST", "/api/assistant/forget", Later("assistant_changed")),
     ("POST", "/api/assistant/install", Later("assistant_changed")),
+    ("POST", "/api/assistant/claude/check", Quiet),
+    ("POST", "/api/assistant/claude/install", Later("assistant_changed")),
     ("POST", "/api/assistant/uninstall", Later("assistant_changed")),
     ("POST", "/api/assistant/load", Later("assistant_changed")),
     ("POST", "/api/assistant/unload", Later("assistant_changed")),

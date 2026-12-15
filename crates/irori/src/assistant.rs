@@ -25,6 +25,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, watch};
 
+use crate::claude;
 use crate::config::{Config, EditError};
 use crate::history::History;
 use crate::ollama;
@@ -194,6 +195,51 @@ pub struct Status {
     /// What the person wants kept to in every conversation.
     pub instructions: String,
     pub instructions_max: usize,
+    /// The person's own Claude Code, as a way to answer.
+    pub subscription: SubscriptionStatus,
+}
+
+/// What Settings shows of Claude Code on this machine.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SubscriptionStatus {
+    /// `not_found`, `too_old`, `installed`, `not_signed_in`, `ready` or `broken`; empty where
+    /// it is not the person's to see.
+    pub state: &'static str,
+    /// What is wrong, when `state` is `broken`.
+    pub problem: String,
+    pub version: Option<String>,
+    pub min_version: String,
+    /// The model and effort asked of Claude Code. Empty is Claude Code's own choice.
+    pub model: String,
+    pub effort: String,
+    pub models: Vec<&'static str>,
+    pub efforts: Vec<&'static str>,
+    /// The command that signs Claude Code in, which the person runs in a terminal.
+    pub login_command: &'static str,
+    /// What installing does, shown before it is done, and whether Irori can do it here.
+    pub install_steps: Vec<String>,
+    pub can_install: bool,
+}
+
+impl SubscriptionStatus {
+    fn read(file: &AssistantFile, check: &claude::Check) -> Self {
+        Self {
+            state: check.health.word(),
+            problem: match &check.health {
+                claude::Health::Broken(problem) => problem.clone(),
+                _ => String::new(),
+            },
+            version: check.version.clone(),
+            min_version: claude::MIN_VERSION.map(|n| n.to_string()).join("."),
+            model: file.subscription.model.clone(),
+            effort: file.subscription.effort.clone(),
+            models: claude::MODELS.to_vec(),
+            efforts: irori_assist::EFFORTS.to_vec(),
+            login_command: claude::LOGIN_COMMAND,
+            install_steps: claude::install_steps(),
+            can_install: claude::can_install(),
+        }
+    }
 }
 
 impl Status {
@@ -202,6 +248,10 @@ impl Status {
     /// instructions are the owner's.
     pub fn for_a_person(self) -> Status {
         let detail = match (self.ready, self.cloud) {
+            (true, true) if self.mode == Mode::Subscription => "Answers come from Claude, through \
+                Claude Code on this machine. What you ask leaves the house, with the names and \
+                states of the devices in your rooms and your own automations."
+                .to_owned(),
             (true, true) => "Answers come from a model outside the house. What you ask leaves it, \
                 with the names and states of the devices in your rooms and your own automations."
                 .to_owned(),
@@ -234,6 +284,7 @@ impl Status {
             context: self.context,
             instructions: String::new(),
             instructions_max: 0,
+            subscription: SubscriptionStatus::default(),
         }
     }
 }
@@ -452,7 +503,11 @@ async fn status(env: &Env<'_>, data_dir: &Path) -> Status {
     let is_loaded = active.is_some_and(|model| model.loaded);
     let local_ready = file.mode == Mode::Local && ollama_up && is_loaded;
     let cloud = cloud_ready(&file, has_key);
-    let ready = local_ready || cloud;
+    // Only a person who chose Claude Code has their login looked at on every reading: the
+    // Settings card asks for it by itself when it is opened.
+    let claude = claude::inspect(file.mode == Mode::Subscription).await;
+    let claude_ready = file.mode == Mode::Subscription && claude.health == claude::Health::Ready;
+    let ready = local_ready || cloud || claude_ready;
     let detail = if ready {
         match file.mode {
             Mode::Local => format!("{} is running on this machine.", file.local.tag),
@@ -460,11 +515,41 @@ async fn status(env: &Env<'_>, data_dir: &Path) -> Status {
                 "Answers come from {} at {}. What you ask leaves the house, and with it device names and states, your automations, the floorplan, Irori's settings and lines of its log.",
                 file.cloud.model, file.cloud.base_url
             ),
+            Mode::Subscription => format!(
+                "Answers come from Claude, through the Claude Code on this machine{}. What you ask \
+                 leaves the house, and with it device names and states, your automations, the \
+                 floorplan, Irori's settings and lines of its log. Anthropic's terms apply to \
+                 your use of your subscription.",
+                if file.subscription.model.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", file.subscription.model)
+                }
+            ),
             Mode::Off => String::new(),
         }
     } else {
         match file.mode {
-            Mode::Off => "Choose a model on this machine, or a cloud API.".to_owned(),
+            Mode::Off => {
+                "Choose a model on this machine, a cloud API, or your Claude subscription."
+                    .to_owned()
+            }
+            Mode::Subscription => match &claude.health {
+                claude::Health::NotFound => "Claude Code was not found on this machine.".to_owned(),
+                claude::Health::TooOld => format!(
+                    "Claude Code {} is older than {}. Run `claude update`.",
+                    claude.version.as_deref().unwrap_or("?"),
+                    claude::MIN_VERSION.map(|n| n.to_string()).join(".")
+                ),
+                claude::Health::NotSignedIn => format!(
+                    "Claude Code is not signed in. Run `{}` in a terminal.",
+                    claude::LOGIN_COMMAND
+                ),
+                claude::Health::Broken(problem) => problem.clone(),
+                claude::Health::Installed | claude::Health::Ready => {
+                    "Claude Code is not ready.".to_owned()
+                }
+            },
             Mode::Local if !ollama_up => format!(
                 "Ollama is not running on this machine yet. Install and download puts it here along with {DEFAULT_TAG}."
             ),
@@ -491,11 +576,18 @@ async fn status(env: &Env<'_>, data_dir: &Path) -> Status {
     };
     let model = if local_ready {
         Some(file.local.tag.clone())
-    } else if cloud {
+    } else if claude_ready {
+        Some(if file.subscription.model.is_empty() {
+            "Claude".to_owned()
+        } else {
+            format!("Claude {}", file.subscription.model)
+        })
+    } else if cloud && file.mode == Mode::Cloud {
         Some(file.cloud.model.clone())
     } else {
         None
     };
+    let subscription = SubscriptionStatus::read(&file, &claude);
     Status {
         ready,
         mode: file.mode,
@@ -513,7 +605,8 @@ async fn status(env: &Env<'_>, data_dir: &Path) -> Status {
         preset: file.cloud.preset,
         base_url: file.cloud.base_url,
         cloud_model: file.cloud.model,
-        cloud: file.mode == Mode::Cloud,
+        cloud: matches!(file.mode, Mode::Cloud | Mode::Subscription),
+        subscription,
         local_context: file.local.context,
         context_min: irori_assist::CONTEXT_MIN,
         context_max: irori_assist::CONTEXT_MAX,
@@ -536,7 +629,8 @@ pub async fn save(
             "off" => Mode::Off,
             "local" => Mode::Local,
             "cloud" => Mode::Cloud,
-            _ => return Err("mode is off, local, or cloud".to_owned()),
+            "subscription" => Mode::Subscription,
+            _ => return Err("mode is off, local, cloud, or subscription".to_owned()),
         };
     }
     if let Some(tag) = body.get("local_tag").and_then(|value| value.as_str()) {
@@ -559,6 +653,18 @@ pub async fn save(
     if let Some(model) = body.get("model").and_then(|value| value.as_str()) {
         file.cloud.model = model.to_owned();
     }
+    if let Some(model) = body
+        .get("subscription_model")
+        .and_then(|value| value.as_str())
+    {
+        file.subscription.model = model.to_owned();
+    }
+    if let Some(effort) = body
+        .get("subscription_effort")
+        .and_then(|value| value.as_str())
+    {
+        file.subscription.effort = effort.to_owned();
+    }
     if let Some(text) = body.get("instructions").and_then(|value| value.as_str()) {
         file.instructions = text.to_owned();
     }
@@ -579,6 +685,7 @@ pub async fn save(
         room_for(data_dir, &file.local.tag, before.2, file.local.context).await?;
     }
     write_file(&config.dir().await, &file)?;
+    claude::forget();
     // The model that stops being the one in use gives its memory back now: two of them
     // don't fit on a small machine.
     if before.0 == Mode::Local
@@ -1145,7 +1252,7 @@ async fn answer(
         let _ = tx.send(ChatEvent::Error(picture.detail)).await;
         return;
     }
-    let provider = match provider_for(&file, &key, picture.context) {
+    let provider = match provider_for(&file, &key, picture.context, data_dir) {
         Ok(provider) => provider,
         Err(error) => {
             let _ = tx.send(ChatEvent::Error(error)).await;
@@ -1176,6 +1283,16 @@ async fn answer(
         }
     };
     let earlier = &turns[..];
+    if matches!(provider, Provider::Claude(_)) && attachment.is_some() {
+        let _ = tx
+            .send(ChatEvent::Error(
+                "Claude Code is run here as text only, so it cannot read a picture or PDF. Choose \
+                 a cloud model or a model on this machine in Settings to draw a floor from one."
+                    .into(),
+            ))
+            .await;
+        return;
+    }
     // Ollama takes pictures but not a PDF.
     if provider.local() && attachment.as_ref().is_some_and(Attachment::is_pdf) {
         let _ = tx
@@ -1528,7 +1645,7 @@ pub async fn check(config: &Config) -> Result<(), String> {
         return Err("No cloud model is chosen.".to_owned());
     }
     let key = config.assistant_key().await.unwrap_or_default();
-    let provider = provider_for(&file, &key, 0)?;
+    let provider = provider_for(&file, &key, 0, &config.dir().await)?;
     let conversation =
         Conversation::from_turns("Answer with the one word: ok", &[], "Are you there?");
     let (tx, mut rx) = mpsc::channel(64);
@@ -1693,6 +1810,8 @@ enum Provider {
         /// The context it is loaded with, in tokens.
         context: u64,
     },
+    /// The person's own Claude Code, run on this machine.
+    Claude(claude::Settings),
 }
 
 impl Provider {
@@ -1715,7 +1834,12 @@ impl Provider {
 }
 
 /// `context` is what the model in use is loaded with, for a model on this machine.
-fn provider_for(file: &AssistantFile, key: &str, context: u64) -> Result<Provider, String> {
+fn provider_for(
+    file: &AssistantFile,
+    key: &str,
+    context: u64,
+    data_dir: &Path,
+) -> Result<Provider, String> {
     match file.mode {
         Mode::Local => Ok(Provider::Ollama {
             think: file.local.tag == DEFAULT_TAG,
@@ -1732,6 +1856,12 @@ fn provider_for(file: &AssistantFile, key: &str, context: u64) -> Result<Provide
             key: key.to_owned(),
             model: file.cloud.model.clone(),
         }),
+        Mode::Subscription => Ok(Provider::Claude(claude::Settings {
+            path: claude::locate().ok_or("Claude Code was not found on this machine.")?,
+            model: file.subscription.model.clone(),
+            effort: file.subscription.effort.clone(),
+            work_dir: data_dir.join("claude"),
+        })),
         Mode::Off => Err("Choose a model in Settings.".into()),
     }
 }
@@ -1823,6 +1953,9 @@ async fn complete(
 ) -> Result<(Outcome, u64), String> {
     let client = client();
     let (request, key) = match provider {
+        Provider::Claude(settings) => {
+            return complete_claude(settings, conversation, tools_for, tx).await;
+        }
         Provider::OpenAi { url, key, model } => {
             let mut body = json!({
                 "model": model,
@@ -1928,6 +2061,7 @@ async fn complete(
             Provider::OpenAi { .. } => openai.push(&chunk),
             Provider::Ollama { .. } => ollama.push(&chunk),
             Provider::Anthropic { .. } => anthropic.push(&chunk),
+            Provider::Claude(_) => Vec::new(),
         };
         for piece in pieces {
             match piece {
@@ -2189,6 +2323,112 @@ fn building_of(written: &[(String, String)]) -> Value {
 
 /// How often the page is sent a dashboard as the model writes it.
 const BUILDING_EVERY: Duration = Duration::from_millis(250);
+
+/// One round through the person's own Claude Code. It is asked as a plain model: Irori's tools
+/// are described in the prompt and come back as `<tool_call>` blocks, so that Irori runs them
+/// under its own checks and Claude Code's tools stay off.
+async fn complete_claude(
+    settings: &claude::Settings,
+    conversation: &Conversation,
+    tools_for: Option<(&str, bool, bool)>,
+    tx: &mpsc::Sender<ChatEvent>,
+) -> Result<(Outcome, u64), String> {
+    let tools = tools_for.map(|(scope, drawing, owner)| anthropic_tools(scope, drawing, owner));
+    let said: Vec<(&str, String)> = conversation
+        .items
+        .iter()
+        .map(|item| match item {
+            Item::User(text) | Item::Shown(text, _) => ("user", text.clone()),
+            Item::Assistant(text) => ("assistant", text.clone()),
+            Item::Call(call) => (
+                "assistant",
+                format!(
+                    "<tool_call>{}</tool_call>",
+                    json!({
+                        "name": call.name,
+                        "arguments": serde_json::from_str::<Value>(&call.arguments)
+                            .unwrap_or(Value::Null),
+                    })
+                ),
+            ),
+            Item::Result { name, body, .. } => ("tool_result", format!("{name}: {body}")),
+        })
+        .collect();
+    let prompt = claude::prompt(&conversation.system, tools.as_ref(), &said);
+    let mut run = claude::Run::start(settings, &prompt).await?;
+    let mut splitter = claude::Splitter::default();
+    let mut text = String::new();
+    let mut counted = (None, None);
+    let show = async |words: String, text: &mut String| {
+        if words.is_empty() {
+            return Ok(());
+        }
+        text.push_str(&words);
+        tx.send(ChatEvent::Delta(words))
+            .await
+            .map_err(|_| CLIENT_LEFT.to_owned())
+    };
+    while let Some(event) = waited(tx, QUIET, run.next())
+        .await?
+        .map_err(|error| claude_said(&error))?
+    {
+        match event {
+            claude::Event::Text(delta) => show(splitter.push(&delta), &mut text).await?,
+            claude::Event::Done {
+                text: whole,
+                failed,
+                prompt,
+                output,
+            } => {
+                if failed {
+                    return Err(claude_said(if whole.is_empty() {
+                        "Claude Code reported an error."
+                    } else {
+                        &whole
+                    }));
+                }
+                // An older Claude Code does not stream: the whole answer comes at the end.
+                show(splitter.push(&whole), &mut text).await?;
+                counted = (prompt, output);
+            }
+        }
+    }
+    let (rest, calls) = splitter.finish();
+    show(rest, &mut text).await?;
+    let about = conversation.about();
+    let prompt = counted
+        .0
+        .filter(|prompt| *prompt >= about / 2)
+        .unwrap_or(about);
+    let used = prompt + counted.1.unwrap_or_else(|| tokens_in(text.chars().count()));
+    if tools_for.is_none() || calls.is_empty() {
+        Ok((Outcome::Text(text), used))
+    } else {
+        Ok((Outcome::Tools { said: text, calls }, used))
+    }
+}
+
+/// What Claude Code said went wrong, with the ones a person can do something about put plainly.
+fn claude_said(error: &str) -> String {
+    let lower = error.to_lowercase();
+    if lower.contains("/login")
+        || lower.contains("not logged in")
+        || lower.contains("invalid api key")
+        || lower.contains("authentication")
+    {
+        return format!(
+            "Claude Code is not signed in. Run `{}` in a terminal, then ask again.",
+            claude::LOGIN_COMMAND
+        );
+    }
+    if lower.contains("limit") || lower.contains("usage") {
+        return format!(
+            "Claude Code says your plan's usage limit is reached: {error}. Ask again later, or \
+             choose another model in Settings."
+        );
+    }
+    error.to_owned()
+}
 
 /// Waits for `work`, but not past the page leaving or the far end going quiet.
 async fn waited<T>(
@@ -3726,6 +3966,11 @@ async fn settings_picture(env: &Env<'_>, status: &Status) -> SettingsPicture {
             "A cloud model answers: {} at {}.",
             status.cloud_model, status.base_url
         ),
+        Mode::Subscription => format!(
+            "Claude answers through Claude Code on this machine, signed in to the person's own \
+             subscription: {}.",
+            status.detail
+        ),
     }];
     assistant.push(format!(
         "A cloud API key is {}. The key itself is never shown.",
@@ -5038,6 +5283,82 @@ pub fn model_log(data_dir: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in `claude` that answers a question with a tool call the first time and with
+    /// words once it has been given a result. Nothing here touches a real login.
+    #[cfg(unix)]
+    #[allow(clippy::unwrap_used)]
+    fn stand_in(dir: &Path) -> claude::Settings {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("claude");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\n\
+             cat > \"$0.prompt\"\n\
+             if grep -q '^read_flow: ' \"$0.prompt\"; then\n\
+               printf '%s\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"It is on.\"}}}'\n\
+             else\n\
+               printf '%s\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Looking.\\n<tool_\"}}}'\n\
+               printf '%s\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"call>{\\\"name\\\":\\\"read_flow\\\",\\\"arguments\\\":{\\\"id\\\":\\\"kettle\\\"}}</tool_call>\"}}}'\n\
+             fi\n\
+             printf '%s\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"\",\"usage\":{\"input_tokens\":9000,\"output_tokens\":4}}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        claude::Settings {
+            path,
+            model: String::new(),
+            effort: String::new(),
+            work_dir: dir.join("work"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::unwrap_used)]
+    #[tokio::test]
+    async fn claude_code_is_asked_for_tools_and_given_their_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = stand_in(dir.path());
+        let mut conversation =
+            Conversation::from_turns("You are the assistant.", &[], "Is the kettle flow on?");
+        let (tx, mut rx) = mpsc::channel(64);
+        let tools = Some(("automation:kettle", false, true));
+        let (outcome, used) = complete_claude(&settings, &conversation, tools, &tx)
+            .await
+            .unwrap();
+        let Outcome::Tools { said, calls } = outcome else {
+            let script = std::fs::read_to_string(dir.path().join("claude")).unwrap();
+            panic!("it asked for a tool: {script}");
+        };
+        // The words before the call are shown, and the call itself never is.
+        assert_eq!(said, "Looking.\n");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "read_flow");
+        assert!(used >= 9000);
+        let mut shown = String::new();
+        while let Ok(ChatEvent::Delta(words)) = rx.try_recv() {
+            shown.push_str(&words);
+        }
+        assert_eq!(shown, "Looking.\n");
+        // What Claude Code was handed has Irori's tools in it, and none of its own.
+        let prompt = std::fs::read_to_string(dir.path().join("claude.prompt")).unwrap();
+        assert!(prompt.contains("You are the assistant.") && prompt.contains("- read_flow:"));
+
+        conversation.tool(&calls[0], "{\"enabled\":true}");
+        let (outcome, _) = complete_claude(&settings, &conversation, tools, &tx)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, Outcome::Text(text) if text == "It is on."));
+        let prompt = std::fs::read_to_string(dir.path().join("claude.prompt")).unwrap();
+        assert!(prompt.contains("<tool_result>\nread_flow: {\"enabled\":true}"));
+    }
+
+    #[test]
+    fn a_sign_in_problem_says_what_to_run() {
+        assert!(claude_said("Invalid API key · Please run /login").contains("claude auth login"));
+        assert!(claude_said("You've reached your usage limit").contains("usage limit"));
+        assert_eq!(claude_said("boom"), "boom");
+    }
 
     #[test]
     fn a_dashboard_draft_needs_a_name_an_icon_and_the_ask_button() {

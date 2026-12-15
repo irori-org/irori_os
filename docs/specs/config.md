@@ -668,7 +668,7 @@ read by the assistant in the `irori` binary, not by the shared loader in `irori-
 file that does not parse is logged and treated as absent.
 
 ```toml
-mode = "off"            # "off", "local", or "cloud"
+mode = "off"            # "off", "local", "cloud", or "subscription"
 instructions = ""       # what the assistant is told to keep to, in your words; left out when empty
 
 [local]
@@ -679,6 +679,10 @@ context = 4096          # tokens of conversation the model is loaded with room f
 preset = "openai"       # "openai", "anthropic", "grok", or "compatible"
 base_url = "https://api.openai.com/v1"
 model = ""
+
+[subscription]
+model = ""              # a Claude Code alias such as "sonnet", or a full name; empty is its default
+effort = ""             # "low", "medium", "high", "xhigh", "max"; empty is its default
 ```
 
 `local.tag` is a name Ollama already understands (`qwen3:1.7b`, any other tag from the
@@ -692,6 +696,30 @@ Settings shows as the model log. Uninstalling removes that directory. An Ollama 
 installed yourself is used as it is and never removed. Unpacking needs `tar`, and `zstd` on
 Linux. A tag that is larger than the free memory on the machine can be downloaded and still
 not be used.
+
+`mode = "subscription"` answers through the person's own Claude Code, the `claude` program,
+run on the machine Irori runs on and signed in to their Claude plan. Irori starts the program
+and reads what it prints. It never reads, copies or stores Claude's sign-in, and it makes no
+request to Anthropic itself. Claude Code's own tools are switched off: Irori's tools are
+described in the prompt and run by Irori, under the same checks as for any other model. Each
+round starts one `claude -p` process with no saved session, in an empty `claude/` folder in the
+data directory, with `ANTHROPIC_API_KEY` and its like taken out of its environment so the plan,
+not a key, pays. The question goes in on standard input.
+
+Irori looks for `claude` in `IRORI_CLAUDE_PATH` when that is set (and nowhere else then),
+otherwise on the search path, then in `~/.local/bin` and `~/.claude/local`. It needs version
+2.1.248 or later and a sign-in (`claude auth login`, which the person runs themselves). Settings
+shows Claude Code as not found, too old, not signed in or ready. When it is not found, Settings
+offers to install it, shows what that does, and only on a click downloads Anthropic's installer
+from `https://claude.ai/install.sh` and runs it with `bash`, which puts Claude Code under the
+`.local/bin` of the account Irori runs as. Installing is offered on macOS and Linux only.
+
+What does not work in this mode: drawing a floor from a picture or PDF (Claude Code is run as
+text only); remote use where Claude Code is on another machine; and setting the sampling
+parameters. In Docker, Claude Code must be installed in the image or the volume and signed in
+as the account Irori runs as, and a sign-in does not survive a container that is recreated
+unless that account's home is kept. Use is for the person's own use under Anthropic's terms for
+their plan; the plan's usage limits apply.
 
 `local.context` is how many tokens the model holds at once: the picture of the home it is
 handed, the conversation so far, and its answer. It is between 2048 and 262144, and a model is
