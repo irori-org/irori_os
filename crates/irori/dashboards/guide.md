@@ -133,6 +133,10 @@ Temperatures are °C. Timestamps are RFC 3339 in UTC; show them in the device's 
    control, only if you cannot tell. Read the home first, so the entity ids are real.
 2. Write the folder. Keep the page responsive: it may be shown full-screen on a tablet and in a
    narrow phone screen.
+   Anything a press or a hold opens, such as a brightness slider or a menu, opens over the
+   page where it is seen (`position: fixed`, for example as a sheet at the bottom of the screen),
+   never below the last card, where a phone shows nothing. A hold needs `user-select: none`
+   and `-webkit-touch-callout: none` on the button, or the phone selects its text instead.
 3. Inside Irori's assistant, write each file of the page in your answer, in full, between a line
    ```` ```file:<path> ```` and a line ```` ``` ````, then call `propose_dashboard` with the id
    and `dashboard`, without `files`. The person sees the page appear as you write it, so write

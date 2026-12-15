@@ -242,7 +242,10 @@ entity ids. A proposal is checked like
 a save, then kept as the dashboard's draft in the data directory, `dashboard-drafts/<id>/`. Only
 the latest draft is kept, and it is not backed up. The shell opens it at `/d/<id>?draft=<n>`,
 with **Save** and **Discard** above it, and the Dashboards page lists it until it is saved or
-discarded, so a draft of a new dashboard is not lost when its chat is closed. Save sends it
+discarded, so a draft of a new dashboard is not lost when its chat is closed. An owner sees the
+waiting draft at `/d/<id>` too, however the page is reached (the sidebar, a reload); a kiosk
+shows what is saved. The answer runs on in Irori when the page is left, and a draft of another
+dashboard than the one on show does not take the screen. Save sends it
 through `PUT /api/dashboards/<id>`, so it is checked again, kept as a version and logged. Saving
 drops the draft; Discard deletes it. A model on this machine
 has no tools: it explains and points to the guide.

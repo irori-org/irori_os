@@ -140,7 +140,7 @@ pub fn Dashboards() -> impl IntoView {
         })
     };
     load();
-    lay_desk();
+    lay_desk(None);
     let more_of = RwSignal::new(None::<DashboardEntry>);
     view! {
         <div class="page-head">
@@ -501,6 +501,8 @@ pub fn DashboardPage() -> impl IntoView {
     let query = use_query_map();
     let id = Memo::new(move |_| params.read().get("id").unwrap_or_default());
     let kiosk = Memo::new(move |_| query.read().get("kiosk").is_some());
+    let Session(session) = expect_context::<Session>();
+    let owner = Memo::new(move |_| session.with(|s| s.as_ref().is_none_or(|s| s.owner)));
     let theme = Memo::new(move |_| {
         query
             .read()
@@ -522,16 +524,17 @@ pub fn DashboardPage() -> impl IntoView {
             let _ = root.class_list().remove_1("kiosk");
         }
     });
-    let Session(session) = expect_context::<Session>();
-    let owner = Memo::new(move |_| session.with(|s| s.as_ref().is_none_or(|s| s.owner)));
     let list = expect_context::<BoardList>();
     let chats = StoredValue::new(expect_context::<crate::assistant::Chats>());
     let scope = Memo::new(move |_| format!("dashboard:{}", id.get()));
     let chat = move || chats.with_value(|chats| chats.board_chat(&scope.get()));
-    // `?draft=<n>`: the assistant's draft, shown in place of the saved dashboard until it is
-    // saved or discarded.
-    let drafting = Memo::new(move |_| query.read().get("draft").is_some());
-    lay_desk();
+    // The assistant's draft, shown to an owner in place of the saved dashboard until it is saved
+    // or discarded, however the page was reached: from the sidebar, another tab or a reload.
+    // `?draft=<n>` only makes each new draft load again. A kiosk shows what is saved.
+    let drafting = Memo::new(move |_| {
+        query.read().get("draft").is_some() || (!kiosk.get() && owner.get())
+    });
+    lay_desk(Some(id));
     let entry = RwSignal::new(None::<Result<Option<DashboardEntry>, String>>);
     let draft = RwSignal::new(None::<api::DashboardDraft>);
     let reload = RwSignal::new(0u32);
@@ -1181,8 +1184,9 @@ thread_local! {
     static LAID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// While a Dashboards page is open, a draft the assistant writes opens on this screen.
-fn lay_desk() {
+/// While a Dashboards page is open, a draft the assistant writes is listed, and opens on this
+/// screen when it is of the dashboard `shown` here.
+fn lay_desk(shown: Option<Memo<String>>) {
     let desk = expect_context::<crate::assistant::Chats>().dashboard_desk();
     let list = expect_context::<BoardList>();
     let navigate = use_navigate();
@@ -1195,7 +1199,11 @@ fn lay_desk() {
             return;
         };
         list.refresh();
-        navigate(&format!("/d/{id}?draft={n}"), Default::default());
+        // A draft of another dashboard than the one on show waits for its own page: the person
+        // went elsewhere, and is not pulled back.
+        if shown.is_some_and(|shown| shown.get_untracked() == id) {
+            navigate(&format!("/d/{id}?draft={n}"), Default::default());
+        }
     })));
     on_cleanup(move || {
         if LAID.with(std::cell::Cell::get) == mine {
