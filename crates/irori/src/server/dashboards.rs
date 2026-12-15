@@ -326,6 +326,8 @@ struct Draft {
     saved: Saved,
 }
 
+// Only the assistant drafts, so a build without it leaves this unused.
+#[cfg_attr(not(feature = "assist"), allow(dead_code))]
 /// Keeps `saved` as the draft of dashboard `id`, in place of the one before. Answers which draft
 /// it is: one more than the last, so a page showing the last one knows to load this one.
 pub fn save_draft(data: &FsPath, id: &DashboardId, saved: &Saved) -> Result<u32, String> {
@@ -382,12 +384,16 @@ fn blank() -> Saved {
     }
 }
 
+// Only the assistant drafts, so a build without it leaves this unused.
+#[cfg_attr(not(feature = "assist"), allow(dead_code))]
 /// Whether dashboard `id` has only just been started: nothing saved, and no draft yet but the
 /// blank one.
 pub fn is_blank(config: &FsPath, data: &FsPath, id: &DashboardId) -> bool {
     one(config, id).is_none() && read_draft_file(data, id).is_some_and(|draft| draft.n == 0)
 }
 
+// Only the assistant drafts, so a build without it leaves this unused.
+#[cfg_attr(not(feature = "assist"), allow(dead_code))]
 /// The draft of dashboard `id`, when the assistant has written one.
 pub fn draft_of(data: &FsPath, id: &DashboardId) -> Option<Saved> {
     read_draft_file(data, id)
@@ -614,6 +620,7 @@ async fn remove(
     if matches!(removed, Ok(true)) {
         drop_draft(data_dir(&state), &id);
         // Its chat goes with it, so a dashboard given the same id later starts afresh.
+        #[cfg(feature = "assist")]
         if let Err(why) =
             crate::assistant::clear_for_all(&state.0.db.path, &format!("dashboard:{id}"))
         {
@@ -729,6 +736,7 @@ async fn create(
     };
     trail.target(id.as_str());
     // The id may have been a dashboard's that was discarded: its chat goes with it.
+    #[cfg(feature = "assist")]
     if let Err(why) = crate::assistant::clear_for_all(&state.0.db.path, &format!("dashboard:{id}"))
     {
         return refused(StatusCode::INTERNAL_SERVER_ERROR, why);

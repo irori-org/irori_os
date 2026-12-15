@@ -91,6 +91,13 @@ pub fn BoardLinks() -> impl IntoView {
     }
 }
 
+thread_local! {
+    /// The dashboard just started with Create dashboard and its blank draft, for its page to
+    /// start from instead of reading them again.
+    static STARTED: std::cell::RefCell<Option<(String, api::DashboardDraft)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Starts a new dashboard and opens it: a tab of its own in the sidebar, with the assistant in
 /// the middle of it, waiting to be told what to draw.
 #[component]
@@ -109,7 +116,19 @@ pub fn CreateDashboard() -> impl IntoView {
             match api::create_dashboard().await {
                 Ok(id) => {
                     trouble.set(None);
-                    list.refresh();
+                    // Its blank draft and the sidebar's new tab are read before leaving, so the
+                    // new page is whole when the page change starts and nothing appears after it.
+                    if let Ok(found) = api::dashboard_draft(&id).await {
+                        STARTED.with_borrow_mut(|started| {
+                            *started = Some((id.as_str().to_owned(), found));
+                        });
+                    }
+                    match api::fetch_dashboards().await {
+                        Ok(listed) => {
+                            let _ = list.0.try_set(listed);
+                        }
+                        Err(_) => list.refresh(),
+                    }
                     navigate(&format!("/d/{id}"), Default::default());
                 }
                 Err(why) => trouble.set(Some(why)),
@@ -199,7 +218,11 @@ pub fn Dashboards() -> impl IntoView {
 
 /// One dashboard in the list, or a draft of a new one.
 #[component]
-fn Card(entry: DashboardEntry, owner: bool, more_of: RwSignal<Option<DashboardEntry>>) -> impl IntoView {
+fn Card(
+    entry: DashboardEntry,
+    owner: bool,
+    more_of: RwSignal<Option<DashboardEntry>>,
+) -> impl IntoView {
     let saved = entry.version > 0;
     let open = open_address(&entry);
     let badge = if saved {
@@ -267,17 +290,26 @@ fn shared_words(entry: &DashboardEntry) -> String {
 /// Everything a card had no room for: the whole description, what it reaches, its versions,
 /// and Delete.
 #[component]
-fn More(entry: DashboardEntry, owner: bool, reload: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
+fn More(
+    entry: DashboardEntry,
+    owner: bool,
+    reload: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
     let trouble = RwSignal::new(None::<String>);
     let id = entry.id.clone();
     let saved = entry.version > 0;
-    let waiting = (owner && saved).then_some(entry.draft).flatten().map(|n| format!("/d/{id}?draft={n}"));
+    let waiting = (owner && saved)
+        .then_some(entry.draft)
+        .flatten()
+        .map(|n| format!("/d/{id}?draft={n}"));
     let remove = {
         let id = id.clone();
         let name = entry.name.clone();
         move |_| {
             let asked = if saved {
-                format!("Delete the dashboard \"{name}\" and all of its versions? This cannot be undone.")
+                format!(
+                    "Delete the dashboard \"{name}\" and all of its versions? This cannot be undone."
+                )
             } else {
                 format!("Delete the draft \"{name}\"? It was never saved.")
             };
@@ -363,7 +395,11 @@ fn kinds(patterns: &[String]) -> String {
         }
     }
     // "lights" covers "some lights".
-    let all: Vec<String> = words.iter().filter(|w| !w.starts_with("some ")).cloned().collect();
+    let all: Vec<String> = words
+        .iter()
+        .filter(|w| !w.starts_with("some "))
+        .cloned()
+        .collect();
     words.retain(|word| match word.strip_prefix("some ") {
         Some(rest) => !all.iter().any(|whole| whole == rest),
         None => true,
@@ -403,7 +439,10 @@ fn plural(domain: &str) -> String {
 
 /// A dashboard's kept versions, newest first, each of which can be restored.
 #[component]
-fn Versions(id: irori_types::DashboardId, reload: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
+fn Versions(
+    id: irori_types::DashboardId,
+    reload: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
     let versions = RwSignal::new(None::<Result<Vec<api::DashboardVersion>, String>>);
     {
         let id = id.clone();
@@ -531,19 +570,31 @@ pub fn DashboardPage() -> impl IntoView {
     // The assistant's draft, shown to an owner in place of the saved dashboard until it is saved
     // or discarded, however the page was reached: from the sidebar, another tab or a reload.
     // `?draft=<n>` only makes each new draft load again. A kiosk shows what is saved.
-    let drafting = Memo::new(move |_| {
-        query.read().get("draft").is_some() || (!kiosk.get() && owner.get())
-    });
+    let drafting =
+        Memo::new(move |_| query.read().get("draft").is_some() || (!kiosk.get() && owner.get()));
     lay_desk(Some(id));
     let entry = RwSignal::new(None::<Result<Option<DashboardEntry>, String>>);
     let draft = RwSignal::new(None::<api::DashboardDraft>);
+    // Just started with Create dashboard: drawn at once from what was read there.
+    let started = STARTED
+        .with_borrow_mut(Option::take)
+        .filter(|(started, _)| *started == id.get_untracked())
+        .and_then(|(started, found)| {
+            let dashboard_id = started.parse::<irori_types::DashboardId>().ok()?;
+            entry.set(Some(Ok(Some(drafted(&dashboard_id, &found, None)))));
+            draft.set(Some(found));
+            Some(started)
+        });
     let reload = RwSignal::new(0u32);
-    Effect::new(move |_| {
+    Effect::new(move |before: Option<()>| {
         let id = id.get();
         let drafting = drafting.get();
         // The draft's number is in the address, so a new draft loads again.
         query.track();
         reload.track();
+        if before.is_none() && started.as_deref() == Some(id.as_str()) {
+            return;
+        }
         spawn_local(async move {
             let saved = api::fetch_dashboards()
                 .await
@@ -554,10 +605,17 @@ pub fn DashboardPage() -> impl IntoView {
             let waiting = matches!(&saved, Ok(Some(entry)) if entry.draft.is_some());
             let drafting = drafting && (waiting || query.read_untracked().get("draft").is_some());
             let saved = if never_saved { Ok(None) } else { saved };
-            let found = match (drafting || never_saved, id.parse::<irori_types::DashboardId>()) {
+            let found = match (
+                drafting || never_saved,
+                id.parse::<irori_types::DashboardId>(),
+            ) {
                 (true, Ok(dashboard_id)) => match api::dashboard_draft(&dashboard_id).await {
                     Ok(found) => {
-                        let shown = drafted(&dashboard_id, &found, saved.as_ref().ok().cloned().flatten());
+                        let shown = drafted(
+                            &dashboard_id,
+                            &found,
+                            saved.as_ref().ok().cloned().flatten(),
+                        );
                         draft.set(Some(found));
                         Ok(Some(shown))
                     }
@@ -577,9 +635,7 @@ pub fn DashboardPage() -> impl IntoView {
     // Nothing in it yet: started, and waiting for its first draft.
     let blank = Memo::new(move |_| {
         draft.with(|draft| draft.as_ref().is_some_and(|draft| draft.n == 0))
-            && entry.with(|found| {
-                matches!(found, Some(Ok(Some(found))) if found.version == 0)
-            })
+            && entry.with(|found| matches!(found, Some(Ok(Some(found))) if found.version == 0))
     });
     // The chat beside the dashboard: open from `?chat`, from Ask, or from the page's own
     // button; always, while there is nothing else to show.
@@ -659,7 +715,8 @@ pub fn DashboardPage() -> impl IntoView {
                 match api::discard_dashboard_draft(&dashboard_id).await {
                     Ok(()) => {
                         let saved = api::fetch_dashboards().await.is_ok_and(|list| {
-                            list.iter().any(|entry| entry.id == dashboard_id && entry.version > 0)
+                            list.iter()
+                                .any(|entry| entry.id == dashboard_id && entry.version > 0)
                         });
                         list.refresh();
                         if saved {
@@ -701,12 +758,12 @@ pub fn DashboardPage() -> impl IntoView {
         spawn_local(async move {
             let files = match drafted {
                 Some(files) => Ok(files),
-                None => api::read_dashboard(&dashboard_id).await.map(|saved| saved.files),
+                None => api::read_dashboard(&dashboard_id)
+                    .await
+                    .map(|saved| saved.files),
             };
             let done = match files {
-                Ok(files) => {
-                    crate::log_window::write_to_clipboard(&one_file(&files)).await
-                }
+                Ok(files) => crate::log_window::write_to_clipboard(&one_file(&files)).await,
                 Err(_) => false,
             };
             copied.set(Some(done));
@@ -758,7 +815,10 @@ pub fn DashboardPage() -> impl IntoView {
         let navigate = navigate.clone();
         Callback::new(move |()| {
             if kiosk.get_untracked() {
-                navigate(&format!("/d/{}?chat", id.get_untracked()), Default::default());
+                navigate(
+                    &format!("/d/{}?chat", id.get_untracked()),
+                    Default::default(),
+                );
             } else {
                 chat_open.set(true);
             }
@@ -766,7 +826,9 @@ pub fn DashboardPage() -> impl IntoView {
     };
     let shown = move || {
         // The dashboard as it is being written, over whatever was there.
-        if let Some(files) = chat().building.with(|building| building.as_ref().map(files_of))
+        if let Some(files) = chat()
+            .building
+            .with(|building| building.as_ref().map(files_of))
             && !files.is_empty()
         {
             return view! { <BuildPreview files /> }.into_any();
@@ -927,20 +989,35 @@ pub fn DashboardPage() -> impl IntoView {
 
 /// Glyphs to choose from by hand: line drawings in a 24 by 24 box, as the assistant draws them.
 const GLYPHS: &[(&str, &str)] = &[
-    ("Dashboard", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"),
+    (
+        "Dashboard",
+        "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+    ),
     ("Home", "M3 11l9-7 9 7M5 10v10h14V10"),
-    ("Light", "M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z"),
-    ("Sun", "M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"),
+    (
+        "Light",
+        "M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z",
+    ),
+    (
+        "Sun",
+        "M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
+    ),
     ("Moon", "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"),
     ("Door", "M6 21V3h12v18M3 21h18M14 12h.01"),
     ("Lock", "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4"),
-    ("Temperature", "M14 14.8V4a2 2 0 0 0-4 0v10.8a4 4 0 1 0 4 0z"),
+    (
+        "Temperature",
+        "M14 14.8V4a2 2 0 0 0-4 0v10.8a4 4 0 1 0 4 0z",
+    ),
     ("Water", "M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"),
     ("Screen", "M3 6h18v12H3zM8 21h8"),
     ("Camera", "M3 7h12v10H3zM15 10l6-3v10l-6-3"),
     ("Bed", "M3 18V7M3 12h18v6M21 18v-6M7 12V9h5v3"),
     ("Stairs", "M3 20h5v-5h5v-5h5V5h3"),
-    ("Plant", "M12 21V11M12 11c0-5 4-8 9-8 0 5-4 8-9 8zM12 14c0-3-3-5-7-5 0 3 3 5 7 5z"),
+    (
+        "Plant",
+        "M12 21V11M12 11c0-5 4-8 9-8 0 5-4 8-9 8zM12 14c0-3-3-5-7-5 0 3 3 5 7 5z",
+    ),
     ("Garage", "M3 21V9l9-6 9 6v12M7 21v-6h10v6M7 18h10"),
     ("Energy", "M13 2L4 14h7l-1 8 9-12h-7z"),
 ];
@@ -962,7 +1039,11 @@ fn NameEditor(
     if !icon.is_empty() && !GLYPHS.iter().any(|(_, path)| *path == icon) {
         glyphs.push(("Current".to_owned(), icon.clone()));
     }
-    glyphs.extend(GLYPHS.iter().map(|(label, path)| ((*label).to_owned(), (*path).to_owned())));
+    glyphs.extend(
+        GLYPHS
+            .iter()
+            .map(|(label, path)| ((*label).to_owned(), (*path).to_owned())),
+    );
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         if busy.get_untracked() {
@@ -1053,7 +1134,8 @@ fn one_file(files: &std::collections::BTreeMap<String, String>) -> String {
             let len = tag[at..].find('"')?;
             Some(tag[at..at + len].to_owned())
         };
-        if lower.starts_with("<link") && lower.contains("stylesheet")
+        if lower.starts_with("<link")
+            && lower.contains("stylesheet")
             && let Some(css) = attr("href").as_deref().and_then(own)
         {
             // Written in, a closing tag in the text would end it early.
@@ -1066,7 +1148,11 @@ fn one_file(files: &std::collections::BTreeMap<String, String>) -> String {
             && let Some(js) = attr("src").as_deref().and_then(own)
             && let Some(close) = rest.to_ascii_lowercase().find("</script>")
         {
-            let module = if lower.contains("module") { " type=\"module\"" } else { "" };
+            let module = if lower.contains("module") {
+                " type=\"module\""
+            } else {
+                ""
+            };
             let js = escape_closing(js, "</script");
             out.push_str(&format!("<script{module}>\n{js}\n</script>"));
             rest = &rest[close + "</script>".len()..];
@@ -1103,7 +1189,9 @@ fn files_of(building: &serde_json::Value) -> Vec<(String, String)> {
         .map(|files| {
             files
                 .iter()
-                .filter_map(|file| Some((file[0].as_str()?.to_owned(), file[1].as_str()?.to_owned())))
+                .filter_map(|file| {
+                    Some((file[0].as_str()?.to_owned(), file[1].as_str()?.to_owned()))
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -1139,8 +1227,7 @@ fn preview_document(files: &[(String, String)], dark: bool) -> String {
     let tokens: String = tokens
         .iter()
         .filter(|(name, value)| {
-            name.starts_with("--")
-                && !value.contains(['<', '>', '{', '}', ';'])
+            name.starts_with("--") && !value.contains(['<', '>', '{', '}', ';'])
         })
         .map(|(name, value)| format!("{name}: {value};"))
         .collect();
@@ -1159,7 +1246,8 @@ fn preview_document(files: &[(String, String)], dark: bool) -> String {
 fn BuildPreview(files: Vec<(String, String)>) -> impl IntoView {
     let chats = StoredValue::new(expect_context::<crate::assistant::Chats>());
     let params = use_params_map();
-    let scope = Memo::new(move |_| format!("dashboard:{}", params.read().get("id").unwrap_or_default()));
+    let scope =
+        Memo::new(move |_| format!("dashboard:{}", params.read().get("id").unwrap_or_default()));
     let dark = media("(prefers-color-scheme: dark)");
     let first = preview_document(&files, dark);
     let pages = [RwSignal::new(first), RwSignal::new(String::new())];
@@ -1292,7 +1380,10 @@ fn Board(
     }
 
     let post = move |reply: &Reply| {
-        let Some(target) = frame.get_untracked().and_then(|frame| frame.content_window()) else {
+        let Some(target) = frame
+            .get_untracked()
+            .and_then(|frame| frame.content_window())
+        else {
             return;
         };
         if let Ok(text) = serde_json::to_string(reply) {
@@ -1382,7 +1473,10 @@ fn Board(
         if request.irori != VERSION {
             return;
         }
-        let entity = request.args["entity_id"].as_str().unwrap_or_default().to_owned();
+        let entity = request.args["entity_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let refusal = match needs(&request.op) {
             Needs::Unknown => Some(format!("bridge 1 has no `{}`", request.op)),
             Needs::Read if !board.with_value(|b| b.may_read(&entity)) => Some(format!(
@@ -1448,8 +1542,15 @@ fn Board(
                 post(&Reply::answer(request.id, Ok(value)));
             }
             "command" => {
-                let command = request.args["command"].as_str().unwrap_or_default().to_owned();
-                let data = request.args.get("data").filter(|data| !data.is_null()).cloned();
+                let command = request.args["command"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let data = request
+                    .args
+                    .get("data")
+                    .filter(|data| !data.is_null())
+                    .cloned();
                 spawn_local(async move {
                     let result = match entity_id {
                         Ok(entity) if !command.is_empty() => api::act(&entity, &command, data)
@@ -1463,29 +1564,31 @@ fn Board(
             }
             "history" => spawn_local(async move {
                 let result = match entity_id {
-                    Ok(entity) => api::entity_history(&entity)
-                        .await
-                        .and_then(|history| {
-                            serde_json::to_value(history.states).map_err(|e| e.to_string())
-                        }),
+                    Ok(entity) => api::entity_history(&entity).await.and_then(|history| {
+                        serde_json::to_value(history.states).map_err(|e| e.to_string())
+                    }),
                     Err(why) => Err(why.to_string()),
                 };
                 post(&Reply::answer(request.id, result));
             }),
             "summary" => {
-                let since = request.args["since"].as_str().unwrap_or_default().to_owned();
+                let since = request.args["since"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
                 spawn_local(async move {
-                    let result = match entity_id {
-                        Ok(_) if since.is_empty() => {
-                            Err("give `since`, a time in RFC 3339".to_owned())
-                        }
-                        Ok(entity) => api::entity_summary(&entity, &since)
-                            .await
-                            .and_then(|(points, _)| {
-                                serde_json::to_value(points).map_err(|e| e.to_string())
-                            }),
-                        Err(why) => Err(why.to_string()),
-                    };
+                    let result =
+                        match entity_id {
+                            Ok(_) if since.is_empty() => {
+                                Err("give `since`, a time in RFC 3339".to_owned())
+                            }
+                            Ok(entity) => api::entity_summary(&entity, &since).await.and_then(
+                                |(points, _)| {
+                                    serde_json::to_value(points).map_err(|e| e.to_string())
+                                },
+                            ),
+                            Err(why) => Err(why.to_string()),
+                        };
                     post(&Reply::answer(request.id, result));
                 });
             }
@@ -1602,13 +1705,21 @@ mod tests {
                     .to_owned(),
             ),
             ("style.css".to_owned(), "p { color: red }".to_owned()),
-            ("app.js".to_owned(), "import { irori } from \"/irori/v1/irori.js\";".to_owned()),
+            (
+                "app.js".to_owned(),
+                "import { irori } from \"/irori/v1/irori.js\";".to_owned(),
+            ),
         ]);
         let page = one_file(&files);
-        assert!(page.contains("<style>\np { color: red }\n</style>"), "{page}");
+        assert!(
+            page.contains("<style>\np { color: red }\n</style>"),
+            "{page}"
+        );
         assert!(page.contains("href=\"/irori/v1/x.css\""), "{page}");
         assert!(
-            page.contains("<script type=\"module\">\nimport { irori } from \"/irori/v1/irori.js\";\n</script>"),
+            page.contains(
+                "<script type=\"module\">\nimport { irori } from \"/irori/v1/irori.js\";\n</script>"
+            ),
             "{page}"
         );
         assert!(!page.contains("src=\"./app.js\""), "{page}");
@@ -1620,11 +1731,13 @@ mod tests {
         let files = std::collections::BTreeMap::from([
             (
                 "index.html".to_owned(),
-                "<link rel=\"stylesheet\" href=\"s.css\"><script src=\"a.js\"></script>"
-                    .to_owned(),
+                "<link rel=\"stylesheet\" href=\"s.css\"><script src=\"a.js\"></script>".to_owned(),
             ),
             ("s.css".to_owned(), "/* </STYLE> */".to_owned()),
-            ("a.js".to_owned(), "x.innerHTML = `<script></script>`;".to_owned()),
+            (
+                "a.js".to_owned(),
+                "x.innerHTML = `<script></script>`;".to_owned(),
+            ),
         ]);
         let page = one_file(&files);
         assert!(page.contains("`<script><\\/script>`"), "{page}");
@@ -1647,9 +1760,15 @@ mod tests {
             ),
             "Shows sensors, cameras and thermostats. Controls lights and switches."
         );
-        assert_eq!(reach_words(&patterns(&["*"]), &[]), "Shows everything. Controls nothing.");
         assert_eq!(
-            reach_words(&[], &patterns(&["light.living_room_*", "light.*", "media_player.tv"])),
+            reach_words(&patterns(&["*"]), &[]),
+            "Shows everything. Controls nothing."
+        );
+        assert_eq!(
+            reach_words(
+                &[],
+                &patterns(&["light.living_room_*", "light.*", "media_player.tv"])
+            ),
             "Shows and controls lights and some media players."
         );
         assert_eq!(reach_words(&[], &[]), "Shows nothing yet.");
