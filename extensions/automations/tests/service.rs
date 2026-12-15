@@ -9,8 +9,9 @@ use irori_protocol::engine::{Caller, Incoming};
 use irori_protocol::{FromExt, ToExt};
 use irori_types::{
     Availability, BinarySensorCapabilities, BinarySensorState, Capabilities, Context, ContextId,
-    Entity, EntityId, EntityState, LightCapabilities, LightState, Name, Origin, SensorCapabilities,
-    SensorState, SensorValue, SensorValueType, State, Timestamp, UniqueId,
+    Entity, EntityId, EntityState, LightCapabilities, LightState, LockCapabilities, LockState,
+    LockStatus, Name, Origin, SensorCapabilities, SensorState, SensorValue, SensorValueType, State,
+    Timestamp, UniqueId,
 };
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
@@ -19,6 +20,7 @@ const MOTION: &str = "binary_sensor.demo_movement_motion";
 const LUX: &str = "sensor.demo_luminosity_illuminance";
 const OCCUPANCY: &str = "binary_sensor.demo_mmwave_occupancy";
 const LIGHT: &str = "light.demo_hall_light";
+const LOCK: &str = "lock.demo_front_door";
 
 fn id(s: &str) -> EntityId {
     s.parse().expect("an entity id")
@@ -88,6 +90,14 @@ fn home() -> (Vec<Entity>, Vec<EntityState>) {
                     rgb: false,
                 }),
             ),
+            entity(
+                LOCK,
+                Capabilities::Lock(LockCapabilities {
+                    open: false,
+                    requires_code: true,
+                    code_format: Some("^\\d{4}$".into()),
+                }),
+            ),
         ],
         vec![
             binary(MOTION, false),
@@ -106,6 +116,12 @@ fn home() -> (Vec<Entity>, Vec<EntityState>) {
                     color_mode: None,
                     color_temp_kelvin: None,
                     rgb: None,
+                }),
+            ),
+            state(
+                LOCK,
+                State::Lock(LockState {
+                    state: LockStatus::Locked,
                 }),
             ),
         ],
@@ -1858,4 +1874,152 @@ async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
         kept["flow"]["home_assistant"]["entity_id"],
         "automation.hall_light"
     );
+}
+
+/// Access codes from `secrets.toml` must be loaded before `Service::start_with_codes` resumes
+/// waiting runs or fires startup triggers, so neither kind of call fails looking up its code.
+#[tokio::test]
+async fn codes_are_in_place_before_startup_and_resumed_calls_run() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    std::fs::create_dir_all(dir.path().join("flows")).expect("mkdir");
+    let resumed_flow = serde_json::json!({
+        "id": "unlock_when_clear",
+        "name": "Unlock when motion clears",
+        "enabled": true,
+        "mode": "single",
+        "nodes": {
+            "moved": {
+                "type": "trigger",
+                "trigger": { "type": "state", "entity": MOTION, "to": true }
+            },
+            "clear": {
+                "type": "wait",
+                "until": { "type": "state", "entity": MOTION, "is": false },
+                "timeout": "10m"
+            },
+            "unlock": {
+                "type": "call",
+                "service": "lock.unlock",
+                "entity": LOCK,
+                "data": { "code": { "secret": "side_door" } }
+            }
+        },
+        "wires": [
+            ["moved", "clear"],
+            ["clear:matched", "unlock"]
+        ]
+    });
+    std::fs::write(
+        dir.path().join("flows/unlock_when_clear.json"),
+        serde_json::to_string_pretty(&resumed_flow).expect("json"),
+    )
+    .expect("wrote resumed flow");
+
+    let start = |codes: BTreeMap<String, String>| async {
+        let (core_end, engine_end) = tokio::io::duplex(1 << 20);
+        let (calls_tx, calls) = mpsc::unbounded_channel();
+        tokio::spawn(fake_core(core_end, calls_tx));
+        let (read, write) = tokio::io::split(engine_end);
+        let (_, client, _incoming) = irori_protocol::engine::connect(read, write)
+            .await
+            .expect("connects");
+        let store = Store::open(dir.path().join("flows"), dir.path().join("data"));
+        assert!(store.problems().is_empty(), "{:?}", store.problems());
+        let (service, answers) = Service::start_with_codes(client, store, codes)
+            .await
+            .expect("starts");
+        (service, answers, calls)
+    };
+
+    // First start: put `unlock_when_clear` into its waiting state on disk, then stop.
+    let (mut first, _answers, _calls) = start(BTreeMap::new()).await;
+    let mut moved = binary(MOTION, true);
+    moved.last_updated =
+        Timestamp::from_jiff(stamp().as_jiff() + jiff::SignedDuration::from_secs(1));
+    moved.last_changed = moved.last_updated;
+    assert!(
+        first
+            .incoming(Incoming::StateChanged {
+                entity_id: id(MOTION),
+                old_state: Some(Box::new(binary(MOTION, false))),
+                new_state: Box::new(moved),
+            })
+            .await
+    );
+    assert_eq!(first.engine.active(None).len(), 1);
+    drop(first);
+
+    // Add a startup-triggered flow too, then restart with both codes supplied up front.
+    // `home()` reports `MOTION` as off, so the resumed run's wait is met immediately on start.
+    let startup_flow = serde_json::json!({
+        "id": "unlock_on_start",
+        "name": "Unlock on start",
+        "enabled": true,
+        "mode": "single",
+        "nodes": {
+            "boot": { "type": "trigger", "trigger": { "type": "startup" } },
+            "unlock": {
+                "type": "call",
+                "service": "lock.unlock",
+                "entity": LOCK,
+                "data": { "code": { "secret": "front_door" } }
+            }
+        },
+        "wires": [["boot", "unlock"]]
+    });
+    std::fs::write(
+        dir.path().join("flows/unlock_on_start.json"),
+        serde_json::to_string_pretty(&startup_flow).expect("json"),
+    )
+    .expect("wrote startup flow");
+
+    let codes = BTreeMap::from([
+        ("front_door".to_owned(), "4321".to_owned()),
+        ("side_door".to_owned(), "9876".to_owned()),
+    ]);
+    let (mut service, mut answers, mut calls) = start(codes).await;
+
+    // Both calls must have been dispatched during `Service::start_with_codes` with resolved codes.
+    let mut sent_codes = std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        match calls.recv().await.expect("call dispatched during start") {
+            FromExt::CallService {
+                entity_id,
+                command,
+                data,
+                ..
+            } => {
+                assert_eq!(entity_id, id(LOCK));
+                assert_eq!(command, "unlock");
+                let code = data
+                    .as_ref()
+                    .and_then(|d| d.get("code"))
+                    .and_then(serde_json::Value::as_str)
+                    .expect("resolved code on the wire")
+                    .to_owned();
+                sent_codes.insert(code);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+    assert_eq!(
+        sent_codes,
+        std::collections::BTreeSet::from(["4321".to_owned(), "9876".to_owned()])
+    );
+
+    // Finish both calls and verify neither code ever hits disk in traces or running state.
+    for _ in 0..2 {
+        let (call_id, result) = answers.recv().await.expect("call answer");
+        service
+            .engine
+            .call_finished(call_id, result, irori_engine_automations::now());
+        service.apply_effects();
+    }
+    for flow_id in ["unlock_on_start", "unlock_when_clear"] {
+        let runs = service.store.runs(&flow_id.parse().expect("valid flow id"));
+        assert_eq!(runs.len(), 1, "{flow_id} recorded one run");
+        let saved = serde_json::to_string(&runs).expect("json");
+        assert!(!saved.contains("4321"), "{flow_id} leaked front_door code");
+        assert!(!saved.contains("9876"), "{flow_id} leaked side_door code");
+    }
 }

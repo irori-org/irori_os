@@ -242,19 +242,24 @@ fn registry_view(registry: Registry) -> (MapRegistry, Option<Place>) {
 }
 
 impl Service {
-    /// The lock and alarm codes flows can name ([`codes`]).
-    pub fn set_codes(&mut self, codes: BTreeMap<String, String>) {
-        self.engine.set_codes(codes);
-    }
-
     /// Connects to the core, loads the home and the flows, and arms them.
     pub async fn start(
         client: EngineClient,
         store: Store,
     ) -> Result<(Self, mpsc::UnboundedReceiver<(u64, Result<(), String>)>), String> {
+        Self::start_with_codes(client, store, BTreeMap::new()).await
+    }
+
+    /// Connects to the core with `codes` already in place before any resumed or startup call runs.
+    pub async fn start_with_codes(
+        client: EngineClient,
+        store: Store,
+        codes: BTreeMap<String, String>,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<(u64, Result<(), String>)>), String> {
         let (calls, answers) = mpsc::unbounded_channel();
         let (fetched_tx, fetched) = mpsc::unbounded_channel();
         let mut engine = Engine::new(Box::new(RandomIds));
+        engine.set_codes(codes);
         // Subscribed before reading, so nothing that happens in between is missed.
         client
             .subscribe(true, true)
@@ -727,9 +732,7 @@ pub async fn run() -> Result<(), String> {
     for problem in store.problems() {
         tracing::warn!(file = %problem.file, "{}", problem.reason);
     }
-    let (mut service, answers) = Service::start(client, store).await?;
-    // Before anything is heard, so no run calls before the codes are there.
-    service.set_codes(codes);
+    let (service, answers) = Service::start_with_codes(client, store, codes).await?;
     tracing::info!(flows = service.store.flows().count(), "automations started");
     serve(service, incoming, answers).await;
     Ok(())
