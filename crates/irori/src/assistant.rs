@@ -100,11 +100,13 @@ fn dashboard_brief(scope: &str, fresh: bool, home: Option<&str>, now: Option<&st
              first: make the draft now, in this answer.\n"
         )
     } else {
-        "The person is looking at one of their dashboards: a web page that shows and controls \
-         part of the home. It is below, as it is on their screen now. To change it, write the \
-         whole dashboard again and call `propose_dashboard` with the same id. Keep its name and \
-         icon unless the person asks for others. Use only entities in the list below.\n"
-            .to_owned()
+        format!(
+            "The person is looking at one of their dashboards: a web page that shows and \
+             controls part of the home. It is below, as it is on their screen now. To change it, \
+             write the whole dashboard again and call `propose_dashboard` with the id `{own}`. \
+             Keep its name and icon unless the person asks for others. Use only entities in the \
+             list below.\n"
+        )
     };
     if let Some(home) = home {
         brief.push_str(
@@ -3073,6 +3075,20 @@ async fn propose_dashboard(
         && crate::server::dashboards::one(&env.config.dir().await, &id).is_some()
     {
         return format!("There is already a dashboard `{id}`. Choose another id for the new one.");
+    }
+    // The dashboard of this chat was deleted while the answer ran: it is not brought back.
+    if scope.starts_with("dashboard:") {
+        let config = env.config.dir().await;
+        let data = env.db.parent().unwrap_or(env.db);
+        if crate::server::dashboards::one(&config, &id).is_none()
+            && crate::server::dashboards::draft_of(data, &id).is_none()
+            && !crate::server::dashboards::is_blank(&config, data, &id)
+        {
+            return format!(
+                "The dashboard `{id}` was deleted, so no draft was made. Say so, and that a new \
+                 dashboard is started from the assistant's page."
+            );
+        }
     }
     if object("files").is_null() {
         return "The draft was not shown: it has no files. Write each file in full in your \

@@ -11232,6 +11232,51 @@ mod tests {
             Ok(())
         }
 
+        /// A deleted dashboard takes its chat with it, and its chat cannot draft it back.
+        #[tokio::test]
+        async fn a_deleted_dashboard_is_not_drafted_back() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "writes-toml"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let page = serde_json::json!({"index.html": "<p data-irori-ask>Hi</p>"});
+            let (status, body) = server
+                .json(
+                    "PUT",
+                    "/api/dashboards/hall",
+                    serde_json::json!({"dashboard": {"name": "Hall", "bridge": 1}, "files": page}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            events(&server, "dashboard:hall", "Make it blue").await?;
+            let kept = server
+                .read("/api/assistant/transcript/dashboard:hall")
+                .await?;
+            assert!(
+                !kept["turns"].as_array().is_none_or(Vec::is_empty),
+                "{kept}"
+            );
+            let (status, _) = server
+                .json("DELETE", "/api/dashboards/hall", serde_json::Value::Null)
+                .await?;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+            let kept = server
+                .read("/api/assistant/transcript/dashboard:hall")
+                .await?;
+            assert!(kept["turns"].as_array().is_none_or(Vec::is_empty), "{kept}");
+
+            events(&server, "dashboard:hall", "Make it blue").await?;
+            let list = server.read("/api/dashboards").await?;
+            assert!(
+                list.as_array()
+                    .is_some_and(|all| all.iter().all(|d| d["id"] != "hall")),
+                "{list}"
+            );
+            Ok(())
+        }
+
         /// A model that stops after a refusal is pressed once, and then drafts the page.
         #[tokio::test]
         async fn a_model_that_gives_up_after_a_refusal_is_pressed_to_draft() -> anyhow::Result<()> {

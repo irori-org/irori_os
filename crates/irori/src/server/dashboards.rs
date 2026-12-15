@@ -613,6 +613,12 @@ async fn remove(
     };
     if matches!(removed, Ok(true)) {
         drop_draft(data_dir(&state), &id);
+        // Its chat goes with it, so a dashboard given the same id later starts afresh.
+        if let Err(why) =
+            crate::assistant::clear_for_all(&state.0.db.path, &format!("dashboard:{id}"))
+        {
+            tracing::warn!(%id, %why, "the deleted dashboard's chat was not cleared");
+        }
     }
     match removed {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),

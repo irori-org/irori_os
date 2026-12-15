@@ -550,6 +550,9 @@ pub fn DashboardPage() -> impl IntoView {
                 .map(|list| list.into_iter().find(|entry| entry.id.as_str() == id));
             // A new dashboard is only ever shown as its draft.
             let never_saved = matches!(&saved, Ok(Some(entry)) if entry.version == 0);
+            // Asked for only when there is one, so a dashboard with none is one request.
+            let waiting = matches!(&saved, Ok(Some(entry)) if entry.draft.is_some());
+            let drafting = drafting && (waiting || query.read_untracked().get("draft").is_some());
             let saved = if never_saved { Ok(None) } else { saved };
             let found = match (drafting || never_saved, id.parse::<irori_types::DashboardId>()) {
                 (true, Ok(dashboard_id)) => match api::dashboard_draft(&dashboard_id).await {
@@ -1053,6 +1056,8 @@ fn one_file(files: &std::collections::BTreeMap<String, String>) -> String {
         if lower.starts_with("<link") && lower.contains("stylesheet")
             && let Some(css) = attr("href").as_deref().and_then(own)
         {
+            // Written in, a closing tag in the text would end it early.
+            let css = escape_closing(css, "</style");
             out.push_str(&format!("<style>\n{css}\n</style>"));
             rest = &rest[end + 1..];
             continue;
@@ -1062,6 +1067,7 @@ fn one_file(files: &std::collections::BTreeMap<String, String>) -> String {
             && let Some(close) = rest.to_ascii_lowercase().find("</script>")
         {
             let module = if lower.contains("module") { " type=\"module\"" } else { "" };
+            let js = escape_closing(js, "</script");
             out.push_str(&format!("<script{module}>\n{js}\n</script>"));
             rest = &rest[close + "</script>".len()..];
             continue;
@@ -1070,6 +1076,23 @@ fn one_file(files: &std::collections::BTreeMap<String, String>) -> String {
         rest = &rest[end + 1..];
     }
     out.push_str(rest);
+    out
+}
+
+/// `text` with each `closing` (`</script`, any case) written `<\/script`, which means the same
+/// in a script or a style sheet and does not end the element it is written into.
+fn escape_closing(text: &str, closing: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(closing) {
+        let at = from + at;
+        out.push_str(&text[from..at]);
+        out.push_str("<\\/");
+        out.push_str(&text[at + 2..at + closing.len()]);
+        from = at + closing.len();
+    }
+    out.push_str(&text[from..]);
     out
 }
 
@@ -1590,6 +1613,23 @@ mod tests {
         );
         assert!(!page.contains("src=\"./app.js\""), "{page}");
         assert!(page.contains("<p>Hi</p>"), "{page}");
+    }
+
+    #[test]
+    fn a_closing_tag_in_a_copied_script_does_not_end_it() {
+        let files = std::collections::BTreeMap::from([
+            (
+                "index.html".to_owned(),
+                "<link rel=\"stylesheet\" href=\"s.css\"><script src=\"a.js\"></script>"
+                    .to_owned(),
+            ),
+            ("s.css".to_owned(), "/* </STYLE> */".to_owned()),
+            ("a.js".to_owned(), "x.innerHTML = `<script></script>`;".to_owned()),
+        ]);
+        let page = one_file(&files);
+        assert!(page.contains("`<script><\\/script>`"), "{page}");
+        assert!(page.contains("/* <\\/STYLE> */"), "{page}");
+        assert_eq!(page.matches("</script>").count(), 1, "{page}");
     }
 
     use super::*;
