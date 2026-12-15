@@ -99,6 +99,18 @@ pub fn BoardLinks() -> impl IntoView {
     }
 }
 
+/// Sets `signal` to `value` only when that changes it, so what is drawn from it is not drawn again.
+fn keep<T: PartialEq + Send + Sync + 'static>(signal: RwSignal<T>, value: T) {
+    if signal.with_untracked(|now| *now != value) {
+        signal.set(value);
+    }
+}
+
+/// Where a dashboard's page remembers whether its chat was open.
+fn chat_key(id: &str) -> String {
+    format!("irori.dashboard-chat.{id}")
+}
+
 thread_local! {
     /// The dashboard just started with Create dashboard and its blank draft, for its page to
     /// start from instead of reading them again.
@@ -632,20 +644,21 @@ pub fn DashboardPage() -> impl IntoView {
                             &found,
                             saved.as_ref().ok().cloned().flatten(),
                         );
-                        draft.set(Some(found));
+                        keep(draft, Some(found));
                         Ok(Some(shown))
                     }
                     Err(_) => {
-                        draft.set(None);
+                        keep(draft, None);
                         saved
                     }
                 },
                 _ => {
-                    draft.set(None);
+                    keep(draft, None);
                     saved
                 }
             };
-            entry.set(Some(found));
+            // Read again and found as it was: the page is not drawn again.
+            keep(entry, Some(found));
         });
     });
     // Nothing in it yet: started, and waiting for its first draft.
@@ -654,14 +667,38 @@ pub fn DashboardPage() -> impl IntoView {
             && entry.with(|found| matches!(found, Some(Ok(Some(found))) if found.version == 0))
     });
     // The chat beside the dashboard: open from `?chat`, from Ask, or from the page's own
-    // button; always, while there is nothing else to show.
-    let chat_open = RwSignal::new(query.read_untracked().get("chat").is_some());
+    // button; always, while there is nothing else to show. Each dashboard remembers whether its
+    // chat was open, so leaving for another page and coming back, or reloading, keeps it so.
+    let chat_was_open = move |id: &str| {
+        query.read_untracked().get("chat").is_some()
+            || crate::devices::stored(&chat_key(id)).as_deref() == Some("open")
+    };
+    let chat_open = RwSignal::new(chat_was_open(&id.get_untracked()));
     Effect::new(move |before: Option<String>| {
         let now = id.get();
         if before.is_some_and(|before| before != now) {
-            chat_open.set(query.read_untracked().get("chat").is_some());
+            chat_open.set(chat_was_open(&now));
         }
         now
+    });
+    Effect::new(move |_| {
+        let open = chat_open.get();
+        crate::devices::remember(
+            &chat_key(&id.get_untracked()),
+            if open { "open" } else { "" },
+        );
+    });
+    // An answer that ends while this dashboard is on show: what it drafted is read again here,
+    // whatever this page heard or missed of it, as when it was left and come back to.
+    Effect::new(move |before: Option<(String, bool)>| {
+        let scope = scope.get();
+        let answering = chat().answering();
+        if before.is_some_and(|(was, answering_then)| was == scope && answering_then && !answering)
+        {
+            list.refresh();
+            reload.update(|n| *n += 1);
+        }
+        (scope, answering)
     });
     let centered = Memo::new(move |_| blank.get() && !chat().started());
     let docked = Memo::new(move |_| {
@@ -844,10 +881,12 @@ pub fn DashboardPage() -> impl IntoView {
         })
     };
     let shown = move || {
-        // The dashboard as it is being written, over whatever was there.
-        if let Some(files) = chat()
-            .building
-            .with(|building| building.as_ref().map(files_of))
+        // The dashboard as it is being written, over whatever was there: only while it is, so
+        // what is left of a finished answer never stands in for the draft.
+        if chat().answering()
+            && let Some(files) = chat()
+                .building
+                .with(|building| building.as_ref().map(files_of))
             && !files.is_empty()
         {
             return view! { <BuildPreview files /> }.into_any();

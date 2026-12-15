@@ -119,6 +119,11 @@ impl BoardChat {
     pub fn started(&self) -> bool {
         self.asking.get() || self.messages.with(|turns| !turns.is_empty())
     }
+
+    /// Whether an answer is being written in it now.
+    pub fn answering(&self) -> bool {
+        self.asking.get()
+    }
 }
 
 /// Where the Automations page takes a flow the model suggested, while that page is open.

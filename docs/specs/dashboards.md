@@ -214,7 +214,9 @@ to write one: **Create dashboard** starts a new one (`POST /api/dashboards`) and
 with the dashboard's chat and example requests where the assistant's own chat was, so nothing
 moves but what is written in it. After the first request the chat
 moves to the right and the page is built beside it. **Ask**, or the dashboard's own
-`data-irori-ask` button, opens the chat again to change it. Each dashboard has its own chat.
+`data-irori-ask` button, opens the chat again to change it. Each dashboard has its own chat,
+and remembers in the browser whether it was open. When an answer ends, the page reads the
+dashboard again, so a draft written while the person was on another page is shown on return.
 
 The model is given the author's guide, the home's entities by room (those a device keeps for
 diagnosis or setup left out), the dashboard as it is now (its draft if there is one, otherwise
