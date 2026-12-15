@@ -763,6 +763,22 @@ pub fn transcript(db: &Path, key: &str) -> Result<(Vec<Remembered>, Option<Usage
     Ok((turns, used))
 }
 
+/// Clears one conversation for everybody who had it: a new dashboard that takes the id of
+/// one that was discarded starts with an empty chat.
+pub fn clear_for_all(db: &Path, scope: &str) -> Result<(), String> {
+    check_scope(scope)?;
+    let conn = open_db(db)?;
+    let mine = format!("{scope}#");
+    for table in ["assistant_message", "assistant_usage"] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE scope = ?1 OR substr(scope, 1, length(?2)) = ?2"),
+            [scope, mine.as_str()],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn clear(db: &Path, key: &str) -> Result<(), String> {
     check_scope(scope_of(key))?;
     let conn = open_db(db)?;
@@ -1274,6 +1290,10 @@ async fn answer(
     // How many floors and rooms this one question has had added, across every go at it.
     let mut added = 0usize;
     let mut tools_work = !provider.local();
+    // Writing a dashboard, a reasoning model is asked to think less: at its usual effort Grok
+    // thinks for many minutes before it writes the first line, and the page is written as
+    // well with less. A model that refuses the setting is asked again without it.
+    let mut think_less = writes_dashboard(&scope);
     // Everything the page was sent, so what is remembered is what was read.
     let mut text = String::new();
     // How much of its context the model had used by the end of its last round.
@@ -1318,6 +1338,7 @@ async fn answer(
             &provider,
             &conversation,
             with_tools.then_some((scope.as_str(), drawing.is_some(), env.owner)),
+            think_less,
             &tx,
         )
         .await
@@ -1434,6 +1455,9 @@ async fn answer(
             Err(error) if with_tools && error.contains("does not support tools") => {
                 tools_work = false;
             }
+            Err(error) if think_less && error.to_ascii_lowercase().contains("reasoning") => {
+                think_less = false;
+            }
             Err(error) => {
                 // In Irori's own log too, so the reason outlives the chat it was shown in.
                 let error = scrub(&error, &key);
@@ -1513,7 +1537,7 @@ pub async fn check(config: &Config) -> Result<(), String> {
     let (tx, mut rx) = mpsc::channel(64);
     // Whatever it says is listened to and let go: that it said anything is the answer.
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    let asked = complete(&provider, &conversation, None, &tx);
+    let asked = complete(&provider, &conversation, None, false, &tx);
     match tokio::time::timeout(Duration::from_secs(30), asked).await {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(error)) => Err(explained(&scrub(&error, &key))),
@@ -1808,6 +1832,8 @@ async fn complete(
     // The conversation whose tools are offered, when any are, whether the person asking sent
     // a plan to draw on, and whether they are an owner.
     tools_for: Option<(&str, bool, bool)>,
+    // Whether to ask a reasoning model to think less, where the provider is known to take it.
+    think_less: bool,
     tx: &mpsc::Sender<ChatEvent>,
 ) -> Result<(Outcome, u64), String> {
     let client = client();
@@ -1825,6 +1851,9 @@ async fn complete(
             }
             if let Some((scope, drawing, owner)) = tools_for {
                 body["tools"] = openai_tools(scope, drawing, owner);
+            }
+            if think_less && url.starts_with("https://api.x.ai/") {
+                body["reasoning_effort"] = json!("low");
             }
             (client.post(url).bearer_auth(key).json(&body), key.as_str())
         }
@@ -2010,11 +2039,21 @@ async fn complete(
         {
             let mut args: Value = serde_json::from_str(&call.arguments).unwrap_or(json!({}));
             if !has_files(&args) && args.is_object() {
-                args["files"] = written
-                    .iter()
-                    .map(|(path, text)| (path.clone(), Value::String(text.clone())))
-                    .collect::<serde_json::Map<_, _>>()
-                    .into();
+                // A dashboard.toml written as a file is the dashboard's description, not part
+                // of its page: it stands for `dashboard` when the call has none.
+                let mut files = serde_json::Map::new();
+                for (path, text) in &written {
+                    if path == irori_types::dashboard::DESCRIPTION {
+                        if args.get("dashboard").is_none_or(Value::is_null)
+                            && let Ok(dashboard) = toml::from_str::<Value>(text)
+                        {
+                            args["dashboard"] = dashboard;
+                        }
+                    } else {
+                        files.insert(path.clone(), Value::String(text.clone()));
+                    }
+                }
+                args["files"] = files.into();
                 call.arguments = args.to_string();
             }
         }

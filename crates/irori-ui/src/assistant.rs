@@ -746,7 +746,7 @@ pub fn Chat(
     title: String,
     #[prop(optional)] on_close: Option<Callback<()>>,
     /// Questions to start from, offered while nothing has been asked: pressing one asks it.
-    #[prop(optional)]
+    #[prop(default = None)]
     examples: Option<&'static [&'static str]>,
 ) -> impl IntoView {
     let thread = expect_context::<Chats>().thread(&scope);
@@ -1127,6 +1127,9 @@ pub fn Chat(
                             {move || phase.get().words()}
                             // A dashboard on its way: which file, and how much of it.
                             {move || being_written.with(|building| {
+                                if phase.get() == Phase::Thinking {
+                                    return None;
+                                }
                                 let building = building.as_ref()?;
                                 let bytes = building["bytes"].as_u64().unwrap_or(0);
                                 let file = building["files"]

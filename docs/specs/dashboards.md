@@ -86,7 +86,7 @@ saved.
 
 | Request | Needs | Answer |
 |---|---|---|
-| `POST /api/dashboards` | run | Starts a new, empty dashboard for the assistant to write (§8a): the first free `dashboard_<n>`, with a blank draft numbered 0, so it has a tab before anything is in it. 201 `{ id }` |
+| `POST /api/dashboards` | run | Starts a new, empty dashboard for the assistant to write (§8a): a random id of ten letters and digits, so no id is handed out twice, with a blank draft numbered 0 and an empty chat, so it has a tab before anything is in it. 201 `{ id }` |
 | `GET /api/dashboards` | use | The dashboards this person may open (§3): `[{ id, name, description?, icon?, theme, bridge, entities, control, people, version, src, draft? }]`. `people` is empty for anyone but an owner. `src` is where the shell frames the page. For an owner, `draft` is the number of the assistant's waiting draft (§8a), and a draft of a dashboard that was never saved is listed too, with `version` 0 and its draft's `src` |
 | `GET /api/dashboards/<id>` | run | `{ id, dashboard, files, version }`: `dashboard` is `dashboard.toml` as JSON, `files` maps each path to its text |
 | `PUT /api/dashboards/<id>` | run | Body `{ dashboard, files }`, both as above. Replaces the whole dashboard. Answers `{ version, warnings }`. `warnings` names patterns that match no entity now. A save that changes nothing keeps the same version |
@@ -163,7 +163,7 @@ same answers.
 
 | `op` | Checked against | Does |
 |---|---|---|
-| `hello` | — | `{ bridge: 1, dashboard: { id, name }, theme, can: { entities, control, ask } }`. `ask` is true when the person looking may change the dashboard: an owner |
+| `hello` `{ button? }` | — | `{ bridge: 1, dashboard: { id, name }, theme, can: { entities, control, ask } }`. `button` says whether the page has a `data-irori-ask` button of its own; if not, the shell shows one for an owner. `ask` is true when the person looking may change the dashboard: an owner |
 | `ask` | `can.ask` | Opens the assistant beside the dashboard, or in kiosk opens the dashboard with the assistant. `null`, or an error |
 | `home` | `entities` + `control` | `{ entities, devices, areas, states }`: only the entities the page may read, the devices they belong to, and the areas those are in |
 | `command` `{ entity_id, command, data? }` | `control` | Sends the command as the person looking at the page (`POST /api/command`). `null`, or an error |
@@ -186,7 +186,11 @@ with the values for the dashboard's theme, not for the theme the device prefers.
 - Each dashboard this person may open is a tab at the top of the sidebar, with its icon and name.
 - **Create dashboard**, at the top right of the assistant page, for owners, starts a new one
   (§8a) and opens its tab.
-- `/d/<id>` shows one beside the sidebar.
+- `/d/<id>` shows one beside the sidebar, with nothing above it but the draft's **Save** and
+  **Discard**. For an owner, the dashboard's chat opens on the right, from the page's own ask
+  button. Its head has the dashboard's icon and name, **Details** (who may see it, its
+  versions) and **HTML**, which copies the page as one HTML file, its own style sheets and
+  scripts written into it.
 - `/d/<id>?kiosk` shows it on its own, with no sidebar, for a wall tablet or a phone's home
   screen.
 - `?theme=dark` or `?theme=light` on either address overrides the dashboard's theme for that
@@ -213,7 +217,11 @@ diagnosis or setup left out), the dashboard as it is now (its draft if there is 
 the saved one; nothing for a new one), and the tools `read_dashboard` and `propose_dashboard`,
 with six rounds of tools (four elsewhere) so a refused proposal can be put right. An answer that ends without a draft after a refused proposal says so, with the reason. It writes each of the page's
 files in its answer, between a line `` ```file:<path> `` and a line `` ``` ``, then calls
-`propose_dashboard` with the id and `dashboard` only. The server takes the files out of the
+`propose_dashboard` with the id and `dashboard` only. A `dashboard.toml` written as a file is
+taken as `dashboard`. With xAI, the request asks for `reasoning_effort: "low"`: at its usual
+effort Grok 4.7 thought for eight minutes before writing a page it then wrote in half a minute,
+and at low effort it starts within seconds. A model that refuses the setting is asked again
+without it. The server takes the files out of the
 answer, so they are not shown as chat, and streams what has been written so far to the page as
 `building` events, `{ files: [[path, text, finished]], bytes }`, at most every 0.7 seconds. The
 shell draws them in a sandboxed frame with no scripts and no network, so the page appears while

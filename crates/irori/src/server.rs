@@ -10660,7 +10660,17 @@ mod tests {
                     // propose_dashboard with no icon, and once refused, again with only the
                     // corrected dashboard.toml. `writes-only` never calls it at first, and once
                     // told, calls it with only the dashboard.toml. Then each says what it was told.
-                    if body["model"] == "writes-board" || body["model"] == "writes-only" {
+                    // The dashboard's id, as the prompt names it.
+                    let board_id = body["messages"][0]["content"]
+                        .as_str()
+                        .and_then(|prompt| prompt.split("the id `").nth(1))
+                        .and_then(|rest| rest.split('`').next())
+                        .unwrap_or_default()
+                        .to_owned();
+                    if body["model"] == "writes-board"
+                        || body["model"] == "writes-only"
+                        || body["model"] == "writes-toml"
+                    {
                         let told: Vec<String> = body["messages"]
                             .as_array()
                             .into_iter()
@@ -10673,7 +10683,7 @@ mod tests {
                                 "index": 0, "id": format!("c{}", told.len()), "function": {
                                     "name": "propose_dashboard",
                                     "arguments": serde_json::json!({
-                                        "id": "dashboard_1", "dashboard": dashboard,
+                                        "id": board_id, "dashboard": dashboard,
                                     }).to_string(),
                                 }}]}}]})
                         };
@@ -10691,6 +10701,13 @@ mod tests {
                                 if body["model"] == "writes-board" {
                                     lines.push(call(serde_json::json!({"name": "Hall",
                                         "bridge": 1})));
+                                }
+                                // Writes its dashboard.toml as a file too, and leaves it out
+                                // of the call.
+                                if body["model"] == "writes-toml" {
+                                    lines.push(said("```file:dashboard.toml\nname = \"Hall\"\n\
+                                        bridge = 1\nicon = \"M4 4h16v16H4z\"\n```\n"));
+                                    lines.push(call(serde_json::Value::Null));
                                 }
                                 lines
                             }
@@ -10717,7 +10734,7 @@ mod tests {
                             serde_json::json!({"choices": [{"delta": {"tool_calls": [{
                                 "index": 0, "id": "a", "function": {
                                     "name": "propose_dashboard",
-                                    "arguments": serde_json::json!({"id": "dashboard_1",
+                                    "arguments": serde_json::json!({"id": board_id,
                                         "dashboard": {"name": "Hall", "bridge": 1}}).to_string(),
                                 }}]}}]})
                         };
@@ -11055,7 +11072,7 @@ mod tests {
         async fn a_dashboard_written_in_the_words_is_drafted_after_a_refusal() -> anyhow::Result<()>
         {
             let base = cloud().await;
-            for model in ["writes-board", "writes-only"] {
+            for model in ["writes-board", "writes-only", "writes-toml"] {
                 let server = Server::new(core())?;
                 let (status, body) = server
                     .json("PUT", "/api/assistant", configure(&base, model))
@@ -11065,28 +11082,24 @@ mod tests {
                     .json("POST", "/api/dashboards", serde_json::json!({}))
                     .await?;
                 assert_eq!(status, StatusCode::CREATED, "{body}");
-                assert_eq!(body["id"], "dashboard_1");
+                let id = body["id"].as_str().unwrap_or_default().to_owned();
 
-                let reply = events(&server, "dashboard:dashboard_1", "A hall page").await?;
+                let reply = events(&server, &format!("dashboard:{id}"), "A hall page").await?;
                 let events: Vec<serde_json::Value> = reply
                     .lines()
                     .filter_map(|line| {
                         serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()
                     })
                     .collect();
+                // What was being written is progress, and progress close together may reach the
+                // page as only its latest: the draft below is what must be there.
                 assert!(
                     events
                         .iter()
-                        .any(|event| event["building"]["files"][0][0] == "index.html"),
+                        .any(|event| event["dashboard"]["id"] == id.as_str()),
                     "{model}: {reply}"
                 );
-                assert!(
-                    events
-                        .iter()
-                        .any(|event| event["dashboard"]["id"] == "dashboard_1"),
-                    "{model}: {reply}"
-                );
-                let draft = server.read("/api/dashboards/dashboard_1/draft").await?;
+                let draft = server.read(&format!("/api/dashboards/{id}/draft")).await?;
                 assert_eq!(draft["dashboard"]["name"], "Hall", "{model}: {draft}");
                 assert!(
                     draft["files"]["index.html"]
@@ -11096,7 +11109,7 @@ mod tests {
                 );
                 // The page went to the frame, not into the chat.
                 let kept = server
-                    .read("/api/assistant/transcript/dashboard:dashboard_1")
+                    .read(&format!("/api/assistant/transcript/dashboard:{id}"))
                     .await?;
                 let answer = kept["turns"][1]["body"].as_str().unwrap_or_default();
                 assert!(
@@ -11122,9 +11135,10 @@ mod tests {
                 .json("POST", "/api/dashboards", serde_json::json!({}))
                 .await?;
             assert_eq!(status, StatusCode::CREATED, "{body}");
-            events(&server, "dashboard:dashboard_1", "A hall page").await?;
+            let id = body["id"].as_str().unwrap_or_default().to_owned();
+            events(&server, &format!("dashboard:{id}"), "A hall page").await?;
             let kept = server
-                .read("/api/assistant/transcript/dashboard:dashboard_1")
+                .read(&format!("/api/assistant/transcript/dashboard:{id}"))
                 .await?;
             let answer = kept["turns"][1]["body"].as_str().unwrap_or_default();
             assert!(answer.starts_with("Done."), "{answer}");
@@ -11134,6 +11148,22 @@ mod tests {
                 ),
                 "{answer}"
             );
+
+            // Cancelled, the next new dashboard has an id of its own and an empty chat.
+            let (status, _) = server
+                .send(Request::delete(format!("/api/dashboards/{id}/draft")).body(Body::empty())?)
+                .await?;
+            assert!(status.is_success(), "{status}");
+            let (status, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            let next = body["id"].as_str().unwrap_or_default();
+            assert_ne!(next, id);
+            let kept = server
+                .read(&format!("/api/assistant/transcript/dashboard:{next}"))
+                .await?;
+            assert_eq!(kept["turns"], serde_json::json!([]), "{kept}");
             Ok(())
         }
 

@@ -3021,6 +3021,24 @@ pub struct DashboardDraft {
     pub src: String,
 }
 
+/// A saved dashboard, whole: its description and its files.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SavedDashboard {
+    pub dashboard: irori_types::dashboard::Dashboard,
+    pub files: std::collections::BTreeMap<String, String>,
+    pub version: u32,
+}
+
+pub async fn read_dashboard(id: &irori_types::DashboardId) -> Result<SavedDashboard, String> {
+    read(
+        Request::get(&format!("/api/dashboards/{id}"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
 pub async fn dashboard_draft(id: &irori_types::DashboardId) -> Result<DashboardDraft, String> {
     read(
         Request::get(&format!("/api/dashboards/{id}/draft"))

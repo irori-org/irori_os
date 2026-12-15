@@ -705,7 +705,7 @@ struct Created {
     id: DashboardId,
 }
 
-/// Starts a new dashboard, empty, for the assistant to write: its id, chosen here, and a blank
+/// Starts a new dashboard, empty, for the assistant to write: its id, chosen here at random, and a blank
 /// draft, so it has a place in the shell before anything is in it. Discarding the draft ends it.
 async fn create(
     State(state): State<AppState>,
@@ -721,17 +721,37 @@ async fn create(
         );
     };
     trail.target(id.as_str());
+    // The id may have been a dashboard's that was discarded: its chat goes with it.
+    if let Err(why) = crate::assistant::clear_for_all(&state.0.db.path, &format!("dashboard:{id}"))
+    {
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, why);
+    }
     match write_draft(data, &id, &blank(), 0) {
         Ok(()) => (StatusCode::CREATED, Json(Created { id })).into_response(),
         Err(why) => refused(StatusCode::INTERNAL_SERVER_ERROR, why),
     }
 }
 
-/// The first `dashboard_N` that is neither saved nor drafted.
+/// A new random id, ten letters and digits starting with a letter, that is neither saved nor
+/// drafted. Random so an id is never handed out twice, with the chat of one that went before.
 fn free_id(config: &FsPath, data: &FsPath) -> Option<DashboardId> {
-    (1..10_000u32)
-        .filter_map(|n| DashboardId::try_from(format!("dashboard_{n}")).ok())
-        .find(|id| one(config, id).is_none() && read_draft_file(data, id).is_none())
+    const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
+    const ANY: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    (0..16).find_map(|_| {
+        let mut bytes = [0u8; 10];
+        getrandom::fill(&mut bytes).ok()?;
+        let id: String = bytes
+            .iter()
+            .enumerate()
+            .map(|(n, byte)| {
+                let from = if n == 0 { LETTERS } else { ANY };
+                char::from(from[usize::from(*byte) % from.len()])
+            })
+            .collect();
+        DashboardId::try_from(id)
+            .ok()
+            .filter(|id| one(config, id).is_none() && read_draft_file(data, id).is_none())
+    })
 }
 
 /// Throws the assistant's draft away. The saved dashboard, if there is one, stays as it is.
@@ -914,7 +934,8 @@ mod tests {
         let config = tempfile::tempdir()?;
         let data = tempfile::tempdir()?;
         let first = free_id(config.path(), data.path()).expect("an id");
-        assert_eq!(first.as_str(), "dashboard_1");
+        assert_eq!(first.as_str().len(), 10);
+        assert!(first.as_str().starts_with(|c: char| c.is_ascii_lowercase()));
         write_draft(data.path(), &first, &blank(), 0).map_err(anyhow::Error::msg)?;
         assert!(is_blank(config.path(), data.path(), &first));
         assert_eq!(
@@ -923,7 +944,7 @@ mod tests {
             "a blank draft shows nothing"
         );
         let second = free_id(config.path(), data.path()).expect("an id");
-        assert_eq!(second.as_str(), "dashboard_2");
+        assert_ne!(second, first);
 
         // Once the assistant has drafted it, it is no longer blank.
         write_draft(data.path(), &first, &board("Hall"), 1).map_err(anyhow::Error::msg)?;
@@ -932,10 +953,6 @@ mod tests {
         // Nor is one that was saved.
         write(config.path(), &second, &board("Porch"), None).map_err(anyhow::Error::msg)?;
         assert!(!is_blank(config.path(), data.path(), &second));
-        assert_eq!(
-            free_id(config.path(), data.path()).map(|id| id.to_string()),
-            Some("dashboard_3".to_owned())
-        );
         Ok(())
     }
 

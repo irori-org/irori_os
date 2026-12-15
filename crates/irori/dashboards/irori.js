@@ -70,7 +70,8 @@ function since(value) {
 export const irori = {
   /** Greets the shell once and applies the dashboard's theme. Every other call waits for it. */
   ready() {
-    greeting ??= ask("hello").then((hello) => {
+    // Whether the page has a button of its own to ask for changes: if not, the shell shows one.
+    greeting ??= ask("hello", { button: !!document.querySelector("body [data-irori-ask]") }).then((hello) => {
       applyTheme(hello.theme);
       return hello;
     });
@@ -131,17 +132,18 @@ addEventListener("unhandledrejection", (event) =>
 // The button that asks for changes: hidden until the shell says this person may change the
 // dashboard, and then opening the assistant when pressed, wherever the page puts it.
 const asking = document.createElement("style");
-asking.textContent = 'html:not([data-irori-ask="on"]) [data-irori-ask] { display: none !important; }';
+asking.textContent = "html:not([data-irori-can-ask]) [data-irori-ask] { display: none !important; }";
 document.head.append(asking);
 document.addEventListener("click", (event) => {
-  const button = event.target instanceof Element ? event.target.closest("[data-irori-ask]") : null;
+  // Not `<html>` itself: whether this person may ask is marked there, under another name.
+  const button = event.target instanceof Element ? event.target.closest("body [data-irori-ask]") : null;
   if (!button) return;
   event.preventDefault();
   irori.ask().catch((error) => irori.log(`ask: ${error.message}`));
 });
 
 irori.ready().then((hello) => {
-  if (hello && hello.can && hello.can.ask) document.documentElement.dataset.iroriAsk = "on";
+  if (hello && hello.can && hello.can.ask) document.documentElement.dataset.iroriCanAsk = "";
 });
 
 export default irori;

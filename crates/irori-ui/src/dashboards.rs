@@ -200,10 +200,8 @@ pub fn Dashboards() -> impl IntoView {
 /// One dashboard in the list, or a draft of a new one.
 #[component]
 fn Card(entry: DashboardEntry, owner: bool, more_of: RwSignal<Option<DashboardEntry>>) -> impl IntoView {
-    let id = entry.id.clone();
     let saved = entry.version > 0;
     let open = open_address(&entry);
-    let kiosk = format!("/d/{id}?kiosk");
     let badge = if saved {
         format!("version {}", entry.version)
     } else {
@@ -237,7 +235,6 @@ fn Card(entry: DashboardEntry, owner: bool, more_of: RwSignal<Option<DashboardEn
             </button>
             <div class="ext-actions">
                 <A href=open attr:class="add">"Open"</A>
-                {saved.then(|| view! { <a class="quiet-button" href=kiosk>"Full screen"</a> })}
             </div>
         </section>
     }
@@ -672,50 +669,52 @@ pub fn DashboardPage() -> impl IntoView {
         }
     };
     let details = RwSignal::new(false);
+    // Whether the page has a button of its own to ask for changes; until it says, it is taken
+    // to have one, so no second button flashes up beside it.
+    let own_button = RwSignal::new(true);
+    Effect::new(move |_| {
+        id.track();
+        own_button.set(true);
+    });
+    let copied = RwSignal::new(None::<bool>);
+    // The page as one HTML file: its own style sheets and scripts written into it.
+    let copy_html = move |_| {
+        let Ok(dashboard_id) = id.get_untracked().parse::<irori_types::DashboardId>() else {
+            return;
+        };
+        let drafted = draft
+            .get_untracked()
+            .filter(|draft| draft.n > 0)
+            .map(|draft| draft.files);
+        spawn_local(async move {
+            let files = match drafted {
+                Some(files) => Ok(files),
+                None => api::read_dashboard(&dashboard_id).await.map(|saved| saved.files),
+            };
+            let done = match files {
+                Ok(files) => {
+                    crate::log_window::write_to_clipboard(&one_file(&files)).await
+                }
+                Err(_) => false,
+            };
+            copied.set(Some(done));
+            set_timeout(
+                move || {
+                    let _ = copied.try_set(None);
+                },
+                std::time::Duration::from_secs(2),
+            );
+        });
+    };
+    // Only the draft's Save and Discard sit above the dashboard: everything else is in the
+    // chat, so a closed chat leaves the dashboard alone beside the sidebar.
     let bar = {
         let discard = discard.clone();
         move || {
             let save = save.clone();
             let discard = discard.clone();
             (!kiosk.get() && !centered.get()).then(|| {
-                let shown = entry.with(|found| {
-                    found
-                        .as_ref()
-                        .and_then(|found| found.as_ref().ok().cloned().flatten())
-                });
-                let name = shown.as_ref().map(|found| found.name.clone()).unwrap_or_default();
-                let icon = shown.as_ref().map(|found| found.icon.clone()).unwrap_or_default();
-                let saved = shown.as_ref().is_some_and(|found| found.version > 0);
-                let full_screen = format!("/d/{}?kiosk", id.get());
                 view! {
-                    <div class="page-head dashboard-head">
-                        <span class="dashboard-glyph"><BoardGlyph icon=icon /></span>
-                        <h1>{name}</h1>
-                        <div class="page-actions">
-                            {(saved || !owner.get()).then(|| view! {
-                                <button type="button" class="quiet-button"
-                                    on:click=move |_| details.set(true)>
-                                    "Details"
-                                </button>
-                            })}
-                            {saved.then(|| view! {
-                                <a class="quiet-button" href=full_screen>"Full screen"</a>
-                            })}
-                            {move || owner.get().then(|| view! {
-                                <button
-                                    type="button"
-                                    class="ask"
-                                    class:on=move || docked.get()
-                                    aria-expanded=move || docked.get().to_string()
-                                    title="Change this dashboard with the assistant"
-                                    on:click=move |_| chat_open.update(|open| *open = !*open)
-                                >
-                                    <crate::assistant::Spark />
-                                    "Ask"
-                                </button>
-                            })}
-                        </div>
-                    </div>
                     {move || draft.with(|draft| draft.as_ref().is_some_and(|draft| draft.n > 0)).then(|| view! {
                         <div class="banner dashboard-draft" role="status">
                             <span>"Drafted by the assistant. It is not saved yet."</span>
@@ -726,6 +725,18 @@ pub fn DashboardPage() -> impl IntoView {
                         </div>
                     })}
                     {move || trouble.get().map(|why| view! { <p class="banner" role="alert">{why}</p> })}
+                    // A page with no button of its own to ask for changes gets this one.
+                    {move || (owner.get() && !docked.get() && !own_button.get()).then(|| view! {
+                        <button
+                            type="button"
+                            class="ask studio-ask"
+                            title="Change this dashboard with the assistant"
+                            on:click=move |_| chat_open.set(true)
+                        >
+                            <crate::assistant::Spark />
+                            "Ask"
+                        </button>
+                    })}
                 }
             })
         }
@@ -774,7 +785,10 @@ pub fn DashboardPage() -> impl IntoView {
             .into_any(),
             Some(Ok(Some(found))) => {
                 let may_ask = owner.get_untracked().then_some(on_ask);
-                view! { <Board entry=found theme=theme.get() on_ask=may_ask /> }.into_any()
+                view! {
+                    <Board entry=found theme=theme.get() on_ask=may_ask own_button=own_button />
+                }
+                .into_any()
             }
         }
     };
@@ -819,11 +833,40 @@ pub fn DashboardPage() -> impl IntoView {
                                 </div>
                             }
                         })}
+                        {move || (!centered.get()).then(|| {
+                            let shown = entry.with(|found| {
+                                found.as_ref().and_then(|found| found.as_ref().ok().cloned().flatten())
+                            });
+                            let name = shown.as_ref().map(|found| found.name.clone()).unwrap_or_default();
+                            let icon = shown.as_ref().map(|found| found.icon.clone()).unwrap_or_default();
+                            let saved = shown.as_ref().is_some_and(|found| found.version > 0);
+                            view! {
+                                <div class="studio-tools">
+                                    <span class="dashboard-glyph"><BoardGlyph icon=icon /></span>
+                                    <h1>{name}</h1>
+                                    {saved.then(|| view! {
+                                        <button type="button" class="quiet-button"
+                                            on:click=move |_| details.set(true)>
+                                            "Details"
+                                        </button>
+                                    })}
+                                    <button type="button" class="quiet-button"
+                                        title="Copy the page as one HTML file"
+                                        on:click=copy_html>
+                                        {move || match copied.get() {
+                                            Some(true) => "Copied",
+                                            Some(false) => "Copy failed",
+                                            None => "HTML",
+                                        }}
+                                    </button>
+                                </div>
+                            }
+                        })}
                         <crate::assistant::Chat
                             scope=scope.get_untracked()
                             title="Dashboard".to_owned()
                             on_close=close_chat
-                            examples=EXAMPLES
+                            examples=blank.get_untracked().then_some(EXAMPLES)
                         />
                     </aside>
                 }
@@ -831,6 +874,50 @@ pub fn DashboardPage() -> impl IntoView {
         </div>
         {details_modal}
     }
+}
+
+/// A dashboard's page as one HTML file: each style sheet and script of its own that
+/// `index.html` loads is written into it. What it loads from Irori, like `irori.js`, stays a
+/// link, so the copy still needs Irori to run.
+fn one_file(files: &std::collections::BTreeMap<String, String>) -> String {
+    let Some(html) = files.get(irori_types::dashboard::ENTRY) else {
+        return String::new();
+    };
+    let own = |path: &str| files.get(path.trim_start_matches("./"));
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html.as_str();
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let Some(end) = rest.find('>') else { break };
+        let tag = &rest[..=end];
+        let lower = tag.to_ascii_lowercase();
+        let attr = |name: &str| {
+            let at = lower.find(&format!("{name}=\""))? + name.len() + 2;
+            let len = tag[at..].find('"')?;
+            Some(tag[at..at + len].to_owned())
+        };
+        if lower.starts_with("<link") && lower.contains("stylesheet")
+            && let Some(css) = attr("href").as_deref().and_then(own)
+        {
+            out.push_str(&format!("<style>\n{css}\n</style>"));
+            rest = &rest[end + 1..];
+            continue;
+        }
+        if lower.starts_with("<script")
+            && let Some(js) = attr("src").as_deref().and_then(own)
+            && let Some(close) = rest.to_ascii_lowercase().find("</script>")
+        {
+            let module = if lower.contains("module") { " type=\"module\"" } else { "" };
+            out.push_str(&format!("<script{module}>\n{js}\n</script>"));
+            rest = &rest[close + "</script>".len()..];
+            continue;
+        }
+        out.push_str(tag);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The files of a dashboard as the model is writing it: `[[path, text, open]]`.
@@ -1000,6 +1087,9 @@ fn Board(
     /// What the page's ask button does, for somebody who may change the dashboard: open the
     /// assistant about it. Without it the page is told it can't ask, and hides the button.
     on_ask: Option<Callback<()>>,
+    /// Told whether the page has a button of its own to ask for changes.
+    #[prop(optional)]
+    own_button: Option<RwSignal<bool>>,
 ) -> impl IntoView {
     let live = expect_context::<Live>();
     let motion = expect_context::<Motion>();
@@ -1130,6 +1220,9 @@ fn Board(
         match request.op.as_str() {
             "hello" => {
                 greeted.set(true);
+                if let Some(own) = own_button {
+                    own.set(request.args["button"].as_bool().unwrap_or(false));
+                }
                 // Everything it may read is known to it from `home`; later changes are news.
                 told.set_value(live.home.with_untracked(|home| {
                     home.states
@@ -1317,6 +1410,30 @@ fn shell_tokens() -> BTreeMap<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_copied_page_has_its_own_styles_and_scripts_written_in() {
+        let files = std::collections::BTreeMap::from([
+            (
+                "index.html".to_owned(),
+                "<head><link rel=\"stylesheet\" href=\"style.css\"><link rel=\"stylesheet\" \
+                 href=\"/irori/v1/x.css\"></head><body><p>Hi</p>\
+                 <script type=\"module\" src=\"./app.js\"></script></body>"
+                    .to_owned(),
+            ),
+            ("style.css".to_owned(), "p { color: red }".to_owned()),
+            ("app.js".to_owned(), "import { irori } from \"/irori/v1/irori.js\";".to_owned()),
+        ]);
+        let page = one_file(&files);
+        assert!(page.contains("<style>\np { color: red }\n</style>"), "{page}");
+        assert!(page.contains("href=\"/irori/v1/x.css\""), "{page}");
+        assert!(
+            page.contains("<script type=\"module\">\nimport { irori } from \"/irori/v1/irori.js\";\n</script>"),
+            "{page}"
+        );
+        assert!(!page.contains("src=\"./app.js\""), "{page}");
+        assert!(page.contains("<p>Hi</p>"), "{page}");
+    }
+
     use super::*;
 
     fn patterns(list: &[&str]) -> Vec<String> {
