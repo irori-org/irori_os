@@ -160,15 +160,15 @@ pub async fn bring_over_adding_devices(entity_id: &str) -> Result<BroughtOver, S
 /// What the owner is told when the devices weren't added (they said no, or adding failed).
 pub fn not_added(why: String) -> String {
     let why = if why == DECLINED {
-        "you didn't add the devices it uses".to_owned()
+        "you did not add the devices it uses".to_owned()
     } else {
-        format!("its devices couldn't be added: {why}")
+        format!("its devices could not be added: {why}")
     };
-    format!("Not added: {why}. Home Assistant keeps running it.")
+    format!("Not added: {why}. Home Assistant continues to run it.")
 }
 
 /// What Irori answers when the owner said no to adding the devices.
-const DECLINED: &str = "the devices weren't added";
+const DECLINED: &str = "the devices were not added";
 
 /// Brings one over again after its devices were added. They reach Automations a moment after
 /// the home, so it's asked again for a few seconds.
@@ -181,7 +181,7 @@ pub async fn once_added(entity_id: &str) -> Result<BroughtOver, String> {
         gloo_timers::future::sleep(std::time::Duration::from_millis(500)).await;
     }
     Err(
-        "Its devices were added, but Automations hasn't seen them yet. Try Add again in a moment."
+        "The devices were added, but Automations has not received them yet. Select Add again shortly."
             .to_owned(),
     )
 }

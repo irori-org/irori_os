@@ -1,1 +1,1 @@
-device `bridge` can't be reached via itself
+device `bridge` cannot be reached via itself

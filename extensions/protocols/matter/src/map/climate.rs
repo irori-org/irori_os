@@ -203,7 +203,7 @@ pub(super) fn command(
             }
             commands
         }
-        other => return Err(format!("a thermostat doesn't take {}", other.name())),
+        other => return Err(format!("a thermostat does not take {}", other.name())),
     })
 }
 

@@ -72,12 +72,12 @@ impl OpeningTopics {
             Some(text) if text == self.state_closed => OpenState::Closed,
             Some(text) if text == self.state_closing => OpenState::Closing,
             Some(text) if text == self.state_stopped => from_position(),
-            Some(text) => return Err(format!("{text:?} isn't a state this {kind} says")),
+            Some(text) => return Err(format!("{text:?} is not a state this {kind} says")),
             // Nothing said about where it is: its position says, else what it said last.
             None => match (position, previous) {
                 (Some(_), _) => from_position(),
                 (None, Some(old)) => old.state,
-                (None, None) => return Err(format!("the {kind} hasn't said where it is")),
+                (None, None) => return Err(format!("the {kind} has not said where it is")),
             },
         };
         Ok(OpeningState { state, position })
@@ -99,7 +99,7 @@ impl OpeningTopics {
             OpeningCommand::Close => send(&self.payload_close),
             OpeningCommand::Stop => match &self.payload_stop {
                 Some(stop) => send(stop),
-                None => Err(format!("this {kind} can't be stopped")),
+                None => Err(format!("this {kind} cannot be stopped")),
             },
             OpeningCommand::SetPosition(position) => match &self.set_position_topic {
                 Some(topic) => Ok(vec![text_publish(
@@ -110,7 +110,7 @@ impl OpeningTopics {
                         self.position_open,
                     )),
                 )]),
-                None => Err(format!("this {kind} can't go to a position")),
+                None => Err(format!("this {kind} cannot go to a position")),
             },
         }
     }

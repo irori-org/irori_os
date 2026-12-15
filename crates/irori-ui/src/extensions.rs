@@ -168,11 +168,10 @@ pub fn Extensions() -> impl IntoView {
             <h1>"Extensions"</h1>
         </div>
         <p class="lede">
-            "Irori itself doesn't talk to devices or run automations. Those arrive as "
-            "extensions: official ones live in this repo and are not compiled into the core. "
-            "Install downloads (or, in a checkout, builds) a package; uninstall deletes it "
-            "and anything it brought in. Building takes a few minutes, and leaving this page "
-            "doesn't stop it."
+            "Device support and automations are provided by extensions. Official extensions are "
+            "in this repository and are not compiled into the core. Install downloads a package, "
+            "or builds it in a checkout. Uninstall deletes the package and everything it added. "
+            "A build takes a few minutes and continues if you leave this page."
         </p>
         {move || trouble.get().map(|why| {
             // An Uninstall refused because the extension couldn't undo what it changed outside
@@ -318,7 +317,7 @@ pub fn Extensions() -> impl IntoView {
                         {entry.full_access.then(|| view! {
                             <p class="ext-access">
                                 "Full access to this machine: it can download and run other "
-                                "programs, the same as a terminal."
+                                "programs, like a terminal."
                             </p>
                         })}
                         {entry.reason.clone().map(|why| view! {
@@ -597,7 +596,7 @@ fn card(
                             type="button"
                             class="add ext-btn"
                             disabled=move || is_busy.get()
-                            title="Replaces this version with the newer one. Its devices, settings and data stay."
+                            title="Replaces this version with the newer one. Its devices, settings and data are kept."
                             on:click=move |_| {
                                 if full_access {
                                     confirm_install.set(Some(id.clone()));
@@ -644,12 +643,12 @@ fn card(
                             type="button"
                             class="ext-settings-btn ext-log-btn"
                             class:troubled=troubled
-                            aria-label=move || if label() { "Log — it has errors" } else { "Log" }
+                            aria-label=move || if label() { "Log (contains errors)" } else { "Log" }
                             title=move || {
                                 if title() {
-                                    "Something went wrong: read what this extension said"
+                                    "An error occurred: open this extension's log"
                                 } else {
-                                    "What this extension has said for itself"
+                                    "This extension's log"
                                 }
                             }
                             on:click=move |_| log_open.set(Some(id_log.clone()))
@@ -893,7 +892,7 @@ fn unplaced_unmodeled(id: &str) -> Option<String> {
         platforms.dedup();
         (!platforms.is_empty()).then(|| {
             format!(
-                "Also found {}, which Irori doesn't support yet.",
+                "Also found {}, which Irori does not support yet.",
                 platforms.join(", ")
             )
         })

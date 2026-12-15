@@ -94,7 +94,7 @@ impl ServerInfo {
             compressed_fabric_id: value
                 .get("compressed_fabric_id")
                 .and_then(Value::as_u64)
-                .ok_or("the Matter server didn't say which fabric it's on")?,
+                .ok_or("the Matter server did not report its fabric")?,
             sdk_version: value
                 .get("sdk_version")
                 .and_then(Value::as_str)
@@ -164,7 +164,7 @@ impl Event {
                     data.get(1).and_then(Value::as_str),
                     data.get(2),
                 ) else {
-                    return Err("attribute_updated isn't [node, path, value]".to_owned());
+                    return Err("attribute_updated is not [node, path, value]".to_owned());
                 };
                 Self::AttributeUpdated {
                     node,
@@ -209,13 +209,13 @@ pub struct Connection {
 pub async fn connect(url: &str) -> Result<Connection, String> {
     let (socket, _) = tokio_tungstenite::connect_async(url)
         .await
-        .map_err(|e| format!("couldn't reach the Matter server at {url}: {e}"))?;
+        .map_err(|e| format!("could not reach the Matter server at {url}: {e}"))?;
     let (sink, mut stream) = socket.split();
     let info = loop {
         let message = tokio::time::timeout(COMMAND_TIMEOUT, stream.next())
             .await
-            .map_err(|_| "the Matter server didn't say hello".to_owned())?
-            .ok_or("the Matter server closed the connection straight away")?
+            .map_err(|_| "the Matter server did not say hello".to_owned())?
+            .ok_or("the Matter server closed the connection immediately")?
             .map_err(|e| format!("the Matter server's connection failed: {e}"))?;
         if let Some(value) = json_of(&message) {
             break ServerInfo::from_json(&value)?;
@@ -339,7 +339,7 @@ impl Client {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             let Some(waiting) = waiting.as_mut() else {
-                return Err(CommandError::local("the Matter server isn't connected"));
+                return Err(CommandError::local("the Matter server is not connected"));
             };
             waiting.insert(id.clone(), tx);
         }
@@ -348,19 +348,19 @@ impl Client {
         if let Err(e) = sent {
             self.forget(&id);
             return Err(CommandError::local(format!(
-                "couldn't reach the Matter server: {e}"
+                "could not reach the Matter server: {e}"
             )));
         }
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => Err(CommandError::local(
-                "the Matter server closed the connection before answering",
+                "the Matter server closed the connection before it responded",
             )),
             Err(_) => {
                 self.forget(&id);
                 Err(CommandError {
                     reason: Some(TIMED_OUT.to_owned()),
-                    ..CommandError::local("the Matter server didn't answer in time")
+                    ..CommandError::local("the Matter server did not answer in time")
                 })
             }
         }
@@ -385,7 +385,7 @@ impl Client {
             .await?;
         let nodes = answer
             .as_array()
-            .ok_or_else(|| CommandError::local("the Matter server's node list isn't a list"))?;
+            .ok_or_else(|| CommandError::local("the Matter server's node list is not a list"))?;
         Ok(nodes
             .iter()
             .filter_map(|node| match Node::from_json(node) {

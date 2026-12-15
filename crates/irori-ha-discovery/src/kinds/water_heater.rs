@@ -108,7 +108,7 @@ pub(crate) fn decode(
         let said_mode = message.said(state_of(heater.mode.as_ref())).flatten();
         let operation_mode = match (&said_mode, previous) {
             (Some(text), _) => WaterHeaterMode::parse(text)
-                .ok_or_else(|| format!("{text:?} isn't a mode this water heater has"))?,
+                .ok_or_else(|| format!("{text:?} is not a mode this water heater has"))?,
             (None, Some(old)) => old.operation_mode.clone(),
             // One with no mode topic never says its mode: it's in the first it has.
             (None, None) if state_of(heater.mode.as_ref()).is_none() => heater
@@ -116,7 +116,7 @@ pub(crate) fn decode(
                 .first()
                 .cloned()
                 .unwrap_or(WaterHeaterMode::Off),
-            (None, None) => return Err("it hasn't said its mode yet".to_owned()),
+            (None, None) => return Err("it has not said its mode yet".to_owned()),
         };
         let mut state = previous.cloned().unwrap_or(WaterHeaterState {
             operation_mode: operation_mode.clone(),
@@ -147,7 +147,7 @@ pub(crate) fn encode(
         let setting = heater
             .mode
             .as_ref()
-            .ok_or("this water heater's mode can't be set")?;
+            .ok_or("this water heater's mode cannot be set")?;
         Ok(setting.publish(mode.as_str()))
     };
     match service {
@@ -160,7 +160,7 @@ pub(crate) fn encode(
             let setting = heater
                 .temperature
                 .as_ref()
-                .ok_or("this water heater doesn't take a target")?;
+                .ok_or("this water heater does not take a target")?;
             messages.push(setting.publish(&device_temperature(heater.unit, data.temperature)));
             Ok(messages)
         }

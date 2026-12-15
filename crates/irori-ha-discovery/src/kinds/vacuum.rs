@@ -77,13 +77,13 @@ pub(crate) fn parse(root: &serde_json::Value) -> Result<(Capabilities, EntityTop
 pub(crate) fn decode(vacuum: &VacuumTopics, message: Message) -> Option<Result<State, String>> {
     message.on(vacuum.state_topic.as_deref()).then(|| {
         let said: serde_json::Value = serde_json::from_slice(message.payload)
-            .map_err(|e| format!("its state isn't JSON: {e}"))?;
+            .map_err(|e| format!("its state is not JSON: {e}"))?;
         let activity = said
             .get("state")
             .and_then(serde_json::Value::as_str)
             .ok_or("its state message has no `state`")?;
         let activity = VacuumActivity::parse(activity)
-            .ok_or_else(|| format!("{activity:?} isn't something a vacuum does"))?;
+            .ok_or_else(|| format!("{activity:?} is not something a vacuum does"))?;
         let fan_speed = said
             .get("fan_speed")
             .and_then(serde_json::Value::as_str)

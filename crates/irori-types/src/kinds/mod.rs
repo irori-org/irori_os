@@ -170,7 +170,7 @@ pub(crate) fn parse<T: serde::de::DeserializeOwned>(
 
 /// A kind's file was asked to build another kind's service: a slip in this module's dispatch.
 pub(crate) fn not_mine(name: ServiceName) -> InvariantError {
-    InvariantError(format!("`{name}` isn't a {} service", name.kind()))
+    InvariantError(format!("`{name}` is not a {} service", name.kind()))
 }
 
 /// The toggle of a kind whose primary value is on or off.
@@ -379,7 +379,7 @@ impl Capabilities {
     pub fn fits(&self, state: &State) -> Result<(), String> {
         match (self, state) {
             (caps, state) if caps.kind() != state.kind() => Err(format!(
-                "it's a {}, but the report is for a {}",
+                "it is a {}, but the report is for a {}",
                 caps.kind(),
                 state.kind()
             )),

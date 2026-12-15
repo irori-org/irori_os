@@ -84,7 +84,7 @@ pub(crate) fn asks_for(_: &Service) -> Option<Typed> {
 pub(crate) fn supports_service(caps: &NotifyCapabilities, service: &Service) -> Result<(), String> {
     match service {
         Service::NotifySendMessage(message) if message.title.is_some() && !caps.title => {
-            Err("can't show a title".into())
+            Err("cannot show a title".into())
         }
         _ => Ok(()),
     }
@@ -113,7 +113,7 @@ mod tests {
         assert!(supports_service(&NotifyCapabilities { title: true }, &titled).is_ok());
         assert_eq!(
             supports_service(&NotifyCapabilities { title: false }, &titled),
-            Err("can't show a title".into())
+            Err("cannot show a title".into())
         );
     }
 }

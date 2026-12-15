@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(state.target_temperature, Some(21.11));
         assert_eq!(
             state.hvac_action, None,
-            "it didn't say it reports what it's doing"
+            "it did not say it reports what it is doing"
         );
         assert_eq!(state.preset_mode.as_deref(), Some("holiday"));
         assert_eq!(

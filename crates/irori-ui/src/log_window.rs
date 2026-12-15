@@ -53,28 +53,26 @@ impl Source {
         match self {
             Source::Extension(id) => (
                 format!("{id} log"),
-                "What this extension has written to its own output, oldest first. Irori keeps \
-                 the most recent lines only, and starts again each time the extension is \
-                 reinstalled.",
-                "Nothing yet. A built-in extension has no output of its own, and one that \
-                 hasn't started has nothing to say.",
+                "This extension's output, oldest first. Irori keeps only the most recent lines \
+                 and clears them when the extension is reinstalled.",
+                "No output yet. A built-in extension has no output of its own, and an extension \
+                 that has not started has no output.",
             ),
             Source::System => (
                 "Irori log".to_owned(),
-                "What Irori has said since it started, oldest first — which includes the lines \
-                 an extension's own output arrived as, tagged with the extension they came from. \
-                 Irori keeps the most recent lines only, and this log starts again whenever \
-                 Irori does. The whole log also goes wherever Irori was started from: the \
-                 terminal, or the service log of a container or a systemd unit.",
-                "Nothing yet. Irori shows what it has logged, and how much there is depends on \
-                 the level set by --log-level or [server] log_level in irori.toml.",
+                "Irori's log since it started, oldest first, including extension output tagged \
+                 with the extension name. Only the most recent lines are kept, and the log is \
+                 cleared at each restart. The full log also goes to the terminal, container log \
+                 or systemd journal that Irori runs in.",
+                "No log lines yet. The amount of output depends on the level set by --log-level \
+                 or [server] log_level in irori.toml.",
             ),
             Source::Model => (
                 "Model log".to_owned(),
-                "What the Ollama on this machine has said since it last started, oldest first: \
-                 a model loading, how much memory it asked for, and why it stopped if it did. \
-                 The whole of it is ollama.log in Irori's data directory.",
-                "Nothing yet. Ollama writes here once it has started and been asked for a model.",
+                "The log of Ollama on this machine since its last start, oldest first: model \
+                 loads, memory requests and stop reasons. The full log is ollama.log in Irori's \
+                 data directory.",
+                "No output yet. Ollama writes here after it starts and loads a model.",
             ),
         }
     }
@@ -512,7 +510,7 @@ pub fn LogWindow(
                         type="button"
                         class="quiet-button"
                         disabled=move || cleared.get()
-                        title="Takes the mark off this extension's log button until a new error arrives"
+                        title="Clears the error mark on this extension's log button until a new error occurs"
                         on:click=move |_| {
                             cleared.set(true);
                             on_clear.run(());
@@ -712,11 +710,11 @@ pub fn LogView(
                     class:done=move || copied.get() == Some(true)
                     class:failed=move || copied.get() == Some(false)
                     on:click=move |_| copy()
-                    aria-label="Copy what's showing"
+                    aria-label="Copy the visible lines"
                     title=move || match copied.get() {
                         Some(true) => "Copied",
-                        Some(false) => "Copy failed — the browser didn't allow it",
-                        None => "Copy what's showing",
+                        Some(false) => "Copy failed: the browser denied clipboard access",
+                        None => "Copy the visible lines",
                     }
                 >
                     {copy_icon()}
@@ -802,7 +800,7 @@ mod tests {
 
     #[test]
     fn an_error_reads_as_an_error() {
-        assert_eq!(weight("couldn't open it: ERROR"), Weight::Error);
+        assert_eq!(weight("could not open it: ERROR"), Weight::Error);
     }
 
     #[test]
@@ -922,10 +920,10 @@ mod tests {
         // with the colour codes written out as text.
         let line = parse(
             "2026-09-28T13:38:35.124795Z  INFO \\x1b[2m2026-09-28T13:38:35.124696Z\\x1b[0m \
-             \\x1b[31mERROR\\x1b[0m couldn't connect extension=esphome",
+             \\x1b[31mERROR\\x1b[0m could not connect extension=esphome",
         );
         assert_eq!(line.level, Some(Level::Error));
-        assert_eq!(line.message, "couldn't connect");
+        assert_eq!(line.message, "could not connect");
         assert_eq!(line.source.as_deref(), Some("esphome"));
         assert_eq!(line.weight(), Weight::Error);
     }
@@ -947,7 +945,7 @@ mod tests {
         assert_eq!(line.message, "ser: opening /dev/ttyUSB0");
         assert!(line.fields.is_empty());
         // And one that says it's trouble is trouble, whatever else it looks like.
-        assert_eq!(parse("couldn't open it: ERROR").level, Some(Level::Error));
+        assert_eq!(parse("could not open it: ERROR").level, Some(Level::Error));
         assert_eq!(parse("").message, "");
     }
 

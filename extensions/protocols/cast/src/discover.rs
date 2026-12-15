@@ -53,9 +53,9 @@ pub fn start(
         Ok(daemon) => Some(daemon),
         Err(error) => {
             if settings.known_hosts.is_empty() {
-                return Err(format!("Cast discovery isn't available: {error}"));
+                return Err(format!("Cast discovery is not available: {error}"));
             }
-            tracing::warn!("Cast discovery isn't available; known hosts are still polled");
+            tracing::warn!("Cast discovery is not available; known hosts are still polled");
             None
         }
     };
@@ -64,9 +64,9 @@ pub fn start(
             Ok(receiver) => Some(receiver),
             Err(error) => {
                 if settings.known_hosts.is_empty() {
-                    return Err(format!("Cast discovery isn't available: {error}"));
+                    return Err(format!("Cast discovery is not available: {error}"));
                 }
-                tracing::warn!("Cast discovery isn't available; known hosts are still polled");
+                tracing::warn!("Cast discovery is not available; known hosts are still polled");
                 None
             }
         },

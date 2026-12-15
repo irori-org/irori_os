@@ -215,7 +215,7 @@ impl Starting {
                 }
                 () = tokio::time::sleep_until(deadline) => {
                     if init.is_none() {
-                        break Some("the camera didn't start its video in time".into());
+                        break Some("the camera did not start its video in time".into());
                     }
                 }
             }
@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(
             second.recv().await,
             Some(fragment(true)),
-            "the fragment before the keyframe isn't for it"
+            "the fragment before the keyframe is not for it"
         );
         assert_eq!(first.recv().await, Some(fragment(false)));
         assert_eq!(first.recv().await, Some(fragment(true)));
@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(
             end,
             LiveChunk::End {
-                error: Some("the camera didn't start its video in time".into())
+                error: Some("the camera did not start its video in time".into())
             }
         );
     }
@@ -365,9 +365,9 @@ mod tests {
         let (Joined::Running, mut second) = hub.join(key()) else {
             panic!("joins the stream being started");
         };
-        starting.fail("the camera isn't running".into());
+        starting.fail("the camera is not running".into());
         let why = LiveChunk::End {
-            error: Some("the camera isn't running".into()),
+            error: Some("the camera is not running".into()),
         };
         assert_eq!(first.recv().await, Some(why.clone()));
         assert_eq!(second.recv().await, Some(why));
@@ -394,7 +394,7 @@ mod tests {
             started.push((starting, viewer));
         }
         let (Joined::Running, mut refused) = hub.join(wanting(STREAMS_PER_CAMERA)) else {
-            panic!("one more doesn't start");
+            panic!("one more does not start");
         };
         assert!(matches!(
             refused.recv().await,

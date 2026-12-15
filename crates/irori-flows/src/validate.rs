@@ -76,7 +76,7 @@ fn check_wires(flow: &Flow, problems: &mut Vec<Problem>) -> bool {
             problems.push(error(
                 None,
                 Some(i),
-                format!("a wire starts at `{}`, which isn't a node", wire.from.node),
+                format!("a wire starts at `{}`, which is not a node", wire.from.node),
             ));
             continue;
         };
@@ -104,7 +104,7 @@ fn check_wires(flow: &Flow, problems: &mut Vec<Problem>) -> bool {
             None => problems.push(error(
                 None,
                 Some(i),
-                format!("a wire goes to `{}`, which isn't a node", wire.to),
+                format!("a wire goes to `{}`, which is not a node", wire.to),
             )),
             Some(to) if to.is_trigger() => problems.push(error(
                 Some(&wire.to),
@@ -344,7 +344,7 @@ fn check_vars(
                         None,
                         if kinds.contains_key(&name) {
                             format!(
-                                "var('{name}') isn't set on every path that reaches here; set it \
+                                "var('{name}') is not set on every path that reaches here; set it \
                                  earlier on each of them"
                             )
                         } else {
@@ -404,7 +404,7 @@ fn check_home(
                     problems.push(warning(
                         Some(id),
                         None,
-                        "nothing sends events yet, so this trigger won't fire until protocols do",
+                        "no protocol sends events yet, so this trigger will not fire",
                     ));
                 }
                 irori_rules::check_trigger("trigger", trigger, registry)
@@ -606,8 +606,9 @@ pub fn converted(
             for entity in inspected.ids {
                 if let Some(unit) = native.get(&entity) {
                     found.push(format!(
-                        "{entity}'s device says {unit}, and Irori keeps it in °C: the numbers \
-                         it's compared with in `{}` are °C. Check they still mean what they did",
+                        "{entity}'s device reports {unit}, and Irori stores it in °C: the values \
+                         it is compared with in `{}` are in °C. Check that they are still \
+                         correct",
                         expr.as_str()
                     ));
                 }

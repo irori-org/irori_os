@@ -134,15 +134,15 @@ pub struct Reading {
 /// Reads a monitor's answer, or says why it isn't one.
 pub fn parse(body: &[u8]) -> Result<Reading, &'static str> {
     let value: Value =
-        serde_json::from_slice(body).map_err(|_| "the monitor's answer isn't JSON")?;
+        serde_json::from_slice(body).map_err(|_| "the monitor's answer is not JSON")?;
     let Value::Object(fields) = value else {
-        return Err("the monitor's answer isn't a JSON object");
+        return Err("the monitor's response is not a JSON object");
     };
     let serial = fields
         .get("serialno")
         .and_then(Value::as_str)
         .and_then(serial)
-        .ok_or("the monitor's answer has no serial number")?;
+        .ok_or("the monitor's response has no serial number")?;
     let text = |key: &str| {
         fields
             .get(key)

@@ -123,7 +123,7 @@ fn parse_release(body: &serde_json::Value) -> Result<Release, String> {
         .and_then(serde_json::Value::as_str)
         .ok_or("GitHub's answer names no release")?;
     let version = Version::try_from(tag.trim_start_matches('v').to_owned())
-        .map_err(|_| format!("`{tag}` isn't a version Irori understands"))?;
+        .map_err(|_| format!("`{tag}` is not a version Irori understands"))?;
     let text = |key: &str| body.get(key).and_then(serde_json::Value::as_str);
     // Generated notes open with a heading; the first line that says something is the summary.
     let summary = text("body").and_then(|notes| {
@@ -144,7 +144,7 @@ fn parse_release(body: &serde_json::Value) -> Result<Release, String> {
 
 /// The latest release, as GitHub has it now.
 pub async fn latest() -> Result<Release, String> {
-    let unreachable = |_| "Couldn't reach github.com to look for a newer Irori.".to_owned();
+    let unreachable = |_| "Could not connect to github.com to check for updates.".to_owned();
     let body: serde_json::Value = client()?
         .get(format!(
             "https://api.github.com/repos/{REPO}/releases/latest"
@@ -184,16 +184,16 @@ pub async fn install(version: &Version) -> Result<(), String> {
     crate::backup::schedule::before_update().await?;
     if !installable() {
         return Err(
-            "This Irori wasn't installed in a way it can update itself. Update it the way it \
-             was installed."
+            "This Irori installation cannot update itself. Update it with the method used to \
+             install it."
                 .to_owned(),
         );
     }
     let asset = asset(env!("IRORI_TARGET")).ok_or("no release is published for this machine")?;
-    let exe = exe().ok_or("Irori can't tell where its own binary is")?;
+    let exe = exe().ok_or("Irori cannot find its own binary")?;
     let base = format!("https://github.com/{REPO}/releases/download/v{version}");
     let client = client()?;
-    let unreachable = |_| format!("Couldn't download Irori {version} from github.com.");
+    let unreachable = |_| format!("Could not download Irori {version} from github.com.");
     let fetch = |name: String| {
         let request = client.get(format!("{base}/{name}"));
         async move {
@@ -220,7 +220,7 @@ pub async fn install(version: &Version) -> Result<(), String> {
     .map_err(unreachable)?;
     if sha256(&archive) != expected {
         return Err(format!(
-            "The download of Irori {version} doesn't match its published checksum. Nothing was \
+            "The download of Irori {version} does not match its published checksum. Nothing was \
              changed."
         ));
     }
@@ -251,7 +251,7 @@ fn place(exe: &Path, archive: &[u8], version: &Version) -> Result<(), String> {
     let staging = dir.join(format!(".irori-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)
-        .map_err(|error| format!("Couldn't write beside Irori's binary: {error}."))?;
+        .map_err(|error| format!("Could not write to the folder of Irori's binary: {error}."))?;
     let placed = (|| {
         let packed = staging.join("irori.tar.gz");
         std::fs::write(&packed, archive).map_err(|error| error.to_string())?;
@@ -266,7 +266,7 @@ fn place(exe: &Path, archive: &[u8], version: &Version) -> Result<(), String> {
             .output()
             .map_err(|_| "Unpacking the new Irori needs tar on this machine.".to_owned())?;
         if !unpacked.status.success() {
-            return Err("The new Irori's download couldn't be unpacked.".to_owned());
+            return Err("The downloaded Irori archive could not be extracted.".to_owned());
         }
         let new = staging.join("irori");
         make_runnable(&new)?;
@@ -299,7 +299,7 @@ fn tried(new: &Path, version: &Version) -> Result<(), String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|error| format!("The new Irori doesn't run on this machine: {error}."))?;
+        .map_err(|error| format!("The new Irori does not run on this machine: {error}."))?;
     let started = std::time::Instant::now();
     loop {
         match child.try_wait() {
@@ -310,7 +310,7 @@ fn tried(new: &Path, version: &Version) -> Result<(), String> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("The new Irori didn't answer when it was tried.".to_owned());
+                return Err("The new Irori binary did not respond to a test run.".to_owned());
             }
         }
     }
@@ -318,7 +318,7 @@ fn tried(new: &Path, version: &Version) -> Result<(), String> {
         .wait_with_output()
         .map_err(|error| error.to_string())?;
     let said: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|_| "The new Irori didn't say which version it is.".to_owned())?;
+        .map_err(|_| "The new Irori binary did not report its version.".to_owned())?;
     let is = said.get("version").and_then(serde_json::Value::as_str);
     if !output.status.success() || is != Some(version.as_str()) {
         return Err(format!(
@@ -334,7 +334,7 @@ fn swap(exe: &Path, new: &Path) -> Result<(), String> {
     let mut previous = exe.as_os_str().to_owned();
     previous.push(".previous");
     let previous = PathBuf::from(previous);
-    let failed = |error: std::io::Error| format!("Couldn't replace Irori's binary: {error}.");
+    let failed = |error: std::io::Error| format!("Could not replace Irori's binary: {error}.");
     // A copy, not a move: the running binary's place is never empty, whatever interrupts this.
     std::fs::copy(exe, &previous).map_err(failed)?;
     std::fs::rename(new, exe).map_err(failed)

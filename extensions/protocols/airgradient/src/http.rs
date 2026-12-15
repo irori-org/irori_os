@@ -56,9 +56,12 @@ async fn within(
     limit: Duration,
     exchange: impl Future<Output = io::Result<Response>>,
 ) -> io::Result<Response> {
-    tokio::time::timeout(limit, exchange)
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the monitor didn't answer in time"))?
+    tokio::time::timeout(limit, exchange).await.map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the monitor did not answer in time",
+        )
+    })?
 }
 
 async fn exchange(address: SocketAddr, request: String) -> io::Result<Response> {
@@ -112,7 +115,7 @@ fn complete_length(raw: &[u8]) -> Option<usize> {
 pub(crate) fn parse(raw: &[u8]) -> io::Result<Response> {
     let end = header_end(raw).ok_or_else(|| invalid("the monitor's answer has no headers"))?;
     let head = std::str::from_utf8(&raw[..end])
-        .map_err(|_| invalid("the monitor's headers aren't text"))?;
+        .map_err(|_| invalid("the monitor's headers are not text"))?;
     let mut lines = head.split("\r\n");
     let status = lines
         .next()

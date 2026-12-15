@@ -123,11 +123,11 @@ fn decide(pin: Option<&Pin>, found: &Found, shown: &Shown, confirmed: Option<&st
     match (&pin.certificate, shown) {
         (Some(known), Shown::Certificate(print)) if known == print => kept(Some(print.clone())),
         (Some(_), Shown::Certificate(_)) => Verdict::Untrusted(format!(
-            "it answered from {ip} with a different certificate than the camera had"
+            "it responded from {ip} with a different certificate than the camera's"
         )),
         (Some(_), Shown::NoAnswer) => Verdict::NoAnswer,
         (Some(_), Shown::Nothing) => Verdict::Untrusted(format!(
-            "it answered from {ip} without the certificate the camera had"
+            "it responded from {ip} without the camera's certificate"
         )),
         // It had none to show: only where it was is it known.
         (None, _) if pin.address == address => {
@@ -138,7 +138,7 @@ fn decide(pin: Option<&Pin>, found: &Found, shown: &Shown, confirmed: Option<&st
             }
         }
         (None, _) => Verdict::Untrusted(format!(
-            "it answered from {ip}, not from where its login last worked"
+            "it responded from {ip}, not from the address where its login last succeeded"
         )),
     }
 }
@@ -155,13 +155,13 @@ impl Trust {
             Ok(Some(value)) => match serde_json::from_value(value) {
                 Ok(map) => Self(map),
                 Err(_) => {
-                    tracing::warn!("the trusted cameras couldn't be read; starting afresh");
+                    tracing::warn!("the trusted cameras could not be read; starting afresh");
                     Self::default()
                 }
             },
             Ok(None) => Self::default(),
             Err(_) => {
-                tracing::warn!("the trusted cameras couldn't be loaded");
+                tracing::warn!("the trusted cameras could not be loaded");
                 Self::default()
             }
         }
@@ -179,7 +179,7 @@ impl Trust {
         self.0.insert(id.to_owned(), pin);
         let value = serde_json::to_value(&self.0).unwrap_or_default();
         if ctx.store(KEY, value).await.is_err() {
-            tracing::warn!("a trusted camera couldn't be remembered");
+            tracing::warn!("a trusted camera could not be remembered");
         }
     }
 }

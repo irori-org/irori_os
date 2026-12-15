@@ -105,7 +105,7 @@ pub(crate) fn decode(
             state.on = match text {
                 text if text == humidifier.payload_on => true,
                 text if text == humidifier.payload_off => false,
-                text => return Err(format!("{text:?} isn't on or off for this humidifier")),
+                text => return Err(format!("{text:?} is not on or off for this humidifier")),
             };
         }
         update(

@@ -90,7 +90,7 @@ fn read(payload: &[u8], topics: &NumberTopics) -> Result<State, String> {
         serde_json::Value::String(s) => s.trim().parse::<f64>().ok(),
         _ => None,
     }
-    .ok_or("number value isn't a number")?;
+    .ok_or("number value is not a number")?;
     let value = topics.conversion.map_or(value, |c| c.to_model(value));
     let state = State::Number(NumberState { value });
     state.validate().map_err(|e| e.to_string())?;

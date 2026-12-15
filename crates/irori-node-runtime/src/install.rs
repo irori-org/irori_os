@@ -68,7 +68,7 @@ async fn run(command: &mut Command, what: &str) -> Result<(), String> {
     let output = command
         .output()
         .await
-        .map_err(|e| format!("couldn't run {what}: {e}"))?;
+        .map_err(|e| format!("could not run {what}: {e}"))?;
     if !output.status.success() {
         return Err(format!(
             "{what} failed ({}): {}",
@@ -104,7 +104,7 @@ pub async fn ensure_node() -> Result<(), String> {
     let _ = tokio::fs::remove_dir_all(unpacking).await;
     tokio::fs::create_dir_all(unpacking)
         .await
-        .map_err(|e| format!("couldn't create {UNPACKING_DIR}: {e}"))?;
+        .map_err(|e| format!("could not create {UNPACKING_DIR}: {e}"))?;
     let archive_path = unpacking.join(&archive);
     run(
         Command::new("curl")
@@ -155,11 +155,11 @@ pub async fn ensure_node() -> Result<(), String> {
     if Path::new(RUNTIME_DIR).exists() {
         tokio::fs::remove_dir_all(RUNTIME_DIR)
             .await
-            .map_err(|e| format!("couldn't remove the incomplete {RUNTIME_DIR}: {e}"))?;
+            .map_err(|e| format!("could not remove the incomplete {RUNTIME_DIR}: {e}"))?;
     }
     tokio::fs::rename(unpacking, RUNTIME_DIR)
         .await
-        .map_err(|e| format!("couldn't move Node.js into {RUNTIME_DIR}: {e}"))?;
+        .map_err(|e| format!("could not move Node.js into {RUNTIME_DIR}: {e}"))?;
     tracing::info!(version, "Node.js ready");
     Ok(())
 }
@@ -181,7 +181,7 @@ async fn verify_checksum(
         .arg(&url)
         .output()
         .await
-        .map_err(|e| format!("couldn't run curl (fetching Node.js checksums): {e}"))?;
+        .map_err(|e| format!("could not run curl (fetching Node.js checksums): {e}"))?;
     if !output.status.success() {
         return Err(format!(
             "curl (fetching Node.js checksums) failed ({}): {}",
@@ -191,11 +191,11 @@ async fn verify_checksum(
     }
     let sums = String::from_utf8_lossy(&output.stdout);
     let expected = find_checksum(&sums, archive_name)
-        .ok_or_else(|| format!("{archive_name} isn't listed in SHASUMS256.txt"))?;
+        .ok_or_else(|| format!("{archive_name} is not listed in SHASUMS256.txt"))?;
 
     let bytes = tokio::fs::read(archive_path)
         .await
-        .map_err(|e| format!("couldn't read {}: {e}", archive_path.display()))?;
+        .map_err(|e| format!("could not read {}: {e}", archive_path.display()))?;
     let actual = Sha256::digest(&bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -282,7 +282,7 @@ impl Package {
         let dir = Path::new(self.dir);
         tokio::fs::create_dir_all(dir)
             .await
-            .map_err(|e| format!("couldn't create {}: {e}", self.dir))?;
+            .map_err(|e| format!("could not create {}: {e}", self.dir))?;
         claim_as_own_project(dir, self.project, self.decline_builds).await?;
         let spec = match version {
             Some(v) => format!("{}@{}", self.name, checked_version(v, self.title)?),
@@ -309,7 +309,7 @@ impl Package {
         .await?;
         if !self.entry().is_file() {
             return Err(format!(
-                "installed {spec} but {} still doesn't exist",
+                "installed {spec} but {} still does not exist",
                 self.entry().display()
             ));
         }
@@ -363,7 +363,7 @@ async fn claim_as_own_project(
         if !path.exists() {
             tokio::fs::write(&path, contents)
                 .await
-                .map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
+                .map_err(|e| format!("could not write {}: {e}", path.display()))?;
         }
     }
     Ok(())
@@ -408,7 +408,7 @@ pub fn checked_version<'a>(version: &'a str, title: &str) -> Result<&'a str, Str
         Ok(version)
     } else {
         Err(format!(
-            "`{version}` isn't a {title} version: digits and dots, e.g. `2.6.2`, \
+            "`{version}` is not a {title} version: digits and dots, e.g. `2.6.2`, \
              optionally with a `-rc.1` style suffix"
         ))
     }

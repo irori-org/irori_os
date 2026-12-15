@@ -91,7 +91,7 @@ fn decode(mut data: &[u8]) -> Result<CastMessage, String> {
             (5, 0) => payload_type = read_varint(&mut data)?,
             (2 | 3 | 4 | 6, 2) => {
                 let text = read_bytes(&mut data)?;
-                let text = String::from_utf8(text).map_err(|_| "a Cast field wasn't text")?;
+                let text = String::from_utf8(text).map_err(|_| "a Cast field was not text")?;
                 match field {
                     2 => source = Some(text),
                     3 => destination = Some(text),
@@ -107,11 +107,11 @@ fn decode(mut data: &[u8]) -> Result<CastMessage, String> {
                 let _ = read_bytes(&mut data)?;
             }
             (_, 5) => skip(&mut data, 4)?,
-            _ => return Err("a Cast message had a field this reader doesn't know".into()),
+            _ => return Err("a Cast message contained an unknown field".into()),
         }
     }
     if payload_type != 0 {
-        return Err("a Cast message wasn't text".into());
+        return Err("a Cast message was not text".into());
     }
     Ok(CastMessage {
         source_id: source.unwrap_or_default(),
@@ -156,7 +156,7 @@ fn read_varint(data: &mut &[u8]) -> Result<u64, String> {
             return Ok(value);
         }
     }
-    Err("a Cast message had a number that didn't end".into())
+    Err("a Cast message had a number that did not end".into())
 }
 
 fn read_bytes(data: &mut &[u8]) -> Result<Vec<u8>, String> {

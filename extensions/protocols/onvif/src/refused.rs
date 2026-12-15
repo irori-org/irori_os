@@ -28,13 +28,13 @@ impl Refusals {
             Ok(Some(value)) => match serde_json::from_value(value) {
                 Ok(map) => Self(map),
                 Err(_) => {
-                    tracing::warn!("the refused logins couldn't be read; starting afresh");
+                    tracing::warn!("the refused logins could not be read; starting afresh");
                     Self::default()
                 }
             },
             Ok(None) => Self::default(),
             Err(_) => {
-                tracing::warn!("the refused logins couldn't be loaded");
+                tracing::warn!("the refused logins could not be loaded");
                 Self::default()
             }
         }
@@ -61,7 +61,7 @@ impl Refusals {
     async fn save(&self, ctx: &ProtocolContext) {
         let value = serde_json::to_value(&self.0).unwrap_or_default();
         if ctx.store(KEY, value).await.is_err() {
-            tracing::warn!("a refused login couldn't be remembered");
+            tracing::warn!("a refused login could not be remembered");
         }
     }
 }

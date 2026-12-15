@@ -75,7 +75,7 @@ impl Target {
         let url = url.trim();
         let rest = match url.get(..7) {
             Some(scheme) if scheme.eq_ignore_ascii_case("http://") => &url[7..],
-            _ => return Err("the camera gave an address that isn't plain http".into()),
+            _ => return Err("the camera gave an address that is not plain http".into()),
         };
         let (authority, path) = match rest.find('/') {
             Some(at) => (&rest[..at], &rest[at..]),
@@ -87,7 +87,7 @@ impl Target {
             match end.split_once(']') {
                 Some((_, "")) => 80,
                 Some((_, port)) => parse_port(port.strip_prefix(':').unwrap_or(port))?,
-                None => return Err("the camera gave an address that can't be read".into()),
+                None => return Err("the camera gave an address that cannot be read".into()),
             }
         } else {
             match authority.rsplit_once(':') {
@@ -96,7 +96,7 @@ impl Target {
             }
         };
         if path.chars().any(|c| c.is_control() || c == ' ') {
-            return Err("the camera gave an address that can't be read".into());
+            return Err("the camera gave an address that cannot be read".into());
         }
         Ok(Self {
             port,
@@ -108,7 +108,7 @@ impl Target {
 fn parse_port(text: &str) -> Result<u16, String> {
     match text.parse::<u16>() {
         Ok(port) if port > 0 => Ok(port),
-        _ => Err("the camera gave an address with a port that can't be read".into()),
+        _ => Err("the camera gave an address with a port that cannot be read".into()),
     }
 }
 
@@ -182,7 +182,7 @@ impl Camera {
     ) -> Result<Response, HttpError> {
         tokio::time::timeout(TIMEOUT, self.send_now(method, target, body, login))
             .await
-            .unwrap_or_else(|_| Err(HttpError::Unreachable("the camera didn't answer".into())))
+            .unwrap_or_else(|_| Err(HttpError::Unreachable("the camera did not answer".into())))
     }
 
     async fn send_now(
@@ -206,7 +206,7 @@ impl Camera {
             .map(|challenge| challenge.answer(login, method.as_str(), &target.path))
         else {
             return Err(HttpError::Failed(
-                "the camera asked for a login Irori doesn't send: only Digest is answered, never \
+                "the camera asked for a login Irori does not send: only Digest is answered, never \
                  Basic, which would give the password away as it is"
                     .into(),
             ));
@@ -256,7 +256,7 @@ impl Camera {
                 .connect(name, stream)
                 .await
                 .map_err(|_| {
-                    HttpError::Unreachable("the camera's HTTPS couldn't be opened".into())
+                    HttpError::Unreachable("the camera's HTTPS could not be opened".into())
                 })?;
             let body = ("application/json", json);
             self.exchange(stream, port, &Method::POST, path, Some(&body), None)
@@ -264,14 +264,14 @@ impl Camera {
         };
         let exchange = tokio::time::timeout(TIMEOUT, exchange)
             .await
-            .unwrap_or_else(|_| Err(HttpError::Unreachable("the camera didn't answer".into())))?;
+            .unwrap_or_else(|_| Err(HttpError::Unreachable("the camera did not answer".into())))?;
         Ok(exchange.response)
     }
 
     async fn connect(&self, port: u16) -> Result<tokio::net::TcpStream, HttpError> {
         tokio::net::TcpStream::connect(SocketAddr::new(self.ip, port))
             .await
-            .map_err(|_| HttpError::Unreachable("the camera can't be reached".into()))
+            .map_err(|_| HttpError::Unreachable("the camera cannot be reached".into()))
     }
 
     async fn exchange<S>(
@@ -288,7 +288,7 @@ impl Camera {
     {
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
-            .map_err(|_| HttpError::Unreachable("the camera can't be reached".into()))?;
+            .map_err(|_| HttpError::Unreachable("the camera cannot be reached".into()))?;
         let driver = tokio::spawn(connection);
         let host = match (self.ip, port) {
             (IpAddr::V6(ip), 80) => format!("[{ip}]"),
@@ -308,7 +308,7 @@ impl Camera {
         }
         let payload = body.map(|(_, bytes)| bytes.clone()).unwrap_or_default();
         let request = request.body(Full::new(Bytes::from(payload))).map_err(|_| {
-            HttpError::Failed("the camera gave an address that can't be used".into())
+            HttpError::Failed("the camera gave an address that cannot be used".into())
         })?;
         let response = sender
             .send_request(request)

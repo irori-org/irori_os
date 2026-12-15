@@ -52,7 +52,7 @@ pub use id::{
     AreaId, AttributeKey, ContextId, Description, DeviceId, EntityId, ExtensionId, FloorId,
     IdError, Name, ObjectId, ProtocolId, RuleId, SLUG_MAX_LEN, TokenId, UniqueId, UserId,
 };
-pub use kind::EntityKind;
+pub use kind::{EntityGroup, EntityKind};
 pub use kinds::alarm_control_panel::{
     AlarmCapabilities, AlarmState, AlarmStatus, ArmMode, CodeFormat,
 };

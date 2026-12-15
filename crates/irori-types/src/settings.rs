@@ -247,7 +247,7 @@ impl ExtensionSettings {
         })?;
         if path.iter().any(|key| key.is_empty()) {
             return Err(SecretError(
-                "a secret's path can't have an empty key in it".into(),
+                "a secret's path cannot have an empty key in it".into(),
             ));
         }
         let mut table = self.0.entry(extension.clone()).or_default();

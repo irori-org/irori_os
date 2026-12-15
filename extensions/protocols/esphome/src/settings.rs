@@ -106,7 +106,7 @@ impl std::str::FromStr for Mac {
             .collect();
         if hex.len() != 12 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(format!(
-                "`{text}` isn't a MAC address (six pairs of hex digits, like 00:11:22:33:44:55)"
+                "`{text}` is not a MAC address (six pairs of hex digits, like 00:11:22:33:44:55)"
             ));
         }
         let pairs: Vec<String> = hex
@@ -172,7 +172,7 @@ impl std::str::FromStr for Key {
                 bytes.len()
             )),
             Err(_) => Err(
-                "an encryption key is base64, and this isn't; copy the whole `key:` value from the \
+                "an encryption key is base64, and this is not; copy the whole `key:` value from the \
                  device's YAML"
                     .to_owned(),
             ),
@@ -217,8 +217,8 @@ impl<'de> Deserialize<'de> for Key {
                 Err(serde::de::Error::custom(NOT_TEXT))
             }
         }
-        const NOT_TEXT: &str = "an encryption key has to be text: the `key:` value from the \
-                                device's YAML, in quotes";
+        const NOT_TEXT: &str = "an encryption key must be a string: the `key:` value from the \
+         device's YAML, in quotes";
         deserializer.deserialize_any(Visitor)
     }
 }

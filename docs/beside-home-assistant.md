@@ -13,8 +13,8 @@ It needs Irori 1.7.0 or later: the first release with the Home Assistant extensi
 address empty needs that extension's version 0.5.0 or later.
 
 **Home Assistant OS** (a Green, a Yellow, or Home Assistant's own image on a Pi or a VM) runs only
-what its app store installs, so Irori can't be installed beside it this way. An Irori app for
-its app store is on the way (`install/home-assistant/irori`); it can be installed once it's
+what its app store installs, so Irori cannot be installed beside it this way. An Irori app for
+its app store is in development (`install/home-assistant/irori`); it can be installed when it is
 published.
 
 Rather run Irori in Docker too? See [In Docker](#in-docker) below.
@@ -29,9 +29,9 @@ Rather run Irori in Docker too? See [In Docker](#in-docker) below.
 | User | its own | its own `irori` system user |
 | USB radios (Zigbee, Z-Wave, Thread dongles) | uses them | never opens them while you only use the bridge (below) |
 | Bluetooth | uses it | never uses it while you only use the bridge (below) |
-| mDNS (`.local` names) | answers and browses | the core doesn't advertise anything |
+| mDNS (`.local` names) | answers and browses | the core does not advertise anything |
 
-Some extensions you might add later run helper programs. Their ports are picked so they don't
+Some extensions you might add later run helper programs. Their ports are chosen so they do not
 meet Home Assistant's add-ons and companions:
 
 - **Matter**: its Matter server listens on `127.0.0.1:15580`, not 5580, which a Home Assistant
@@ -82,10 +82,10 @@ shell on the machine (`ssh`) and `sudo`.
      `https://127.0.0.1:8123` with its certificate's fingerprint (below).
    - **Access token**: in Home Assistant, as an administrator, open your profile → Security →
      Long-lived access tokens → Create token, and paste it.
-   - Turn off **Let Irori control devices** if you only want to look.
+   - Turn off **Let Irori control devices** for read-only access.
 
-   Typed an address and want the one on this machine back? The page can't save an empty field,
-   so type `http://127.0.0.1:8123`, which is the same thing, and enter the token again: a new
+   To change back to the address on this machine: the page cannot save an empty field,
+   so type `http://127.0.0.1:8123`, which is equivalent, and enter the token again: a new
    address always asks for it.
 
    Then bring over Home Assistant's floors and rooms, and add its devices, from the extension's
@@ -115,11 +115,11 @@ sudo systemctl restart irori
 machine itself. Then open `https://<machine>:8480`. Your browser asks once about the certificate
 Irori made for itself.
 
-### When Home Assistant isn't at `127.0.0.1:8123`
+### When Home Assistant is not at `127.0.0.1:8123`
 
 With the address left empty, the bridge connects to `127.0.0.1:8123` and nowhere else. If nothing
 answers there, or something other than Home Assistant does, the extension's page says it
-"couldn't reach the Home Assistant on this machine" and asks for the address. That happens when:
+"could not reach the Home Assistant on this machine" and asks for the address. That happens when:
 
 - **Home Assistant serves https** (`ssl_certificate` in its `http:` settings). Enter
   `https://127.0.0.1:8123`, and under "Trust this certificate" its SHA-256 fingerprint or the
@@ -127,9 +127,9 @@ answers there, or something other than Home Assistant does, the extension's page
 - **Home Assistant uses another port** (`server_port`). Enter `http://127.0.0.1:<port>`.
 - **Home Assistant Core listens on one address only** (`server_host` in its `http:` settings).
   Enter that address, for example `http://192.168.1.20:8123`.
-- **Home Assistant Container doesn't publish 8123 on the machine.** Home Assistant's own
+- **Home Assistant Container does not publish 8123 on the machine.** Home Assistant's own
   instructions run it with `--network=host` (or `network_mode: host` in compose), which does.
-  With `-p 8123:8123` it's reachable too.
+  With `-p 8123:8123` it is also reachable.
 
 ## In Docker
 
@@ -165,10 +165,10 @@ use the bridge, Irori never opens either:
 - **The bridge** talks to Home Assistant over the network and nothing else. Its manifest asks for
   the local network only, and a test fails if that ever changes.
 - **Every other extension** runs only once you install it. Nothing is installed on its own.
-- **The `irori` user** from step 2 isn't in the `dialout` group, which USB serial dongles belong
-  to on Debian and Raspberry Pi OS, so it can't open one even by mistake. It isn't in the
-  `bluetooth` group either. Irori installed for your own user (without `--system`) runs as you and
-  doesn't have this protection.
+- **The `irori` user** from step 2 is not in the `dialout` group, which USB serial dongles belong
+  to on Debian and Raspberry Pi OS, so it cannot open one, even by mistake. It is not in the
+  `bluetooth` group either. Irori installed for your own user (without `--system`) runs as your user and
+  does not have this protection.
 
 Installing one of these brings the clash back:
 
@@ -181,7 +181,7 @@ Installing one of these brings the clash back:
 ## Memory and CPU
 
 Measured with `dev/ha-load --release`, a release build run natively on an Apple Silicon Mac, not
-yet on a small machine. A fake Home Assistant stood in for the real one, with its sensors changing
+yet on a small machine. A simulated Home Assistant replaced the real one, with its sensors changing
 300 times a second in all. The figures are Irori's core (the `irori` process) over a 60-second
 window:
 
