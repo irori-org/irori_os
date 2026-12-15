@@ -130,8 +130,8 @@ impl Devices {
         let count = offline + self.failed_hosts.len();
         match count {
             0 => Health::Running,
-            1 => Health::Degraded("1 Cast device can't be reached".to_owned()),
-            n => Health::Degraded(format!("{n} Cast devices can't be reached")),
+            1 => Health::Degraded("1 Cast device cannot be reached".to_owned()),
+            n => Health::Degraded(format!("{n} Cast devices cannot be reached")),
         }
     }
 }
@@ -266,16 +266,16 @@ async fn adopt(
     let (device, entity) = match map::descriptions(&found) {
         Ok(pair) => pair,
         Err(error) => {
-            tracing::warn!("a Cast device couldn't be added: {error}");
+            tracing::warn!("a Cast device could not be added: {error}");
             return;
         }
     };
     if ctx.describe_device(device).await.is_err() {
-        tracing::warn!("a Cast device couldn't be added");
+        tracing::warn!("a Cast device could not be added");
         return;
     }
     if ctx.describe_entity(entity).await.is_err() {
-        tracing::warn!("a Cast player couldn't be added");
+        tracing::warn!("a Cast player could not be added");
         return;
     }
 
@@ -310,7 +310,7 @@ async fn adopt(
         .await
         .is_err()
     {
-        tracing::warn!("a Cast device couldn't be marked unavailable");
+        tracing::warn!("a Cast device could not be marked unavailable");
     }
 
     devices.generations += 1;
@@ -421,7 +421,7 @@ async fn route(call: IncomingCall, devices: &BTreeMap<String, Device>) {
     };
     if !device.online {
         call.reply(Err(ServiceError::unavailable(
-            "the Cast device can't be reached",
+            "the Cast device cannot be reached",
         )));
         return;
     }
@@ -433,7 +433,7 @@ async fn route(call: IncomingCall, devices: &BTreeMap<String, Device>) {
         let error = if full {
             ServiceError::failed("the Cast device is busy with another command")
         } else {
-            ServiceError::unavailable("the Cast device can't be reached")
+            ServiceError::unavailable("the Cast device cannot be reached")
         };
         call.reply(Err(error));
     }

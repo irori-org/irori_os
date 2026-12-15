@@ -26,10 +26,10 @@ use serde::{Deserialize, Deserializer};
 
 #[derive(Debug, Clone, PartialEq, Eq, JsonSchema)]
 pub struct Settings {
-    /// Home Assistant's local address, as you open it in a browser on this network:
-    /// `https://homeassistant.local:8123`, or `http://` if it doesn't use a certificate. Leave it
-    /// empty when Home Assistant runs on this same machine: Irori then uses
-    /// `http://127.0.0.1:8123`, and the token never leaves the machine.
+    /// Home Assistant's local address, as used in a browser on this network:
+    /// `https://homeassistant.local:8123`, or `http://` without a certificate. Leave it empty if
+    /// Home Assistant runs on this machine: Irori then uses `http://127.0.0.1:8123`, and the token
+    /// stays on the machine.
     #[schemars(
         title = "Home Assistant address",
         default = "no_text",
@@ -37,67 +37,66 @@ pub struct Settings {
             "starts_with": "http://",
             // On this machine the token doesn't cross the network.
             "except_starts_with": ["http://127.", "http://localhost", "http://[::1]"],
-            "text": "Not encrypted: your Home Assistant administrator's access token travels unencrypted on your local network. Use https:// if your Home Assistant has a certificate."
+            "text": "Not encrypted: the administrator access token is sent unencrypted on the local network. Use https:// if Home Assistant has a certificate."
         })
     )]
     pub url: String,
-    /// A long-lived access token of an administrator: in Home Assistant, your profile →
-    /// Security → Long-lived access tokens → Create token. An administrator's, because only
-    /// they can read Home Assistant's devices, areas and entities.
+    /// A long-lived access token of an administrator. In Home Assistant, open your profile →
+    /// Security → Long-lived access tokens → Create token. Only an administrator token can read
+    /// devices, areas and entities.
     #[schemars(title = "Access token", extend("x-irori-secret-for" = "url"))]
     pub token: Secret,
-    /// On by default: Irori can switch, unlock, disarm and send commands through Home Assistant,
-    /// and Automations flows can do the same. Turning on a flow brought over from Home
-    /// Assistant also switches off that one automation there (after asking you), until the flow
-    /// is turned off, deleted, or this extension removed. Turn it off for a read-only try: Irori
-    /// then only reads Home Assistant and answers every command "read-only".
+    /// On by default: Irori and Automations flows can send commands through Home Assistant,
+    /// including unlocking locks and disarming alarms. Turning on a flow imported from Home
+    /// Assistant turns off the original automation there, after confirmation, until the flow is
+    /// turned off or deleted or this extension is removed. Turn this off for read-only access:
+    /// Irori then refuses every command with "read-only".
     #[schemars(title = "Let Irori control devices", default = "on")]
     pub commands: bool,
-    /// For a certificate no public authority issued, like Home Assistant's self-signed one: its
-    /// SHA-256 fingerprint, or your certificate or CA certificate as PEM. Enter `none` to stop
-    /// trusting it.
+    /// For a certificate not issued by a public authority, such as a self-signed one: its SHA-256
+    /// fingerprint, or the certificate or CA certificate as PEM. Enter `none` to remove the trust.
     #[schemars(
         title = "Trust this certificate",
         default = "no_text",
         extend("x-irori-group" = "Secure connection")
     )]
     pub certificate: String,
-    /// Turn on if this `https://` address is a public name that your network's DNS points at
-    /// Home Assistant's local address. Irori then connects only if it resolves to a local one.
+    /// Turn on if this `https://` address is a public name that the local DNS resolves to Home
+    /// Assistant's local address. Irori then connects only if the name resolves to a local address.
     #[schemars(
         title = "This name resolves locally",
         default = "off",
         extend("x-irori-group" = "Secure connection")
     )]
     pub resolves_locally: bool,
-    /// Also bring over every entity of these integrations (`hue`, `zha`, `mqtt`…), even ones
-    /// Irori leaves out by default: those on no device, and hidden ones. Disabled entities never
-    /// come over.
+    /// Also import every entity of these integrations (`hue`, `zha`, `mqtt`…), including entities
+    /// that are excluded by default: entities without a device, and hidden entities. Disabled
+    /// entities are never imported.
     #[schemars(
-        title = "Also bring over these integrations",
+        title = "Also import these integrations",
         default = "nothing",
-        extend("x-irori-group" = "What comes over")
+        extend("x-irori-group" = "Imported entities")
     )]
     pub include_integrations: Vec<String>,
-    /// Never bring over entities of these integrations.
+    /// Never import entities of these integrations.
     #[schemars(
         title = "Leave out these integrations",
         default = "nothing",
-        extend("x-irori-group" = "What comes over")
+        extend("x-irori-group" = "Imported entities")
     )]
     pub exclude_integrations: Vec<String>,
-    /// Also bring over every entity in these areas (by name), as for integrations above.
+    /// Also import every entity in these areas (by name), as for integrations above.
     #[schemars(
-        title = "Also bring over these areas",
+        title = "Also import these areas",
         default = "nothing",
-        extend("x-irori-group" = "What comes over")
+        extend("x-irori-group" = "Imported entities")
     )]
     pub include_areas: Vec<String>,
-    /// Never bring over entities in these areas (by name).
+    /// Never import entities in these areas (by name).
     #[schemars(
         title = "Leave out these areas",
         default = "nothing",
-        extend("x-irori-group" = "What comes over")
+        extend("x-irori-group" = "Imported entities")
     )]
     pub exclude_areas: Vec<String>,
 }
@@ -168,7 +167,7 @@ fn parse_trust(text: &str) -> Result<Trust, String> {
 }
 
 const NOT_A_CERTIFICATE: &str =
-    "that isn't a SHA-256 fingerprint (64 hex digits) or a PEM certificate";
+    "that is not a SHA-256 fingerprint (64 hex digits) or a PEM certificate";
 
 /// The certificates in `text`. A text box takes a paste's line breaks out, so they're put back.
 fn pem_certificates(text: &str) -> Result<Vec<Vec<u8>>, String> {
@@ -315,7 +314,7 @@ fn checked_url(url: &str, resolves_locally: bool) -> Result<String, String> {
             Ok(url.to_owned())
         }
         Err(_) if resolves_locally && !secure => Err(format!(
-            "`{host}` is a public name, so it's only taken over https://: the token must not travel unencrypted to it"
+            "`{host}` is a public name, so only https:// is accepted: the token must not be sent unencrypted"
         )),
         Err(why) => Err(why),
     }
@@ -343,7 +342,7 @@ fn check_port(port: Option<&str>, none_is_fine: bool) -> Result<(), String> {
     match port {
         Some(port) if port.parse::<u16>().is_ok_and(|port| port > 0) => Ok(()),
         None if none_is_fine => Ok(()),
-        _ => Err("the address's port isn't a number from 1 to 65535".into()),
+        _ => Err("the address's port is not a number from 1 to 65535".into()),
     }
 }
 
@@ -363,7 +362,7 @@ fn ensure_lan_host(host: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "`{host}` is not on the local network. This extension only reaches a Home Assistant there: use its local address, such as https://homeassistant.local:8123 or its IP address. If this https:// name points at it on your network, turn on \"This name resolves locally\"."
+            "`{host}` is not on the local network. This extension connects only to a local Home Assistant: use its local address, such as https://homeassistant.local:8123 or its IP address. If this https:// name resolves to it on your network, turn on \"This name resolves locally\"."
         ))
     }
 }

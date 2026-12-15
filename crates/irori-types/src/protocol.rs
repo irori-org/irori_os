@@ -165,7 +165,7 @@ impl SecretRequest {
         }
         if self.path.iter().any(|key| key.is_empty()) {
             return Err(InvariantError(
-                "a secret request's path can't have an empty key in it".into(),
+                "a secret request's path cannot have an empty key in it".into(),
             ));
         }
         Ok(())
@@ -330,7 +330,7 @@ impl DeviceDescription {
     pub fn validate(&self) -> Result<(), InvariantError> {
         if self.via_device_unique_id.as_ref() == Some(&self.unique_id) {
             return Err(InvariantError(format!(
-                "device `{}` can't be reached via itself (via_device_unique_id is its own unique_id)",
+                "device `{}` cannot be reached via itself (via_device_unique_id is its own unique_id)",
                 self.unique_id
             )));
         }
@@ -362,6 +362,15 @@ pub struct EntityDescription {
     /// Whether it's one of the device's settings or diagnostics rather than something it's for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity_category: Option<EntityCategory>,
+    /// What it is or does, in a sentence or two, for a page to show beside its name: what a
+    /// setting changes, or how a reading is counted. 1 to 300 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 300))]
+    pub description: Option<String>,
+    /// Where it sits in a table of its device's entities. A page draws the entities that share
+    /// a table's title as one grid instead of a row each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<crate::TableCell>,
 }
 
 #[derive(Deserialize)]
@@ -377,6 +386,10 @@ struct RawEntityDescription {
     capabilities: Capabilities,
     #[serde(default)]
     entity_category: Option<EntityCategory>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    table: Option<crate::TableCell>,
 }
 
 impl<'de> Deserialize<'de> for EntityDescription {
@@ -389,6 +402,8 @@ impl<'de> Deserialize<'de> for EntityDescription {
             suggested_object_id: raw.suggested_object_id,
             capabilities: raw.capabilities,
             entity_category: raw.entity_category,
+            description: raw.description,
+            table: raw.table,
         };
         entity.validate().map_err(serde::de::Error::custom)?;
         Ok(entity)
@@ -403,6 +418,10 @@ impl EntityDescription {
                 "entity `{}` has no name, so it must belong to a device (set `device_unique_id`) whose name it uses",
                 self.unique_id
             )));
+        }
+        crate::registry::check_description(self.unique_id.as_str(), self.description.as_deref())?;
+        if let Some(table) = &self.table {
+            table.validate(self.unique_id.as_str())?;
         }
         self.capabilities
             .validate()
@@ -1270,7 +1289,7 @@ fn some_object<'de, D: serde::Deserializer<'de>>(
     match serde_json::Value::deserialize(deserializer)? {
         serde_json::Value::Object(map) => Ok(Some(map)),
         other => Err(serde::de::Error::custom(format!(
-            "`data` must be an object, not {}; leave `data` out when there's nothing to send",
+            "`data` must be an object, not {}; leave `data` out when there is nothing to send",
             json_type(&other)
         ))),
     }

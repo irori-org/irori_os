@@ -21,6 +21,9 @@ pub struct Choice {
     /// A small drawing before it all: an entity's icon, as what goes inside its 24 × 24 box
     /// (`irori_ui_kit::entity_icon::drawing`).
     pub icon: Option<&'static str>,
+    /// A short word on where it comes from: the extension an entity's device was brought in by
+    /// ("Home Assistant"), so two of the same device can be told apart.
+    pub tag: String,
 }
 
 impl Choice {
@@ -31,11 +34,17 @@ impl Choice {
             detail: String::new(),
             group: String::new(),
             icon: None,
+            tag: String::new(),
         }
     }
 
     pub fn icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = tag.into();
         self
     }
 
@@ -65,6 +74,7 @@ impl Choice {
                 || self.group.to_lowercase().contains(word)
                 || self.value.to_lowercase().contains(word)
                 || self.detail.to_lowercase().contains(word)
+                || self.tag.to_lowercase().contains(word)
         })
     }
 }
@@ -140,6 +150,14 @@ pub fn Combo(
     let current_icon = move || {
         let v = value.get();
         choices.with(|all| all.iter().find(|c| c.value == v).and_then(|c| c.icon))
+    };
+    let current_tag = move || {
+        let v = value.get();
+        choices.with(|all| {
+            all.iter()
+                .find(|c| c.value == v && !c.tag.is_empty())
+                .map(|c| c.tag.clone())
+        })
     };
     // Shown while the picked one is: typing to search takes the field's whole width back.
     let iconed = move || !open.get() && current_icon().is_some();
@@ -235,6 +253,8 @@ pub fn Combo(
             {move || (!open.get()).then(|| current_detail().filter(|d| !d.is_empty()).map(|d| view! {
                 <span class="combo-detail">{d}</span>
             }))}
+            // Above the field's right end, on its label's line: where the picked one comes from.
+            {move || current_tag().map(|tag| view! { <span class="combo-tag current">{tag}</span> })}
             <span class="combo-chevron" aria-hidden="true"></span>
             <ul class="combo-list" role="listbox">
                 {move || {
@@ -287,6 +307,9 @@ pub fn Combo(
                                     <span class="combo-option-detail">{marked(&choice.detail, &q)}</span>
                                 })}
                                 </span>
+                                {(!choice.tag.is_empty()).then(|| view! {
+                                    <span class="combo-tag">{choice.tag.clone()}</span>
+                                })}
                             </li>
                         }
                     }).collect_view().into_any()

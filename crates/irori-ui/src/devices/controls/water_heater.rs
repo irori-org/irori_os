@@ -8,9 +8,10 @@ use super::degrees;
 use crate::choices::choices;
 use crate::devices::Controls;
 
-/// A water heater's mode, in words.
-pub(crate) fn operation_mode_words(mode: WaterHeaterMode) -> &'static str {
-    match mode {
+/// A water heater's mode, in words. A mode the heater names itself is its name spoken:
+/// `manual_heating` is "Manual heating".
+pub(crate) fn operation_mode_words(mode: &WaterHeaterMode) -> String {
+    let words = match mode {
         WaterHeaterMode::Off => "Off",
         WaterHeaterMode::Eco => "Eco",
         WaterHeaterMode::Electric => "Electric",
@@ -18,12 +19,21 @@ pub(crate) fn operation_mode_words(mode: WaterHeaterMode) -> &'static str {
         WaterHeaterMode::HeatPump => "Heat pump",
         WaterHeaterMode::HighDemand => "High demand",
         WaterHeaterMode::Performance => "Performance",
-    }
+        WaterHeaterMode::Own(own) => {
+            let spaced = own.as_str().replace('_', " ");
+            let mut chars = spaced.chars();
+            return chars
+                .next()
+                .map(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
+                .unwrap_or_default();
+        }
+    };
+    words.to_owned()
 }
 
 /// A water heater in words: "Eco · 55 °C · water 52 °C".
 pub(crate) fn water_heater_words(heater: &WaterHeaterState) -> String {
-    let mut words = vec![operation_mode_words(heater.operation_mode).to_owned()];
+    let mut words = vec![operation_mode_words(&heater.operation_mode)];
     if heater.operation_mode != WaterHeaterMode::Off
         && let Some(target) = heater.target_temperature
     {
@@ -56,31 +66,26 @@ pub(crate) fn water_heater_control(
     if capabilities.on_off && !modes.contains(&WaterHeaterMode::Off) {
         modes.insert(0, WaterHeaterMode::Off);
     }
-    let chosen = current.as_ref().map(|heater| heater.operation_mode);
+    let chosen = current.as_ref().map(|heater| heater.operation_mode.clone());
     let options = modes
         .iter()
-        .map(|mode| {
-            (
-                mode.as_str().to_owned(),
-                operation_mode_words(*mode).to_owned(),
-            )
-        })
+        .map(|mode| (mode.as_str().to_owned(), operation_mode_words(mode)))
         .collect();
     let switch = capabilities.on_off;
     let mode = {
         let entity_id = entity_id.clone();
         let disable = disable.clone();
-        let current_mode = chosen;
+        let current_mode = chosen.clone();
         choices(
             format!("Mode for {}", entity.name),
             options,
-            move || current_mode.map(|mode| mode.as_str().to_owned()),
+            move || chosen.as_ref().map(|mode| mode.as_str().to_owned()),
             disable,
             move |picked| {
                 // Off by its own switch, and on again with it before a mode is chosen.
-                let (action, data) = match (picked.as_str(), switch, current_mode) {
+                let (action, data) = match (picked.as_str(), switch, current_mode.as_ref()) {
                     ("off", true, _) => ("turn_off", None),
-                    (_, true, Some(WaterHeaterMode::Off)) => ("turn_on", None),
+                    (_, true, Some(&WaterHeaterMode::Off)) => ("turn_on", None),
                     _ => (
                         "set_operation_mode",
                         Some(serde_json::json!({ "operation_mode": picked })),

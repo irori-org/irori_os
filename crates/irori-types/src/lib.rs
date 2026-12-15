@@ -52,7 +52,7 @@ pub use id::{
     AreaId, AttributeKey, ContextId, Description, DeviceId, EntityId, ExtensionId, FloorId,
     IdError, Name, ObjectId, ProtocolId, RuleId, SLUG_MAX_LEN, TokenId, UniqueId, UserId,
 };
-pub use kind::EntityKind;
+pub use kind::{EntityGroup, EntityKind};
 pub use kinds::alarm_control_panel::{
     AlarmCapabilities, AlarmState, AlarmStatus, ArmMode, CodeFormat,
 };
@@ -129,12 +129,12 @@ pub use protocol::{
     Connection, ConnectionKind, DeviceDescription, EntityDescription, SecretRequest, Service,
     ServiceCall, ServiceName, StateReport, Unmodeled, UsernameRequest, Waiting, normalized_address,
 };
-pub use registry::{Area, Capabilities, Device, Entity, EntityCategory, Floor};
+pub use registry::{Area, Capabilities, Device, Entity, EntityCategory, Floor, TableCell};
 pub use schema::{SchemaDoc, schemas};
 pub use service_fields::{FieldShape, ServiceField};
 pub use settings::{
-    DeviceSettings, EntitySettings, ExtensionSettings, Placement, SecretError, Settings,
-    SettingsKey,
+    DeviceSettings, EntitySettings, ExtensionSettings, GONE_KEPT_DAYS, GoneDevice, Handover,
+    Placement, SecretError, Settings, SettingsKey,
 };
 pub use state::{Attributes, Availability, EntityState, State};
 pub use time::{Timestamp, TimestampError};

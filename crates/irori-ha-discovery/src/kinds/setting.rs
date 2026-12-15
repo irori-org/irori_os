@@ -120,7 +120,7 @@ pub(crate) fn power(root: &serde_json::Value) -> Option<Power> {
 pub(crate) fn temperature_unit(root: &serde_json::Value) -> Result<TemperatureUnit, String> {
     match str_field(root, "temperature_unit") {
         Some(unit) => TemperatureUnit::parse(unit)
-            .ok_or_else(|| format!("`temperature_unit` {unit:?} isn't C, F or K")),
+            .ok_or_else(|| format!("`temperature_unit` {unit:?} is not C, F or K")),
         None => Ok(TemperatureUnit::Celsius),
     }
 }

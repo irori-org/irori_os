@@ -14,13 +14,12 @@ use serde::{Deserialize, Deserializer};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The dongle's serial device, e.g. `/dev/ttyUSB0` (Linux) or `/dev/cu.usbmodem…` (macOS) —
-    /// or `tcp://host:port` for a dongle reached over the network rather than plugged directly
-    /// into this machine (Zigbee2MQTT's own TCP adapter support), which is how to use one on a
-    /// Mac running Irori in `dev/pi`'s container: Docker Desktop can't pass a USB device through
-    /// to it, so bridge the dongle's serial port to TCP on the host first (`dev/README.md`).
-    /// The Settings form offers what's plugged in right now as suggestions (`format` below), but
-    /// always accepts a typed path or `tcp://` address too.
+    /// The dongle's serial device, e.g. `/dev/ttyUSB0` (Linux) or `/dev/cu.usbmodem…` (macOS), or
+    /// `tcp://host:port` for a network-attached dongle (Zigbee2MQTT TCP adapter support). Use
+    /// `tcp://` on a Mac that runs Irori in the `dev/pi` container: Docker Desktop cannot pass USB
+    /// devices through, so bridge the dongle's serial port to TCP on the host first
+    /// (`dev/README.md`). The Settings form suggests connected devices and also accepts a typed
+    /// path or `tcp://` address.
     #[schemars(extend("format" = "serial-port"))]
     pub serial_port: String,
     /// The dongle's radio chip family. Most Silicon Labs–based dongles (Sonoff, SLZB, most
@@ -28,33 +27,25 @@ pub struct Settings {
     /// Instruments) or `deconz` (ConBee/RaspBee).
     #[serde(default)]
     pub adapter: Adapter,
-    /// The Zigbee channel, 11-26. Left to Zigbee2MQTT's own default (25) if omitted.
-    ///
-    /// The range is in the schema, not only in this sentence: an out-of-range channel is written
-    /// straight into Zigbee2MQTT's config, where it fails at startup as something the settings
-    /// form had no opinion about.
+    /// The Zigbee channel, 11 to 26. If not set, Zigbee2MQTT uses its default (25).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 11, max = 26))]
     pub channel: Option<u8>,
-    /// The Zigbee network's PAN id. Left to Zigbee2MQTT's own default if omitted.
+    /// The Zigbee network's PAN ID. If not set, Zigbee2MQTT uses its default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pan_id: Option<u16>,
-    /// The network's encryption key. Left out, Zigbee2MQTT generates and keeps its own on first
-    /// run — the simpler default for a new network. Only needed to join an existing one.
+    /// The network's encryption key. If not set, Zigbee2MQTT generates and stores a key on first
+    /// start, which is recommended for a new network. Required only to join an existing network.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_key: Option<Secret>,
-    /// Pins Zigbee2MQTT to one version. Left out, the first start installs the current release
-    /// and remembers exactly which one — an update after that is a deliberate choice
-    /// (re-installing with a version given here), never something that happens on its own.
+    /// Pins Zigbee2MQTT to one version. If not set, the first start installs the current release
+    /// and keeps that version. To update later, set a version here and reinstall.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zigbee2mqtt_version: Option<String>,
-    /// The port of the embedded broker this extension runs for its own Zigbee2MQTT to publish
-    /// into. Not Irori's own network-facing port; loopback only. Change it only if something
-    /// else on this machine already uses the default.
-    ///
-    /// Not zero: that asks the operating system for whatever port is free, and nothing here can
-    /// find out which one it picked — Zigbee2MQTT and this extension's own client would both go
-    /// looking for port 0 and neither would arrive.
+    /// The port of the embedded MQTT broker that this extension runs for its Zigbee2MQTT, on the
+    /// loopback address only. This is not Irori's network port. Change it only if another program
+    /// on this machine uses the default. Zero is not allowed, because the port that the operating
+    /// system assigns cannot be passed to Zigbee2MQTT.
     #[serde(default = "default_broker_port")]
     #[schemars(range(min = 1))]
     pub broker_port: u16,

@@ -105,7 +105,7 @@ async fn stream_to(
         Err(why) => return Ended::Failed(why),
     };
     if url.set_ip_host(relay.here.ip()).is_err() || url.set_port(Some(relay.here.port())).is_err() {
-        return Ended::Failed("the camera's video couldn't be relayed".into());
+        return Ended::Failed("the camera's video could not be relayed".into());
     }
     let opened = tokio::select! {
         () = feed.closed() => return Ended::Stopped,
@@ -114,7 +114,7 @@ async fn stream_to(
     let (mut demuxed, streams) = match opened {
         Ok(Ok(opened)) => opened,
         Ok(Err(ended)) => return relay.why().map_or(ended, Ended::Failed),
-        Err(_) => return Ended::Failed("the camera's video didn't start in time".into()),
+        Err(_) => return Ended::Failed("the camera's video did not start in time".into()),
     };
 
     let mut muxer: Option<Muxer> = None;
@@ -284,7 +284,9 @@ impl Muxer {
     ) -> Result<Self, Ended> {
         let Some(ParametersRef::Video(parameters)) = demuxed.streams()[streams.video].parameters()
         else {
-            return Err(Ended::Failed("the camera didn't describe its video".into()));
+            return Err(Ended::Failed(
+                "the camera did not describe its video".into(),
+            ));
         };
         let codec = parameters.rfc6381_codec().to_owned();
         let codec_name = codec.clone();
@@ -295,7 +297,7 @@ impl Muxer {
         let sample_entry = parameters
             .mp4_sample_entry()
             .build()
-            .map_err(|_| Ended::Failed("the camera's video can't be put in MP4".into()))?;
+            .map_err(|_| Ended::Failed("the camera's video cannot be put in MP4".into()))?;
         let (width, height) = parameters.pixel_dimensions();
         let video_clock = i64::from(frame.timestamp().clock_rate().get());
         let mut tracks = vec![Track {
@@ -409,7 +411,7 @@ impl Muxer {
         );
         if fragment.len() > MAX_FRAGMENT {
             return Err(Ended::Failed(
-                "a frame from the camera is bigger than live video can carry; try the smaller \
+                "a frame from the camera is too large for live video; use the low-resolution \
                  stream"
                     .into(),
             ));
@@ -576,32 +578,32 @@ fn failed(error: retina::Error) -> Ended {
         return Ended::Refused;
     }
     // The error can name the address; it goes to the log, and the page gets a plain reason.
-    tracing::debug!("a camera's stream couldn't be opened: {error}");
-    Ended::Failed("the camera's video couldn't be opened".into())
+    tracing::debug!("a camera's stream could not be opened: {error}");
+    Ended::Failed("the camera's video could not be opened".into())
 }
 
 fn cant_play(family: &str) -> String {
     match family {
-        "hvc1" | "hev1" => "this browser can't play H.265, which this camera sends; switch the \
+        "hvc1" | "hev1" => "this browser cannot play H.265, which this camera sends; switch the \
                             camera to H.264, or watch the smaller stream"
             .into(),
-        _ => "this browser can't play the camera's video".into(),
+        _ => "this browser cannot play the camera's video".into(),
     }
 }
 
 /// The camera's RTSP address, sent to `ip` and with no login in it.
 pub fn address(stream: &str, ip: IpAddr) -> Result<url::Url, String> {
     let mut url = url::Url::parse(stream.trim())
-        .map_err(|_| "the camera gave a video address that can't be read".to_owned())?;
+        .map_err(|_| "the camera gave a video address that cannot be read".to_owned())?;
     if !url.scheme().eq_ignore_ascii_case("rtsp") {
-        return Err("the camera gave a video address that isn't RTSP".into());
+        return Err("the camera gave a video address that is not RTSP".into());
     }
     let host = match ip {
         IpAddr::V6(v6) => format!("[{v6}]"),
         v4 => v4.to_string(),
     };
     url.set_host(Some(&host))
-        .map_err(|_| "the camera's video address can't be used".to_owned())?;
+        .map_err(|_| "the camera's video address cannot be used".to_owned())?;
     let _ = url.set_username("");
     let _ = url.set_password(None);
     Ok(url)
@@ -615,7 +617,7 @@ mod tests {
         assert_eq!(
             follow(None, 500, 16_000),
             500,
-            "the first goes where it's stamped"
+            "the first goes where it is stamped"
         );
         assert_eq!(
             follow(Some(1024), 960, 16_000),

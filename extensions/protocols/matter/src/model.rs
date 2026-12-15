@@ -39,11 +39,11 @@ impl FromStr for Path {
         let (Some(endpoint), Some(cluster), Some(attribute), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
-            return Err(format!("`{text}` isn't endpoint/cluster/attribute"));
+            return Err(format!("`{text}` is not endpoint/cluster/attribute"));
         };
         let number = |part: &str| {
             part.parse::<u64>()
-                .map_err(|_| format!("`{text}` isn't endpoint/cluster/attribute"))
+                .map_err(|_| format!("`{text}` is not endpoint/cluster/attribute"))
         };
         Ok(Self {
             endpoint: u16::try_from(number(endpoint)?)

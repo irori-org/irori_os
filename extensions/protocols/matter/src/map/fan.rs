@@ -164,6 +164,6 @@ pub(super) fn command(
                 FanDirection::Reverse => 1,
             }),
         )],
-        other => return Err(format!("a fan doesn't take {}", other.name())),
+        other => return Err(format!("a fan does not take {}", other.name())),
     })
 }

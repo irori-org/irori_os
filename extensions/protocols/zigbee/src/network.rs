@@ -183,12 +183,12 @@ pub struct Heard {
 /// Zigbee2MQTT's answer to a network map request: what was heard, or why it couldn't scan.
 pub fn scan(payload: &[u8], at: Timestamp) -> Result<Scan, String> {
     let answer: Value =
-        serde_json::from_slice(payload).map_err(|_| "the answer wasn't JSON".to_owned())?;
+        serde_json::from_slice(payload).map_err(|_| "the answer was not JSON".to_owned())?;
     if answer.get("status").and_then(Value::as_str) != Some("ok") {
         return Err(answer
             .get("error")
             .and_then(Value::as_str)
-            .unwrap_or("Zigbee2MQTT couldn't scan the network")
+            .unwrap_or("Zigbee2MQTT could not scan the network")
             .to_owned());
     }
     let links = answer

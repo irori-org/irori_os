@@ -52,7 +52,7 @@ pub fn generate(
         // config fails at startup as something nobody chose.
         if !(11..=26).contains(&channel) {
             return Err(format!(
-                "channel {channel} isn't a Zigbee channel: they run 11 to 26"
+                "channel {channel} is not a Zigbee channel: valid channels are 11 to 26"
             ));
         }
         advanced.push_str(&format!("  channel: {channel}\n"));

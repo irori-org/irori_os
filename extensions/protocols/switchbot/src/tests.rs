@@ -31,6 +31,7 @@ const FAST: Timing = Timing {
     refused: Duration::from_secs(3600),
     heard: Duration::from_secs(600),
     confirm: Duration::from_secs(3600),
+    redraw: Duration::from_millis(50),
     now: noon,
 };
 
@@ -48,6 +49,8 @@ struct Log {
     availability: Vec<(AvailabilityTarget, Availability)>,
     unmodeled: Vec<Unmodeled>,
     stored: BTreeMap<String, Value>,
+    /// The network map, as last drawn.
+    networks: Vec<irori_types::Network>,
 }
 
 struct World {
@@ -115,9 +118,9 @@ async fn world_hearing(
                     let _ = reply.send(Ok(()));
                 }
                 host::Op::SetUnmodeled(unmodeled) => log.unmodeled = unmodeled,
+                host::Op::SetNetworks(networks) => log.networks = networks,
                 host::Op::SetWaiting(_)
                 | host::Op::SuggestLayout(_)
-                | host::Op::SetNetworks(_)
                 | host::Op::SetActionOpen(_, _)
                 | host::Op::Ask(..)
                 | host::Op::SetAvailableActions(_) => {}
@@ -668,7 +671,7 @@ async fn a_device_heard_nearby_is_read_from_its_adverts_and_not_polled() {
             .requests()
             .iter()
             .any(|r| r.path.contains("AABBCCDDEE05")),
-        "a device heard nearby isn't polled"
+        "a device heard nearby is not polled"
     );
     let neighbour = world
         .log
@@ -677,7 +680,7 @@ async fn a_device_heard_nearby_is_read_from_its_adverts_and_not_polled() {
         .devices
         .iter()
         .any(|d| d.unique_id.as_str() == "FFEEDDCCBB99");
-    assert!(!neighbour, "a neighbour's device isn't taken");
+    assert!(!neighbour, "a neighbour's device is not taken");
     world.shutdown().await;
 }
 
@@ -714,7 +717,7 @@ async fn without_an_account_bluetooth_alone_finds_and_reads_devices() {
         .await
         .expect("listening");
     world
-        .health("Bluetooth isn't working (no Bluetooth adapter found)")
+        .health("Bluetooth is not working (no Bluetooth adapter found)")
         .await;
 
     // A retry that scans again is working again, before anything is heard.
@@ -743,7 +746,7 @@ async fn a_device_heard_through_a_proxy_is_read_without_a_radio_of_its_own() {
         .await
         .expect("listening");
     world
-        .health("Bluetooth isn't working (no Bluetooth adapter found)")
+        .health("Bluetooth is not working (no Bluetooth adapter found)")
         .await;
 
     radio
@@ -877,6 +880,60 @@ async fn a_proxied_advert_is_dated_by_its_age() {
     world.shutdown().await;
 }
 
+/// A proxy repeating an advert older than one it already gave doesn't change that proxy's link
+/// on the map: the newer signal stays.
+#[tokio::test]
+async fn an_older_repeat_from_a_proxy_leaves_its_newer_signal_on_the_map() {
+    let (radio, heard) = mpsc::channel(8);
+    let world = world_hearing(None, BTreeMap::new(), FAST, Some(heard)).await;
+    radio
+        .send(crate::ble::Radio::Proxies(vec![crate::ble::Proxy {
+            device: "11:22:33:44:55:66".into(),
+            name: "Hall proxy".into(),
+            host: Some("hall-proxy.local".into()),
+            online: true,
+        }]))
+        .await
+        .expect("listening");
+    let proxied = |rssi: i16, age: Duration| {
+        let mut advert = meter_advert("AABBCCDDEE12");
+        advert.address = Some([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x12]);
+        advert.rssi = Some(rssi);
+        crate::ble::Radio::Proxied {
+            advert,
+            proxy: "11:22:33:44:55:66".into(),
+            age,
+        }
+    };
+    let signal = |log: &Log| {
+        log.networks
+            .iter()
+            .flat_map(|network| &network.links)
+            .find(|link| link.from.contains("AABBCCDDEE12") || link.to.contains("AABBCCDDEE12"))
+            .and_then(|link| link.reading.clone())
+    };
+    radio
+        .send(proxied(-55, Duration::ZERO))
+        .await
+        .expect("listening");
+    world
+        .until("the proxy's link drawn at -55 dBm", |log| {
+            (signal(log).as_deref() == Some("-55 dBm")).then_some(())
+        })
+        .await;
+    // From two seconds earlier, much weaker: a different quality, so it would be redrawn.
+    radio
+        .send(proxied(-95, Duration::from_secs(2)))
+        .await
+        .expect("listening");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        signal(&world.log.lock().expect("log")).as_deref(),
+        Some("-55 dBm")
+    );
+    world.shutdown().await;
+}
+
 /// Adverts aren't signed, so anything in range can announce any number of devices. The list
 /// of devices only Bluetooth knows stops at `MAX_HEARD`, and the first ones heard are kept.
 #[tokio::test]
@@ -897,7 +954,7 @@ async fn devices_heard_over_bluetooth_stop_at_the_most_that_are_kept() {
         .await
         .expect("listening");
     world
-        .health("Bluetooth isn't working (stopped for the test)")
+        .health("Bluetooth is not working (stopped for the test)")
         .await;
     let described: std::collections::BTreeSet<String> = world
         .until("devices described", |log| {
@@ -964,7 +1021,7 @@ async fn hear_all(world: &World, radio: &mpsc::Sender<crate::ble::Radio>, macs: 
         .await
         .expect("listening");
     world
-        .health("Bluetooth isn't working (stopped for the test)")
+        .health("Bluetooth is not working (stopped for the test)")
         .await;
     let mut log = world.log.lock().expect("log");
     log.health.clear();
@@ -1030,7 +1087,7 @@ async fn a_device_forgotten_before_a_restart_is_let_back_in_when_the_list_is_ful
     assert_eq!(
         times_described(&world, "112233445566"),
         0,
-        "a new one isn't"
+        "a new one is not"
     );
     world.shutdown().await;
 }
@@ -1052,7 +1109,7 @@ async fn forgotten_devices_are_let_back_in_after_a_restart() {
     assert_eq!(
         times_described(&world, "112233445566"),
         0,
-        "a new one isn't"
+        "a new one is not"
     );
     let log = Arc::clone(&world.log);
     world.shutdown().await;
@@ -1127,7 +1184,7 @@ async fn a_device_only_bluetooth_knew_is_forgotten_after_a_day_unheard() {
     assert_eq!(
         described,
         ["AABBCCDDEE08"],
-        "the one unheard for two days isn't replayed"
+        "the one unheard for two days is not replayed"
     );
     let kept = &log.stored["devices"];
     assert_eq!(kept.as_array().map(Vec::len), Some(1), "{kept:#}");

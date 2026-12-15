@@ -86,14 +86,14 @@ impl std::fmt::Debug for NewUser {
 /// when it is given to somebody who has the whole home because they run it.
 fn rooms_to_keep(state: &AppState, asked: Vec<AreaId>, role: Role) -> Result<Vec<AreaId>, String> {
     if role.runs_the_home() {
-        return Err("an owner has the whole home: rooms are for somebody who isn't one".to_owned());
+        return Err("an owner has access to the whole home; rooms apply only to users".to_owned());
     }
     // whole-home: an owner sets rooms, checked against the home's rooms
     let have = state.0.core.areas();
     let mut kept: Vec<AreaId> = Vec::new();
     for area in asked {
         if !have.iter().any(|known| known.id == area) {
-            return Err(format!("there's no room `{area}`"));
+            return Err(format!("there is no room `{area}`"));
         }
         if !kept.contains(&area) {
             kept.push(area);
@@ -170,7 +170,7 @@ pub async fn add_user(
                 .any(|user| same_name(&user.name, &ask.name))
             {
                 return Err(Refused(format!(
-                    "there's already somebody called {}",
+                    "a user named {} already exists",
                     ask.name.as_str()
                 )));
             }
@@ -320,7 +320,7 @@ pub async fn edit_user(
     if people.user(&id).is_none() {
         return refused(
             StatusCode::UNPROCESSABLE_ENTITY,
-            format!("there's nobody with the id `{id}`"),
+            format!("there is no user with the ID `{id}`"),
         );
     }
     if let Some(name) = &ask.name
@@ -331,7 +331,7 @@ pub async fn edit_user(
     {
         return refused(
             StatusCode::UNPROCESSABLE_ENTITY,
-            format!("there's already somebody called {}", name.as_str()),
+            format!("a user named {} already exists", name.as_str()),
         );
     }
     // The rooms to set, checked against the home: `Some(None)` is the whole home again.
@@ -357,7 +357,7 @@ pub async fn edit_user(
         if let Err(why) = state.0.auth.tokens.revoke_user(&id) {
             return refused(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("couldn't write it down: {why}"),
+                format!("could not save the change: {why}"),
             );
         }
         state.0.sockets.close_user_tokens(&id);
@@ -383,7 +383,7 @@ pub async fn edit_user(
         .config
         .edit_people(&state.0.core, |people| {
             if people.user(&id).is_none() {
-                return Err(Refused(format!("there's nobody with the id `{id}`")));
+                return Err(Refused(format!("there is no user with the ID `{id}`")));
             }
             if let Some(name) = &ask.name
                 && people
@@ -392,7 +392,7 @@ pub async fn edit_user(
                     .any(|user| user.id != id && same_name(&user.name, name))
             {
                 return Err(Refused(format!(
-                    "there's already somebody called {}",
+                    "a user named {} already exists",
                     name.as_str()
                 )));
             }
@@ -476,7 +476,7 @@ pub async fn remove_user(
     if let Err(why) = state.0.auth.tokens.revoke_user(&id) {
         return refused(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("couldn't write it down: {why}"),
+            format!("could not save the change: {why}"),
         );
     }
     state.0.sockets.close_user_tokens(&id);
@@ -485,7 +485,7 @@ pub async fn remove_user(
         .config
         .edit_people(&state.0.core, |people| {
             if people.user(&id).is_none() {
-                return Err(Refused(format!("there's nobody with the id `{id}`")));
+                return Err(Refused(format!("there is no user with the ID `{id}`")));
             }
             people.users.retain(|user| user.id != id);
             people.hashes.remove(&id);
@@ -510,7 +510,7 @@ pub async fn remove_user(
 fn forget_chats(state: &AppState, id: &UserId) {
     #[cfg(feature = "assist")]
     if let Err(error) = crate::assistant::forget_conversations_of(&state.0.db.path, id) {
-        tracing::warn!(user = %id, "couldn't forget a person's chats: {error}");
+        tracing::warn!(user = %id, "could not forget a person's chats: {error}");
     }
     #[cfg(not(feature = "assist"))]
     let _ = (state, id);
@@ -519,7 +519,7 @@ fn forget_chats(state: &AppState, id: &UserId) {
 /// Whether `id` can leave, in the same words the write would use. Nothing is changed.
 fn can_leave(people: &People, id: &UserId) -> Result<(), String> {
     if people.user(id).is_none() {
-        return Err(format!("there's nobody with the id `{id}`"));
+        return Err(format!("there is no user with the ID `{id}`"));
     }
     let mut left = people.clone();
     left.users.retain(|user| &user.id != id);
@@ -578,7 +578,7 @@ pub async fn set_place(State(state): State<AppState>, Json(ask): Json<PlaceEdit>
     {
         return refused(
             StatusCode::UNPROCESSABLE_ENTITY,
-            format!("{zone} isn't a time zone Irori knows; one looks like Europe/Brussels"),
+            format!("{zone} is not a known time zone; use a name such as Europe/Brussels"),
         );
     }
     // The zone is the part that's needed: a time of day means nothing without it, and the sun

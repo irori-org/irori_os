@@ -116,7 +116,7 @@ pub fn decode(data: &str) -> Result<Vec<u8>, String> {
     }
     let chunk = base64::engine::general_purpose::STANDARD
         .decode(data)
-        .map_err(|e| format!("sound that isn't base64: {e}"))?;
+        .map_err(|e| format!("sound that is not base64: {e}"))?;
     check(&chunk)?;
     Ok(chunk)
 }

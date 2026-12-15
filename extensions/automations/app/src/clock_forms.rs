@@ -472,7 +472,7 @@ fn next_line(clock: RwSignal<Option<Clock>>, needs_location: bool) -> impl IntoV
         let line = if clock.time_zone.is_none() {
             view! {
                 <p class="clock-next missing">
-                    "This can't fire yet: the home has no time zone. Set it in "
+                    "This cannot fire yet: the home has no time zone. Set it in "
                     <strong>"Settings → Location and time zone"</strong>"."
                 </p>
             }
@@ -480,7 +480,7 @@ fn next_line(clock: RwSignal<Option<Clock>>, needs_location: bool) -> impl IntoV
         } else if needs_location && !clock.location {
             view! {
                 <p class="clock-next missing">
-                    "This can't fire yet: Irori doesn't know where the home is. Set it in "
+                    "This cannot fire yet: Irori does not know where the home is. Set it in "
                     <strong>"Settings → Location and time zone"</strong>"."
                 </p>
             }
@@ -500,7 +500,7 @@ fn next_line(clock: RwSignal<Option<Clock>>, needs_location: bool) -> impl IntoV
                 .into_any(),
                 None => view! {
                     <p class="clock-next missing">
-                        "This doesn't happen at home in the coming year."
+                        "This does not occur in the home's time zone in the next year."
                     </p>
                 }
                 .into_any(),
@@ -531,7 +531,7 @@ fn holds_line(window: Value, needs_location: bool) -> impl IntoView {
         let line = if at_home.time_zone.is_none() {
             missing("the home has no time zone.")
         } else if needs_location && !at_home.location {
-            missing("Irori doesn't know where the home is.")
+            missing("Irori does not know where the home is.")
         } else {
             let told = told?;
             let clock = at_home.now.unwrap_or_default();
@@ -541,7 +541,7 @@ fn holds_line(window: Value, needs_location: bool) -> impl IntoView {
                     <p class="clock-next">
                         <span class=if holds { "check-dot holds" } else { "check-dot fails" }
                             aria-hidden="true"></span>
-                        <strong>{if holds { "Holds now" } else { "Doesn't hold now" }}</strong>
+                        <strong>{if holds { "Holds now" } else { "Does not hold now" }}</strong>
                         <span class="muted">" · " {clock} " at home · " {zone}</span>
                     </p>
                 }
@@ -898,7 +898,7 @@ pub fn time_form(trigger: &Value, edit: impl Fn(Edit) + Clone + Send + Sync + 's
                         }
                         None => trouble.set(true),
                     } />
-                <p class="muted clock-hint">"Drag the hand, or type a time. By the clock at home."</p>
+                <p class="muted clock-hint">"Drag the hand, or type a time, in the home's time zone."</p>
             </div>
         </div>
         {days_field(trigger, edit)}
@@ -910,7 +910,7 @@ pub fn time_form(trigger: &Value, edit: impl Fn(Edit) + Clone + Send + Sync + 's
                     *t = json!({ "type": "time", "cron": format!("{minute} {hour} * * *") });
                 }));
             }>
-            "Something the dial can't say? Use a cron schedule"
+            "For other schedules, use a cron expression"
         </button>
     }
     .into_any()
@@ -1042,10 +1042,10 @@ pub fn time_window_form(
         .collect_view();
     let said = match (after, before) {
         (Some(after), Some(before)) if after > before => {
-            "Through the night: from the first time, past midnight, until the second."
+            "Overnight: from the first time, past midnight, to the second time."
         }
         (Some(after), Some(before)) if after == before => {
-            "The same time twice is no time at all: move one of them."
+            "The start and end times are the same. Change one of them."
         }
         (Some(_), Some(_)) => "From the first time until the second.",
         (Some(_), None) => "From then until midnight.",

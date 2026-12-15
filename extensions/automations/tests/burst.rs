@@ -60,6 +60,8 @@ fn binary(entity: &str, on: bool, at: i64) -> EntityState {
 
 fn entity(entity: &str, capabilities: Capabilities) -> Entity {
     Entity {
+        table: None,
+        description: None,
         id: id(entity),
         protocol: "demo".parse().expect("valid"),
         unique_id: UniqueId::try_from(entity.replace('.', "-")).expect("valid"),
@@ -330,7 +332,7 @@ async fn a_burst_of_registry_changes_is_read_a_handful_of_times_locally() {
             let asked = Instant::now();
             assert!(
                 call_within(&mut running.calls, Duration::from_secs(1)).await,
-                "the hallway flow didn't fire within a second during the burst"
+                "the hallway flow did not fire within a second during the burst"
             );
             eprintln!("the hallway flow fired after {:?}", asked.elapsed());
         }
@@ -353,7 +355,7 @@ async fn a_burst_of_registry_changes_is_read_a_handful_of_times_locally() {
     running.push.send(changed(LATE, true, 2)).expect("push");
     assert!(
         call_within(&mut running.calls, Duration::from_secs(1)).await,
-        "the flow on an entity that came with the burst didn't fire"
+        "the flow on an entity that came with the burst did not fire"
     );
 
     running
@@ -519,7 +521,7 @@ async fn a_known_trigger_reaches_a_flow_whose_light_just_arrived() {
             stopped(running).await;
             assert!(
                 fired,
-                "motion right after the light arrived didn't turn it on"
+                "motion right after the light arrived did not turn it on"
             );
         })
         .await;

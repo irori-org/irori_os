@@ -51,6 +51,8 @@ fn binary(entity: &str, on: bool) -> EntityState {
 
 fn entity(entity: &str, capabilities: Capabilities) -> Entity {
     Entity {
+        table: None,
+        description: None,
         id: id(entity),
         protocol: "demo".parse().expect("valid"),
         unique_id: UniqueId::try_from(entity.replace('.', "-")).expect("valid"),
@@ -164,7 +166,7 @@ async fn fake_core_with(
                     let reply = ToExt::Answer {
                         id: *id,
                         value: None,
-                        error: Some("the core couldn't tell".to_owned()),
+                        error: Some("the core could not tell".to_owned()),
                     };
                     let mut text = serde_json::to_string(&reply).expect("serializes");
                     text.push('\n');
@@ -258,7 +260,7 @@ async fn a_run_cut_off_without_warning_is_recorded_at_the_next_start() {
         })
     );
     assert!(cut.finished_at.is_some());
-    assert!(!running.exists(), "it's answered once");
+    assert!(!running.exists(), "it is answered once");
     drop(service);
 
     // A stop with warning records the run itself, and leaves nothing to answer again.
@@ -281,6 +283,161 @@ async fn a_run_cut_off_without_warning_is_recorded_at_the_next_start() {
     service.engine.shutdown(irori_engine_automations::now());
     service.apply_effects();
     assert!(!running.exists(), "nothing left in progress");
+}
+
+/// A run that is only waiting carries on across a stop, with warning or without: it's kept on
+/// disk as it goes, and taken back at the next start (issue #93).
+#[tokio::test]
+async fn a_waiting_run_carries_on_across_a_stop() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    std::fs::create_dir_all(dir.path().join("flows")).expect("mkdir");
+    std::fs::write(
+        dir.path().join("flows/hallway_motion_light.json"),
+        include_str!("../../../fixtures/types/flow/valid/hallway.json"),
+    )
+    .expect("wrote the flow");
+    let flow: irori_types::RuleId = "hallway_motion_light".parse().expect("an id");
+    let running = dir.path().join("data/running.json");
+
+    let start = || async {
+        let (core_end, engine_end) = tokio::io::duplex(1 << 20);
+        let (calls_tx, calls) = mpsc::unbounded_channel();
+        tokio::spawn(fake_core(core_end, calls_tx));
+        let (read, write) = tokio::io::split(engine_end);
+        let (_, client, _incoming) = irori_protocol::engine::connect(read, write)
+            .await
+            .expect("connects");
+        let store = Store::open(dir.path().join("flows"), dir.path().join("data"));
+        let (service, answers) = Service::start(client, store).await.expect("starts");
+        (service, answers, calls)
+    };
+
+    let (mut service, mut answers, mut calls) = start().await;
+    let mut moved = binary(MOTION, true);
+    moved.last_updated =
+        Timestamp::from_jiff(stamp().as_jiff() + jiff::SignedDuration::from_secs(1));
+    moved.last_changed = moved.last_updated;
+    assert!(
+        service
+            .incoming(Incoming::StateChanged {
+                entity_id: id(MOTION),
+                old_state: Some(Box::new(binary(MOTION, false))),
+                new_state: Box::new(moved),
+            })
+            .await
+    );
+    calls.recv().await.expect("the light is asked to come on");
+    // On disk as calling by the time the call reaches the core.
+    let kept = std::fs::read_to_string(&running).expect("kept on disk");
+    assert!(kept.contains("\"doing\":\"call\""), "{kept}");
+    let (call_id, result) = answers.recv().await.expect("the call's answer");
+    service
+        .engine
+        .call_finished(call_id, result, irori_engine_automations::now());
+    service.apply_effects();
+    // The hall is still occupied: waiting for it to clear.
+    let run_id = service.engine.in_progress()[0].run_id.clone();
+    let kept = std::fs::read_to_string(&running).expect("kept on disk");
+    assert!(kept.contains("\"resume\""), "{kept}");
+
+    // Gone without warning, then back: the run goes on, and isn't on the record as ended.
+    drop(service);
+    let (mut service, _answers, mut calls) = start().await;
+    let active = service.engine.active(None);
+    assert_eq!(active.len(), 1, "{active:?}");
+    assert_eq!(active[0].record.run_id, run_id);
+    assert_eq!(active[0].at[0].node.as_str(), "clear");
+    assert_eq!(active[0].at[0].doing, "waiting");
+    assert!(service.store.runs(&flow).is_empty());
+    assert!(calls.try_recv().is_err(), "the light isn't asked again");
+
+    // A stop with warning keeps it too.
+    service.engine.shutdown(irori_engine_automations::now());
+    service.apply_effects();
+    assert!(running.exists());
+    drop(service);
+    let (service, _answers, _calls) = start().await;
+    assert_eq!(service.engine.in_progress()[0].run_id, run_id);
+    assert!(service.store.runs(&flow).is_empty());
+
+    // Stopped after its end was recorded and before the file was written again: it isn't
+    // taken back a second time.
+    let mut ended = service.engine.in_progress()[0].clone();
+    ended.outcome = Some(irori_flow_types::trace::Outcome::Completed);
+    service.store.add_run(&ended);
+    drop(service);
+    let (service, _answers, _calls) = start().await;
+    assert!(service.engine.idle());
+    assert_eq!(service.store.runs(&flow).len(), 1);
+    assert!(!running.exists());
+}
+
+/// A run kept waiting whose next save fails doesn't send its call: the file still shows it
+/// waiting, and a restart would make the call again (issue #93).
+#[tokio::test]
+async fn a_call_isnt_sent_when_its_runs_progress_couldnt_be_saved() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    std::fs::create_dir_all(dir.path().join("flows")).expect("mkdir");
+    std::fs::write(
+        dir.path().join("flows/soon.json"),
+        serde_json::json!({
+            "id": "soon", "name": "Soon",
+            "nodes": {
+                "motion": { "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } },
+                "later": { "type": "delay", "for": "1s" },
+                "on": { "type": "call", "service": "light.turn_on", "entity": LIGHT }
+            },
+            "wires": [["motion", "later"], ["later", "on"]]
+        })
+        .to_string(),
+    )
+    .expect("wrote the flow");
+    let flow: irori_types::RuleId = "soon".parse().expect("an id");
+    let running = dir.path().join("data/running.json");
+
+    let (core_end, engine_end) = tokio::io::duplex(1 << 20);
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    tokio::spawn(fake_core(core_end, calls_tx));
+    let (read, write) = tokio::io::split(engine_end);
+    let (_, client, _incoming) = irori_protocol::engine::connect(read, write)
+        .await
+        .expect("connects");
+    let store = Store::open(dir.path().join("flows"), dir.path().join("data"));
+    let (mut service, _answers) = Service::start(client, store).await.expect("starts");
+
+    let mut moved = binary(MOTION, true);
+    moved.last_updated =
+        Timestamp::from_jiff(stamp().as_jiff() + jiff::SignedDuration::from_secs(1));
+    moved.last_changed = moved.last_updated;
+    assert!(
+        service
+            .incoming(Incoming::StateChanged {
+                entity_id: id(MOTION),
+                old_state: Some(Box::new(binary(MOTION, false))),
+                new_state: Box::new(moved),
+            })
+            .await
+    );
+    assert!(running.is_file(), "kept waiting at the delay");
+
+    // The disk stops taking the file: a folder where it goes refuses the rename.
+    std::fs::remove_file(&running).expect("removed");
+    std::fs::create_dir_all(running.join("in_the_way")).expect("a folder in the way");
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    service.engine.advance(irori_engine_automations::now());
+    service.apply_effects();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(calls.try_recv().is_err(), "the light isn't asked");
+    let runs = service.store.runs(&flow);
+    let call = runs[0]
+        .steps
+        .iter()
+        .find_map(|step| step.call.as_ref())
+        .expect("the call's step");
+    assert!(
+        matches!(&call.result, Some(Err(e)) if e.contains("could not save")),
+        "{call:?}"
+    );
 }
 
 #[tokio::test]
@@ -462,7 +619,7 @@ async fn it_arms_what_it_finds_calls_as_its_runs_and_answers_its_page() {
         "It is NOT armed and cannot run until this is fixed",
         "- Error (stops it running), at step `off`",
         "`light.nope` = no such entity in the home",
-        "The last run that wasn't a test: started",
+        "The last run that was not a test: started",
         "was aborted from outside (\"changed\")",
     ] {
         assert!(text.contains(said), "no {said:?} in:\n{text}");
@@ -553,7 +710,7 @@ async fn it_arms_what_it_finds_calls_as_its_runs_and_answers_its_page() {
         )
         .await
         .is_err(),
-        "no settings for a flow that isn't there"
+        "no settings for a flow that is not there"
     );
     let gone = rpc::handle(&mut service, &Caller::owner(), "tests.get", id)
         .await
@@ -909,7 +1066,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
         )
         .await
         .expect_err(method);
-        assert_eq!(said, "there's no flow `hallway_motion_light`", "{method}");
+        assert_eq!(said, "there is no flow `hallway_motion_light`", "{method}");
     }
     let missing = rpc::handle(
         &mut service,
@@ -918,10 +1075,10 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
         serde_json::json!({ "id": "zq_nothing_here" }),
     )
     .await
-    .expect_err("there's none");
+    .expect_err("there is none");
     assert_eq!(
         missing.replace("zq_nothing_here", "ID"),
-        "there's no flow `ID`",
+        "there is no flow `ID`",
         "a flow of someone else's answers as one that was never there"
     );
     let overwritten = rpc::handle(
@@ -932,7 +1089,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
     )
     .await
     .expect_err("not his to write over");
-    assert!(overwritten.contains("exists already"), "{overwritten}");
+    assert!(overwritten.contains("already exists"), "{overwritten}");
     assert!(
         service
             .store
@@ -1075,7 +1232,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
         )
         .await
         .expect_err(method);
-        assert!(taken.contains("exists already"), "{method}: {taken}");
+        assert!(taken.contains("already exists"), "{method}: {taken}");
     }
 
     // His motion sensor leaves his rooms: the flow is turned off, and the log is told once.
@@ -1175,7 +1332,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
     );
     let said = rpc::handle(&mut service, &leo(), "flows.list", serde_json::json!({}))
         .await
-        .expect_err("he is told nothing he can't be told");
+        .expect_err("he is told nothing he cannot be told");
     assert!(said.contains("could not be told"), "{said}");
     people
         .lock()
@@ -1298,7 +1455,7 @@ async fn a_regular_user_cannot_take_what_a_deleted_or_unreadable_flow_left() {
     )
     .await
     .expect_err("not free");
-    assert!(taken.contains("exists already"), "{taken}");
+    assert!(taken.contains("already exists"), "{taken}");
     assert!(
         service
             .store
@@ -1334,7 +1491,7 @@ async fn a_regular_user_cannot_take_what_a_deleted_or_unreadable_flow_left() {
         )
         .await
         .expect_err(method);
-        assert!(taken.contains("exists already"), "{method}: {taken}");
+        assert!(taken.contains("already exists"), "{method}: {taken}");
     }
     // A name nothing has used is free, and a dry run of a draft that is not saved yet works.
     rpc::handle(

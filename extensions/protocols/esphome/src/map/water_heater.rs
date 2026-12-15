@@ -44,7 +44,7 @@ pub fn describe(
     let modes: Vec<WaterHeaterMode> = WATER_HEATER_MODES
         .iter()
         .filter(|(number, _)| entity.supported_modes.contains(number))
-        .map(|(_, mode)| *mode)
+        .map(|(_, mode)| mode.clone())
         .collect();
     let step = if entity.target_temperature_step > 0.0 {
         f64::from(entity.target_temperature_step)
@@ -52,6 +52,8 @@ pub fn describe(
         1.0
     };
     Ok(EntityDescription {
+        table: None,
+        description: None,
         unique_id: entity_id(device, EntityKind::WaterHeater, entity.key)?,
         name: Some(Name::try_from(entity.name.as_str())?),
         device_unique_id: Some(device.clone()),
@@ -83,7 +85,7 @@ pub fn state(
     let mode = WATER_HEATER_MODES
         .iter()
         .find(|(number, _)| *number == state.mode)
-        .map(|(_, mode)| *mode)?;
+        .map(|(_, mode)| mode.clone())?;
     let switched_off = known.on_off && state.state & water_heater_bits::ON == 0;
     let temperature = |value: f32| (!value.is_nan()).then(|| celsius(unit, value));
     Some(State::WaterHeater(WaterHeaterState {
@@ -132,9 +134,11 @@ pub fn command(
         request.mode = number(mode);
     };
     match service {
-        Service::WaterHeaterSetOperationMode(data) => set_mode(&mut request, data.operation_mode),
+        Service::WaterHeaterSetOperationMode(data) => {
+            set_mode(&mut request, data.operation_mode.clone())
+        }
         Service::WaterHeaterSetTemperature(data) => {
-            if let Some(mode) = data.operation_mode {
+            if let Some(mode) = data.operation_mode.clone() {
                 set_mode(&mut request, mode);
             }
             request.has_fields |= HAS_TARGET_TEMPERATURE;

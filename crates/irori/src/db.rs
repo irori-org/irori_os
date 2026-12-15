@@ -72,7 +72,7 @@ fn too_new(path: &Path, found: u32) -> String {
     format!(
         "{path} was written by a newer Irori: it is at database version {found}, and this Irori \
          ({ours}) knows versions up to {latest}. Starting would risk losing what the newer one \
-         wrote, so Irori won't start on it. If you went back to an older Irori (`irori.previous`), \
+         wrote, so Irori will not start on it. If you went back to an older Irori (`irori.previous`), \
          run the newer one again; or, to stay on this one, restore the backup made before the \
          update with `irori backup restore pre-update-…` (`irori backup list` shows its name).",
         path = path.display(),
@@ -101,7 +101,7 @@ pub fn connect(path: &Path) -> rusqlite::Result<Connection> {
 /// The version of the database at `path`, read without changing it.
 pub fn version_of(path: &Path) -> anyhow::Result<u32> {
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .with_context(|| format!("couldn't open {}", path.display()))?;
+        .with_context(|| format!("could not open {}", path.display()))?;
     wait_when_busy(&conn)?;
     Ok(migrations::version(&conn)?)
 }
@@ -180,6 +180,51 @@ impl irori_protocol::Storage for SqliteStorage {
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    fn keys(
+        &self,
+        extension: &irori_types::ExtensionId,
+        prefix: &str,
+    ) -> Result<Vec<String>, String> {
+        let conn = self.conn();
+        let mut statement = conn
+            .prepare("SELECT key FROM extension_kv WHERE extension = ?1 ORDER BY key")
+            .map_err(|e| e.to_string())?;
+        let keys = statement
+            .query_map([extension.as_str()], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        Ok(keys
+            .into_iter()
+            .filter(|key| key.starts_with(prefix))
+            .collect())
+    }
+
+    /// In one transaction: one write to the card instead of one per value.
+    fn store_many(
+        &self,
+        extension: &irori_types::ExtensionId,
+        values: &[(String, Option<serde_json::Value>)],
+    ) -> Result<(), String> {
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for (key, value) in values {
+            match value {
+                Some(value) => tx.execute(
+                    "INSERT INTO extension_kv (extension, key, value) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (extension, key) DO UPDATE SET value = excluded.value",
+                    [extension.as_str(), key, &value.to_string()],
+                ),
+                None => tx.execute(
+                    "DELETE FROM extension_kv WHERE extension = ?1 AND key = ?2",
+                    [extension.as_str(), key],
+                ),
+            }
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
     }
 }
 

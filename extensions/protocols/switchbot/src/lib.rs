@@ -100,6 +100,8 @@ pub(crate) struct Timing {
     /// in range can broadcast an advert, so what keeps a home safe is checked where it can't be
     /// faked.
     pub confirm: Duration,
+    /// How often the quiet are forgotten and the network map is redrawn if it changed.
+    pub redraw: Duration,
     /// The time, in seconds since 1970. Tests fix it, so a test run near midnight UTC paces
     /// like one at noon.
     pub now: fn() -> u64,
@@ -114,6 +116,7 @@ impl Timing {
         refused: Duration::from_secs(3600),
         heard: Duration::from_secs(600),
         confirm: Duration::from_secs(600),
+        redraw: Duration::from_secs(10),
         now: unix_now,
     };
 }
@@ -388,7 +391,7 @@ pub(crate) async fn drive(
     let mut next_poll = Instant::now() + timing.min_gap;
     let mut save = tokio::time::interval(Duration::from_secs(60));
     save.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut redraw = tokio::time::interval(Duration::from_secs(10));
+    let mut redraw = tokio::time::interval(world.timing.redraw);
     redraw.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
@@ -606,7 +609,7 @@ impl World {
         })
     }
 
-    /// Every ten seconds: forgets devices quiet for too long (one only Bluetooth knows goes
+    /// Every `timing.redraw`: forgets devices quiet for too long (one only Bluetooth knows goes
     /// unavailable, one the account lists is polled again), and draws the map if it changed.
     async fn redraw(&mut self) {
         let heard = self.timing.heard;
@@ -753,10 +756,10 @@ impl World {
                 if noted(
                     &mut self.strangers,
                     &mac,
-                    "SwitchBot devices the account doesn't list",
+                    "SwitchBot devices the account does not list",
                 ) {
                     tracing::info!(
-                        "heard a SwitchBot {} ({mac}) over Bluetooth that the account doesn't list; leaving it be",
+                        "heard a SwitchBot {} ({mac}) over Bluetooth that the account does not list; leaving it be",
                         crate::model::readable(heard.device_type)
                     );
                 }
@@ -963,7 +966,7 @@ impl World {
             connections: Vec::new(),
         };
         if self.ctx.describe_device(device).await.is_err() {
-            tracing::warn!("a SwitchBot device couldn't be added");
+            tracing::warn!("a SwitchBot device could not be added");
             return Err(());
         }
         known.version = known.reading.version.clone();
@@ -974,6 +977,8 @@ impl World {
                 continue;
             }
             let description = EntityDescription {
+                table: None,
+                description: None,
                 unique_id: entity_id(&known.listed.id, entity.key)?,
                 name: entity.name.and_then(|name| Name::try_from(name).ok()),
                 device_unique_id: Some(device_id.clone()),
@@ -982,7 +987,7 @@ impl World {
                 entity_category: entity.category,
             };
             if self.ctx.describe_entity(description).await.is_err() {
-                tracing::warn!("a SwitchBot entity couldn't be added");
+                tracing::warn!("a SwitchBot entity could not be added");
             }
         }
         for stale in known.described.difference(&keys) {
@@ -1307,7 +1312,7 @@ impl World {
                             ServiceError::unavailable(error.describe())
                         }
                         CloudError::Unauthorized => ServiceError::unavailable(
-                            "SwitchBot isn't taking calls: the token is wrong, or the day's calls are used up",
+                            "SwitchBot is not taking calls: the token is wrong, or the day's calls are used up",
                         ),
                         _ => ServiceError::failed(error.describe()),
                     };
@@ -1341,7 +1346,7 @@ impl World {
                     "No device source is configured. Enter the SwitchBot token and secret key, enable Bluetooth, or list an ESPHome Bluetooth proxy in the ESPHome extension's settings.".into(),
                 ),
                 RadioState::Failed(why) => Health::Degraded(format!(
-                    "Bluetooth isn't working ({why}). Add the SwitchBot token and secret key in this extension's settings to reach your devices through SwitchBot's cloud."
+                    "Bluetooth is not working ({why}). Add the SwitchBot token and secret key in this extension's settings to reach your devices through SwitchBot's cloud."
                 )),
             },
             Some(Trouble::Refused) => Health::Degraded(
@@ -1351,15 +1356,15 @@ impl World {
                 "SwitchBot's calls for today are used up (another app on the account, such as Home Assistant, may share them). Readings resume after midnight UTC.".into(),
             ),
             Some(Trouble::Unreachable(why)) => {
-                Health::Degraded(format!("Can't reach SwitchBot's cloud: {why}."))
+                Health::Degraded(format!("Cannot reach SwitchBot's cloud: {why}."))
             }
             None => match hubs.as_slice() {
                 [] => Health::Running,
                 [hub] => Health::Degraded(format!(
-                    "The hub {hub} is offline, so the devices it reaches can't be read. Check its power and Wi-Fi."
+                    "The hub {hub} is offline, so the devices it reaches cannot be read. Check its power and Wi-Fi."
                 )),
                 _ => Health::Degraded(format!(
-                    "{} SwitchBot hubs are offline, so the devices they reach can't be read. Check their power and Wi-Fi.",
+                    "{} SwitchBot hubs are offline, so the devices they reach cannot be read. Check their power and Wi-Fi.",
                     hubs.len()
                 )),
             },

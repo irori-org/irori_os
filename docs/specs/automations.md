@@ -163,7 +163,7 @@ engine that awaits an answer while changes pour in still gets it. A request unan
 fails with an error.
 
 A request outside the extension's declared scopes is answered with an error naming the missing
-scope, e.g. `this extension didn't ask for services:call`. **Scopes are enforced here**, on every
+scope, e.g. `this extension did not request services:call`. **Scopes are enforced here**, on every
 request.
 
 `call_service` takes what a person's command takes: `command`, one of the entity's kind's
@@ -246,7 +246,7 @@ Page → shell: `{ irori: 1, id, op, args }`. Shell → page: `{ irori: 1, id, v
 |---|---|---|
 | `hello` | — | Answers `{ theme, path }` |
 | `rpc` `{ method, params }` | an engine | `POST /api/apps/<id>/rpc` |
-| `registry` | `registry:read` | Entities, devices and areas as the shell has them |
+| `registry` | `registry:read` | Entities, devices and areas as the shell has them, and each extension's name by its id (`extensions`) |
 | `states` | `states:read` | Current states |
 | `history` `{ entity_id }` | `history:read` | The last day of one entity's changes |
 | `add_devices` `{ protocol, entities }` | the owner | Devices the page needs that `protocol` found and is holding, by the entities of theirs it uses. The shell names them in its own window, which the page can't draw over or answer for, and adds them only if the owner says yes (`POST /api/devices/add` with `entities`, [api.md](api.md) §3). Answers `{ added }`, or an error when the owner said no. Nothing is asked when none of them is held |

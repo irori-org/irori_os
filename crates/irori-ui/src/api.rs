@@ -43,6 +43,22 @@ pub struct Home {
     /// Updates waiting their turn to install, behind another on the same protocol.
     #[serde(default)]
     pub installs: Vec<QueuedInstall>,
+    /// Devices their own extension said were gone, kept until they come back.
+    #[serde(default)]
+    pub gone: Vec<GoneDevice>,
+}
+
+/// A device its extension said was gone, kept with its names, room and history.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct GoneDevice {
+    pub id: DeviceId,
+    pub name: Name,
+    pub protocol: String,
+    /// When, in RFC 3339.
+    pub removed: String,
+    /// When it's forgotten unless it comes back, in RFC 3339.
+    pub expires: String,
+    pub entities: usize,
 }
 
 /// An update that was asked to install and is waiting for another to finish.
@@ -161,6 +177,9 @@ pub struct Extension {
     /// so it has to join again to come back (Zigbee).
     #[serde(default)]
     pub unpairs: bool,
+    /// What to check when a device isn't found, with a button to its settings.
+    #[serde(default)]
+    pub missing_hint: Option<String>,
     /// Its own page, with an entry in the sidebar (`docs/specs/automations.md` §B3).
     #[serde(default)]
     pub app: Option<AppInfo>,
@@ -214,12 +233,12 @@ pub async fn fetch_apps() -> Result<Vec<AppEntry>, String> {
         .await
         .map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("/api/apps answered {}", response.status()));
+        return Err(format!("/api/apps returned {}", response.status()));
     }
     response
         .json::<Vec<AppEntry>>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// Asks an extension's engine something for its page. Answers the engine's value, or its
@@ -240,7 +259,7 @@ pub async fn app_rpc(
         let status = response.status();
         return Err(match response.json::<Refused>().await {
             Ok(refused) => refused.error,
-            Err(_) => format!("the extension didn't answer ({status})"),
+            Err(_) => format!("the extension did not respond ({status})"),
         });
     }
     #[derive(Deserialize)]
@@ -252,7 +271,7 @@ pub async fn app_rpc(
         .json::<Answer>()
         .await
         .map(|answer| answer.value)
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// A timed action that's open, as of when the extension was read.
@@ -269,13 +288,16 @@ pub struct ProtocolActionInfo {
     pub label: String,
     #[serde(default)]
     pub seconds: Option<u32>,
-    /// The ways it can be done, each a small form (Matter's "It's set up in another app" and
-    /// "It's new, or reset"). Empty for a plain button.
+    /// The ways it can be done, each a small form (Matter's "It is set up in another app" and
+    /// "It is new, or reset"). Empty for a plain button.
     #[serde(default)]
     pub ways: Vec<irori_types::ActionWay>,
     /// Where its button is: "+ Add device", or the network map (Zigbee's scan).
     #[serde(default)]
     pub place: irori_types::ActionPlace,
+    /// Run once when this protocol's "+ Add device" page opens (a search), with no button.
+    #[serde(default)]
+    pub on_open: bool,
 }
 
 /// The header only Irori's own page sends. Once somebody has a password, every change has to
@@ -304,7 +326,7 @@ fn delete(url: &str) -> gloo_net::http::RequestBuilder {
 /// person can act on, so they go to the console and the page says what it means instead.
 fn unreachable(error: gloo_net::Error) -> String {
     leptos::logging::error!("{error}");
-    "Can't reach Irori. Is it still running?".to_owned()
+    "Cannot connect to Irori. Check that it is running.".to_owned()
 }
 
 /// What Irori says about itself. Changes rarely, so the page asks once.
@@ -452,23 +474,23 @@ pub async fn fetch_usage() -> Result<Usage, String> {
     let url = "/api/system/usage";
     let response = Request::get(url).send().await.map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("{url} answered {}", response.status()));
+        return Err(format!("{url} returned {}", response.status()));
     }
     response
         .json::<Usage>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 pub async fn fetch_system() -> Result<System, String> {
     let response = Request::get(SYSTEM_URL).send().await.map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("{SYSTEM_URL} answered {}", response.status()));
+        return Err(format!("{SYSTEM_URL} returned {}", response.status()));
     }
     response
         .json::<System>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// Asks Irori to restart itself. It answers before it goes; the page finds out it's back from
@@ -510,23 +532,23 @@ pub async fn restart() -> RestartSent {
 pub async fn fetch_health() -> Result<Health, String> {
     let response = Request::get(HEALTH_URL).send().await.map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("{HEALTH_URL} answered {}", response.status()));
+        return Err(format!("{HEALTH_URL} returned {}", response.status()));
     }
     response
         .json::<Health>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 pub async fn fetch_home() -> Result<Home, String> {
     let response = Request::get(HOME_URL).send().await.map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("{HOME_URL} answered {}", response.status()));
+        return Err(format!("{HOME_URL} returned {}", response.status()));
     }
     response
         .json::<Home>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 #[derive(Debug, Serialize)]
@@ -572,7 +594,7 @@ async fn command(
     response
         .json::<Option<EntityState>>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// Turns an entity on or off.
@@ -785,6 +807,85 @@ pub async fn remove_device(device_id: &DeviceId, force: bool) -> Result<(), Remo
     })
 }
 
+/// One of the two devices in a handover, as Irori names it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverSide {
+    pub id: DeviceId,
+    pub name: Name,
+    /// The extension that reaches it.
+    pub through: String,
+}
+
+/// An entity and the one that stands for it once the device is handed over.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverPair {
+    pub from: EntityId,
+    pub to: EntityId,
+    pub name: Name,
+    /// What the one standing for it is called.
+    pub to_name: Name,
+}
+
+/// An entity with nothing to stand for it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverLeft {
+    pub id: EntityId,
+    pub name: Name,
+}
+
+/// An automation or helper that names the device's entities.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverUses {
+    pub id: String,
+    pub name: String,
+    pub entities: Vec<EntityId>,
+}
+
+/// What handing a device over would do (`GET /api/devices/{id}/handover`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverPlan {
+    pub from: HandoverSide,
+    pub to: HandoverSide,
+    pub back: bool,
+    pub name: Name,
+    #[serde(default)]
+    pub area: Option<AreaId>,
+    pub entities: Vec<HandoverPair>,
+    pub left_behind: Vec<HandoverLeft>,
+    pub automations: Vec<HandoverUses>,
+    pub helpers: Vec<HandoverUses>,
+    /// Why it can't be done now.
+    #[serde(default)]
+    pub blocked: Option<String>,
+}
+
+/// What handing `device_id` over would do. `None` when there's nothing to hand it over to.
+pub async fn fetch_handover(device_id: &DeviceId) -> Result<Option<HandoverPlan>, String> {
+    let response = Request::get(&format!("/api/devices/{device_id}/handover"))
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if response.status() == 404 {
+        return Ok(None);
+    }
+    read(response).await.map(Some)
+}
+
+/// Hands `device_id` over to `to`, as the plan the person saw said.
+pub async fn hand_over(device_id: &DeviceId, to: &DeviceId) -> Result<(), String> {
+    #[derive(Serialize)]
+    struct HandOver<'a> {
+        to: &'a DeviceId,
+    }
+    let response = post(&format!("/api/devices/{device_id}/handover"))
+        .json(&HandOver { to })
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(unreachable)?;
+    checked(response).await
+}
+
 #[derive(Debug, Serialize)]
 struct EntityEdit {
     name: Option<Name>,
@@ -925,7 +1026,7 @@ pub async fn save_floorplan(plan: &Floorplan) -> Result<PlanSaved, String> {
     response
         .json()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 pub async fn remove_area(id: &AreaId) -> Result<(), String> {
@@ -1371,6 +1472,18 @@ pub struct EntityHistory {
     /// Where the day has holes because Irori fell behind. Absent when there are none.
     #[serde(default)]
     pub gaps: Vec<Gap>,
+    /// The changes before `until` came from the system the entity's protocol bridges.
+    #[serde(default)]
+    pub borrowed: Option<Borrowed>,
+}
+
+/// Where the start of an entity's history came from: a bridged system's own history, read for
+/// the page and not stored by Irori, up to when Irori's own record takes over.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Borrowed {
+    /// The extension that read it, by name: "Home Assistant".
+    pub from: String,
+    pub until: irori_types::Timestamp,
 }
 
 /// The last day of an entity's changes, for the page's expandable table. The server keeps that
@@ -1391,7 +1504,7 @@ pub async fn entity_history(entity_id: &EntityId) -> Result<EntityHistory, Strin
     response
         .json::<EntityHistory>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// How long history is kept. `summary_days` is absent when hourly summaries are kept.
@@ -1776,13 +1889,15 @@ pub struct SummaryPoint {
 #[derive(Debug, Deserialize)]
 struct SummaryResponse {
     points: Vec<SummaryPoint>,
+    #[serde(default)]
+    borrowed: Option<Borrowed>,
 }
 
 /// Hourly summaries from `since`, an RFC 3339 timestamp. Oldest first.
 pub async fn entity_summary(
     entity_id: &EntityId,
     since: &str,
-) -> Result<Vec<SummaryPoint>, String> {
+) -> Result<(Vec<SummaryPoint>, Option<Borrowed>), String> {
     let since = web_sys::js_sys::encode_uri_component(since)
         .as_string()
         .unwrap_or_else(|| since.to_owned());
@@ -1800,8 +1915,8 @@ pub async fn entity_summary(
     response
         .json::<SummaryResponse>()
         .await
-        .map(|summary| summary.points)
-        .map_err(|error| format!("Irori sent something this page can't read: {error}"))
+        .map(|summary| (summary.points, summary.borrowed))
+        .map_err(|error| format!("The response from Irori could not be read: {error}"))
 }
 
 /// Whether a model can answer, and the fields the Settings card edits. The key itself is absent.
@@ -2228,10 +2343,10 @@ async fn read_stream(
         return Err(format!("Irori refused that ({status})"));
     }
     let Some(body) = response.body() else {
-        return Err("Irori answered with nothing.".to_owned());
+        return Err("Irori returned an empty response.".to_owned());
     };
     let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().unchecked_into();
-    let lost = |_| "The answer stopped early.".to_owned();
+    let lost = |_| "The response ended before it was complete.".to_owned();
     let mut events = Events::default();
     loop {
         let chunk = wasm_bindgen_futures::JsFuture::from(reader.read())
@@ -2242,7 +2357,7 @@ async fn read_stream(
             .and_then(|done| done.as_bool())
             .unwrap_or(true);
         if done {
-            return Err("The answer stopped early.".to_owned());
+            return Err("The response ended before it was complete.".to_owned());
         }
         let Ok(value) = Reflect::get(&chunk, &JsValue::from_str("value")) else {
             continue;
@@ -2499,7 +2614,7 @@ async fn read<T: for<'de> Deserialize<'de>>(
     response
         .json::<T>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 pub async fn fetch_session() -> Result<Session, String> {
@@ -2702,11 +2817,11 @@ pub async fn find_address(query: &str) -> Result<Vec<Found>, String> {
     let url = format!("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q={asked}");
     let offline = |error: gloo_net::Error| {
         leptos::logging::error!("{error}");
-        "Can't reach the address search. Is this browser online?".to_owned()
+        "Cannot reach the address search. Is this browser online?".to_owned()
     };
     let response = Request::get(&url).send().await.map_err(offline)?;
     if !response.ok() {
-        return Err(format!("The address search answered {}", response.status()));
+        return Err(format!("The address search returned {}", response.status()));
     }
     let hits: Vec<Hit> = response.json().await.map_err(offline)?;
     Ok(hits

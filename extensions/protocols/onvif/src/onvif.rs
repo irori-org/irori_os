@@ -265,7 +265,7 @@ pub async fn picture(soap: &Soap, snapshot: &Target) -> Result<irori_protocol::P
         .await?;
     if !(200..300).contains(&response.status) {
         return Err(HttpError::Failed(format!(
-            "the camera answered {} when asked for a picture",
+            "the camera returned {} for an image request",
             response.status
         )));
     }
@@ -280,7 +280,7 @@ pub async fn picture(soap: &Soap, snapshot: &Target) -> Result<irori_protocol::P
         _ if response.body.starts_with(&[0xff, 0xd8, 0xff]) => "image/jpeg".to_owned(),
         _ => {
             return Err(HttpError::Failed(
-                "the camera's picture isn't a picture".into(),
+                "the camera's picture is not a picture".into(),
             ));
         }
     };

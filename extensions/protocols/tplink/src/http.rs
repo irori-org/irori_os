@@ -29,7 +29,7 @@ pub async fn post(
 ) -> io::Result<Response> {
     tokio::time::timeout(EXCHANGE, exchange(address, path, cookie, body))
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the device didn't answer in time"))?
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the device did not answer in time"))?
 }
 
 async fn exchange(
@@ -101,7 +101,7 @@ fn complete_length(raw: &[u8]) -> Option<usize> {
 pub(crate) fn parse(raw: &[u8]) -> io::Result<Response> {
     let end = header_end(raw).ok_or_else(|| invalid("the device's answer has no headers"))?;
     let head = std::str::from_utf8(&raw[..end])
-        .map_err(|_| invalid("the device's headers aren't text"))?;
+        .map_err(|_| invalid("the device's headers are not text"))?;
     let mut lines = head.split("\r\n");
     let status = lines
         .next()

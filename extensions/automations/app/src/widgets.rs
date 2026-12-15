@@ -50,12 +50,12 @@ pub fn HandOverWarning(
                 <strong>"Turning this on switches off "</strong>
                 <span class="mono">{automation}</span>
                 <strong>" in Home Assistant"</strong>
-                ", so the two don't both run. Nothing else in Home Assistant changes."
+                ", so the two do not both run. Nothing else in Home Assistant changes."
             </p>
             <p class="muted">
-                "Turning this flow off, deleting it, or removing Irori's Home Assistant extension "
-                "switches it back on. If Irori is stopped while this flow is on, the automation "
-                "stays off in Home Assistant until Irori is back."
+                "Turning this flow off, deleting it or removing the Home Assistant extension "
+                "turns it on again. If Irori stops while this flow is on, the automation stays "
+                "off in Home Assistant until Irori runs again."
             </p>
             <div class="row">
                 <button class="btn primary" disabled=move || busy.get()
@@ -91,7 +91,7 @@ pub fn HandOverAllWarning(
             <p class="muted">
                 "Turning a flow off, deleting it, “Give all back to Home Assistant”, or removing "
                 "Irori's Home Assistant extension switches its automation back on. If Irori is "
-                "stopped while they're on, the automations stay off in Home Assistant until Irori "
+                "stopped while they are on, the automations stay off in Home Assistant until Irori "
                 "is back."
             </p>
             <div class="row">

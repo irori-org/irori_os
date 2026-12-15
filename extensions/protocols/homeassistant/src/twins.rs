@@ -61,7 +61,7 @@ pub fn asked_entity(params: &Value) -> Result<String, String> {
     if is_automation(entity_id) {
         Ok(entity_id.to_owned())
     } else {
-        Err(format!("`{entity_id}` isn't a Home Assistant automation"))
+        Err(format!("`{entity_id}` is not a Home Assistant automation"))
     }
 }
 
@@ -77,7 +77,7 @@ pub fn read(stored: Option<Value>) -> Result<Vec<Held>, String> {
         return Ok(Vec::new());
     };
     let held = serde_json::from_value::<Vec<Held>>(stored)
-        .map_err(|why| format!("the stored list isn't readable: {why}"))?;
+        .map_err(|why| format!("the stored list is not readable: {why}"))?;
     Ok(held
         .into_iter()
         .filter(|held| is_automation(&held.entity_id))

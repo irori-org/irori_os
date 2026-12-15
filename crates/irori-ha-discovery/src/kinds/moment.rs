@@ -71,7 +71,7 @@ pub(crate) fn encode(topics: &MomentTopics, service: &Service) -> Result<Vec<Pub
             serde_json::to_value(data.datetime)
                 .ok()
                 .and_then(|value| value.as_str().map(str::to_owned))
-                .ok_or("that moment can't be written")?
+                .ok_or("that moment cannot be written")?
         }
         (_, service) => return Err(super::no_service("a date or a time", service)),
     };

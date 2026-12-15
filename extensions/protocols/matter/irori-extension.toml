@@ -1,7 +1,7 @@
 [extension]
 id = "matter"
 name = "Matter"
-version = "0.2.7"
+version = "0.2.8"
 irori = ">=1.5.0"
 # 1.5.0 is the first core whose actions have ways with fields and settings (the pairing code,
 # and Wi-Fi for a new device) and can say how long they take to answer, and the first whose
@@ -29,14 +29,14 @@ answer_within_seconds = 300
 
 [[contributes.protocol.actions.ways]]
 id = "shared"
-label = "It's set up in another app"
-hint = "In the app it's set up in (Google Home, Apple Home, Home Assistant), share the device or turn on pairing mode for it, and paste the code the app shows. It stays in that app too."
+label = "It is set up in another app"
+hint = "In the app that manages the device (Google Home, Apple Home, Home Assistant), share the device or turn on its pairing mode, and paste the code that the app shows. The device also stays in that app."
 fields = [{ id = "code", label = "Pairing code", hint = "The app's code lasts about 15 minutes.", placeholder = "3497-011-2332" }]
 
 [[contributes.protocol.actions.ways]]
 id = "new"
-label = "It's new, or reset"
-hint = "Use the code printed on the device or its box. A device that isn't on a network yet joins over Bluetooth, so turn Bluetooth on and give the network for it to join: Wi-Fi, or for a Thread device, the Thread network's dataset. A wired device needs neither."
+label = "It is new, or reset"
+hint = "Use the code printed on the device or its box. A device that is not on a network yet joins over Bluetooth: turn Bluetooth on and enter the network for it to join, either Wi-Fi or, for a Thread device, the Thread network's dataset. A wired device needs neither."
 settings = ["bluetooth", "wifi_ssid", "wifi_password", "thread_dataset"]
 fields = [{ id = "code", label = "Pairing code", hint = "11 digits, or the text under the QR code.", placeholder = "3497-011-2332" }]
 
