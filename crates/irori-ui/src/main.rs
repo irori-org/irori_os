@@ -628,12 +628,17 @@ fn AppLinks() -> impl IntoView {
 #[component]
 fn SidebarGlide(sidebar: NodeRef<leptos::html::Aside>) -> impl IntoView {
     let location = use_location();
+    let boards = expect_context::<dashboards::BoardList>();
     // Not the mark, though it is a link too, to the assistant: it sits in a row with the fold
-    // button, and shows that it is the page being read in its own way.
+    // button, and shows that it is the page being read in its own way. The dashboards' tabs
+    // move when one is added, renamed or saved, so the highlight follows them too.
     glide::glide(
         sidebar,
         r#"nav a[aria-current="page"], .settings-link[aria-current="page"]"#,
-        move || location.pathname.track(),
+        move || {
+            location.pathname.track();
+            boards.0.track();
+        },
     );
     view! { <span class="glide" aria-hidden="true"></span> }
 }

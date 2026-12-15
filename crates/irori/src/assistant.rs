@@ -3875,7 +3875,19 @@ async fn system_prompt(
                 };
                 shown.map(|(state, saved)| dashboard_now(&id, state, &saved))
             }
-            _ => None,
+            // A new one is told the names already taken, so its own is not one of them.
+            _ => {
+                let taken: Vec<String> = crate::server::dashboards::all(&env.config.dir().await)
+                    .into_iter()
+                    .map(|(_, dashboard)| dashboard.name)
+                    .collect();
+                (!taken.is_empty()).then(|| {
+                    format!(
+                        "Names other dashboards already have, so not to use: {}.\n",
+                        taken.join(", ")
+                    )
+                })
+            }
         };
         prompt.push_str(&dashboard_brief(
             scope,
