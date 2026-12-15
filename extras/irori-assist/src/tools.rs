@@ -79,7 +79,11 @@ const TOOLS: [Tool; 18] = [
     Tool {
         name: "get_device",
         description: "One device's entities and what they report right now.",
-        params: &[("id", "The device id.", true)],
+        params: &[(
+            "id",
+            "The device: its name as `list_devices` gives it, or one of its entity ids.",
+            true,
+        )],
         offered: |_, _| true,
     },
     Tool {

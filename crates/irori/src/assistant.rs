@@ -79,29 +79,34 @@ const NEW_AUTOMATION: &str = "new-automation";
 const NEW_DASHBOARD: &str = "new-dashboard";
 
 /// What the model is told in a chat about a dashboard (`docs/specs/dashboards.md`). A cloud
-/// model is handed the authors' guide and writes drafts; a model on this machine has no tools
-/// and only explains.
-fn dashboard_brief(scope: &str, writes: bool) -> String {
+/// model is handed the authors' guide and the home's entities, `home`, and writes drafts; a
+/// model on this machine has no tools and only explains.
+fn dashboard_brief(scope: &str, home: Option<&str>) -> String {
     let mut brief = if scope == NEW_DASHBOARD {
         "The person is making a new dashboard: a web page that shows and controls part of the \
          home. Ask which screen it is for and what it should show and control only if you \
-         cannot tell. Look up the devices with `list_devices`, then call `propose_dashboard` \
+         cannot tell. Pick the entities from the list below, then call `propose_dashboard` \
          with an id of your choosing and the whole dashboard, including a one-sentence \
-         `description` of which screen it is for and what it shows. Use only entities the \
-         home has.\n"
+         `description` of which screen it is for and what it shows. Use only entities in the \
+         list. Make the draft now, in this answer: do not stop to say what you are going to \
+         do.\n"
             .to_owned()
     } else {
         "The person is looking at one of their dashboards: a web page that shows and controls \
          part of the home. Call `read_dashboard` to see it before changing it. To change it, \
-         call `propose_dashboard` with the same id and the whole dashboard.\n"
+         call `propose_dashboard` with the same id and the whole dashboard. Use only entities \
+         in the list below.\n"
             .to_owned()
     };
-    if writes {
+    if let Some(home) = home {
         brief.push_str(
             "Nothing is saved until the person presses Save, so say in a sentence what you \
-             made or changed. Follow this guide exactly; above all, no inline scripts and no \
+             made or changed. If `propose_dashboard` refuses it, put right what it says and \
+             call it again. Follow this guide exactly; above all, no inline scripts and no \
              files from the internet.\n\n",
         );
+        brief.push_str(home);
+        brief.push('\n');
         brief.push_str(crate::server::DASHBOARD_GUIDE);
     } else {
         brief.push_str(
@@ -1252,9 +1257,12 @@ async fn answer(
         if tx.is_closed() {
             return;
         }
-        // Drawing a floor, filling in a helper, or rewriting a flow takes more goes than
+        // Drawing a floor, filling in a helper, or writing a flow or a dashboard takes more goes than
         // looking something up: a batch that was refused is worth another try.
-        let authoring = floor_of(&scope).is_some() || scope == "helpers" || writes_flow(&scope);
+        let authoring = floor_of(&scope).is_some()
+            || scope == "helpers"
+            || writes_flow(&scope)
+            || writes_dashboard(&scope);
         let with_tools = tools_work
             && if authoring {
                 rounds < PLAN_ROUNDS
@@ -2020,10 +2028,7 @@ async fn run_tool(
             let Some(id) = args.get("id").and_then(|id| id.as_str()) else {
                 return "get_device needs an id.".to_owned();
             };
-            let Ok(id) = id.parse::<DeviceId>() else {
-                return format!("there is no device `{id}`");
-            };
-            match env.devices().into_iter().find(|device| device.id == id) {
+            match find_device(env, id) {
                 Some(device) => {
                     let area = device
                         .area_id
@@ -2033,7 +2038,10 @@ async fn run_tool(
                         .unwrap_or_default();
                     device_brief(device.name.as_ref(), &area, &lines(env, Some(&device.id)))
                 }
-                None => format!("there is no device `{id}`"),
+                None => format!(
+                    "there is no device `{id}`. Give a device's name as `list_devices` has it, \
+                     or one of its entity ids."
+                ),
             }
         }
         "recent_states" => {
@@ -2368,57 +2376,7 @@ fn entities_brief(env: &Env<'_>) -> String {
     let mut lines: Vec<String> = env
         .entities()
         .iter()
-        .map(|entity| {
-            let caps = &entity.capabilities;
-            let shape = match caps.primary_shape() {
-                Some(irori_types::ValueShape::Bool) => "on/off".to_owned(),
-                Some(irori_types::ValueShape::Number) => match caps {
-                    irori_types::Capabilities::Sensor(sensor) => {
-                        format!(
-                            "number{}",
-                            sensor
-                                .unit
-                                .as_deref()
-                                .map(|u| format!(" in {u}"))
-                                .unwrap_or_default()
-                        )
-                    }
-                    irori_types::Capabilities::Number(number) => {
-                        format!(
-                            "number{}",
-                            number
-                                .unit
-                                .as_deref()
-                                .map(|u| format!(" in {u}"))
-                                .unwrap_or_default()
-                        )
-                    }
-                    _ => "number".to_owned(),
-                },
-                Some(irori_types::ValueShape::Text) => match caps.text_options() {
-                    Some(options) => format!("text: one of {}", options.join(", ")),
-                    None => "text".to_owned(),
-                },
-                None => "no value".to_owned(),
-            };
-            let fields: Vec<&str> = caps.fields().iter().map(|field| field.name).collect();
-            let now = states
-                .get(&entity.id)
-                .and_then(|state| state.state.as_ref())
-                .map(|state| state.primary().to_json().to_string())
-                .unwrap_or_else(|| "unknown".to_owned());
-            format!(
-                "{} \"{}\" ({}, {shape}{}) now {now}",
-                entity.id,
-                entity.name,
-                entity.id.kind(),
-                if fields.is_empty() {
-                    String::new()
-                } else {
-                    format!("; also {}", fields.join(", "))
-                }
-            )
-        })
+        .map(|entity| entity_line(entity, &states))
         .collect();
     lines.sort();
     if lines.is_empty() {
@@ -2426,6 +2384,157 @@ fn entities_brief(env: &Env<'_>) -> String {
     } else {
         lines.join("\n")
     }
+}
+
+/// One entity on a line: id, name, kind, the shape of its value, its other values by name,
+/// and what it reports now.
+fn entity_line(
+    entity: &irori_types::Entity,
+    states: &std::collections::BTreeMap<EntityId, irori_types::EntityState>,
+) -> String {
+    let caps = &entity.capabilities;
+    let shape = match caps.primary_shape() {
+        Some(irori_types::ValueShape::Bool) => "on/off".to_owned(),
+        Some(irori_types::ValueShape::Number) => match caps {
+            irori_types::Capabilities::Sensor(sensor) => {
+                format!(
+                    "number{}",
+                    sensor
+                        .unit
+                        .as_deref()
+                        .map(|u| format!(" in {u}"))
+                        .unwrap_or_default()
+                )
+            }
+            irori_types::Capabilities::Number(number) => {
+                format!(
+                    "number{}",
+                    number
+                        .unit
+                        .as_deref()
+                        .map(|u| format!(" in {u}"))
+                        .unwrap_or_default()
+                )
+            }
+            _ => "number".to_owned(),
+        },
+        Some(irori_types::ValueShape::Text) => match caps.text_options() {
+            Some(options) => format!("text: one of {}", options.join(", ")),
+            None => "text".to_owned(),
+        },
+        None => "no value".to_owned(),
+    };
+    let fields: Vec<&str> = caps.fields().iter().map(|field| field.name).collect();
+    let now = states
+        .get(&entity.id)
+        .and_then(|state| state.state.as_ref())
+        .map(|state| state.primary().to_json().to_string())
+        .unwrap_or_else(|| "unknown".to_owned());
+    format!(
+        "{} \"{}\" ({}, {shape}{}) now {now}",
+        entity.id,
+        entity.name,
+        entity.id.kind(),
+        if fields.is_empty() {
+            String::new()
+        } else {
+            format!("; also {}", fields.join(", "))
+        }
+    )
+}
+
+/// The device a model means by `asked`: its id, its name as the person sees it, or one of its
+/// entities' ids. The lists a model reads name devices and entities, not device ids.
+fn find_device(env: &Env<'_>, asked: &str) -> Option<irori_types::Device> {
+    let asked = asked.trim();
+    let devices = env.devices();
+    if let Ok(id) = asked.parse::<DeviceId>()
+        && let Some(device) = devices.iter().find(|device| device.id == id)
+    {
+        return Some(device.clone());
+    }
+    if let Some(device) = devices
+        .iter()
+        .find(|device| device.name.as_ref().eq_ignore_ascii_case(asked))
+    {
+        return Some(device.clone());
+    }
+    let entity: EntityId = asked.parse().ok()?;
+    let owner = env
+        .entities()
+        .into_iter()
+        .find(|known| known.id == entity)?
+        .device_id?;
+    devices.into_iter().find(|device| device.id == owner)
+}
+
+/// How much of a dashboard chat's prompt the home's entities may take.
+const DASHBOARD_HOME: usize = 24_000;
+
+/// The home's entities by room, for a model writing a dashboard, so it needn't look them up:
+/// every entity a person would show or press, a line each as [`entity_line`] has it. Those a
+/// device keeps for diagnosis or setup are left out.
+fn dashboard_home(env: &Env<'_>, cap: usize) -> String {
+    let states: std::collections::BTreeMap<_, _> = env
+        .states()
+        .into_iter()
+        .map(|state| (state.entity_id.clone(), state))
+        .collect();
+    let areas = env.areas();
+    let devices = env.devices();
+    let mut rooms: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for entity in env.entities() {
+        if entity.entity_category.is_some() {
+            continue;
+        }
+        let area = entity.area_id.as_ref().or_else(|| {
+            let device = entity.device_id.as_ref()?;
+            devices
+                .iter()
+                .find(|known| &known.id == device)?
+                .area_id
+                .as_ref()
+        });
+        let room = area
+            .and_then(|id| areas.iter().find(|known| &known.id == id))
+            .map_or_else(|| "No room".to_owned(), |area| area.name.to_string());
+        rooms
+            .entry(room)
+            .or_default()
+            .push(entity_line(&entity, &states));
+    }
+    let mut out = String::from(
+        "The home's entities, by room: id, name, kind, the shape of its value, its other values, \
+         and what it reports now. Use these ids exactly; there is no need to look them up.\n",
+    );
+    let total: usize = rooms.values().map(Vec::len).sum();
+    let mut written = 0usize;
+    'rooms: for (room, mut lines) in rooms {
+        lines.sort();
+        let head = format!("{room}:\n");
+        if out.len() + head.len() > cap {
+            break;
+        }
+        out.push_str(&head);
+        for line in lines {
+            if out.len() + line.len() + 3 > cap {
+                break 'rooms;
+            }
+            out.push_str("- ");
+            out.push_str(&line);
+            out.push('\n');
+            written += 1;
+        }
+    }
+    if total == 0 {
+        out.push_str("The home has no entities yet.\n");
+    } else if written < total {
+        out.push_str(&format!(
+            "And {} more, not listed here: `get_device` has a device's entities by its name.\n",
+            total - written
+        ));
+    }
+    out
 }
 
 /// The helpers there are, from the file that defines them.
@@ -2867,6 +2976,11 @@ fn plan_brief(env: &Env<'_>, plan: &Floorplan, floor: &FloorId) -> String {
 
 fn automations_extension() -> ExtensionId {
     ExtensionId::try_from("automations").expect("automations is an extension id")
+}
+
+/// Whether a conversation may draft a dashboard: one being made, or one that is saved.
+fn writes_dashboard(scope: &str) -> bool {
+    scope == NEW_DASHBOARD || scope.starts_with("dashboard:")
 }
 
 /// Whether the conversation may suggest a flow for the canvas: a saved automation's, or a new one's.
@@ -3415,7 +3529,8 @@ async fn system_prompt(
         return Ok(prompt);
     }
     if scope == NEW_DASHBOARD || scope.starts_with("dashboard:") {
-        prompt.push_str(&dashboard_brief(scope, local.is_none()));
+        let home = local.is_none().then(|| dashboard_home(env, DASHBOARD_HOME));
+        prompt.push_str(&dashboard_brief(scope, home.as_deref()));
         return Ok(prompt);
     }
     if scope == NEW_AUTOMATION {

@@ -15432,6 +15432,41 @@ mod tests {
             no_device.replace("zq_never_was", "ID"),
             "a device he has no room for is answered as one that was never there"
         );
+        // A model has entity ids and names, not device ids: either finds a device, but only
+        // one in his rooms.
+        let by_entity = asked(
+            &app,
+            &leo,
+            "general",
+            &tool("get_device", serde_json::json!({ "id": lamp_entities[0] })),
+        )
+        .await?;
+        assert!(!by_entity.contains("there is no device"), "{by_entity}");
+        let hidden_entity = asked(
+            &app,
+            &leo,
+            "general",
+            &tool("get_device", serde_json::json!({ "id": CAMERA })),
+        )
+        .await?;
+        let never_entity = asked(
+            &app,
+            &leo,
+            "general",
+            &tool(
+                "get_device",
+                serde_json::json!({ "id": "camera.zq_never_was" }),
+            ),
+        )
+        .await?;
+        assert_eq!(
+            hidden_entity.replace(CAMERA, "ID"),
+            never_entity.replace("camera.zq_never_was", "ID")
+        );
+        // A dashboard is written from the home's entities, handed over up front.
+        let board = asked(&app, &owner, "new-dashboard", "A phone dashboard").await?;
+        assert!(names(&board, CAMERA), "{board}");
+        assert!(board.contains("by room"), "{board}");
         let history = asked(
             &app,
             &leo,

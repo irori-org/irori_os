@@ -194,7 +194,10 @@ needs no sign-in and `list` needs any. The others need an owner signed in with `
 This is how a dashboard is normally made. With a cloud model set up, an owner asks the assistant
 to write one: **New dashboard** on the Dashboards page starts a new one, and **Ask** on a
 dashboard changes it. The model is given the
-author's guide and the tools `read_dashboard` and `propose_dashboard`. A proposal is checked like
+author's guide, the home's entities by room (those a device keeps for diagnosis or setup left
+out), and the tools `read_dashboard` and `propose_dashboard`, with four rounds of tools so a
+refused proposal can be put right. `get_device` finds a device by its name or by one of its
+entity ids. A proposal is checked like
 a save, then kept as the dashboard's draft in the data directory, `dashboard-drafts/<id>/`. Only
 the latest draft is kept, and it is not backed up. The shell opens it at `/d/<id>?draft=<n>`,
 with **Save** and **Discard** above it, and the Dashboards page lists it until it is saved or
