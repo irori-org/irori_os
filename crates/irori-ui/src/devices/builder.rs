@@ -158,7 +158,7 @@ const SOURCE: Field = field(
 );
 const SOURCE_FIELD: Field = field("field", "Reading", Widget::SourceField);
 
-pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
+pub(crate) const HELPER_KINDS: [HelperKind; 22] = [
     HelperKind {
         table: "toggles",
         word: "Toggle",
@@ -530,6 +530,38 @@ pub(crate) const HELPER_KINDS: [HelperKind; 21] = [
                 "over",
                 "Over the last (empty: since midnight)",
                 Widget::Seconds,
+            ),
+        ],
+    },
+    HelperKind {
+        table: "mould_risk",
+        word: "Mould risk",
+        prefix: "mouldrisk",
+        about: "How damp the coldest spot of an outside wall is: the room's air cooled to it. \
+                From about 70 % mould can grow.",
+        example: "Bedroom wall mould risk",
+        shelf: Shelf::Worked,
+        start: r#"{"calibration_factor": 2}"#,
+        fields: &[
+            field(
+                "indoor_temperature",
+                "Room temperature",
+                Widget::Source { numeric: true },
+            ),
+            field(
+                "indoor_humidity",
+                "Room humidity",
+                Widget::Source { numeric: true },
+            ),
+            field(
+                "outdoor_temperature",
+                "Outside temperature",
+                Widget::Source { numeric: true },
+            ),
+            field(
+                "calibration_factor",
+                "Calibration: room less outside, over spot less outside",
+                Widget::Number("2"),
             ),
         ],
     },

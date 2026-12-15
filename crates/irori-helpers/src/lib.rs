@@ -70,7 +70,7 @@ use serde::Deserialize;
 pub use button::Button;
 pub use computed::{
     Combined, DerivativeSettings, Group, HistorySettings, IntegralSettings, MeterSettings,
-    StatisticsSettings, SwitchAs, Threshold, Trend,
+    MouldRisk, StatisticsSettings, SwitchAs, Threshold, Trend,
 };
 pub use counter::Counter;
 pub use guide::{GUIDE, Guide, guide};
@@ -155,6 +155,9 @@ pub struct Settings {
     /// How long, how often or how much of the time something was a value: `sensor.<id>`.
     #[serde(default)]
     pub history: BTreeMap<ObjectId, HistorySettings>,
+    /// How damp the coldest spot of an outside wall is, in %: `sensor.<id>`.
+    #[serde(default)]
+    pub mould_risk: BTreeMap<ObjectId, MouldRisk>,
 }
 
 impl Protocol for Helpers {
@@ -286,6 +289,11 @@ pub const KINDS: &[HelperKind] = &[
         word: "history",
         prefixes: &["history"],
     },
+    HelperKind {
+        table: "mould_risk",
+        word: "mould risk",
+        prefixes: &["mouldrisk"],
+    },
 ];
 
 impl HelperKind {
@@ -347,6 +355,7 @@ impl HelperKind {
             "derivatives" => computed_made(id, computed::Spec::Derivative(read(settings)?)),
             "statistics" => computed_made(id, computed::Spec::Statistics(read(settings)?)),
             "history" => computed_made(id, computed::Spec::History(read(settings)?)),
+            "mould_risk" => computed_made(id, computed::Spec::MouldRisk(read(settings)?)),
             other => return Err(format!("there are no helpers called `{other}`")),
         }
         .map_err(|e| e.to_string())?;
@@ -537,6 +546,7 @@ fn computed_made(id: &ObjectId, spec: computed::Spec) -> Result<Vec<Made>, Proto
         computed::Spec::Derivative(s) => ("derivative", &s.name),
         computed::Spec::Statistics(s) => ("statistics", &s.name),
         computed::Spec::History(s) => ("history", &s.name),
+        computed::Spec::MouldRisk(s) => ("mouldrisk", &s.name),
     };
     let name = name.clone();
     computed::made(what, id, &name, spec)
@@ -636,6 +646,12 @@ fn all(settings: &Settings) -> Result<Vec<Made>, ProtocolError> {
                 .history
                 .iter()
                 .map(|(id, s)| (id, computed::Spec::History(s.clone()))),
+        )
+        .chain(
+            settings
+                .mould_risk
+                .iter()
+                .map(|(id, s)| (id, computed::Spec::MouldRisk(s.clone()))),
         );
     for (id, spec) in computed {
         made.extend(computed_made(id, spec)?);
@@ -1328,6 +1344,51 @@ mod tests {
             error.contains("number-level") && error.contains("counter-level"),
             "{error}"
         );
+    }
+
+    /// Wall switches driving lamps are lights: in a group of lights, as a light, and a mould
+    /// risk beside them is a humidity in %.
+    #[test]
+    fn a_switch_shown_as_a_light_joins_a_light_group_and_a_mould_risk_is_a_sensor() {
+        let made = all(&settings(
+            r#"
+            [switch_as.hall_lamp]
+            name = "Hall lamp"
+            switch = "switch.hall_wall_channel_1"
+            as = "light"
+            [groups.downstairs]
+            name = "Downstairs lights"
+            kind = "light"
+            members = ["light.hall_lamp", "light.lounge"]
+            [mould_risk.bedroom_wall]
+            name = "Bedroom wall"
+            indoor_temperature = "sensor.bedroom_temperature"
+            indoor_humidity = "sensor.bedroom_humidity"
+            outdoor_temperature = "sensor.outside_temperature"
+            calibration_factor = 2.0
+            "#,
+        ))
+        .expect("all three");
+        let ids: Vec<String> = made.iter().map(Made::entity_id).collect();
+        for id in ["light.hall_lamp", "light.downstairs", "sensor.bedroom_wall"] {
+            assert!(ids.iter().any(|made| made == id), "{id} in {ids:?}");
+        }
+        let risk = HelperKind::of_table("mould_risk").expect("a kind");
+        let id = ObjectId::try_from("wall").expect("valid");
+        let wrong = serde_json::json!({
+            "name": "Wall",
+            "indoor_temperature": "sensor.t",
+            "indoor_humidity": "sensor.h",
+            "outdoor_temperature": "sensor.o",
+            "calibration_factor": 0.5
+        });
+        let error = risk.check(&id, &wrong).expect_err("refused");
+        assert!(
+            error.contains("`wall`") && error.contains("calibration_factor"),
+            "{error}"
+        );
+        let (kind, of, main) = HelperKind::of_unique("mouldrisk-wall").expect("a helper");
+        assert_eq!((kind.table, of, main), ("mould_risk", "wall", true));
     }
 
     #[test]
