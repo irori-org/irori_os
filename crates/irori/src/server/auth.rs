@@ -407,7 +407,7 @@ impl Auth {
             Ok(sessions) => {
                 *auth.sessions.lock().unwrap_or_else(PoisonError::into_inner) = sessions;
             }
-            Err(error) => tracing::warn!(%error, "couldn't read who was signed in"),
+            Err(error) => tracing::warn!(%error, "could not read who was signed in"),
         }
         auth
     }
@@ -462,7 +462,7 @@ impl Auth {
             });
         if let Err(error) = kept {
             // Still signed in for as long as this process runs.
-            tracing::warn!(%error, "couldn't keep a sign-in; it will be lost when Irori restarts");
+            tracing::warn!(%error, "could not keep a sign-in; it will be lost when Irori restarts");
         }
         self.sessions
             .lock()
@@ -515,7 +515,7 @@ impl Auth {
             Ok(())
         });
         if let Err(error) = dropped {
-            tracing::warn!(%error, "couldn't forget a sign-in in the database");
+            tracing::warn!(%error, "could not forget a sign-in in the database");
         }
     }
 
@@ -795,7 +795,7 @@ async fn admit(state: &AppState, mut request: Request, next: Next, trail: &Trail
                 return turned_away(
                     trail,
                     StatusCode::FORBIDDEN,
-                    "only an owner can change how the home is set up",
+                    "only an owner can change the home's configuration",
                 );
             }
             if needed == Needs::Whole && !who.reach(&state.0.core).is_whole() {
@@ -945,7 +945,7 @@ pub async fn check_current(
     } else {
         Some(refused(
             StatusCode::FORBIDDEN,
-            "that isn't your current password".to_owned(),
+            "the current password is incorrect".to_owned(),
         ))
     }
 }
@@ -997,7 +997,7 @@ pub async fn sign_in(
         }
         return refused(
             StatusCode::UNAUTHORIZED,
-            "that name and password don't go together".to_owned(),
+            "incorrect user name or password".to_owned(),
         );
     };
     let token = auth.begin(&user.id);
@@ -1083,7 +1083,7 @@ pub async fn set_up(
     if let Err(why) = state.0.auth.tokens.revoke_all() {
         return refused(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("couldn't write it down: {why}"),
+            format!("could not save the change: {why}"),
         );
     }
     state.0.sockets.close_all_tokens();
@@ -1169,7 +1169,7 @@ pub fn edit_failed(error: EditError) -> Response {
         EditError::Refused(why) => refused(StatusCode::UNPROCESSABLE_ENTITY, why.0),
         EditError::Io(error) => refused(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("couldn't write it down: {error}"),
+            format!("could not save the change: {error}"),
         ),
     }
 }

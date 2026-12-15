@@ -395,13 +395,13 @@ pub fn sentence(node: &Node, home: &Home) -> String {
                 (Some(at), _) => {
                     let days = weekday.as_ref().map(|days| days_written(days));
                     format!(
-                        "it's {}",
+                        "it is {}",
                         crate::clock_forms::time_words(at.as_str(), &days.unwrap_or_default())
                             .trim_start_matches("at ")
                     )
                 }
                 (None, Some(cron)) => crate::clock_forms::cron_words(cron.as_str())
-                    .map(|words| format!("it's {}", words.trim_start_matches("at ")))
+                    .map(|words| format!("it is {}", words.trim_start_matches("at ")))
                     .unwrap_or_else(|_| format!("the schedule {}", cron.as_str())),
                 (None, None) => "a time comes".into(),
             },
@@ -417,7 +417,7 @@ pub fn sentence(node: &Node, home: &Home) -> String {
                         crate::clock_forms::sun_word(&sun_written(*event))
                     ),
                     _ => format!(
-                        "it's {}",
+                        "it is {}",
                         crate::clock_forms::sun_words(&sun_written(*event), minutes.unwrap_or(0))
                             .trim_start_matches("at ")
                     ),
@@ -840,7 +840,7 @@ fn first_number_sensor(home: &Home) -> String {
 pub const TEMPLATES: &[Template] = &[
     Template {
         group: "Triggers",
-        label: "When something changes",
+        label: "On a change",
         base: "when",
         make: |home| {
             serde_json::json!({ "type": "trigger", "trigger": {
@@ -1242,7 +1242,7 @@ mod tests {
         assert_eq!(
             keys,
             ["area_cleared", "idle", "playing"],
-            "a lone node isn't a branch"
+            "a lone node is not a branch"
         );
         let playing = &found[2];
         let parts: Vec<Vec<&str>> = playing

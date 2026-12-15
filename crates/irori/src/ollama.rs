@@ -133,7 +133,7 @@ pub async fn install(
 ) -> Result<(), String> {
     let Some(release) = release() else {
         return Err(
-            "Irori can't install Ollama on this kind of machine. Install it from \
+            "Irori cannot install Ollama on this kind of machine. Install it from \
              https://ollama.com/download and it will be used."
                 .to_owned(),
         );
@@ -149,7 +149,7 @@ pub async fn install(
         .connect_timeout(Duration::from_secs(10))
         .build()
         .map_err(|error| error.to_string())?;
-    let unreachable = |_| "Couldn't reach github.com to download Ollama.".to_owned();
+    let unreachable = |_| "Could not reach github.com to download Ollama.".to_owned();
     let sums = client
         .get(format!("{RELEASES}/sha256sum.txt"))
         .timeout(QUIET)
@@ -212,7 +212,7 @@ pub async fn install(
             };
             hasher.update(&chunk);
             pipe.write_all(&chunk).await.map_err(|_| {
-                "Couldn't unpack Ollama. On Linux this needs zstd installed, and enough disk."
+                "Could not unpack Ollama. On Linux this needs zstd installed, and enough disk."
                     .to_owned()
             })?;
             done += chunk.len() as u64;
@@ -224,7 +224,7 @@ pub async fn install(
         let status = tar.wait().await.map_err(|error| error.to_string())?;
         if !status.success() {
             return Err(
-                "Couldn't unpack Ollama. On Linux this needs zstd installed, and enough disk."
+                "Could not unpack Ollama. On Linux this needs zstd installed, and enough disk."
                     .to_owned(),
             );
         }
@@ -234,7 +234,7 @@ pub async fn install(
             .map(|byte| format!("{byte:02x}"))
             .collect();
         if got != expected {
-            return Err("The Ollama download doesn't match its published checksum.".to_owned());
+            return Err("The Ollama download does not match its published checksum.".to_owned());
         }
         Ok(())
     }
@@ -248,7 +248,7 @@ pub async fn install(
     std::fs::rename(&staging, &dir).map_err(|error| error.to_string())?;
     if binary(data_dir).is_none() {
         let _ = std::fs::remove_dir_all(&dir);
-        return Err("Ollama's release didn't contain the program.".to_owned());
+        return Err("Ollama's release did not contain the program.".to_owned());
     }
     Ok(())
 }
@@ -297,7 +297,7 @@ pub async fn start(data_dir: &Path) -> Result<bool, String> {
         .stdout(output())
         .stderr(output())
         .spawn()
-        .map_err(|error| format!("Ollama wouldn't start ({error})."))?;
+        .map_err(|error| format!("Ollama would not start ({error})."))?;
     let _ = std::fs::write(pid_file(data_dir), child.id().to_string());
     if let Ok(mut held) = CHILD.lock() {
         *held = Some(child);
@@ -341,7 +341,7 @@ pub async fn uninstall(data_dir: &Path) -> Result<(), String> {
         match std::fs::remove_dir_all(dir(&data_dir)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("Couldn't delete Ollama ({error}).")),
+            Err(error) => Err(format!("Could not delete Ollama ({error}).")),
         }
     })
     .await

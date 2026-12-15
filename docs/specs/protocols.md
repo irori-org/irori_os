@@ -173,8 +173,8 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
 - An action can have **ways**, each a small form: `[[...actions.ways]]` with `id`, `label`, an
   optional `hint`, `fields = [{ id, label, hint?, placeholder? }]` (lines of text) and
   `settings = [...]` (names from the extension's `config_schema`). At most 4 ways, 4 fields and 8
-  settings each. Matter's "Add device" has two: *It's set up in another app* (a pairing code) and
-  *It's new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
+  settings each. Matter's "Add device" has two: *It is set up in another app* (a pairing code) and
+  *It is new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
   - The page shows a choice of way when there's more than one, then that way's settings,
     prefilled the way the settings form is, then its fields.
   - The call carries the way and every one of its fields, trimmed, not empty and at most 512 bytes.
@@ -431,7 +431,7 @@ says what the device is, and the core recognises it:
 | `device_unique_id` | `UniqueId` | if no name | The device it belongs to |
 | `suggested_object_id` | slug | no | The part after `.` in its entity id, when it's new. Otherwise derived from the names |
 | `capabilities` | `Capabilities` ([entities.md](entities.md) §4.4) | yes | `capabilities.kind` is the entity's kind, and must be one of the manifest's `entity_kinds` |
-| `entity_category` | `config` \| `diagnostic` | no | When it's one of the device's settings or diagnostics ([entities.md](entities.md) §4.4). Updated each time it's described |
+| `entity_category` | `config` \| `diagnostic` | no | When it's one of the device's settings or diagnostics ([entities.md](entities.md) §4.4). Without one, the device's page lists the entity under Controls or Sensors by its kind. Updated each time it's described |
 
 Describing an existing entity again updates its name and capabilities (a nameless entity follows
 its device's name); it never changes its kind or its id. A different kind needs a different

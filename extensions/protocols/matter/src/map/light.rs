@@ -187,7 +187,7 @@ pub(super) fn command(
             )]);
         }
         Service::LightTurnOn(turn_on) => turn_on,
-        other => return Err(format!("a light doesn't take {}", other.name())),
+        other => return Err(format!("a light does not take {}", other.name())),
     };
     let colour = |name, mut payload: serde_json::Value| {
         payload["transitionTime"] = json!(0);

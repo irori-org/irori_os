@@ -798,7 +798,7 @@ pub fn NetworkMap() -> impl IntoView {
             .and_then(|maps| Reflect::get(&maps, &JsValue::from_str("mount")).ok())
             .and_then(|mount| mount.dyn_into::<Function>().ok());
         let Some(mount) = mount else {
-            trouble.set(Some("The map's drawing couldn't be loaded.".to_owned()));
+            trouble.set(Some("The map could not be loaded.".to_owned()));
             return;
         };
         let options = Object::new();
@@ -1042,8 +1042,9 @@ pub fn NetworkMap() -> impl IntoView {
                 </div>
                 {move || joined.with(|joined| joined.networks.is_empty()).then(|| view! {
                     <p class="muted small">
-                        "No network is drawn yet. Zigbee, Matter, ESPHome and the Demo draw theirs \
-                         once they're running and their devices are added (+ Add device)."
+                        "No network to show yet. Zigbee, Matter, ESPHome and Demo show their \
+                         networks when they are running and their devices are added (+ Add \
+                         device)."
                     </p>
                 })}
                 <div class="nm-legend">
@@ -1278,7 +1279,7 @@ fn chosen(
         standing.with(|all| {
             joined.with(|joined| {
                 let Some(node) = joined.node(&id).cloned() else {
-                    return view! { <p class="muted small">"It isn't on the map any more."</p> }.into_any();
+                    return view! { <p class="muted small">"It is no longer on the map."</p> }.into_any();
                 };
                 let net = joined.networks.get(node.net);
                 let tone = if node.kind == Kind::Hub {

@@ -127,9 +127,11 @@ impl Service {
                 seen: standing.seen.as_ref(),
             }),
             Some(_) => Err(format!(
-                "{user} is not in the home any more, so what their flow may touch can't be told"
+                "{user} no longer exists, so the entities that their flow can access cannot be determined"
             )),
-            None => Err("what the owner of this flow can reach could not be told yet".to_owned()),
+            None => Err(
+                "the entities that the owner of this flow can access are not known yet".to_owned(),
+            ),
         }
     }
 
@@ -200,7 +202,7 @@ pub fn flows_dir() -> (PathBuf, PathBuf) {
         Some(config) => PathBuf::from(config).join("flows"),
         None => {
             tracing::warn!(
-                "the core didn't say where the config directory is; keeping flows in this \
+                "the core did not say where the config directory is; keeping flows in this \
                  extension's own data instead"
             );
             data.join("flows")
@@ -216,7 +218,7 @@ fn place_of(registry: &Registry) -> Option<Place> {
     match Place::new(zone, said.latitude.zip(said.longitude)) {
         Ok(place) => Some(place),
         Err(error) => {
-            tracing::warn!(%error, "the home's time zone can't be used; time triggers stay off");
+            tracing::warn!(%error, "the home's time zone cannot be used; time triggers stay off");
             None
         }
     }
@@ -347,7 +349,7 @@ impl Service {
                 self.people.insert(user.clone(), standing);
             }
             Err(error) => {
-                tracing::warn!(%user, %error, "couldn't ask what this person can reach");
+                tracing::warn!(%user, %error, "could not ask what this person can reach");
                 self.people.remove(user);
             }
         }
@@ -378,7 +380,7 @@ impl Service {
                     &format!("{owner} was removed; it is kept, turned off, and the home's own"),
                 ),
                 Err(error) => {
-                    tracing::warn!(flow = %id, %error, "couldn't hand over a removed person's flow");
+                    tracing::warn!(flow = %id, %error, "could not hand over a removed person's flow");
                 }
             }
         }
@@ -396,7 +398,7 @@ impl Service {
         let at = now();
         for flow in self.store.flows() {
             if let Err(error) = self.store.keep_version(flow, at, None) {
-                tracing::warn!(flow = %flow.id, %error, "couldn't keep this version");
+                tracing::warn!(flow = %flow.id, %error, "could not keep this version");
             }
         }
         let before = self.engine.armed();
@@ -471,7 +473,7 @@ impl Service {
                     .client
                     .note("flow_turned_off", flow.id.as_str(), &reason),
                 Err(error) => {
-                    tracing::warn!(flow = %flow.id, %error, "couldn't turn off a flow that can't run");
+                    tracing::warn!(flow = %flow.id, %error, "could not turn off a flow that cannot run");
                 }
             }
         }
@@ -637,14 +639,14 @@ impl Service {
                 // A time that was due as the home changed has just fired.
                 self.apply_effects();
             }
-            Err(error) => tracing::warn!(%error, "couldn't read the registry again"),
+            Err(error) => tracing::warn!(%error, "could not read the registry again"),
         }
         match self.client.get_states().await {
             Ok(states) => {
                 self.engine.resync(states, now());
                 self.apply_effects();
             }
-            Err(error) => tracing::warn!(%error, "couldn't read the states again"),
+            Err(error) => tracing::warn!(%error, "could not read the states again"),
         }
     }
 
@@ -666,7 +668,7 @@ impl Service {
                 .store
                 .flow(id)
                 .cloned()
-                .ok_or_else(|| format!("there's no flow `{id}`")),
+                .ok_or_else(|| format!("there is no flow `{id}`")),
         }
     }
 }

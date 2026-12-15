@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(
             installs.next(&zigbee, &bulb, |_| None, now),
             None,
-            "the bulb isn't the one installing"
+            "the bulb is not the one installing"
         );
         let next = installs.next(&zigbee, &plug, |_| Some("1".into()), now);
         assert_eq!(next.map(|(entity, _)| entity), Some(bulb));
@@ -338,7 +338,7 @@ mod tests {
         };
         assert_eq!(installs.heard(&plug, Some(&same), now), None);
         let refused = UpdateState {
-            last_error: Some("Device didn't respond to OTA request".into()),
+            last_error: Some("Device did not respond to OTA request".into()),
             ..same.clone()
         };
         let mut other = Installs::default();

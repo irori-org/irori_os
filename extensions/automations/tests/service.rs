@@ -166,7 +166,7 @@ async fn fake_core_with(
                     let reply = ToExt::Answer {
                         id: *id,
                         value: None,
-                        error: Some("the core couldn't tell".to_owned()),
+                        error: Some("the core could not tell".to_owned()),
                     };
                     let mut text = serde_json::to_string(&reply).expect("serializes");
                     text.push('\n');
@@ -260,7 +260,7 @@ async fn a_run_cut_off_without_warning_is_recorded_at_the_next_start() {
         })
     );
     assert!(cut.finished_at.is_some());
-    assert!(!running.exists(), "it's answered once");
+    assert!(!running.exists(), "it is answered once");
     drop(service);
 
     // A stop with warning records the run itself, and leaves nothing to answer again.
@@ -619,7 +619,7 @@ async fn it_arms_what_it_finds_calls_as_its_runs_and_answers_its_page() {
         "It is NOT armed and cannot run until this is fixed",
         "- Error (stops it running), at step `off`",
         "`light.nope` = no such entity in the home",
-        "The last run that wasn't a test: started",
+        "The last run that was not a test: started",
         "was aborted from outside (\"changed\")",
     ] {
         assert!(text.contains(said), "no {said:?} in:\n{text}");
@@ -710,7 +710,7 @@ async fn it_arms_what_it_finds_calls_as_its_runs_and_answers_its_page() {
         )
         .await
         .is_err(),
-        "no settings for a flow that isn't there"
+        "no settings for a flow that is not there"
     );
     let gone = rpc::handle(&mut service, &Caller::owner(), "tests.get", id)
         .await
@@ -1066,7 +1066,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
         )
         .await
         .expect_err(method);
-        assert_eq!(said, "there's no flow `hallway_motion_light`", "{method}");
+        assert_eq!(said, "there is no flow `hallway_motion_light`", "{method}");
     }
     let missing = rpc::handle(
         &mut service,
@@ -1075,10 +1075,10 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
         serde_json::json!({ "id": "zq_nothing_here" }),
     )
     .await
-    .expect_err("there's none");
+    .expect_err("there is none");
     assert_eq!(
         missing.replace("zq_nothing_here", "ID"),
-        "there's no flow `ID`",
+        "there is no flow `ID`",
         "a flow of someone else's answers as one that was never there"
     );
     let overwritten = rpc::handle(
@@ -1089,7 +1089,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
     )
     .await
     .expect_err("not his to write over");
-    assert!(overwritten.contains("exists already"), "{overwritten}");
+    assert!(overwritten.contains("already exists"), "{overwritten}");
     assert!(
         service
             .store
@@ -1232,7 +1232,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
         )
         .await
         .expect_err(method);
-        assert!(taken.contains("exists already"), "{method}: {taken}");
+        assert!(taken.contains("already exists"), "{method}: {taken}");
     }
 
     // His motion sensor leaves his rooms: the flow is turned off, and the log is told once.
@@ -1332,7 +1332,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
     );
     let said = rpc::handle(&mut service, &leo(), "flows.list", serde_json::json!({}))
         .await
-        .expect_err("he is told nothing he can't be told");
+        .expect_err("he is told nothing he cannot be told");
     assert!(said.contains("could not be told"), "{said}");
     people
         .lock()
@@ -1455,7 +1455,7 @@ async fn a_regular_user_cannot_take_what_a_deleted_or_unreadable_flow_left() {
     )
     .await
     .expect_err("not free");
-    assert!(taken.contains("exists already"), "{taken}");
+    assert!(taken.contains("already exists"), "{taken}");
     assert!(
         service
             .store
@@ -1491,7 +1491,7 @@ async fn a_regular_user_cannot_take_what_a_deleted_or_unreadable_flow_left() {
         )
         .await
         .expect_err(method);
-        assert!(taken.contains("exists already"), "{method}: {taken}");
+        assert!(taken.contains("already exists"), "{method}: {taken}");
     }
     // A name nothing has used is free, and a dry run of a draft that is not saved yet works.
     rpc::handle(

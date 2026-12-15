@@ -148,9 +148,9 @@ pub enum AppRequestError {
 impl fmt::Display for AppRequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotRunning(extension) => write!(f, "`{extension}` isn't running"),
+            Self::NotRunning(extension) => write!(f, "`{extension}` is not running"),
             Self::Failed(why) => f.write_str(why),
-            Self::Timeout => f.write_str("the extension didn't answer within 30 seconds"),
+            Self::Timeout => f.write_str("the extension did not answer within 30 seconds"),
         }
     }
 }
@@ -324,7 +324,7 @@ fn check_key(key: &str) -> Result<(), Rejected> {
     let length = key.chars().count();
     if !(1..=128).contains(&length) || key.chars().any(char::is_control) {
         return Err(Rejected(format!(
-            "`{key}` isn't a storage key: 1–128 characters, none of them control characters"
+            "`{key}` is not a storage key: 1–128 characters, none of them control characters"
         )));
     }
     Ok(())
@@ -532,9 +532,9 @@ pub enum CallActionError {
 impl fmt::Display for CallActionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotRunning(extension) => write!(f, "`{extension}` isn't running"),
+            Self::NotRunning(extension) => write!(f, "`{extension}` is not running"),
             Self::Failed(why) => f.write_str(why),
-            Self::Timeout => f.write_str("the extension didn't answer in time"),
+            Self::Timeout => f.write_str("the extension did not answer in time"),
         }
     }
 }
@@ -1048,7 +1048,7 @@ impl Core {
         check_key(key)?;
         read(&self.0.storage)
             .load(extension, key)
-            .map_err(|e| Rejected(format!("couldn't read `{key}`: {e}")))
+            .map_err(|e| Rejected(format!("could not read `{key}`: {e}")))
     }
 
     fn store(
@@ -1069,7 +1069,7 @@ impl Core {
         }
         read(&self.0.storage)
             .store(extension, key, value)
-            .map_err(|e| Rejected(format!("couldn't keep `{key}`: {e}")))
+            .map_err(|e| Rejected(format!("could not store `{key}`: {e}")))
     }
 
     /// Which extensions stay off. One that's running and is now named here is stopped; one that
@@ -1376,10 +1376,7 @@ impl Core {
             {
                 Ok(()) => return,
                 Err(error) => {
-                    self.fail_update(
-                        &entity_id,
-                        &format!("It couldn't be asked to install: {error}."),
-                    );
+                    self.fail_update(&entity_id, &format!("The install request failed: {error}."));
                     next = self.next_install(&protocol, &entity_id);
                 }
             }
@@ -1429,7 +1426,7 @@ impl Core {
             self.store(&system, SKIPPED_UPDATES, Some(&value))
         });
         if let Err(error) = stored {
-            tracing::warn!(%error, "couldn't keep which updates were skipped");
+            tracing::warn!(%error, "could not keep which updates were skipped");
         }
     }
 
@@ -1439,9 +1436,9 @@ impl Core {
             Ok(Some(Ok(skips))) => write(&self.0.home).restore_skips(skips),
             Ok(None) => {}
             Ok(Some(Err(error))) => {
-                tracing::warn!(%error, "couldn't read which updates were skipped");
+                tracing::warn!(%error, "could not read which updates were skipped");
             }
-            Err(error) => tracing::warn!(%error, "couldn't read which updates were skipped"),
+            Err(error) => tracing::warn!(%error, "could not read which updates were skipped"),
         }
     }
 
@@ -1513,22 +1510,24 @@ impl Core {
             .and_then(|overview| overview.info.as_ref())
             .is_some_and(|info| info.answers.contains(asker));
         if !answers {
-            return Err(format!("`{extension}` doesn't answer `{asker}`"));
+            return Err(format!(
+                "`{extension}` does not accept requests from `{asker}`"
+            ));
         }
         let sender = read(&self.0.action_links)
             .get(extension)
             .cloned()
-            .ok_or_else(|| format!("`{extension}` isn't running"))?;
+            .ok_or_else(|| format!("`{extension}` is not running"))?;
         let (incoming, result) =
             irori_protocol::host::incoming_ask(asker.as_str().to_owned(), method, params);
         let deadline = tokio::time::Instant::now() + ASK_TIMEOUT;
         match tokio::time::timeout_at(deadline, sender.send(incoming)).await {
             Ok(Ok(())) => {}
-            Ok(Err(_)) => return Err(format!("`{extension}` isn't running")),
+            Ok(Err(_)) => return Err(format!("`{extension}` is not running")),
             Err(_) => return Err(format!("`{extension}` is too busy to answer")),
         }
         match tokio::time::timeout_at(deadline, result).await {
-            Err(_) => Err(format!("`{extension}` didn't answer in time")),
+            Err(_) => Err(format!("`{extension}` did not respond in time")),
             Ok(Err(_)) => Err(format!(
                 "`{extension}` dropped the question without answering"
             )),
@@ -1618,13 +1617,13 @@ impl Core {
             .await
             .map_err(|why| match why {
                 CallActionError::NotRunning(_) => format!(
-                    "`{extension}` has to be running to undo what it changed outside Irori \
-                     before it's removed: turn it on, then remove it. Removing it anyway leaves \
-                     those changes as they are"
+                    "`{extension}` must be running to revert its changes outside Irori before \
+                     removal: start it, then remove it. Removing it anyway leaves those changes \
+                     in place"
                 ),
                 CallActionError::Timeout => format!(
-                    "`{extension}` didn't finish undoing what it changed outside Irori in time, \
-                     so it wasn't removed. Removing it anyway leaves what it didn't undo as it is"
+                    "`{extension}` did not revert its changes outside Irori in time, so it was \
+                     not removed. Removing it anyway leaves the remaining changes in place"
                 ),
                 CallActionError::Failed(why) => why,
             })
@@ -1650,7 +1649,7 @@ impl Core {
     pub async fn unpair_device(&self, id: &DeviceId, force: bool) -> Result<(), CallActionError> {
         let (protocol, unique_id) = read(&self.0.home)
             .device_key(id)
-            .ok_or_else(|| CallActionError::Failed(format!("there's no device `{id}`")))?;
+            .ok_or_else(|| CallActionError::Failed(format!("there is no device `{id}`")))?;
         let extension = ExtensionId::try_from(protocol.as_str())
             .map_err(|e| CallActionError::Failed(e.to_string()))?;
         let asked = irori_protocol::host::incoming_unpair(unique_id, force);
@@ -1713,14 +1712,14 @@ impl Core {
     ) -> Result<irori_protocol::Picture, CallActionError> {
         if !matches!(entity_id.kind(), EntityKind::Camera | EntityKind::Image) {
             return Err(CallActionError::Failed(format!(
-                "`{entity_id}` isn't a camera or an image"
+                "`{entity_id}` is not a camera or an image"
             )));
         }
         let (protocol, unique_id) = {
             let home = read(&self.0.home);
             let entity = home
                 .entity(entity_id)
-                .ok_or_else(|| CallActionError::Failed(format!("there's no `{entity_id}`")))?;
+                .ok_or_else(|| CallActionError::Failed(format!("there is no `{entity_id}`")))?;
             (entity.protocol.clone(), entity.unique_id.clone())
         };
         let extension = ExtensionId::try_from(protocol.as_str())
@@ -1764,20 +1763,20 @@ impl Core {
             let home = read(&self.0.home);
             let entity = home
                 .entity(entity_id)
-                .ok_or_else(|| CallActionError::Failed(format!("there's no `{entity_id}`")))?;
+                .ok_or_else(|| CallActionError::Failed(format!("there is no `{entity_id}`")))?;
             let irori_types::Capabilities::Camera(camera) = &entity.capabilities else {
                 return Err(CallActionError::Failed(format!(
-                    "`{entity_id}` isn't a camera"
+                    "`{entity_id}` is not a camera"
                 )));
             };
             if !camera.live {
                 return Err(CallActionError::Failed(format!(
-                    "`{entity_id}` can't be watched live"
+                    "`{entity_id}` does not support live video"
                 )));
             }
             if !camera.qualities.contains(&quality) {
                 return Err(CallActionError::Failed(format!(
-                    "`{entity_id}` can't be watched in {} quality",
+                    "`{entity_id}` does not support {} quality",
                     quality.as_str()
                 )));
             }
@@ -1792,7 +1791,7 @@ impl Core {
             return Ok(chunks);
         };
         let Some(sender) = read(&self.0.action_links).get(&extension).cloned() else {
-            starting.fail(format!("`{extension}` isn't running"));
+            starting.fail(format!("`{extension}` is not running"));
             return Ok(chunks);
         };
         let (incoming, from_protocol) =
@@ -1800,7 +1799,7 @@ impl Core {
         tokio::spawn(async move {
             match tokio::time::timeout(PICTURE_TIMEOUT, sender.send(incoming)).await {
                 Ok(Ok(())) => starting.run(from_protocol).await,
-                Ok(Err(_)) => starting.fail(format!("`{extension}` isn't running")),
+                Ok(Err(_)) => starting.fail(format!("`{extension}` is not running")),
                 Err(_) => starting.fail(format!("`{extension}` is too busy to start the video")),
             }
         });
@@ -1815,7 +1814,7 @@ impl Core {
             let home = read(&self.0.home);
             let entity = home
                 .entity(entity_id)
-                .ok_or_else(|| TalkError::Cant(format!("there's no `{entity_id}`")))?;
+                .ok_or_else(|| TalkError::Cant(format!("there is no `{entity_id}`")))?;
             let talks = matches!(
                 &entity.capabilities,
                 irori_types::Capabilities::Camera(camera) if camera.talk
@@ -1833,12 +1832,12 @@ impl Core {
         let sender = read(&self.0.action_links)
             .get(&extension)
             .cloned()
-            .ok_or_else(|| TalkError::NotRunning(format!("`{extension}` isn't running")))?;
+            .ok_or_else(|| TalkError::NotRunning(format!("`{extension}` is not running")))?;
         let (incoming, audio, words) = irori_protocol::host::incoming_talk(unique_id);
         match tokio::time::timeout(PICTURE_TIMEOUT, sender.send(incoming)).await {
             Ok(Ok(())) => Ok(Talking::new(audio, words, slot)),
             Ok(Err(_)) => Err(TalkError::NotRunning(format!(
-                "`{extension}` isn't running"
+                "`{extension}` is not running"
             ))),
             Err(_) => Err(TalkError::NotRunning(format!(
                 "`{extension}` is too busy to start talking"
@@ -2799,7 +2798,7 @@ fn sanitize_waiting(extension: &ExtensionId, waiting: Vec<Waiting>) -> Vec<Waiti
                     %extension,
                     unique_id = %item.unique_id,
                     reason = %why,
-                    "dropping secret request the UI couldn't answer"
+                    "dropping secret request the UI could not answer"
                 );
                 item.secret = None;
             }

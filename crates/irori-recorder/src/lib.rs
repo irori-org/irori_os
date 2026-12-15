@@ -1674,7 +1674,7 @@ mod tests {
         lock(&recorder.shared.mailbox.queue).appends = 0;
         assert!(recorder.append(sample("switch.plug", false, now())));
         assert!(recorder.check());
-        assert_eq!(recorder.dropped(), 1, "one that fits isn't counted");
+        assert_eq!(recorder.dropped(), 1, "one that fits is not counted");
     }
 
     #[test]

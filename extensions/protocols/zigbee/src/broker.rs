@@ -22,7 +22,7 @@ pub fn start_embedded(port: u16) -> Result<(), String> {
     // 0 and neither would arrive. The schema refuses it too; this is the hand-edited file.
     if port == 0 {
         return Err(
-            "the broker port can't be 0: it has to be a port both Zigbee2MQTT and \
+            "the broker port cannot be 0: it has to be a port both Zigbee2MQTT and \
                     Irori can connect to by number"
                 .to_owned(),
         );
@@ -83,7 +83,7 @@ pub fn start_embedded(port: u16) -> Result<(), String> {
                 tracing::error!(%error, "the embedded broker stopped");
             }
         })
-        .map_err(|e| format!("couldn't start the embedded broker's thread: {e}"))?;
+        .map_err(|e| format!("could not start the embedded broker's thread: {e}"))?;
     Ok(())
 }
 
@@ -277,7 +277,7 @@ mod tests {
             .expect("publish");
         assert!(
             !next(&mut heard).await,
-            "a live message isn't marked retained"
+            "a live message is not marked retained"
         );
 
         let (late, mut backlog) = client("late", port).await;

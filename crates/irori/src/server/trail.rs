@@ -348,7 +348,7 @@ mod tests {
             .collect();
         assert!(
             forgotten.is_empty(),
-            "these addresses change something and ACTIONS doesn't say what they leave in the \
+            "these addresses change something and ACTIONS does not say what they leave in the \
              activity log: {forgotten:?}"
         );
         let gone: Vec<_> = ACTIONS

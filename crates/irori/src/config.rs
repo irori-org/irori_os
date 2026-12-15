@@ -47,7 +47,7 @@ async fn drained(core: &Core) -> bool {
         } else if since.elapsed() >= STALLED {
             tracing::warn!(
                 waiting = now,
-                "a listener isn't reading; adding devices goes on"
+                "a listener is not reading; adding devices goes on"
             );
             return false;
         }
@@ -319,7 +319,7 @@ impl Config {
         let mut settings = store.settings();
         settings.gone.insert(id.clone(), gone);
         store.save(&settings).map_err(EditError::Io)?;
-        tracing::info!(device = %id, "its extension says it's gone; kept with its names, rooms and history");
+        tracing::info!(device = %id, "its extension says it has gone; kept with its names, rooms and history");
         core.apply_settings(settings);
         Ok(())
     }
@@ -796,13 +796,13 @@ impl Config {
                 got = retired.recv() => match got {
                     Ok(irori_core::Retired { device, entities, gone: None }) => {
                         if let Err(e) = self.forget_unpaired(&core, &device, entities).await {
-                            tracing::warn!(%device, error = ?e, "couldn't forget a retired device");
+                            tracing::warn!(%device, error = ?e, "could not forget a retired device");
                         }
                     }
                     Ok(irori_core::Retired { device, gone: Some(gone), .. }) => {
                         // Not written down means it never expires: still nothing is lost.
                         if let Err(e) = self.keep_gone(&core, &device, gone).await {
-                            tracing::warn!(%device, error = ?e, "couldn't write down a device that's gone");
+                            tracing::warn!(%device, error = ?e, "could not write down a device that has gone");
                         }
                     }
                     Err(RecvError::Lagged(missed)) => {
@@ -815,7 +815,7 @@ impl Config {
                         if core.gone_devices().contains_key(&device.id) =>
                     {
                         if let Err(e) = self.back(&core, &device.id).await {
-                            tracing::warn!(device = %device.id, error = ?e, "couldn't note a device is back");
+                            tracing::warn!(device = %device.id, error = ?e, "could not note a device is back");
                         }
                     }
                     Ok(_) => {}
@@ -832,7 +832,7 @@ impl Config {
                     match self.expire_gone(&core, core.now()).await {
                         Ok(0) => {}
                         Ok(forgotten) => tracing::info!(forgotten, "forgot devices gone for {} days", irori_types::GONE_KEPT_DAYS),
-                        Err(e) => tracing::warn!(error = ?e, "couldn't forget devices gone too long"),
+                        Err(e) => tracing::warn!(error = ?e, "could not forget devices gone too long"),
                     }
                 }
             }

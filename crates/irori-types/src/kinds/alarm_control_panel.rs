@@ -259,16 +259,16 @@ pub(crate) fn supports_service(caps: &AlarmCapabilities, service: &Service) -> R
         Asked::Arm(mode) if !caps.arm_modes.contains(&mode) => {
             let can: Vec<&str> = caps.arm_modes.iter().map(|mode| mode.words()).collect();
             return Err(if can.is_empty() {
-                "can't be armed from here".to_owned()
+                "cannot be armed from here".to_owned()
             } else {
                 format!(
-                    "can't be armed {}; it arms {}",
+                    "cannot be armed {}; it arms {}",
                     mode.words(),
                     can.join(", ")
                 )
             });
         }
-        Asked::Trigger if !caps.trigger => return Err("can't be set off from here".into()),
+        Asked::Trigger if !caps.trigger => return Err("cannot be set off from here".into()),
         _ => {}
     }
     let given = code.code.as_deref().filter(|code| !code.is_empty());
@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(ask(Service::AlarmArmAway(LockCode::default())), Ok(()));
         assert_eq!(
             ask(Service::AlarmArmNight(LockCode::default())),
-            Err("can't be armed night; it arms home, away".to_owned())
+            Err("cannot be armed night; it arms home, away".to_owned())
         );
         assert_eq!(
             ask(Service::AlarmDisarm(LockCode::default())),
@@ -321,7 +321,7 @@ mod tests {
         assert_eq!(ask(Service::AlarmDisarm(code("1234"))), Ok(()));
         assert_eq!(
             ask(Service::AlarmTrigger(LockCode::default())),
-            Err("can't be set off from here".to_owned())
+            Err("cannot be set off from here".to_owned())
         );
         // One that takes no code never asks for one, whatever else it says.
         let open = AlarmCapabilities {

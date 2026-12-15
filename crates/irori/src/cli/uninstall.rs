@@ -108,13 +108,13 @@ fn refuse_purge_from(path: &Path, home: Option<&Path>) -> Result<PathBuf, String
         return Err("pass the directory to delete with --purge".to_owned());
     }
     if !path.exists() {
-        return Err(format!("there's no directory at {}", path.display()));
+        return Err(format!("there is no directory at {}", path.display()));
     }
     if !path.is_dir() {
-        return Err(format!("{} isn't a directory", path.display()));
+        return Err(format!("{} is not a directory", path.display()));
     }
     let canonical = fs::canonicalize(path)
-        .map_err(|error| format!("couldn't confirm {}: {error}", path.display()))?;
+        .map_err(|error| format!("could not confirm {}: {error}", path.display()))?;
     if canonical.components().count() <= 1 || canonical == Path::new("/") {
         return Err("refusing to delete /".to_owned());
     }
@@ -148,7 +148,7 @@ fn refuse_purge_from(path: &Path, home: Option<&Path>) -> Result<PathBuf, String
     {
         return Err(format!(
             "refusing to delete {}: nothing in it is Irori's (no irori.toml, irori.db, \
-             cli.url or packages, and it isn't an install with only bin/irori in it)",
+             cli.url or packages, and it is not an install with only bin/irori in it)",
             canonical.display()
         ));
     }
@@ -190,7 +190,7 @@ pub fn strip_irori_path(text: &str, dir: &str, home: Option<&str>) -> String {
 
 pub fn run(args: UninstallArgs) -> Result<(), String> {
     let exe =
-        std::env::current_exe().map_err(|error| format!("couldn't find this binary: {error}"))?;
+        std::env::current_exe().map_err(|error| format!("could not find this binary: {error}"))?;
     let kind = installed_kind(&exe);
     let scripted = args.binary || args.unit || args.purge.is_some();
     let (binary, unit, purge) = if scripted {
@@ -224,7 +224,7 @@ pub fn run(args: UninstallArgs) -> Result<(), String> {
             println!("left {} in place", dir.display());
         } else {
             fs::remove_dir_all(&dir)
-                .map_err(|error| format!("couldn't delete {}: {error}", dir.display()))?;
+                .map_err(|error| format!("could not delete {}: {error}", dir.display()))?;
             println!("deleted {}", dir.display());
         }
     }
@@ -233,7 +233,7 @@ pub fn run(args: UninstallArgs) -> Result<(), String> {
 
 fn not_installed(exe: &Path) -> String {
     format!(
-        "this copy of irori isn't one install.sh put down ({}). Delete the file yourself \
+        "this copy of irori is not one install.sh put down ({}). Delete the file yourself \
          if it should go.",
         exe.display()
     )
@@ -250,11 +250,11 @@ fn menu(exe: &Path, kind: InstallKind) -> Result<(bool, bool, Option<PathBuf>), 
     match kind {
         InstallKind::Other => {
             eprintln!(
-                "It isn't the copy install.sh puts in ~/.irori/bin or /usr/local/bin, so the binary stays."
+                "It is not the copy install.sh puts in ~/.irori/bin or /usr/local/bin, so the binary stays."
             );
         }
-        InstallKind::System => eprintln!("That's a system install."),
-        InstallKind::User => eprintln!("That's a user install."),
+        InstallKind::System => eprintln!("That is a system install."),
+        InstallKind::User => eprintln!("That is a user install."),
     }
     eprintln!();
     eprintln!("Remove which? Enter the numbers, separated by spaces, or q.");
@@ -264,7 +264,7 @@ fn menu(exe: &Path, kind: InstallKind) -> Result<(bool, bool, Option<PathBuf>), 
         eprintln!("  {n}  the binary and the # irori PATH line");
         n += 1;
     }
-    eprintln!("  {n}  the systemd unit, when it's installed");
+    eprintln!("  {n}  the systemd unit, when it is installed");
     let unit_n = n;
     n += 1;
     eprintln!("  {n}  a directory you name (nothing is chosen until you do)");
@@ -283,7 +283,7 @@ fn menu(exe: &Path, kind: InstallKind) -> Result<(bool, bool, Option<PathBuf>), 
         }
         let number: usize = word
             .parse()
-            .map_err(|_| format!("`{word}` isn't a number on the list"))?;
+            .map_err(|_| format!("`{word}` is not a number on the list"))?;
         if kind != InstallKind::Other && number == 1 {
             binary = true;
         } else if number == unit_n {
@@ -291,7 +291,7 @@ fn menu(exe: &Path, kind: InstallKind) -> Result<(bool, bool, Option<PathBuf>), 
         } else if number == purge_n {
             purge = true;
         } else {
-            return Err(format!("`{word}` isn't a number on the list"));
+            return Err(format!("`{word}` is not a number on the list"));
         }
     }
     let purge = if purge {
@@ -315,7 +315,7 @@ fn remove_binary(exe: &Path, kind: InstallKind, yes: bool) -> Result<(), String>
             return Ok(None);
         };
         let text = fs::read_to_string(file)
-            .map_err(|error| format!("couldn't read {}: {error}", file.display()))?;
+            .map_err(|error| format!("could not read {}: {error}", file.display()))?;
         let next = strip_irori_path(&text, dir, home.as_deref());
         Ok((next != text).then_some(next))
     };
@@ -346,7 +346,7 @@ fn remove_binary(exe: &Path, kind: InstallKind, yes: bool) -> Result<(), String>
     // this again, and a PATH line with no binary behind it is the worse thing to leave.
     for (file, next) in files {
         replace_file(&file, &next)
-            .map_err(|error| format!("couldn't write {}: {error}", file.display()))?;
+            .map_err(|error| format!("could not write {}: {error}", file.display()))?;
         println!("took the PATH line out of {}", file.display());
     }
     match fs::remove_file(exe) {
@@ -357,7 +357,7 @@ fn remove_binary(exe: &Path, kind: InstallKind, yes: bool) -> Result<(), String>
                 exe.display()
             ));
         }
-        Err(error) => return Err(format!("couldn't remove {}: {error}", exe.display())),
+        Err(error) => return Err(format!("could not remove {}: {error}", exe.display())),
     }
     Ok(())
 }
@@ -398,7 +398,7 @@ fn remove_unit(yes: bool) -> Result<(), String> {
         Ok(status) if status.success() => {}
         Ok(_) | Err(_) => {
             return Err(format!(
-                "couldn't disable the unit. Run:\n  sudo systemctl disable --now irori\n  sudo rm {UNIT}"
+                "could not disable the unit. Run:\n  sudo systemctl disable --now irori\n  sudo rm {UNIT}"
             ));
         }
     }
@@ -409,7 +409,7 @@ fn remove_unit(yes: bool) -> Result<(), String> {
                 "the unit is disabled, and removing the file needs root: sudo rm {UNIT}"
             ));
         }
-        Err(error) => return Err(format!("couldn't remove {UNIT}: {error}")),
+        Err(error) => return Err(format!("could not remove {UNIT}: {error}")),
     }
     Ok(())
 }

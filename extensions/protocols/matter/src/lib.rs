@@ -109,13 +109,13 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
     let storage = absolute(storage_dir());
     tokio::fs::create_dir_all(&storage)
         .await
-        .map_err(|e| ProtocolError::new(format!("couldn't create {}: {e}", storage.display())))?;
+        .map_err(|e| ProtocolError::new(format!("could not create {}: {e}", storage.display())))?;
     let entry = absolute(server::entry_point().map_err(ProtocolError::new)?);
     if server::port_in_use(settings.port).await {
         return Err(ProtocolError::new(format!(
-            "something is already listening on 127.0.0.1:{port}, so the Matter server can't start \
-             there. It may be a Matter server left running from before: stop it, or restart this \
-             machine. Or choose another `port` in Matter's settings.",
+            "another program is listening on 127.0.0.1:{port}, so the Matter server cannot start \
+             there. It can be an earlier Matter server that is still running: stop it or restart \
+             this machine, or choose another `port` in Matter's settings.",
             port = settings.port
         )));
     }
@@ -168,7 +168,7 @@ async fn connect_patiently(url: &str) -> Result<Connection, String> {
             Ok(connection) => return Ok(connection),
             Err(why) if tokio::time::Instant::now() >= deadline => {
                 return Err(format!(
-                    "the Matter server didn't start listening within {} seconds: {why}",
+                    "the Matter server did not start listening within {} seconds: {why}",
                     STARTUP.as_secs()
                 ));
             }
@@ -213,7 +213,7 @@ async fn drive(
         Ok(nodes) => nodes,
         Err(e) => {
             reader.abort();
-            return Ended::Failed(format!("the Matter server didn't start listening: {e}"));
+            return Ended::Failed(format!("the Matter server did not start listening: {e}"));
         }
     };
     give_networks(&client, settings).await;
@@ -306,13 +306,13 @@ async fn give_networks(client: &Client, settings: &Settings) {
             .as_ref()
             .map_or("", |password| password.expose());
         if let Err(e) = client.set_wifi_credentials(ssid, password).await {
-            tracing::warn!(error = %e, "the Matter server didn't take the Wi-Fi network");
+            tracing::warn!(error = %e, "the Matter server did not take the Wi-Fi network");
         }
     }
     if let Some(dataset) = &settings.thread_dataset
         && let Err(e) = client.set_thread_dataset(dataset.expose()).await
     {
-        tracing::warn!(error = %e, "the Matter server didn't take the Thread dataset");
+        tracing::warn!(error = %e, "the Matter server did not take the Thread dataset");
     }
 }
 
@@ -455,7 +455,7 @@ impl Home {
                     .any(|m| &m.description.unique_id == id)
                     && let Err(e) = ctx.remove_entity(id.clone()).await
                 {
-                    tracing::warn!(entity = %id, error = %e, "couldn't remove an entity");
+                    tracing::warn!(entity = %id, error = %e, "could not remove an entity");
                 }
             }
             for old in before.devices.iter().rev() {
@@ -465,7 +465,7 @@ impl Home {
                     .any(|d| d.unique_id == old.unique_id)
                     && let Err(e) = ctx.remove_device(old.unique_id.clone()).await
                 {
-                    tracing::warn!(device = %old.unique_id, error = %e, "couldn't remove a device");
+                    tracing::warn!(device = %old.unique_id, error = %e, "could not remove a device");
                 }
             }
         }
@@ -496,7 +496,7 @@ impl Home {
                     )
                     .await
             {
-                tracing::warn!(device = %device.unique_id, error = %e, "couldn't set availability");
+                tracing::warn!(device = %device.unique_id, error = %e, "could not set availability");
             }
         }
         let mut states = BTreeMap::new();
@@ -545,7 +545,7 @@ impl Home {
         }
         for device in tracked.described.devices.iter().rev() {
             if let Err(e) = ctx.remove_device(device.unique_id.clone()).await {
-                tracing::warn!(device = %device.unique_id, error = %e, "couldn't remove a device");
+                tracing::warn!(device = %device.unique_id, error = %e, "could not remove a device");
             }
         }
     }
@@ -565,10 +565,10 @@ impl Home {
         let health = match unreachable {
             0 => Health::Running,
             1 if self.nodes.len() == 1 => {
-                Health::Degraded("the Matter device isn't answering".to_owned())
+                Health::Degraded("the Matter device is not responding".to_owned())
             }
             _ => Health::Degraded(format!(
-                "{unreachable} of {} Matter devices aren't answering",
+                "{unreachable} of {} Matter devices are not responding",
                 self.nodes.len()
             )),
         };
@@ -650,7 +650,7 @@ impl Home {
         }
         if self.adding {
             action.reply(Err(
-                "A device is being added already. Wait for it to finish, then add the next."
+                "A device is already being added. Wait until it is finished, then add the next device."
                     .to_owned(),
             ));
             return;
@@ -698,22 +698,22 @@ impl Home {
                 .first()
                 .map_or("its bridge", |device| device.name.as_str());
             unpair.reply(Err(format!(
-                "This device is reached through {bridge}. Remove it in the bridge's own app, \
-                 or remove {bridge} to take all of its devices off Irori."
+                "This device is connected through {bridge}. Remove it in the bridge's app, or \
+                 remove {bridge} to remove all of its devices from Irori."
             )));
             return;
         }
         if !tracked.node.available && !unpair.force {
             unpair.reply(Err(
-                "The device isn't answering, so it can't be told to leave Irori. Remove it \
-                 anyway to forget it here; it keeps Irori in its list of controllers until it's \
-                 reset."
+                "The device is not responding, so it cannot be removed from Irori's fabric. \
+                 Remove it anyway to delete it here; it keeps Irori in its list of controllers \
+                 until it is reset."
                     .to_owned(),
             ));
             return;
         }
         if !self.removing.insert(node) {
-            unpair.reply(Err("It's being removed already.".to_owned()));
+            unpair.reply(Err("It is being removed already.".to_owned()));
             return;
         }
         let client = client.clone();
@@ -722,7 +722,7 @@ impl Home {
             let removed = client
                 .remove(node)
                 .await
-                .map_err(|e| format!("The Matter server couldn't remove it: {e}"));
+                .map_err(|e| format!("The Matter server could not remove it: {e}"));
             if let Err(mpsc::error::SendError(Done::Removed(unpair, _, removed))) =
                 done.send(Done::Removed(unpair, node, removed)).await
             {
@@ -788,7 +788,7 @@ impl Home {
                         }
                     }
                     Err(why) => {
-                        tracing::debug!(node, %why, "couldn't look for newer firmware");
+                        tracing::debug!(node, %why, "could not look for newer firmware");
                         if let Some(call) = call {
                             call.reply(Err(ServiceError::failed(why)));
                         }
@@ -813,14 +813,14 @@ impl Home {
         });
         let Some((tracked, mapped)) = found else {
             call.reply(Err(ServiceError::failed(
-                "Matter doesn't have this entity any more",
+                "Matter does not have this entity any more",
             )));
             return;
         };
         let node = tracked.node.id;
         if !tracked.node.available {
             call.reply(Err(ServiceError::unavailable(
-                "The Matter device isn't answering",
+                "The Matter device is not responding",
             )));
             return;
         }
@@ -832,13 +832,13 @@ impl Home {
                 Service::UpdateInstall => {
                     let Some(version) = self.newer.get(&node).map(|update| update.version) else {
                         call.reply(Err(ServiceError::failed(
-                            "There's no newer firmware for it to install",
+                            "There is no newer firmware for it to install",
                         )));
                         return;
                     };
                     if installing {
                         call.reply(Err(ServiceError::failed(
-                            "It's installing firmware already",
+                            "It is installing firmware already",
                         )));
                         return;
                     }
@@ -846,14 +846,14 @@ impl Home {
                     tokio::spawn(async move {
                         let installed = client.install_update(node, version).await.map_err(|e| {
                             ServiceError::failed(format!(
-                                "The Matter server couldn't start the update: {e}"
+                                "The Matter server could not start the update: {e}"
                             ))
                         });
                         call.reply(installed);
                     });
                 }
                 other => call.reply(Err(ServiceError::failed(format!(
-                    "firmware doesn't take {}",
+                    "firmware does not take {}",
                     other.name()
                 )))),
             }
@@ -931,10 +931,9 @@ impl Home {
         let done = done.clone();
         tokio::spawn(async move {
             for (node, call) in nodes {
-                let found = client
-                    .check_update(node)
-                    .await
-                    .map_err(|e| format!("The Matter server couldn't look for firmware: {e}"));
+                let found = client.check_update(node).await.map_err(|e| {
+                    format!("The Matter server could not check for firmware updates: {e}")
+                });
                 if let Err(mpsc::error::SendError(Done::Checked(_, Some(call), found))) =
                     done.send(Done::Checked(node, call, found)).await
                 {
@@ -968,9 +967,12 @@ fn caused_by(
 /// A device that didn't take a command, in words.
 fn command_failed(error: &CommandError) -> ServiceError {
     if error.reason.as_deref() == Some(client::TIMED_OUT) {
-        return ServiceError::unavailable("The Matter device didn't answer in time");
+        return ServiceError::unavailable("The Matter device did not answer in time");
     }
-    ServiceError::failed(format!("The Matter device didn't do it: {}", error.details))
+    ServiceError::failed(format!(
+        "The Matter device did not do it: {}",
+        error.details
+    ))
 }
 
 /// The code as the server takes it: a QR code's text as it is, a manual code's digits
@@ -980,9 +982,8 @@ fn command_failed(error: &CommandError) -> ServiceError {
 /// refused at once instead of after the network has been searched for a device that isn't
 /// there.
 fn pairing_code(input: &str) -> Result<String, String> {
-    const NOT_A_CODE: &str = "That isn't a Matter pairing code. It's the 11 digits under the \
-                              device's QR code (dashes are fine), or the code the app you're \
-                              sharing it from shows.";
+    const NOT_A_CODE: &str = "This is not a Matter pairing code. Enter the 11 digits under the \
+     device's QR code (dashes are allowed), or the code from the app that shares the device.";
     let input = input.trim();
     if let Some(payload) = input
         .get(..3)
@@ -1049,10 +1050,10 @@ fn verhoeff_valid(digits: &str) -> bool {
 
 /// Bluetooth is on in the settings, and the Matter server couldn't use it.
 const BLUETOOTH_BROKEN: &str = "Bluetooth is on in Matter's settings, but the Matter server \
-    couldn't use this machine's Bluetooth adapter. On Linux it needs permission to: run `sudo \
+    could not use this machine's Bluetooth adapter. On Linux it needs permission to: run `sudo \
     setcap cap_net_raw,cap_net_admin+eip` on the Node.js it installed, or check \"Bluetooth \
     adapter\" in the settings. On a Mac, allow Bluetooth for the app Irori runs from in \
-    System Settings, Privacy & Security. A device that's wired, or on the network \
+    System Settings, Privacy & Security. A device that is wired, or on the network \
     already, can be added with Bluetooth off.";
 
 /// What the server says when a device needs a network to join and it has none to give.
@@ -1060,11 +1061,11 @@ const NO_NETWORK: &str = "No Wi-Fi/Thread network credentials are configured";
 
 fn commission_failed(error: &CommandError, bluetooth: bool) -> String {
     if error.details.contains(NO_NETWORK) {
-        return "This device needs a network to join, and Irori has none to give it. For a Wi-Fi \
-                device, fill in the Wi-Fi network's name and password and try again. For a \
-                Thread device, give the Thread network's dataset; if its border router is \
-                Apple's or Google's, which don't share theirs, set the device up in Apple Home \
-                or Google Home first, then share it with Irori."
+        return "This device needs a network to join, and none is configured. For a Wi-Fi device, \
+         enter the Wi-Fi network's name and password and try again. For a Thread device, enter \
+         the Thread network's dataset. Apple and Google border routers do not share their \
+         dataset: set up the device in Apple Home or Google Home first, then share it with \
+         Irori."
             .to_owned();
     }
     // Either the server gave up looking, or it was still looking when the wait ran out.
@@ -1073,14 +1074,14 @@ fn commission_failed(error: &CommandError, bluetooth: bool) -> String {
         Some("not-discovered" | client::TIMED_OUT)
     ) {
         return if bluetooth {
-            "No Matter device answered to that code, on the network or over Bluetooth. Check \
-             that it's close to Irori and in pairing mode, and that the code is the one on it."
+            "No Matter device responded to this code on the network or over Bluetooth. Check that \
+             the device is near Irori and in pairing mode, and that the code is correct."
                 .to_owned()
         } else {
-            "No Matter device on this network answered to that code. Check that it's on the \
-             same network as Irori and that the code is fresh: a shared code lasts about 15 \
-             minutes. A new device that isn't on a network yet joins over Bluetooth: choose \
-             \"It's new, or reset\" and turn Bluetooth on."
+            "No Matter device on this network responded to this code. Check that the device is on \
+             the same network as Irori and that the code is current: a shared code expires after \
+             about 15 minutes. A new device that is not on a network yet joins over Bluetooth: \
+             choose \"It is new, or reset\" and turn Bluetooth on."
                 .to_owned()
         };
     }
@@ -1088,19 +1089,19 @@ fn commission_failed(error: &CommandError, bluetooth: bool) -> String {
     if error.details.contains("No device could be commissioned")
         && !error.details.contains(", 0 discovered")
     {
-        return "A Matter device answered, but not to this code. Check it's typed right and \
-                current: a shared code lasts about 15 minutes. A device that's set up in \
-                another app needs a code shared from that app, not the one printed on it."
+        return "A Matter device responded, but rejected this code. Check that the code is correct \
+         and current: a shared code expires after about 15 minutes. A device that is set up in \
+         another app needs a code shared from that app, not the printed code."
             .to_owned();
     }
     if error.details.contains("test/development certificate") {
-        return "This device uses a development certificate, not one from its maker. If you \
-                made it or trust it, turn on \"Allow test devices\" in Matter's settings and \
-                try again."
+        return "This device uses a development certificate, not a manufacturer certificate. If \
+         you built or trust the device, turn on \"Allow test devices\" in Matter's settings and \
+         try again."
             .to_owned();
     }
     match error.code {
-        Some(_) => format!("The Matter server couldn't add it: {}", error.details),
+        Some(_) => format!("The Matter server could not add it: {}", error.details),
         None => error.details.clone(),
     }
 }
@@ -1487,7 +1488,7 @@ mod tests {
             .await;
         running
             .told
-            .until("health the Matter device isn't answering")
+            .until("health the Matter device is not responding")
             .await;
     }
 
@@ -1557,7 +1558,7 @@ mod tests {
         assert!(
             refused
                 .expect_err("one at a time")
-                .contains("being added already")
+                .contains("already being added")
         );
         assert!(answer.try_recv().is_err(), "the first is still going");
 
@@ -1581,7 +1582,7 @@ mod tests {
         assert!(
             answered
                 .expect_err("not a code")
-                .contains("isn't a Matter pairing code")
+                .contains("is not a Matter pairing code")
         );
     }
 
@@ -1635,7 +1636,7 @@ mod tests {
                 .await
                 .expect("answered")
                 .expect_err("through the bridge")
-                .contains("reached through Mock Bridge")
+                .contains("connected through Mock Bridge")
         );
 
         let whole = UniqueId::try_from(device(99)).expect("valid");
@@ -1646,7 +1647,7 @@ mod tests {
                 .await
                 .expect("answered")
                 .expect_err("not answering")
-                .contains("isn't answering")
+                .contains("is not responding")
         );
     }
 
@@ -1786,7 +1787,7 @@ mod tests {
         // A wrong code, as matter.js says it.
         running.server.refuse(&id, 0, None, "Failure (code 1)");
         let refused = answered(answer).await.expect_err("refused");
-        assert!(refused.message.contains("didn't do it"), "{refused:?}");
+        assert!(refused.message.contains("did not do it"), "{refused:?}");
     }
 
     #[tokio::test]
@@ -1827,7 +1828,7 @@ mod tests {
         )
         .await;
         let refused = answered(answer).await.expect_err("not answering");
-        assert!(refused.message.contains("isn't answering"), "{refused:?}");
+        assert!(refused.message.contains("is not responding"), "{refused:?}");
         assert!(running.server.commands.try_recv().is_err());
     }
 
@@ -1907,7 +1908,7 @@ mod tests {
         let (action, _answer) = add("shared", "3497-011-2332");
         running.host.actions.send(action).await.expect("sent");
         let (_, args) = running.server.next("commission_with_code").await;
-        assert_eq!(args["network_only"], true, "it's on the network already");
+        assert_eq!(args["network_only"], true, "it is on the network already");
     }
 
     #[tokio::test]
@@ -1962,7 +1963,7 @@ mod tests {
             for setting in &way.settings {
                 assert!(
                     schema["properties"].get(setting).is_some(),
-                    "`{}` changes `{setting}`, which isn't a setting",
+                    "`{}` changes `{setting}`, which is not a setting",
                     way.id
                 );
             }
@@ -2004,15 +2005,15 @@ mod tests {
             )
         };
         let not_found = refused(Some(1), Some("not-discovered"), "Commission failed");
-        assert!(not_found.contains("No Matter device on this network answered"));
+        assert!(not_found.contains("No Matter device on this network responded"));
         assert_eq!(
-            refused(None, Some(client::TIMED_OUT), "didn't answer in time"),
+            refused(None, Some(client::TIMED_OUT), "did not answer in time"),
             not_found,
             "1.4.0 keeps looking until the wait runs out"
         );
         assert_eq!(
             refused(Some(1), None, "Commission failed: PASE failed"),
-            "The Matter server couldn't add it: Commission failed: PASE failed"
+            "The Matter server could not add it: Commission failed: PASE failed"
         );
         // As matter-server 1.4.0 says it when devices answer and refuse the passcode.
         assert!(
@@ -2022,7 +2023,7 @@ mod tests {
                 "Commission failed: discovery of node with discriminator 15 failed: No device \
                  could be commissioned (2 of 2 started attempt(s) failed, 2 discovered)"
             )
-            .contains("answered, but not to this code")
+            .contains("responded, but rejected this code")
         );
     }
 

@@ -126,14 +126,14 @@ impl Settings {
         }
         if parse_time(&self.at).is_none() {
             return Err(format!(
-                "`{}` isn't a time of day; write it as 03:00",
+                "`{}` is not a time of day; use the format 03:00",
                 self.at
             ));
         }
         for day in &self.days {
             if weekday(day).is_none() {
                 return Err(format!(
-                    "`{day}` isn't a weekday; use mon, tue, wed, thu, fri, sat, sun"
+                    "`{day}` is not a weekday; use mon, tue, wed, thu, fri, sat, sun"
                 ));
             }
         }
@@ -148,7 +148,7 @@ impl Settings {
                 });
             if !valid {
                 return Err(format!(
-                    "`{name}` can't name a destination: use lowercase letters, digits, - and _ (and not `local`)"
+                    "`{name}` cannot name a destination: use lowercase letters, digits, - and _ (and not `local`)"
                 ));
             }
             if !seen.insert(name.to_owned()) {
@@ -254,7 +254,7 @@ pub fn load(config: &Path) -> Settings {
     match toml::from_str::<Settings>(&text) {
         Ok(settings) => settings,
         Err(error) => {
-            tracing::warn!(%error, "backup.toml can't be read; backups use the defaults until it is fixed");
+            tracing::warn!(%error, "backup.toml cannot be read; backups use the defaults until it is fixed");
             Settings::default()
         }
     }
@@ -365,7 +365,7 @@ mod tests {
                     path: "/x".into(),
                 }]
             })
-            .contains("can't name")
+            .contains("cannot name")
         );
         assert!(
             bad(|s| {

@@ -249,8 +249,8 @@ pub fn Map(
             // Nothing came: say so where the map would be.
             {move || (standing.get() == Standing::Offline).then(|| view! {
                 <p class="map-quiet">
-                    "The map couldn't be loaded, so this browser may be offline. \
-                     The coordinates below work without it."
+                    "The map could not be loaded. The browser may be offline. The coordinates \
+                     below can be entered without the map."
                 </p>
             })}
             <div class="map-zoom" on:pointerdown=|event: ev::PointerEvent| event.stop_propagation()>

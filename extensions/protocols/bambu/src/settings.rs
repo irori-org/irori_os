@@ -124,7 +124,7 @@ fn fingerprint<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Stri
     }
     if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(serde::de::Error::custom(
-            "that isn't a SHA-256 fingerprint (64 hex digits)",
+            "that is not a SHA-256 fingerprint (64 hex digits)",
         ));
     }
     Ok(Some(hex))
@@ -133,7 +133,7 @@ fn fingerprint<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Stri
 /// Names that never resolve on the public internet. The same set the MQTT extension accepts.
 const LOCAL_DOMAINS: [&str; 6] = ["local", "localhost", "home.arpa", "internal", "lan", "home"];
 
-const NOT_LOCAL: &str = "the printer address is not on the local network. This extension can only reach a printer there.";
+const NOT_LOCAL: &str = "the printer address is not on the local network. This extension connects only to local printers.";
 
 fn local_host<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let host = String::deserialize(deserializer)?;

@@ -838,7 +838,7 @@ impl Level {
             let which = index + 1;
             if wall.from == wall.to {
                 return Err(PlanError(format!(
-                    "wall {which} starts and ends in the same place, so it isn't a wall"
+                    "wall {which} starts and ends in the same place, so it is not a wall"
                 )));
             }
             if wall.thickness == 0 {
@@ -1047,7 +1047,7 @@ impl Level {
                 PlanOp::RemoveArea { area } => {
                     if !next.areas.iter().any(|placed| &placed.area == area) {
                         return Err(said(PlanError(format!(
-                            "`{area}` isn't drawn on this floor"
+                            "`{area}` is not drawn on this floor"
                         ))));
                     }
                     next.areas.retain(|placed| &placed.area != area);
@@ -1652,7 +1652,7 @@ mod tests {
         let refused = |level: &mut Level, json: &str| {
             let error = level
                 .apply(&ops(json))
-                .expect_err("a change that can't be made");
+                .expect_err("a change that cannot be made");
             error.to_string()
         };
         let why = refused(
@@ -1660,7 +1660,7 @@ mod tests {
             r#"[{"op":"add_wall","from":[0,0],"to":[0,300]},{"op":"remove_wall","wall":7}]"#,
         );
         assert!(why.contains("change 2") && why.contains("wall 7"), "{why}");
-        assert_eq!(level, before, "the wall before it wasn't added either");
+        assert_eq!(level, before, "the wall before it was not added either");
         let why = refused(
             &mut level,
             r#"[{"op":"remove_opening","wall":1,"opening":1}]"#,

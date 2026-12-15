@@ -72,7 +72,7 @@ fn too_new(path: &Path, found: u32) -> String {
     format!(
         "{path} was written by a newer Irori: it is at database version {found}, and this Irori \
          ({ours}) knows versions up to {latest}. Starting would risk losing what the newer one \
-         wrote, so Irori won't start on it. If you went back to an older Irori (`irori.previous`), \
+         wrote, so Irori will not start on it. If you went back to an older Irori (`irori.previous`), \
          run the newer one again; or, to stay on this one, restore the backup made before the \
          update with `irori backup restore pre-update-…` (`irori backup list` shows its name).",
         path = path.display(),
@@ -101,7 +101,7 @@ pub fn connect(path: &Path) -> rusqlite::Result<Connection> {
 /// The version of the database at `path`, read without changing it.
 pub fn version_of(path: &Path) -> anyhow::Result<u32> {
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .with_context(|| format!("couldn't open {}", path.display()))?;
+        .with_context(|| format!("could not open {}", path.display()))?;
     wait_when_busy(&conn)?;
     Ok(migrations::version(&conn)?)
 }

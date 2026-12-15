@@ -284,7 +284,7 @@ fn main() {
                      color:var(--error);font-size:.85rem",
                 );
                 note.set_text_content(Some(&format!(
-                    "Something went wrong on this page; reload it to carry on. ({info})"
+                    "An error occurred on this page. Reload the page to continue. ({info})"
                 )));
                 let _ = body.append_child(&note);
             }
@@ -365,7 +365,7 @@ fn App() -> impl IntoView {
     view! {
         {move || trouble.get().map(|why| view! {
             <div class="list"><div class="problems-box">
-                "This page has to be opened from Irori's sidebar: " {why}
+                "Open this page from Irori's sidebar: " {why}
             </div></div>
         })}
         {move || match route.get() {

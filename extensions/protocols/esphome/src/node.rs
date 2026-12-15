@@ -178,7 +178,7 @@ pub async fn run(
                     // The protocol is stopping, or this connection has been replaced.
                     None => return refuse_pending(&mut calls, address).await,
                     Some(incoming) => {
-                        let why = format!("{address} isn't connected right now");
+                        let why = format!("{address} is not connected");
                         incoming.reply(Err(ServiceError::unavailable(why)));
                     }
                 },
@@ -235,9 +235,9 @@ fn opening_failed(address: SocketAddr, keyed: bool, error: ClientError) -> Openi
         // The device refused the handshake, which with a pre-shared key means the key is wrong.
         (ClientError::Connection(ConnectionError::NoiseHandshake { .. }), true)
         | (ClientError::Authentication { .. }, true) => {
-            Opening::Locked("the encryption key doesn't match the one on the device".to_owned())
+            Opening::Locked("the encryption key does not match the one on the device".to_owned())
         }
-        _ => Opening::Failed(format!("can't connect to {address}: {error}")),
+        _ => Opening::Failed(format!("cannot connect to {address}: {error}")),
     }
 }
 
@@ -287,7 +287,7 @@ async fn session(
             Ok(Err(Opening::Failed(why))) => return Err(why),
             Err(_) => {
                 return Err(format!(
-                    "{address} didn't answer as an ESPHome device within {}s",
+                    "{address} did not respond as an ESPHome device within {}s",
                     SETUP_TIMEOUT.as_secs()
                 ));
             }
@@ -347,7 +347,7 @@ async fn session(
     client
         .try_write(SubscribeStatesRequest {})
         .await
-        .map_err(|e| format!("can't subscribe to state from {address}: {e}"))?;
+        .map_err(|e| format!("cannot subscribe to state from {address}: {e}"))?;
 
     // Which entity a command is still waiting on, so the state it produces can be traced back
     // to whoever asked for it.
@@ -370,11 +370,11 @@ async fn session(
                 match message {
                     EspHomeMessage::PingRequest(_) => {
                         client.try_write(PingResponse {}).await
-                            .map_err(|e| format!("can't answer {address}'s ping: {e}"))?;
+                            .map_err(|e| format!("cannot answer {address}'s ping: {e}"))?;
                     }
                     EspHomeMessage::DisconnectRequest(_) => {
                         // A polite goodbye, e.g. the device is rebooting after an update.
-                        return Ok(Ended::Disconnected(format!("{address} said goodbye")));
+                        return Ok(Ended::Disconnected(format!("{address} closed the connection")));
                     }
                     message => {
                         if let Some(report) = report(&message, &by_key, &mut learned, &mut commanded) {
@@ -398,12 +398,12 @@ async fn session(
             _ = quiet.tick() => {
                 if asked {
                     return Ok(Ended::Disconnected(format!(
-                        "{address} stopped answering (no reply to a ping in {}s)",
+                        "{address} stopped responding (no reply to a ping in {}s)",
                         PING_AFTER.as_secs()
                     )));
                 }
                 client.try_write(esphome_client::types::PingRequest {}).await
-                    .map_err(|e| format!("can't ask {address} whether it's still there: {e}"))?;
+                    .map_err(|e| format!("cannot check whether {address} is still connected: {e}"))?;
                 asked = true;
             }
         }
@@ -418,7 +418,7 @@ async fn handshake(
     client
         .try_write(esphome_client::types::DeviceInfoRequest {})
         .await
-        .map_err(|e| format!("can't ask the device who it is: {e}"))?;
+        .map_err(|e| format!("cannot ask the device who it is: {e}"))?;
     loop {
         let message = client
             .try_read()
@@ -430,7 +430,7 @@ async fn handshake(
                 client
                     .try_write(PingResponse {})
                     .await
-                    .map_err(|e| format!("can't answer a ping: {e}"))?;
+                    .map_err(|e| format!("cannot answer a ping: {e}"))?;
             }
             EspHomeMessage::DisconnectRequest(_) => {
                 return Err("the device hung up during the handshake".to_owned());
@@ -483,7 +483,7 @@ async fn list_entities(
     client
         .try_write(ListEntitiesRequest {})
         .await
-        .map_err(|e| format!("can't ask the device what it has: {e}"))?;
+        .map_err(|e| format!("cannot ask the device what it has: {e}"))?;
 
     let mut entities = Vec::new();
     let mut unmodeled = Vec::new();
@@ -671,7 +671,7 @@ async fn list_entities(
                 client
                     .try_write(PingResponse {})
                     .await
-                    .map_err(|e| format!("can't answer a ping: {e}"))?;
+                    .map_err(|e| format!("cannot answer a ping: {e}"))?;
                 continue;
             }
             // Between the request and `Done` a device sends nothing but entity listings, so
@@ -690,7 +690,7 @@ async fn list_entities(
             // One unusable entity (an empty name, say) shouldn't cost us the whole device, and
             // shouldn't vanish either: it's listed on the device with why.
             (_, platform, name, Err(e)) => {
-                tracing::warn!(device = %device, error = %e, "couldn't use an entity");
+                tracing::warn!(device = %device, error = %e, "could not use an entity");
                 if let Ok(platform) = irori_protocol::types::ObjectId::try_from(platform) {
                     unmodeled.push(Unmodeled {
                         device_unique_id: Some(device.clone()),
@@ -854,7 +854,7 @@ async fn command(
         // The core only sends calls for entities this device described, so this means the
         // device was reflashed between the two.
         let why = format!(
-            "`{}` isn't on this device any more",
+            "`{}` is not on this device any more",
             incoming.call.unique_id
         );
         incoming.reply(Err(ServiceError::unavailable(why)));
@@ -867,7 +867,7 @@ async fn command(
     // guard, against a device reflashed in between.
     if capabilities.get(&key).map(Capabilities::kind) != Some(kind) {
         incoming.reply(Err(ServiceError::failed(format!(
-            "this entity isn't a {kind} on the device"
+            "this entity is not a {kind} on the device"
         ))));
         return;
     }
@@ -891,19 +891,22 @@ async fn command(
         },
         EntityKind::Date => match map::moment::date_command(key, service) {
             Some(request) => write(client, request).await,
-            None => Err("that isn't a day it can be set to".to_owned()),
+            None => Err("that is not a day it can be set to".to_owned()),
         },
         EntityKind::Time => match map::moment::time_command(key, service) {
             Some(request) => write(client, request).await,
-            None => Err("that isn't a time it can be set to".to_owned()),
+            None => Err("that is not a time it can be set to".to_owned()),
         },
         EntityKind::Datetime => match map::moment::datetime_command(key, service) {
             Some(request) => write(client, request).await,
-            None => Err("that isn't a moment it can hold: it counts from 1970 to 2106".to_owned()),
+            None => Err("that is not a moment it can hold: it counts from 1970 to 2106".to_owned()),
         },
         EntityKind::AlarmControlPanel => match map::alarm_control_panel::command(key, service) {
             Some(request) => write(client, request).await,
-            None => Err(format!("`{}` isn't something a panel does", service.name())),
+            None => Err(format!(
+                "`{}` is not something a panel does",
+                service.name()
+            )),
         },
         EntityKind::Update => write(client, map::update::command(key, service)).await,
         EntityKind::Fan => {
@@ -967,7 +970,7 @@ async fn command(
             incoming.reply(Ok(()));
         }
         Err(why) => incoming.reply(Err(ServiceError::unavailable(format!(
-            "couldn't send the command: {why}"
+            "could not send the command: {why}"
         )))),
     }
 }
@@ -1073,10 +1076,10 @@ mod tests {
         let Event::Locked { why, .. } = event else {
             panic!("expected locked, got {event:?}");
         };
-        assert!(why.contains("doesn't match"), "{why}");
+        assert!(why.contains("does not match"), "{why}");
         assert!(
             stopped,
-            "the task should stop rather than retry a key that can't work"
+            "the task should stop rather than retry a key that cannot work"
         );
     }
 
@@ -1286,7 +1289,7 @@ mod tests {
             .expect("the call is answered rather than left hanging")
             .expect("the call is answered rather than dropped");
         let Err(error) = answered else {
-            panic!("a device that isn't there can't have done it");
+            panic!("a device that is not there cannot have done it");
         };
         assert_eq!(error.code, irori_protocol::ServiceErrorCode::Unavailable);
 

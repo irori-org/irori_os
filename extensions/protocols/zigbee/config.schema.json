@@ -8,7 +8,7 @@
       "$ref": "#/$defs/Adapter"
     },
     "broker_port": {
-      "description": "The port of the embedded broker this extension runs for its own Zigbee2MQTT to publish\ninto. Not Irori's own network-facing port; loopback only. Change it only if something\nelse on this machine already uses the default.\n\nNot zero: that asks the operating system for whatever port is free, and nothing here can\nfind out which one it picked — Zigbee2MQTT and this extension's own client would both go\nlooking for port 0 and neither would arrive.",
+      "description": "The port of the embedded MQTT broker that this extension runs for its Zigbee2MQTT, on the\nloopback address only. This is not Irori's network port. Change it only if another program\non this machine uses the default. Zero is not allowed, because the port that the operating\nsystem assigns cannot be passed to Zigbee2MQTT.",
       "type": "integer",
       "format": "uint16",
       "default": 17883,
@@ -16,7 +16,7 @@
       "minimum": 1
     },
     "channel": {
-      "description": "The Zigbee channel, 11-26. Left to Zigbee2MQTT's own default (25) if omitted.\n\nThe range is in the schema, not only in this sentence: an out-of-range channel is written\nstraight into Zigbee2MQTT's config, where it fails at startup as something the settings\nform had no opinion about.",
+      "description": "The Zigbee channel, 11 to 26. If not set, Zigbee2MQTT uses its default (25).",
       "type": [
         "integer",
         "null"
@@ -26,7 +26,7 @@
       "minimum": 11
     },
     "network_key": {
-      "description": "The network's encryption key. Left out, Zigbee2MQTT generates and keeps its own on first\nrun — the simpler default for a new network. Only needed to join an existing one.",
+      "description": "The network's encryption key. If not set, Zigbee2MQTT generates and stores a key on first\nstart, which is recommended for a new network. Required only to join an existing network.",
       "anyOf": [
         {
           "$ref": "#/$defs/Secret"
@@ -37,7 +37,7 @@
       ]
     },
     "pan_id": {
-      "description": "The Zigbee network's PAN id. Left to Zigbee2MQTT's own default if omitted.",
+      "description": "The Zigbee network's PAN ID. If not set, Zigbee2MQTT uses its default.",
       "type": [
         "integer",
         "null"
@@ -47,12 +47,12 @@
       "minimum": 0
     },
     "serial_port": {
-      "description": "The dongle's serial device, e.g. `/dev/ttyUSB0` (Linux) or `/dev/cu.usbmodem…` (macOS) —\nor `tcp://host:port` for a dongle reached over the network rather than plugged directly\ninto this machine (Zigbee2MQTT's own TCP adapter support), which is how to use one on a\nMac running Irori in `dev/pi`'s container: Docker Desktop can't pass a USB device through\nto it, so bridge the dongle's serial port to TCP on the host first (`dev/README.md`).\nThe Settings form offers what's plugged in right now as suggestions (`format` below), but\nalways accepts a typed path or `tcp://` address too.",
+      "description": "The dongle's serial device, e.g. `/dev/ttyUSB0` (Linux) or `/dev/cu.usbmodem…` (macOS), or\n`tcp://host:port` for a network-attached dongle (Zigbee2MQTT TCP adapter support). Use\n`tcp://` on a Mac that runs Irori in the `dev/pi` container: Docker Desktop cannot pass USB\ndevices through, so bridge the dongle's serial port to TCP on the host first\n(`dev/README.md`). The Settings form suggests connected devices and also accepts a typed\npath or `tcp://` address.",
       "type": "string",
       "format": "serial-port"
     },
     "zigbee2mqtt_version": {
-      "description": "Pins Zigbee2MQTT to one version. Left out, the first start installs the current release\nand remembers exactly which one — an update after that is a deliberate choice\n(re-installing with a version given here), never something that happens on its own.",
+      "description": "Pins Zigbee2MQTT to one version. If not set, the first start installs the current release\nand keeps that version. To update later, set a version here and reinstall.",
       "type": [
         "string",
         "null"

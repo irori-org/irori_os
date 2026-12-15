@@ -259,13 +259,13 @@ pub struct CameraGoToPreset {
 /// Whether a reported state is one this camera can be in.
 pub(crate) fn fits(caps: &CameraCapabilities, state: &CameraState) -> Result<(), String> {
     if state.motion_detection.is_some() && !caps.motion_detection {
-        return Err("it doesn't watch for motion".to_owned());
+        return Err("it does not watch for motion".to_owned());
     }
     if state.presets.is_some() && !caps.presets {
         return Err("it has no presets".to_owned());
     }
     if state.state == CameraStatus::Off && !caps.on_off {
-        return Err("it can't be off".to_owned());
+        return Err("it cannot be off".to_owned());
     }
     Ok(())
 }
@@ -362,7 +362,7 @@ pub(crate) fn supports_service(caps: &CameraCapabilities, service: &Service) -> 
     if can {
         Ok(())
     } else {
-        Err(format!("can't {what}"))
+        Err(format!("cannot {what}"))
     }
 }
 
@@ -379,7 +379,7 @@ mod tests {
         };
         assert_eq!(
             supports_service(&fixed, &Service::CameraTurnOff),
-            Err("can't be turned on and off".to_owned())
+            Err("cannot be turned on and off".to_owned())
         );
         assert_eq!(
             supports_service(&fixed, &Service::CameraEnableMotionDetection),
@@ -457,19 +457,19 @@ mod tests {
         assert_eq!(supports_service(&turns, &left), Ok(()));
         assert_eq!(
             supports_service(&turns, &closer),
-            Err("can't zoom".to_owned())
+            Err("cannot zoom".to_owned())
         );
         assert_eq!(supports_service(&turns, &Service::CameraStop), Ok(()));
         assert_eq!(
             supports_service(&CameraCapabilities::default(), &Service::CameraStop),
-            Err("can't move".to_owned())
+            Err("cannot move".to_owned())
         );
         assert_eq!(
             supports_service(
                 &turns,
                 &Service::CameraGoToPreset(CameraGoToPreset { preset: "1".into() })
             ),
-            Err("can't go to a preset".to_owned())
+            Err("cannot go to a preset".to_owned())
         );
         assert!(CameraMove::default().validate().is_err(), "no direction");
         let wild = CameraMove {

@@ -273,14 +273,14 @@ async fn send_snapshot(
     reach: &irori_core::Reach,
 ) -> Result<(), ()> {
     let home = serde_json::to_value(super::snapshot(state, reach)).map_err(|error| {
-        tracing::error!(%error, "couldn't write the home as JSON");
+        tracing::error!(%error, "could not write the home as JSON");
     })?;
     send(socket, &LiveMessage::Snapshot { home }).await
 }
 
 async fn send(socket: &mut WebSocket, message: &LiveMessage) -> Result<(), ()> {
     let text = serde_json::to_string(message).map_err(|error| {
-        tracing::error!(%error, "couldn't write a live message");
+        tracing::error!(%error, "could not write a live message");
     })?;
     socket
         .send(Message::Text(text.into()))
@@ -412,11 +412,11 @@ async fn read_extension(
                                 tracing::warn!(
                                     extension = %id,
                                     %error,
-                                    "an extension sent a frame that isn't one of its messages"
+                                    "an extension sent a frame that is not one of its messages"
                                 );
                                 let _ = halt.try_send(Some(CloseFrame {
                                     code: 1008,
-                                    reason: "that frame isn't one of an extension's messages"
+                                    reason: "the frame is not a valid extension message"
                                         .to_owned()
                                         .into(),
                                 }));
@@ -477,7 +477,7 @@ async fn write_extension(
                 match step {
                     Outgoing::Message(Some(message)) => {
                         let Ok(text) = serde_json::to_string(&message) else {
-                            tracing::warn!(extension = %id, "couldn't write a message to the extension");
+                            tracing::warn!(extension = %id, "could not write a message to the extension");
                             break;
                         };
                         if write.send(Message::Text(text.into())).await.is_err() {
@@ -589,7 +589,7 @@ mod tests {
                 &nobody,
             ),
             None,
-            "a change to a thing that isn't theirs is not sent"
+            "a change to a thing that is not theirs is not sent"
         );
         assert_eq!(
             frame(
@@ -746,11 +746,11 @@ pub async fn camera(
         Err(why) => return refused(StatusCode::BAD_REQUEST, why),
     };
     if id.kind() != irori_types::EntityKind::Camera {
-        return refused(StatusCode::NOT_FOUND, format!("`{id}` isn't a camera"));
+        return refused(StatusCode::NOT_FOUND, format!("`{id}` is not a camera"));
     }
     let reach = who.reach(&state.0.core);
     if state.0.core.seen(&reach).state(&id).is_none() {
-        return refused(StatusCode::NOT_FOUND, format!("there's no camera `{id}`"));
+        return refused(StatusCode::NOT_FOUND, format!("there is no camera `{id}`"));
     }
     let live = state.0.core.entity(&id).is_some_and(|entity| {
         matches!(
@@ -763,7 +763,7 @@ pub async fn camera(
         return refused(
             StatusCode::CONFLICT,
             format!(
-                "`{id}` can't be watched live in {} quality",
+                "`{id}` cannot be watched live in {} quality",
                 quality.as_str()
             ),
         );
@@ -802,7 +802,7 @@ async fn watch_camera(
             Err(error) => {
                 let _ = say_ended(
                     &mut socket,
-                    format!("couldn't read what you can play: {error}"),
+                    format!("could not read what you can play: {error}"),
                 )
                 .await;
                 return;
@@ -834,7 +834,7 @@ async fn watch_camera(
                 // The camera moved out of their rooms, or out of the home.
                 let reach = who.reach(&state.0.core);
                 if state.0.core.seen(&reach).state(&id).is_none() {
-                    break Some("the camera isn't yours to watch any more".to_owned());
+                    break Some("the camera is not yours to watch any more".to_owned());
                 }
             }
             incoming = socket.recv() => {
@@ -898,11 +898,11 @@ pub async fn talk(
         return *response;
     }
     if id.kind() != irori_types::EntityKind::Camera {
-        return refused(StatusCode::NOT_FOUND, format!("`{id}` isn't a camera"));
+        return refused(StatusCode::NOT_FOUND, format!("`{id}` is not a camera"));
     }
     let reach = who.reach(&state.0.core);
     if state.0.core.seen(&reach).state(&id).is_none() {
-        return refused(StatusCode::NOT_FOUND, format!("there's no camera `{id}`"));
+        return refused(StatusCode::NOT_FOUND, format!("there is no camera `{id}`"));
     }
     let speaks = state.0.core.entity(&id).is_some_and(|entity| {
         matches!(
@@ -981,7 +981,7 @@ async fn talk_through(
                 }
                 let reach = who.reach(&state.0.core);
                 if state.0.core.seen(&reach).state(&id).is_none() {
-                    break Some("the camera isn't yours to talk through any more".to_owned());
+                    break Some("the camera is not yours to talk through any more".to_owned());
                 }
             }
             () = &mut longest => break Some("a talk can last ten minutes at most".to_owned()),
@@ -989,7 +989,7 @@ async fn talk_through(
                 break Some(if listening {
                     "nothing was said for a few seconds".to_owned()
                 } else {
-                    "the camera didn't start listening in time".to_owned()
+                    "the camera did not start listening in time".to_owned()
                 });
             }
             word = talking.words.recv() => match word {

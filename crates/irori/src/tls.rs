@@ -86,9 +86,10 @@ fn host_names(host: Option<&str>) -> Vec<String> {
 /// and nobody else, set before a byte of it is written.
 fn make(cert_path: &Path, key_path: &Path, bind: SocketAddr) -> anyhow::Result<()> {
     let made = rcgen::generate_simple_self_signed(names(bind))
-        .context("couldn't make a certificate for this machine")?;
+        .context("could not create a certificate for this machine")?;
     if let Some(dir) = cert_path.parent() {
-        std::fs::create_dir_all(dir).with_context(|| format!("couldn't make {}", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("could not make {}", dir.display()))?;
     }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -101,11 +102,11 @@ fn make(cert_path: &Path, key_path: &Path, bind: SocketAddr) -> anyhow::Result<(
         use std::io::Write as _;
         let mut key = options
             .open(key_path)
-            .with_context(|| format!("couldn't write {}", key_path.display()))?;
+            .with_context(|| format!("could not write {}", key_path.display()))?;
         key.write_all(made.key_pair.serialize_pem().as_bytes())?;
     }
     std::fs::write(cert_path, made.cert.pem())
-        .with_context(|| format!("couldn't write {}", cert_path.display()))?;
+        .with_context(|| format!("could not write {}", cert_path.display()))?;
     Ok(())
 }
 
@@ -121,19 +122,19 @@ pub fn config(data: &Path, bind: SocketAddr) -> anyhow::Result<Arc<ServerConfig>
         );
     }
     let read = |path: &Path| {
-        std::fs::read(path).with_context(|| format!("couldn't read {}", path.display()))
+        std::fs::read(path).with_context(|| format!("could not read {}", path.display()))
     };
     let certs: Vec<CertificateDer<'static>> =
         rustls_pemfile::certs(&mut read(&cert_path)?.as_slice())
             .collect::<Result<_, _>>()
-            .with_context(|| format!("{} isn't a PEM certificate", cert_path.display()))?;
+            .with_context(|| format!("{} is not a PEM certificate", cert_path.display()))?;
     anyhow::ensure!(
         !certs.is_empty(),
         "{} holds no certificate",
         cert_path.display()
     );
     let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut read(&key_path)?.as_slice())
-        .with_context(|| format!("{} isn't a PEM key", key_path.display()))?
+        .with_context(|| format!("{} is not a PEM key", key_path.display()))?
         .with_context(|| format!("{} holds no key", key_path.display()))?;
     let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
     let mut config = ServerConfig::builder_with_provider(provider)
@@ -141,7 +142,7 @@ pub fn config(data: &Path, bind: SocketAddr) -> anyhow::Result<Arc<ServerConfig>
         .context("this build's TLS has no protocol versions to offer")?
         .with_no_client_auth()
         .with_single_cert(certs, key)
-        .context("the certificate and the key don't go together")?;
+        .context("the certificate and the key do not match")?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
@@ -164,7 +165,7 @@ impl TlsListener {
                     Ok(accepted) => accepted,
                     Err(error) => {
                         // Out of file descriptors, most likely: wait rather than spin.
-                        tracing::warn!(%error, "couldn't accept a connection");
+                        tracing::warn!(%error, "could not accept a connection");
                         tokio::time::sleep(Duration::from_millis(250)).await;
                         continue;
                     }

@@ -569,7 +569,7 @@ fn a_join_waits_for_every_path_or_lets_the_first_through() {
     assert!(validate::check(&joined("all"), &registry()).is_empty());
     change(&mut engine, flag(MOTION, true, 10));
     let (calls, _, _) = effects(&mut engine, at(10));
-    assert!(calls.is_empty(), "the slow path isn't here yet");
+    assert!(calls.is_empty(), "the slow path is not here yet");
     engine.advance(at(13));
     let (calls, done, _) = effects(&mut engine, at(13));
     assert_eq!(calls.len(), 1, "once, not once per path");
@@ -586,7 +586,7 @@ fn a_join_waits_for_every_path_or_lets_the_first_through() {
         done[0]
             .steps
             .iter()
-            .any(|s| s.note.as_deref() == Some("another path got here first"))
+            .any(|s| s.note.as_deref() == Some("another branch reached this step first"))
     );
 }
 
@@ -678,7 +678,7 @@ fn a_dry_run_sends_nothing_and_says_what_it_assumed() {
     assert_eq!(
         path,
         ["motion", "dark", "on", "clear", "off"],
-        "pretending it's dark"
+        "pretending it is dark"
     );
     assert!(record.steps[2].call.as_ref().is_some_and(|c| c.simulated));
     assert!(
@@ -1105,7 +1105,7 @@ fn a_level_trigger_fires_once_it_has_held_below_and_not_while_it_wobbles() {
     change(&mut engine, lux(22.0, 20));
     change(&mut engine, lux(28.0, 30));
     let (calls, _, misses) = effects(&mut engine, at(30));
-    assert!(calls.is_empty(), "30s haven't passed yet");
+    assert!(calls.is_empty(), "30s have not passed yet");
     assert!(misses.is_empty(), "{misses:?}");
     engine.advance(at(40));
     let (calls, done, _) = effects(&mut engine, at(40));
@@ -1611,7 +1611,7 @@ fn a_press_is_not_something_to_check_or_wait_for_and_a_blind_is_asked_only_what_
     let held = problems_of(serde_json::json!({
         "t": { "type": "trigger", "trigger": { "type": "state", "entity": BUTTON, "to": "single", "for": "5s" } }
     }));
-    assert!(held.contains("can't hold"), "{held}");
+    assert!(held.contains("cannot hold"), "{held}");
 
     let checked = problems_of(serde_json::json!({
         "t": { "type": "trigger", "trigger": { "type": "state", "entity": BUTTON } },
@@ -1658,7 +1658,7 @@ fn a_press_is_not_something_to_check_or_wait_for_and_a_blind_is_asked_only_what_
             "id": "odd", "name": "Odd",
             "nodes": { "c": { "type": "call", "service": service, "entity": BLIND, "data": data } }
         }))
-        .expect_err("refused as it's read");
+        .expect_err("refused as it is read");
         assert!(refused.to_string().contains(said), "{service}: {refused}");
     }
 }
@@ -1774,7 +1774,7 @@ fn a_time_of_day_fires_at_its_minute_and_again_the_next_day_it_is_for() {
     assert_eq!(runs[0].started_at, seven);
     assert_eq!(runs[0].trigger.as_str(), "seven");
     let note = runs[0].steps[0].note.clone().unwrap_or_default();
-    assert_eq!(note, "it's 07:00 on Friday");
+    assert_eq!(note, "it is 07:00 on Friday");
 
     // Weekdays only: the weekend is skipped, and Monday is next.
     let flow = at_seven().id;

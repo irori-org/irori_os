@@ -4,7 +4,7 @@
   "type": "object",
   "properties": {
     "client_id": {
-      "description": "Sent as the MQTT client id. A generated one is used when this is left out.",
+      "description": "Sent as the MQTT client ID. If not set, a generated ID is used.",
       "type": [
         "string",
         "null"
@@ -21,7 +21,7 @@
       "type": "string"
     },
     "max_message_kib": {
-      "description": "The largest message accepted from the broker, in KiB, 10 to 65536. 1024 (1 MiB) when left\nout. A bigger message, such as a camera snapshot, drops the connection: the MQTT library\ncan't skip it. The extension then shows the message's size and retries with growing\npauses.",
+      "description": "The largest message accepted from the broker, in KiB, 10 to 65536. Default: 1024 (1 MiB). A\nlarger message, such as a camera snapshot, closes the connection because the MQTT library\ncannot skip it. The extension then shows the message size and retries with increasing\ndelays.",
       "type": [
         "integer",
         "null"
