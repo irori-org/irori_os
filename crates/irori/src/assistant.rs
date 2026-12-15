@@ -81,7 +81,7 @@ const NEW_DASHBOARD: &str = "new-dashboard";
 /// What the model is told in a chat about a dashboard (`docs/specs/dashboards.md`). A cloud
 /// model is handed the authors' guide and the home's entities, `home`, and writes drafts; a
 /// model on this machine has no tools and only explains.
-fn dashboard_brief(scope: &str, fresh: bool, home: Option<&str>) -> String {
+fn dashboard_brief(scope: &str, fresh: bool, home: Option<&str>, now: Option<&str>) -> String {
     let own = scope.strip_prefix("dashboard:").unwrap_or_default();
     let mut brief = if scope == NEW_DASHBOARD || fresh {
         let id = if own.is_empty() {
@@ -96,13 +96,13 @@ fn dashboard_brief(scope: &str, fresh: bool, home: Option<&str>) -> String {
              `propose_dashboard` with {id} and the whole dashboard. Give it a short `name` of \
              its own from what the person asked for (never \"Dashboard\"), a one-sentence \
              `description` of which screen it is for and what it shows, and an `icon` for \
-             Irori's sidebar. Use only entities in the list. Make the draft now, in this \
-             answer: do not stop to say what you are going to do.\n"
+             Irori's sidebar. Use only entities in the list. There is nothing to read \
+             first: make the draft now, in this answer.\n"
         )
     } else {
         "The person is looking at one of their dashboards: a web page that shows and controls \
-         part of the home. Call `read_dashboard` to see it before changing it. To change it, \
-         call `propose_dashboard` with the same id and the whole dashboard. Keep its name and \
+         part of the home. It is below, as it is on their screen now. To change it, write the \
+         whole dashboard again and call `propose_dashboard` with the same id. Keep its name and \
          icon unless the person asks for others. Use only entities in the list below.\n"
             .to_owned()
     };
@@ -112,13 +112,21 @@ fn dashboard_brief(scope: &str, fresh: bool, home: Option<&str>) -> String {
              made or changed. If `propose_dashboard` refuses it, put right what it says and \
              call it again. Follow this guide exactly; above all, no inline scripts and no \
              files from the internet.\n\
-             The person watches the page appear on their screen as you write it, so write it \
-             in this order: `dashboard` before `files`; `index.html` first, with its <style> \
-             block at the top and then every card, button and label in the page itself, with \
-             their words and glyphs; the script last, only to fill in values and handle \
-             presses. Always include one button with the attribute `data-irori-ask`, drawn in \
-             the page's own style, to ask you for changes.\n\n",
+             How to write it: first say in one short sentence what you are making. Then write \
+             each of the page's files in your answer, every one in full, between a line \
+             ```file:<path> and a line ```, like\n```file:index.html\n<!doctype html>\n…\n```\n\
+             The person watches the page appear on their screen as you write it, and the files \
+             are not shown in the chat. So write `index.html` first, with its <style> block at \
+             the top and then every card, button and label in the page itself, with their words \
+             and glyphs; then the script, only to fill in values and handle presses. Then call \
+             `propose_dashboard` with the id and `dashboard`, and leave out `files`: the files \
+             in your answer go with it. Always include one button with the attribute \
+             `data-irori-ask`, drawn in the page's own style, to ask you for changes.\n\n",
         );
+        if let Some(now) = now {
+            brief.push_str(now);
+            brief.push('\n');
+        }
         brief.push_str(home);
         brief.push('\n');
         brief.push_str(crate::server::DASHBOARD_GUIDE);
@@ -1286,6 +1294,14 @@ async fn answer(
             } else {
                 execute_round(rounds)
             };
+        // In a dashboard's chat, a round after a tool's answer starts with the model thinking
+        // again, not still at the tool: the next round there can take minutes.
+        if rounds > 0
+            && writes_dashboard(&scope)
+            && tx.send(ChatEvent::Step("thinking".into())).await.is_err()
+        {
+            return;
+        }
         match complete(
             &provider,
             &conversation,
@@ -1774,7 +1790,7 @@ async fn complete(
                 // A whole floor is a long list of walls: drawing gets room to finish one.
                 // A whole dashboard, a page with its script, longer still.
                 "max_tokens": match tools_for {
-                    Some((scope, _, _)) if writes_dashboard(scope) => 32_000,
+                    Some((scope, _, _)) if writes_dashboard(scope) => 16_000,
                     Some((_, true, _)) => 4096,
                     _ => 1024,
                 },
@@ -1838,6 +1854,13 @@ async fn complete(
     // A dashboard being written: its call's index, its arguments so far, and when what it held
     // was last sent, so the page sees it take shape without being sent it on every piece.
     let mut board: Option<(usize, String, Option<Instant>)> = None;
+    // A dashboard's files written in the answer's words (`irori_assist::FileBlocks`): they go
+    // to the page as they arrive, not into the chat, and into the call that names them.
+    let mut blocks = tools_for
+        .filter(|(scope, _, _)| writes_dashboard(scope))
+        .map(|_| irori_assist::FileBlocks::default());
+    let mut written: Vec<(String, String)> = Vec::new();
+    let mut shown_at: Option<Instant> = None;
     while let Some(chunk) = waited(tx, quiet, stream.next()).await? {
         let chunk = chunk.map_err(|error| error.to_string())?;
         let pieces: Vec<Piece> = match provider {
@@ -1848,8 +1871,11 @@ async fn complete(
         for piece in pieces {
             match piece {
                 Piece::Text(delta) => {
-                    text.push_str(&delta);
-                    if tx.send(ChatEvent::Delta(delta)).await.is_err() {
+                    let pieces = match blocks.as_mut() {
+                        Some(blocks) => blocks.push(&delta),
+                        None => vec![irori_assist::Block::Said(delta)],
+                    };
+                    if !take_blocks(pieces, &mut text, &mut written, &mut shown_at, tx).await {
                         return Err(CLIENT_LEFT.to_owned());
                     }
                 }
@@ -1880,7 +1906,11 @@ async fn complete(
                                 .map(|(path, text, open)| json!([path, text, open]))
                                 .collect();
                             let building = json!({ "files": files, "bytes": so_far.len() });
-                            if tx.send(ChatEvent::Building(building)).await.is_err() {
+                            // Files written in the words were shown already; a call that
+                            // carries none has nothing to add.
+                            if !files.is_empty()
+                                && tx.send(ChatEvent::Building(building)).await.is_err()
+                            {
                                 return Err(CLIENT_LEFT.to_owned());
                             }
                         }
@@ -1894,12 +1924,50 @@ async fn complete(
             }
         }
     }
+    if let Some(blocks) = blocks.as_mut() {
+        let rest = blocks.finish();
+        if !take_blocks(rest, &mut text, &mut written, &mut shown_at, tx).await {
+            return Err(CLIENT_LEFT.to_owned());
+        }
+        // The page as it ended, whenever the last piece was shown.
+        if !written.is_empty()
+            && tx
+                .send(ChatEvent::Building(building_of(&written)))
+                .await
+                .is_err()
+        {
+            return Err(CLIENT_LEFT.to_owned());
+        }
+    }
     // Tools asked for on the round that wasn't offered any are ignored: the words stand.
-    let calls = if tools_for.is_some() {
+    let mut calls = if tools_for.is_some() {
         assemble(&parts)
     } else {
         Vec::new()
     };
+    // A dashboard's files written in the words go with the call that names the dashboard,
+    // unless the call carries files of its own.
+    if !written.is_empty() {
+        for call in calls
+            .iter_mut()
+            .filter(|call| call.name == "propose_dashboard")
+        {
+            let mut args: Value = serde_json::from_str(&call.arguments).unwrap_or(json!({}));
+            let has_files = args.get("files").is_some_and(|files| match files {
+                Value::Object(files) => !files.is_empty(),
+                Value::String(files) => !files.trim().is_empty(),
+                _ => false,
+            });
+            if !has_files && args.is_object() {
+                args["files"] = written
+                    .iter()
+                    .map(|(path, text)| (path.clone(), Value::String(text.clone())))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
+                call.arguments = args.to_string();
+            }
+        }
+    }
     // What the provider counted, and where it didn't, about what the words come to. A count
     // of what it was sent that is under half of that is a provider counting only what it had
     // not already read, so the estimate stands in for it.
@@ -1914,6 +1982,63 @@ async fn complete(
     } else {
         Ok((Outcome::Tools { said: text, calls }, used))
     }
+}
+
+/// Takes what a piece of an answer turned out to be: words go to the page and into `text`,
+/// files into `written`, and every so often the files so far to the page. False when the page
+/// has gone.
+async fn take_blocks(
+    blocks: Vec<irori_assist::Block>,
+    text: &mut String,
+    written: &mut Vec<(String, String)>,
+    shown_at: &mut Option<Instant>,
+    tx: &mpsc::Sender<ChatEvent>,
+) -> bool {
+    let mut grew = false;
+    for block in blocks {
+        match block {
+            irori_assist::Block::Said(said) => {
+                text.push_str(&said);
+                if tx.send(ChatEvent::Delta(said)).await.is_err() {
+                    return false;
+                }
+            }
+            irori_assist::Block::File { path, text: more } => {
+                match written.iter_mut().find(|(known, _)| *known == path) {
+                    Some((_, whole)) => whole.push_str(&more),
+                    None => written.push((path, more)),
+                }
+                grew = true;
+            }
+        }
+    }
+    if grew && shown_at.is_none_or(|at| at.elapsed() >= BUILDING_EVERY) {
+        *shown_at = Some(Instant::now());
+        if tx
+            .send(ChatEvent::Step("propose_dashboard".into()))
+            .await
+            .is_err()
+            || tx
+                .send(ChatEvent::Building(building_of(written)))
+                .await
+                .is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// The files written so far, as the page is sent them: the last one is still being written.
+fn building_of(written: &[(String, String)]) -> Value {
+    let last = written.len().saturating_sub(1);
+    let files: Vec<Value> = written
+        .iter()
+        .enumerate()
+        .map(|(n, (path, text))| json!([path, text, n == last]))
+        .collect();
+    let bytes: usize = written.iter().map(|(_, text)| text.len()).sum();
+    json!({ "files": files, "bytes": bytes })
 }
 
 /// How often the page is sent a dashboard as the model writes it.
@@ -2533,6 +2658,27 @@ fn find_device(env: &Env<'_>, asked: &str) -> Option<irori_types::Device> {
     devices.into_iter().find(|device| device.id == owner)
 }
 
+/// The dashboard a chat is about as it is now, written as the model is asked to write it.
+fn dashboard_now(
+    id: &irori_types::DashboardId,
+    state: &str,
+    saved: &crate::server::dashboards::Saved,
+) -> String {
+    let mut out = format!(
+        "The dashboard `{id}` as it is on the person's screen now ({state}). Its dashboard.toml: \
+         {}\n",
+        serde_json::to_string(&saved.dashboard).unwrap_or_default()
+    );
+    for (path, text) in &saved.files {
+        out.push_str(&format!("```file:{path}\n{text}"));
+        if !text.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("```\n");
+    }
+    out
+}
+
 /// How much of a dashboard chat's prompt the home's entities may take.
 const DASHBOARD_HOME: usize = 24_000;
 
@@ -2781,6 +2927,12 @@ async fn propose_dashboard(
     {
         return format!("There is already a dashboard `{id}`. Choose another id for the new one.");
     }
+    if object("files").is_null() {
+        return "The draft was not shown: it has no files. Write each file in full in your \
+                answer, between a line ```file:<path> and a line ```, then call \
+                propose_dashboard again."
+            .to_owned();
+    }
     let saved = serde_json::from_value::<crate::server::dashboards::Saved>(json!({
         "dashboard": object("dashboard"),
         "files": object("files"),
@@ -2822,7 +2974,8 @@ async fn propose_dashboard(
             };
             format!(
                 "The page is showing the draft. Nothing is saved until the person presses Save.\
-                 {warnings} Tell them in a sentence what you made or changed."
+                 {warnings} You have said what you made, so add nothing more unless something \
+                 here needs their attention."
             )
         }
         Err(why) => format!("The draft was not shown: {why}. Put it right and propose again."),
@@ -3647,7 +3800,28 @@ async fn system_prompt(
             ),
             None => false,
         };
-        prompt.push_str(&dashboard_brief(scope, fresh, home.as_deref()));
+        let now = match scope
+            .strip_prefix("dashboard:")
+            .and_then(|id| irori_types::DashboardId::try_from(id.to_owned()).ok())
+        {
+            Some(id) if !fresh && local.is_none() => {
+                let data = env.db.parent().unwrap_or(env.db);
+                let draft = crate::server::dashboards::draft_of(data, &id);
+                let shown = match draft {
+                    Some(draft) => Some(("not saved yet", draft)),
+                    None => crate::server::dashboards::one(&env.config.dir().await, &id)
+                        .map(|saved| ("saved", saved)),
+                };
+                shown.map(|(state, saved)| dashboard_now(&id, state, &saved))
+            }
+            _ => None,
+        };
+        prompt.push_str(&dashboard_brief(
+            scope,
+            fresh,
+            home.as_deref(),
+            now.as_deref(),
+        ));
         return Ok(prompt);
     }
     if scope == NEW_AUTOMATION {
@@ -4635,6 +4809,77 @@ pub fn model_log(data_dir: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dashboard_draft_needs_a_name_an_icon_and_the_ask_button() {
+        let page = |html: &str| crate::server::dashboards::Saved {
+            dashboard: irori_types::dashboard::Dashboard {
+                name: "Hall".to_owned(),
+                description: String::new(),
+                icon: "M4 4h16v16H4z".to_owned(),
+                bridge: irori_types::dashboard::BRIDGE,
+                theme: irori_types::dashboard::Theme::Dark,
+                entities: vec!["light.*".to_owned()],
+                control: Vec::new(),
+                people: Vec::new(),
+            },
+            files: std::collections::BTreeMap::from([("index.html".to_owned(), html.to_owned())]),
+        };
+        let good = page("<button data-irori-ask>Change</button>");
+        assert_eq!(unfit(&good, true), None);
+        assert_eq!(unfit(&page("<script>irori.ask()</script>"), true), None);
+
+        let mut unnamed = good.clone();
+        unnamed.dashboard.name = "dashboard".to_owned();
+        assert!(unfit(&unnamed, true).is_some_and(|why| why.contains("name")));
+        // A later change may keep a name the person chose, whatever it is.
+        assert_eq!(unfit(&unnamed, false), None);
+
+        let mut no_icon = good.clone();
+        no_icon.dashboard.icon = " ".to_owned();
+        assert!(unfit(&no_icon, false).is_some_and(|why| why.contains("icon")));
+
+        assert!(
+            unfit(&page("<button>Change</button>"), false)
+                .is_some_and(|why| why.contains("data-irori-ask"))
+        );
+    }
+
+    #[test]
+    fn a_dashboard_is_shown_to_the_model_as_it_writes_one() {
+        let saved = crate::server::dashboards::Saved {
+            dashboard: irori_types::dashboard::Dashboard {
+                name: "Hall".to_owned(),
+                description: String::new(),
+                icon: String::new(),
+                bridge: irori_types::dashboard::BRIDGE,
+                theme: irori_types::dashboard::Theme::Dark,
+                entities: Vec::new(),
+                control: Vec::new(),
+                people: Vec::new(),
+            },
+            files: std::collections::BTreeMap::from([
+                ("app.js".to_owned(), "go()\n".to_owned()),
+                ("index.html".to_owned(), "<p>hi</p>".to_owned()),
+            ]),
+        };
+        let id = irori_types::DashboardId::try_from("hall".to_owned()).expect("an id");
+        let text = dashboard_now(&id, "saved", &saved);
+        let mut blocks = irori_assist::FileBlocks::default();
+        let mut files = Vec::new();
+        for block in blocks.push(&text).into_iter().chain(blocks.finish()) {
+            if let irori_assist::Block::File { path, text } = block {
+                files.push((path, text));
+            }
+        }
+        assert_eq!(
+            files,
+            [
+                ("app.js".to_owned(), "go()\n".to_owned()),
+                ("index.html".to_owned(), "<p>hi</p>\n".to_owned()),
+            ]
+        );
+    }
 
     #[test]
     fn a_providers_list_of_models_is_read_for_its_ids() {

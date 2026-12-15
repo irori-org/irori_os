@@ -232,13 +232,13 @@ const TOOLS: [Tool; 18] = [
     },
     Tool {
         name: "read_dashboard",
-        description: "The dashboard this chat is about: its dashboard.toml as JSON and its files. Call this before propose_dashboard.",
+        description: "The dashboard this chat is about: its dashboard.toml as JSON and its files. Not needed when your instructions already show it.",
         params: &[],
         offered: |scope, _| saved_dashboard(scope),
     },
     Tool {
         name: "propose_dashboard",
-        description: "Show a new version of the dashboard, for the person to look at and save. Nothing is saved until they press Save. Give the whole dashboard every time. What comes back says it is showing, or what is wrong, to put right and propose again.",
+        description: "Show a new version of the dashboard, for the person to look at and save. Nothing is saved until they press Save. Give the whole dashboard every time, its files written in full in the answer before the call. What comes back says it is showing, or what is wrong, to put right and propose again.",
         params: &[
             (
                 "id",
@@ -252,8 +252,8 @@ const TOOLS: [Tool; 18] = [
             ),
             (
                 "files",
-                "The page's files as a JSON object from path to text, like {\"index.html\":\"...\",\"app.js\":\"...\"}.",
-                true,
+                "Leave out when the files are written in the answer, each between ```file:<path> and ```. Otherwise the page's files as a JSON object from path to text, like {\"index.html\":\"...\",\"app.js\":\"...\"}.",
+                false,
             ),
         ],
         offered: dashboard,

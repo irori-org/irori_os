@@ -44,6 +44,7 @@ most 64 files and 1.5 MB in all.
 ```toml
 name = "Living room"
 description = "The wall tablet by the sofa: lights, climate and the front door camera."
+icon = "M3 10l9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"
 bridge = 1
 theme = "dark"
 entities = ["light.living_room_*", "sensor.living_room_*", "camera.front_door"]
@@ -55,6 +56,7 @@ people = ["01JABCDEFGHJKMNPQRSTVWXYZ0"]
 |---|---|---|---|
 | `name` | text, 1–80 characters | required | Shown in the list and the page title |
 | `description` | text, up to 200 characters | `""` | One sentence under the name in the list: which screen it is for and what it shows |
+| `icon` | SVG path data, up to 2,000 characters | `""` | The glyph beside the name in the sidebar: a line drawing in a 24 by 24 box, drawn with the shell's stroke. Only digits, spaces and path commands; none means Irori's dashboard glyph |
 | `bridge` | integer | required | The `irori.js` contract the page was written for. Only `1` exists |
 | `theme` | `"auto"`, `"dark"` or `"light"` | `"auto"` | `auto` follows the device. The other two are fixed |
 | `entities` | list of patterns | `[]` | Entities the page may read |
@@ -84,7 +86,8 @@ saved.
 
 | Request | Needs | Answer |
 |---|---|---|
-| `GET /api/dashboards` | use | The dashboards this person may open (§3): `[{ id, name, description?, theme, bridge, entities, control, people, version, src, draft? }]`. `people` is empty for anyone but an owner. `src` is where the shell frames the page. For an owner, `draft` is the number of the assistant's waiting draft (§8a), and a draft of a dashboard that was never saved is listed too, with `version` 0 and its draft's `src` |
+| `POST /api/dashboards` | run | Starts a new, empty dashboard for the assistant to write (§8a): the first free `dashboard_<n>`, with a blank draft numbered 0, so it has a tab before anything is in it. 201 `{ id }` |
+| `GET /api/dashboards` | use | The dashboards this person may open (§3): `[{ id, name, description?, icon?, theme, bridge, entities, control, people, version, src, draft? }]`. `people` is empty for anyone but an owner. `src` is where the shell frames the page. For an owner, `draft` is the number of the assistant's waiting draft (§8a), and a draft of a dashboard that was never saved is listed too, with `version` 0 and its draft's `src` |
 | `GET /api/dashboards/<id>` | run | `{ id, dashboard, files, version }`: `dashboard` is `dashboard.toml` as JSON, `files` maps each path to its text |
 | `PUT /api/dashboards/<id>` | run | Body `{ dashboard, files }`, both as above. Replaces the whole dashboard. Answers `{ version, warnings }`. `warnings` names patterns that match no entity now. A save that changes nothing keeps the same version |
 | `DELETE /api/dashboards/<id>` | run | Removes the dashboard and its versions |
@@ -132,6 +135,7 @@ dashboard's theme, so form controls and scroll bars match.
 
 ```ts
 const hello = await irori.ready();          // { bridge, dashboard: { id, name }, theme, can }
+await irori.ask();                          // open the assistant to change this dashboard
 const home = await irori.home();            // { entities, devices, areas, states }
 irori.on("state", ({ entity_id, state }) => …);
 irori.on("changed", () => …);               // devices or entities changed: read home() again
@@ -142,6 +146,10 @@ await irori.summary("sensor.living_room_temperature", since);   // hourly
 await irori.picture("camera.front_door");   // a data: URL
 irori.log("something went wrong");
 ```
+
+`irori.js` hides every element with the attribute `data-irori-ask` unless `hello.can.ask` is
+true, and a press on one calls `irori.ask()`. This is the dashboard's own button to change it
+(§8a).
 
 ## 6. The bridge, version 1
 
@@ -155,7 +163,8 @@ same answers.
 
 | `op` | Checked against | Does |
 |---|---|---|
-| `hello` | — | `{ bridge: 1, dashboard: { id, name }, theme, can: { entities, control } }` |
+| `hello` | — | `{ bridge: 1, dashboard: { id, name }, theme, can: { entities, control, ask } }`. `ask` is true when the person looking may change the dashboard: an owner |
+| `ask` | `can.ask` | Opens the assistant beside the dashboard, or in kiosk opens the dashboard with the assistant. `null`, or an error |
 | `home` | `entities` + `control` | `{ entities, devices, areas, states }`: only the entities the page may read, the devices they belong to, and the areas those are in |
 | `command` `{ entity_id, command, data? }` | `control` | Sends the command as the person looking at the page (`POST /api/command`). `null`, or an error |
 | `history` `{ entity_id }` | `entities` + `control` | The last day's states of one entity, oldest first |
@@ -174,7 +183,9 @@ with the values for the dashboard's theme, not for the theme the device prefers.
 
 ## 7. The shell
 
-- **Dashboards** in the sidebar lists the dashboards this person may open.
+- Each dashboard this person may open is a tab at the top of the sidebar, with its icon and name.
+- **Create dashboard**, at the top right of the assistant page, for owners, starts a new one
+  (§8a) and opens its tab.
 - `/d/<id>` shows one beside the sidebar.
 - `/d/<id>?kiosk` shows it on its own, with no sidebar, for a wall tablet or a phone's home
   screen.
@@ -192,11 +203,25 @@ needs no sign-in and `list` needs any. The others need an owner signed in with `
 ## 8a. The assistant
 
 This is how a dashboard is normally made. With a cloud model set up, an owner asks the assistant
-to write one: **New dashboard** on the Dashboards page starts a new one, and **Ask** on a
-dashboard changes it. The model is given the
-author's guide, the home's entities by room (those a device keeps for diagnosis or setup left
-out), and the tools `read_dashboard` and `propose_dashboard`, with four rounds of tools so a
-refused proposal can be put right. `get_device` finds a device by its name or by one of its
+to write one: **Create dashboard** starts a new one (`POST /api/dashboards`) and opens its tab,
+with the dashboard's chat in the middle and example requests. After the first request the chat
+moves to the right and the page is built beside it. **Ask**, or the dashboard's own
+`data-irori-ask` button, opens the chat again to change it. Each dashboard has its own chat.
+
+The model is given the author's guide, the home's entities by room (those a device keeps for
+diagnosis or setup left out), the dashboard as it is now (its draft if there is one, otherwise
+the saved one; nothing for a new one), and the tools `read_dashboard` and `propose_dashboard`,
+with four rounds of tools so a refused proposal can be put right. It writes each of the page's
+files in its answer, between a line `` ```file:<path> `` and a line `` ``` ``, then calls
+`propose_dashboard` with the id and `dashboard` only. The server takes the files out of the
+answer, so they are not shown as chat, and streams what has been written so far to the page as
+`building` events, `{ files: [[path, text, finished]], bytes }`, at most every 0.7 seconds. The
+shell draws them in a sandboxed frame with no scripts and no network, so the page appears while
+it is written; the real draft replaces it when the proposal is accepted. Files written this way
+are put into a `propose_dashboard` call that has none. A proposal is refused if a new
+dashboard keeps the name "Dashboard", if it has no `icon`, or if no file has a `data-irori-ask`
+button or calls `irori.ask()`; the model gives the dashboard a name and icon of its own the
+first time, and keeps them on later changes unless asked. `get_device` finds a device by its name or by one of its
 entity ids. A proposal is checked like
 a save, then kept as the dashboard's draft in the data directory, `dashboard-drafts/<id>/`. Only
 the latest draft is kept, and it is not backed up. The shell opens it at `/d/<id>?draft=<n>`,

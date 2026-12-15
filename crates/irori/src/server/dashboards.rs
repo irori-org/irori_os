@@ -714,10 +714,7 @@ async fn create(
     let config = state.0.config.dir().await;
     let data = data_dir(&state);
     let _writing = state.0.dashboards.writing.lock().await;
-    let free = (1..10_000u32)
-        .filter_map(|n| DashboardId::try_from(format!("dashboard_{n}")).ok())
-        .find(|id| one(&config, id).is_none() && read_draft_file(data, id).is_none());
-    let Some(id) = free else {
+    let Some(id) = free_id(&config, data) else {
         return refused(
             StatusCode::CONFLICT,
             "there are too many dashboards".to_owned(),
@@ -728,6 +725,13 @@ async fn create(
         Ok(()) => (StatusCode::CREATED, Json(Created { id })).into_response(),
         Err(why) => refused(StatusCode::INTERNAL_SERVER_ERROR, why),
     }
+}
+
+/// The first `dashboard_N` that is neither saved nor drafted.
+fn free_id(config: &FsPath, data: &FsPath) -> Option<DashboardId> {
+    (1..10_000u32)
+        .filter_map(|n| DashboardId::try_from(format!("dashboard_{n}")).ok())
+        .find(|id| one(config, id).is_none() && read_draft_file(data, id).is_none())
 }
 
 /// Throws the assistant's draft away. The saved dashboard, if there is one, stays as it is.
@@ -903,6 +907,36 @@ mod tests {
 
     fn id(text: &str) -> DashboardId {
         DashboardId::try_from(text.to_owned()).expect("an id")
+    }
+
+    #[test]
+    fn a_new_dashboard_takes_the_first_free_id_and_starts_blank() -> anyhow::Result<()> {
+        let config = tempfile::tempdir()?;
+        let data = tempfile::tempdir()?;
+        let first = free_id(config.path(), data.path()).expect("an id");
+        assert_eq!(first.as_str(), "dashboard_1");
+        write_draft(data.path(), &first, &blank(), 0).map_err(anyhow::Error::msg)?;
+        assert!(is_blank(config.path(), data.path(), &first));
+        assert_eq!(
+            draft_of(data.path(), &first),
+            None,
+            "a blank draft shows nothing"
+        );
+        let second = free_id(config.path(), data.path()).expect("an id");
+        assert_eq!(second.as_str(), "dashboard_2");
+
+        // Once the assistant has drafted it, it is no longer blank.
+        write_draft(data.path(), &first, &board("Hall"), 1).map_err(anyhow::Error::msg)?;
+        assert!(!is_blank(config.path(), data.path(), &first));
+        assert_eq!(draft_of(data.path(), &first), Some(board("Hall")));
+        // Nor is one that was saved.
+        write(config.path(), &second, &board("Porch"), None).map_err(anyhow::Error::msg)?;
+        assert!(!is_blank(config.path(), data.path(), &second));
+        assert_eq!(
+            free_id(config.path(), data.path()).map(|id| id.to_string()),
+            Some("dashboard_3".to_owned())
+        );
+        Ok(())
     }
 
     #[test]

@@ -85,8 +85,8 @@ open Irori's assistant beside the dashboard and change it:
 <button class="ask" data-irori-ask>Change this dashboard</button>
 ```
 
-`irori.js` shows it only to somebody who may change the dashboard (an owner, not in full
-screen on someone else's tablet), and opens the assistant when it is pressed. Elsewhere it is
+`irori.js` shows it only to somebody who may change the dashboard, an owner, and opens the
+assistant when it is pressed. Elsewhere it is
 hidden, so leave room for it without counting on it. `irori.ask()` does the same from a script.
 The assistant's dashboards always have one.
 
@@ -133,11 +133,12 @@ Temperatures are °C. Timestamps are RFC 3339 in UTC; show them in the device's 
    control, only if you cannot tell. Read the home first, so the entity ids are real.
 2. Write the folder. Keep the page responsive: it may be shown full-screen on a tablet and in a
    narrow phone screen.
-3. Inside Irori's assistant, call `propose_dashboard` with the whole dashboard: `dashboard`
-   first, then `files` with `index.html` first. The person sees the page appear as you write
-   it, so put the `<style>` block at the top and every card, button and label in the HTML,
-   and leave the script for last, only to fill in values and handle presses. It opens on the
-   person's screen as a draft, and they save it. To change it, propose it again.
+3. Inside Irori's assistant, write each file of the page in your answer, in full, between a line
+   ```` ```file:<path> ```` and a line ```` ``` ````, then call `propose_dashboard` with the id
+   and `dashboard`, without `files`. The person sees the page appear as you write it, so write
+   `index.html` first, with the `<style>` block at the top and every card, button and label in
+   the HTML, and leave the script for last, only to fill in values and handle presses. It opens
+   on the person's screen as a draft, and they save it. To change it, write it again.
 4. Outside Irori, with a shell on the Irori machine: `irori dashboards push ./living_room`. Each
    save or push is kept as a version, and a version can be restored.
 

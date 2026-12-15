@@ -4,6 +4,7 @@
 //! The binary owns the files, the HTTP routes, and the Ollama process. This crate is the part
 //! that can be checked without a server. The core does not depend on it.
 
+mod blocks;
 mod config;
 mod partial;
 mod prompt;
@@ -11,6 +12,7 @@ mod stream;
 mod tools;
 mod transcript;
 
+pub use blocks::{Block, FileBlocks};
 pub use config::{
     AssistantFile, CONTEXT_MAX, CONTEXT_MIN, CloudPreset, DEFAULT_TAG, INSTRUCTIONS_MAX,
     LOCAL_CONTEXT, Mode, Shape, cloud_ready, context_scale, library_page, local_context,

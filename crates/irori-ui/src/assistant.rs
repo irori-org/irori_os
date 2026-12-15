@@ -713,6 +713,7 @@ impl Phase {
             Self::Thinking => "Thinking",
             Self::Looking(tool) => match tool.as_str() {
                 "queued" => "Waiting for the model to finish another answer",
+                "thinking" => "Thinking",
                 "list_devices" => "Reading the home",
                 "get_device" => "Checking a device",
                 "recent_states" => "Reading recent values",
@@ -1144,11 +1145,25 @@ pub fn Chat(
                             }}
                         </p>
                         {move || {
-                            (waited.get() >= 20 && phase.get() == Phase::Thinking).then(|| view! {
-                                <p class="chat-slow">
-                                    "A local model processes the whole question before it \
-                                     answers. On a small machine this can take several minutes."
-                                </p>
+                            (waited.get() >= 20 && phase.get() == Phase::Thinking).then(|| {
+                                if local() {
+                                    view! {
+                                        <p class="chat-slow">
+                                            "A local model processes the whole question before \
+                                             it answers. On a small machine this can take \
+                                             several minutes."
+                                        </p>
+                                    }
+                                    .into_any()
+                                } else {
+                                    view! {
+                                        <p class="chat-slow">
+                                            "The model is working out its answer. Some models \
+                                             think for a few minutes before they write."
+                                        </p>
+                                    }
+                                    .into_any()
+                                }
                             })
                         }}
                     </div>
