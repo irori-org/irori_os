@@ -3050,6 +3050,24 @@ pub async fn dashboard_draft(id: &irori_types::DashboardId) -> Result<DashboardD
 }
 
 /// Saves the draft as the dashboard. Irori drops the draft once it is saved.
+/// A new name or icon for a dashboard, by hand. Irori changes the saved dashboard (a new
+/// version) and any draft waiting to be saved.
+pub async fn rename_dashboard(
+    id: &irori_types::DashboardId,
+    name: &str,
+    icon: &str,
+) -> Result<(), String> {
+    checked(
+        patch(&format!("/api/dashboards/{id}"))
+            .json(&serde_json::json!({ "name": name, "icon": icon }))
+            .map_err(|error| error.to_string())?
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
 pub async fn save_dashboard_draft(
     id: &irori_types::DashboardId,
     draft: &DashboardDraft,

@@ -90,6 +90,7 @@ saved.
 | `GET /api/dashboards` | use | The dashboards this person may open (§3): `[{ id, name, description?, icon?, theme, bridge, entities, control, people, version, src, draft? }]`. `people` is empty for anyone but an owner. `src` is where the shell frames the page. For an owner, `draft` is the number of the assistant's waiting draft (§8a), and a draft of a dashboard that was never saved is listed too, with `version` 0 and its draft's `src` |
 | `GET /api/dashboards/<id>` | run | `{ id, dashboard, files, version }`: `dashboard` is `dashboard.toml` as JSON, `files` maps each path to its text |
 | `PUT /api/dashboards/<id>` | run | Body `{ dashboard, files }`, both as above. Replaces the whole dashboard. Answers `{ version, warnings }`. `warnings` names patterns that match no entity now. A save that changes nothing keeps the same version |
+| `PATCH /api/dashboards/<id>` | run | Body `{ name?, icon? }`: a new name or icon by hand. The saved dashboard takes it as a new version, and a draft waiting to be saved takes it too, keeping its number. Answers `{ version? }` |
 | `DELETE /api/dashboards/<id>` | run | Removes the dashboard and its versions |
 | `GET /api/dashboards/<id>/versions` | run | `[{ version, saved_at, by? }]`, newest first |
 | `POST /api/dashboards/<id>/versions/<version>/restore` | run | Saves that version again as a new version. Answers `{ version }` |
@@ -189,8 +190,10 @@ with the values for the dashboard's theme, not for the theme the device prefers.
 - `/d/<id>` shows one beside the sidebar, with nothing above it but the draft's **Save** and
   **Discard**. For an owner, the dashboard's chat opens on the right, from the page's own ask
   button. Its head has the dashboard's icon and name, **Details** (who may see it, its
-  versions) and **HTML**, which copies the page as one HTML file, its own style sheets and
+  versions), **Edit**, which renames the dashboard or changes its glyph from a set of line
+  drawings, and **HTML**, which copies the page as one HTML file, its own style sheets and
   scripts written into it.
+- A dashboard that is gone, deleted here or anywhere else, opens the assistant's page instead.
 - `/d/<id>?kiosk` shows it on its own, with no sidebar, for a wall tablet or a phone's home
   screen.
 - `?theme=dark` or `?theme=light` on either address overrides the dashboard's theme for that
@@ -215,7 +218,7 @@ moves to the right and the page is built beside it. **Ask**, or the dashboard's 
 The model is given the author's guide, the home's entities by room (those a device keeps for
 diagnosis or setup left out), the dashboard as it is now (its draft if there is one, otherwise
 the saved one; nothing for a new one), and the tools `read_dashboard` and `propose_dashboard`,
-with six rounds of tools (four elsewhere) so a refused proposal can be put right. An answer that ends without a draft after a refused proposal says so, with the reason. It writes each of the page's
+with six rounds of tools (four elsewhere) so a refused proposal can be put right. An answer that stops after a refused proposal is pressed once, in the same answer, to write the page and propose it. An answer that ends without a draft after a refused proposal says so, with the reason. It writes each of the page's
 files in its answer, between a line `` ```file:<path> `` and a line `` ``` ``, then calls
 `propose_dashboard` with the id and `dashboard` only. A `dashboard.toml` written as a file is
 taken as `dashboard`. With xAI, the request asks for `reasoning_effort: "low"`: at its usual

@@ -10725,6 +10725,45 @@ mod tests {
                         )
                             .into_response();
                     }
+                    // Calls propose_dashboard without the page, gives up once refused, and writes
+                    // the page only when Irori presses it to. Then says what it was told.
+                    if body["model"] == "gives-up" {
+                        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+                        let pressed = messages.iter().any(|m| {
+                            m["role"] == "user"
+                                && m["content"].as_str().is_some_and(|c| c.contains("From Irori"))
+                        });
+                        let told = messages.iter().filter(|m| m["role"] == "tool").count();
+                        let said = |text: &str| {
+                            serde_json::json!({"choices": [{"delta": {"content": text}}]})
+                        };
+                        let call = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+                            "index": 0, "id": format!("g{told}"), "function": {
+                                "name": "propose_dashboard",
+                                "arguments": serde_json::json!({"id": board_id, "dashboard": {
+                                    "name": "Hall", "bridge": 1, "icon": "M4 4h16v16H4z"}})
+                                    .to_string(),
+                            }}]}}]});
+                        let lines = match (told, pressed) {
+                            (0, _) => vec![call],
+                            (1, false) => vec![said("Done, the slider is there.")],
+                            (1, true) => vec![
+                                said("```file:index.html\n<button data-irori-ask>C</button>\n```\n"),
+                                call,
+                            ],
+                            _ => vec![said("Drafted.")],
+                        };
+                        let stream: String = lines
+                            .iter()
+                            .map(|line| format!("data: {line}\n\n"))
+                            .chain(["data: [DONE]\n\n".to_owned()])
+                            .collect();
+                        return (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            stream,
+                        )
+                            .into_response();
+                    }
                     // Calls propose_dashboard without ever writing the page, for as long as it is
                     // offered tools; then says it is done.
                     if body["model"] == "never-writes" {
@@ -11119,6 +11158,102 @@ mod tests {
                 assert!(!answer.contains("<button"), "{model}: {answer}");
                 assert!(!answer.contains("```"), "{model}: {answer}");
             }
+            Ok(())
+        }
+
+        /// A name or icon changed by hand reaches the saved dashboard and its waiting draft.
+        #[tokio::test]
+        async fn a_dashboard_is_renamed_by_hand_saved_and_drafted() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let page = serde_json::json!({"index.html": "<p data-irori-ask>Hi</p>"});
+            let (status, body) = server
+                .json(
+                    "PUT",
+                    "/api/dashboards/hall",
+                    serde_json::json!({"dashboard": {"name": "Hall", "bridge": 1}, "files": page}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (status, body) = server
+                .json(
+                    "PATCH",
+                    "/api/dashboards/hall",
+                    serde_json::json!({"name": " Hallway ", "icon": "M4 4h16v16H4z"}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["version"], 2);
+            let saved = server.read("/api/dashboards/hall").await?;
+            assert_eq!(saved["dashboard"]["name"], "Hallway");
+            assert_eq!(saved["dashboard"]["icon"], "M4 4h16v16H4z");
+
+            // Only path data is a glyph, and a name can't be empty.
+            for wrong in [
+                serde_json::json!({"icon": "<svg>"}),
+                serde_json::json!({"name": " "}),
+            ] {
+                let (status, body) = server.json("PATCH", "/api/dashboards/hall", wrong).await?;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            }
+            let (status, _) = server
+                .json(
+                    "PATCH",
+                    "/api/dashboards/nowhere",
+                    serde_json::json!({"name": "X"}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+
+            // A new dashboard drafted by the assistant: its draft is renamed and keeps its number.
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "writes-only"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (_, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            let id = body["id"].as_str().unwrap_or_default().to_owned();
+            events(&server, &format!("dashboard:{id}"), "A hall page").await?;
+            let before = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+            let (status, body) = server
+                .json(
+                    "PATCH",
+                    &format!("/api/dashboards/{id}"),
+                    serde_json::json!({"name": "Porch"}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(body.get("version").is_none(), "{body}");
+            let after = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+            assert_eq!(after["dashboard"]["name"], "Porch");
+            assert_eq!(after["n"], before["n"]);
+            assert_eq!(after["files"], before["files"]);
+            Ok(())
+        }
+
+        /// A model that stops after a refusal is pressed once, and then drafts the page.
+        #[tokio::test]
+        async fn a_model_that_gives_up_after_a_refusal_is_pressed_to_draft() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "gives-up"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (_, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            let id = body["id"].as_str().unwrap_or_default().to_owned();
+            events(&server, &format!("dashboard:{id}"), "A hall page").await?;
+            let draft = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+            assert_eq!(draft["dashboard"]["name"], "Hall", "{draft}");
+            let kept = server
+                .read(&format!("/api/assistant/transcript/dashboard:{id}"))
+                .await?;
+            let answer = kept["turns"][1]["body"].as_str().unwrap_or_default();
+            assert!(!answer.contains("was not drafted"), "{answer}");
+            assert!(!answer.contains("From Irori"), "{answer}");
             Ok(())
         }
 

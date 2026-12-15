@@ -677,6 +677,12 @@ pub fn DashboardPage() -> impl IntoView {
         own_button.set(true);
     });
     let copied = RwSignal::new(None::<bool>);
+    // The name and glyph, changed by hand in the chat's head.
+    let editing = RwSignal::new(false);
+    Effect::new(move |_| {
+        id.track();
+        editing.set(false);
+    });
     // The page as one HTML file: its own style sheets and scripts written into it.
     let copy_html = move |_| {
         let Ok(dashboard_id) = id.get_untracked().parse::<irori_types::DashboardId>() else {
@@ -776,13 +782,8 @@ pub fn DashboardPage() -> impl IntoView {
                 <section class="card"><h1>"Dashboard"</h1><p class="why">{why}</p></section>
             }
             .into_any(),
-            Some(Ok(None)) => view! {
-                <section class="card">
-                    <h1>"Dashboard not found"</h1>
-                    <p class="muted">"There is no dashboard at this address that you may open."</p>
-                </section>
-            }
-            .into_any(),
+            // Gone: the assistant's page is shown instead (below).
+            Some(Ok(None)) => ().into_any(),
             Some(Ok(Some(found))) => {
                 let may_ask = owner.get_untracked().then_some(on_ask);
                 view! {
@@ -792,6 +793,23 @@ pub fn DashboardPage() -> impl IntoView {
             }
         }
     };
+    // A dashboard that is gone, deleted here or anywhere else, leaves for the assistant's page,
+    // where dashboards are started, rather than a page saying it is not there.
+    {
+        let navigate = navigate.clone();
+        Effect::new(move |_| {
+            if matches!(entry.get(), Some(Ok(None))) && !blank.get() {
+                details.set(false);
+                navigate(
+                    "/assistant",
+                    leptos_router::NavigateOptions {
+                        replace: true,
+                        ..Default::default()
+                    },
+                );
+            }
+        });
+    }
     let details_modal = move || {
         details.get().then(|| {
             entry.with(|found| found.as_ref().and_then(|found| found.as_ref().ok().cloned().flatten()))
@@ -844,6 +862,12 @@ pub fn DashboardPage() -> impl IntoView {
                                 <div class="studio-tools">
                                     <span class="dashboard-glyph"><BoardGlyph icon=icon /></span>
                                     <h1>{name}</h1>
+                                    <button type="button" class="quiet-button"
+                                        title="Rename the dashboard or change its glyph"
+                                        aria-expanded=move || editing.get().to_string()
+                                        on:click=move |_| editing.update(|open| *open = !*open)>
+                                        "Edit"
+                                    </button>
                                     {saved.then(|| view! {
                                         <button type="button" class="quiet-button"
                                             on:click=move |_| details.set(true)>
@@ -862,6 +886,25 @@ pub fn DashboardPage() -> impl IntoView {
                                 </div>
                             }
                         })}
+                        {move || (editing.get() && !centered.get()).then(|| {
+                            let shown = entry.with_untracked(|found| {
+                                found.as_ref().and_then(|found| found.as_ref().ok().cloned().flatten())
+                            });
+                            shown.map(|found| view! {
+                                <NameEditor
+                                    id=found.id.clone()
+                                    name=found.name.clone()
+                                    icon=found.icon.clone()
+                                    done=Callback::new(move |changed: bool| {
+                                        editing.set(false);
+                                        if changed {
+                                            list.refresh();
+                                            reload.update(|n| *n += 1);
+                                        }
+                                    })
+                                />
+                            })
+                        })}
                         <crate::assistant::Chat
                             scope=scope.get_untracked()
                             title="Dashboard".to_owned()
@@ -873,6 +916,113 @@ pub fn DashboardPage() -> impl IntoView {
             })}
         </div>
         {details_modal}
+    }
+}
+
+/// Glyphs to choose from by hand: line drawings in a 24 by 24 box, as the assistant draws them.
+const GLYPHS: &[(&str, &str)] = &[
+    ("Dashboard", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"),
+    ("Home", "M3 11l9-7 9 7M5 10v10h14V10"),
+    ("Light", "M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z"),
+    ("Sun", "M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"),
+    ("Moon", "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"),
+    ("Door", "M6 21V3h12v18M3 21h18M14 12h.01"),
+    ("Lock", "M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4"),
+    ("Temperature", "M14 14.8V4a2 2 0 0 0-4 0v10.8a4 4 0 1 0 4 0z"),
+    ("Water", "M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"),
+    ("Screen", "M3 6h18v12H3zM8 21h8"),
+    ("Camera", "M3 7h12v10H3zM15 10l6-3v10l-6-3"),
+    ("Bed", "M3 18V7M3 12h18v6M21 18v-6M7 12V9h5v3"),
+    ("Stairs", "M3 20h5v-5h5v-5h5V5h3"),
+    ("Plant", "M12 21V11M12 11c0-5 4-8 9-8 0 5-4 8-9 8zM12 14c0-3-3-5-7-5 0 3 3 5 7 5z"),
+    ("Garage", "M3 21V9l9-6 9 6v12M7 21v-6h10v6M7 18h10"),
+    ("Energy", "M13 2L4 14h7l-1 8 9-12h-7z"),
+];
+
+/// The dashboard's name and glyph, changed by hand. `done` is told whether anything changed.
+#[component]
+fn NameEditor(
+    id: irori_types::DashboardId,
+    name: String,
+    icon: String,
+    done: Callback<bool>,
+) -> impl IntoView {
+    let typed = RwSignal::new(name.clone());
+    let chosen = RwSignal::new(icon.clone());
+    let trouble = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    // The glyph it has now comes first, when it is none of these.
+    let mut glyphs: Vec<(String, String)> = Vec::new();
+    if !icon.is_empty() && !GLYPHS.iter().any(|(_, path)| *path == icon) {
+        glyphs.push(("Current".to_owned(), icon.clone()));
+    }
+    glyphs.extend(GLYPHS.iter().map(|(label, path)| ((*label).to_owned(), (*path).to_owned())));
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        let new_name = typed.get_untracked().trim().to_owned();
+        let new_icon = chosen.get_untracked();
+        if new_name.is_empty() {
+            trouble.set(Some("The dashboard needs a name.".to_owned()));
+            return;
+        }
+        if new_name == name && new_icon == icon {
+            done.run(false);
+            return;
+        }
+        busy.set(true);
+        let id = id.clone();
+        spawn_local(async move {
+            let result = api::rename_dashboard(&id, &new_name, &new_icon).await;
+            busy.set(false);
+            match result {
+                Ok(()) => done.run(true),
+                Err(why) => trouble.set(Some(why)),
+            }
+        });
+    };
+    view! {
+        <form class="name-editor" on:submit=save>
+            <label>
+                <span>"Name"</span>
+                <input
+                    type="text"
+                    maxlength=irori_types::dashboard::NAME_MAX.to_string()
+                    prop:value=move || typed.get()
+                    on:input=move |event| typed.set(event_target_value(&event))
+                />
+            </label>
+            <fieldset>
+                <legend>"Glyph"</legend>
+                <div class="glyph-choices">
+                    {glyphs.into_iter().map(|(label, path)| {
+                        let picked = path.clone();
+                        let shown = path.clone();
+                        view! {
+                            <button
+                                type="button"
+                                class="glyph-choice"
+                                class:on=move || chosen.with(|chosen| *chosen == path)
+                                title=label.clone()
+                                aria-label=label
+                                on:click=move |_| chosen.set(picked.clone())
+                            >
+                                <BoardGlyph icon=shown />
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+            </fieldset>
+            {move || trouble.get().map(|why| view! { <p class="banner" role="alert">{why}</p> })}
+            <div class="name-editor-actions">
+                <button type="submit" class="add" disabled=move || busy.get()>"Save"</button>
+                <button type="button" class="quiet-button" on:click=move |_| done.run(false)>
+                    "Cancel"
+                </button>
+            </div>
+        </form>
     }
 }
 

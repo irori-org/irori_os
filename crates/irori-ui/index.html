@@ -2045,6 +2045,21 @@
     .studio-tools h1 { margin: 0 auto 0 0; font-size: 1rem; overflow: hidden; text-overflow: ellipsis;
       white-space: nowrap; }
     .studio-tools .dashboard-glyph { width: 1.75rem; height: 1.75rem; }
+    .name-editor { display: grid; gap: .7rem; padding: .8rem; border: 1px solid var(--line);
+      border-radius: 12px; background: var(--card); }
+    .name-editor label { display: grid; gap: .3rem; font-size: .85rem; color: var(--muted); }
+    .name-editor input { font: inherit; color: var(--fg); background: var(--sunk);
+      border: 1px solid var(--line); border-radius: 8px; padding: .45rem .6rem; }
+    .name-editor fieldset { border: 0; margin: 0; padding: 0; }
+    .name-editor legend { font-size: .85rem; color: var(--muted); margin-bottom: .3rem; }
+    .glyph-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(2.4rem, 1fr));
+      gap: .35rem; }
+    .glyph-choice { display: grid; place-items: center; height: 2.4rem; border-radius: 8px;
+      border: 1px solid var(--line); background: var(--sunk); color: var(--muted); cursor: pointer; }
+    .glyph-choice svg { width: 1.2rem; height: 1.2rem; }
+    .glyph-choice:hover { color: var(--fg); }
+    .glyph-choice.on { color: var(--ember); border-color: var(--ember); }
+    .name-editor-actions { display: flex; gap: .5rem; }
     .studio-stage { position: relative; }
     .studio-ask { position: absolute; right: 1rem; bottom: 1rem; z-index: 2;
       box-shadow: 0 6px 18px rgba(0,0,0,.25); }

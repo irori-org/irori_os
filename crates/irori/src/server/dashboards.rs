@@ -94,6 +94,7 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/dashboards/{id}",
             get(read)
                 .put(save)
+                .patch(rename)
                 .delete(remove)
                 .layer(axum::extract::DefaultBodyLimit::max(MOST_BODY)),
         )
@@ -752,6 +753,72 @@ fn free_id(config: &FsPath, data: &FsPath) -> Option<DashboardId> {
             .ok()
             .filter(|id| one(config, id).is_none() && read_draft_file(data, id).is_none())
     })
+}
+
+#[derive(Debug, Deserialize)]
+struct Renamed {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct RenameAnswer {
+    /// The saved dashboard's new version, when there is a saved dashboard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<u32>,
+}
+
+/// A new name or icon, by hand: the saved dashboard takes it as a new version, and a draft
+/// waiting to be saved takes it too, keeping its number, so Save does not undo it.
+async fn rename(
+    State(state): State<AppState>,
+    axum::Extension(who): axum::Extension<Actor>,
+    axum::Extension(trail): axum::Extension<Trail>,
+    Path(id): Path<DashboardId>,
+    Json(renamed): Json<Renamed>,
+) -> Response {
+    trail.target(id.as_str());
+    let config = state.0.config.dir().await;
+    let data = data_dir(&state);
+    let _writing = state.0.dashboards.writing.lock().await;
+    let change = |saved: &mut Saved| {
+        if let Some(name) = &renamed.name {
+            saved.dashboard.name = name.trim().to_owned();
+        }
+        if let Some(icon) = &renamed.icon {
+            saved.dashboard.icon = icon.trim().to_owned();
+        }
+        saved.dashboard.check()
+    };
+    let saved = one(&config, &id);
+    let draft = read_draft_file(data, &id).filter(|draft| draft.n > 0);
+    if saved.is_none() && draft.is_none() {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("there is no dashboard `{id}`"),
+        );
+    }
+    let mut version = None;
+    if let Some(mut saved) = saved {
+        if let Err(why) = change(&mut saved) {
+            return refused(StatusCode::UNPROCESSABLE_ENTITY, why);
+        }
+        match write(&config, &id, &saved, who.user.as_ref().map(|user| &user.id)) {
+            Ok(n) => version = Some(n),
+            Err(why) => return refused(StatusCode::UNPROCESSABLE_ENTITY, why),
+        }
+    }
+    if let Some(mut draft) = draft {
+        if let Err(why) = change(&mut draft.saved) {
+            return refused(StatusCode::UNPROCESSABLE_ENTITY, why);
+        }
+        if let Err(why) = write_draft(data, &id, &draft.saved, draft.n) {
+            return refused(StatusCode::INTERNAL_SERVER_ERROR, why);
+        }
+    }
+    Json(RenameAnswer { version }).into_response()
 }
 
 /// Throws the assistant's draft away. The saved dashboard, if there is one, stays as it is.

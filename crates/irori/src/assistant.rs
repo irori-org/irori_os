@@ -120,8 +120,13 @@ fn dashboard_brief(scope: &str, fresh: bool, home: Option<&str>, now: Option<&st
              the top and then every card, button and label in the page itself, with their words \
              and glyphs; then the script, only to fill in values and handle presses. Then call \
              `propose_dashboard` with the id and `dashboard`, and leave out `files`: the files \
-             in your answer go with it. Always include one button with the attribute \
-             `data-irori-ask`, drawn in the page's own style, to ask you for changes.\n\n",
+             in your answer go with it. Every change, however small, is the whole page written \
+             again this way: nothing changes on the page without it, so never say a change is \
+             made unless you wrote the files and propose_dashboard showed the draft. Your \
+             earlier answers in this chat show only your words, without the files you wrote \
+             then: write them in full again anyway. Always include one button with the \
+             attribute `data-irori-ask`, drawn in the page's own style, to ask you for \
+             changes.\n\n",
         );
         if let Some(now) = now {
             brief.push_str(now);
@@ -1305,6 +1310,8 @@ async fn answer(
     // answer that ends with neither says so, rather than ending as if it had.
     let mut drafted_once = false;
     let mut refused: Option<String> = None;
+    // A model that gives up after a refusal is told once, firmly, to write the page.
+    let mut pressed = false;
     loop {
         if tx.is_closed() {
             return;
@@ -1348,6 +1355,32 @@ async fn answer(
         }) {
             Ok(Outcome::Text(said)) => {
                 text.push_str(&said);
+                // It stopped after a refusal, with rounds to spare: once, it is told to go on.
+                if refused.is_some()
+                    && !drafted_once
+                    && !pressed
+                    && with_tools
+                    && rounds + 1 < BOARD_ROUNDS
+                {
+                    pressed = true;
+                    if !said.trim().is_empty() {
+                        text.push_str("\n\n");
+                        if tx.send(ChatEvent::Delta("\n\n".into())).await.is_err() {
+                            return;
+                        }
+                        conversation.items.push(Item::Assistant(said));
+                    }
+                    conversation.items.push(Item::User(
+                        "(From Irori, not the person.) The change is not on the page: your last \
+                         propose_dashboard was refused and nothing was drafted. Do not answer \
+                         with words only. Write every file of the page now, in full, each \
+                         between a line ```file:<path> and a line ```, then call \
+                         propose_dashboard."
+                            .to_owned(),
+                    ));
+                    rounds += 1;
+                    continue;
+                }
                 if let Some(why) = refused.filter(|_| !drafted_once) {
                     let note = format!(
                         "\n\nThe dashboard was not drafted. The last try was refused: {}. Ask \

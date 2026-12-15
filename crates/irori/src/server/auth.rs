@@ -1197,6 +1197,7 @@ mod tests {
             (Method::GET, "/api/dashboards/hall/draft", Run),
             (Method::DELETE, "/api/dashboards/hall/draft", Run),
             (Method::PUT, "/api/dashboards/hall", Run),
+            (Method::PATCH, "/api/dashboards/hall", Run),
             (Method::DELETE, "/api/dashboards/hall", Run),
             (Method::POST, "/api/dashboards/hall/versions/2/restore", Run),
             (Method::GET, "/api/health", Nothing),

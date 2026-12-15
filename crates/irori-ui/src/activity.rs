@@ -95,6 +95,7 @@ pub fn what(entry: &AuditEntry) -> String {
         "backup_fetched" => "fetched a backup".to_owned(),
         "backup_removed" => named("removed the backup"),
         "dashboard_saved" => named("saved the dashboard"),
+        "dashboard_renamed" => named("renamed the dashboard or changed its icon"),
         "dashboard_deleted" => named("deleted the dashboard"),
         "dashboard_restored" => named("restored an earlier version of the dashboard"),
         "dashboard_started" => named("started a new dashboard"),
