@@ -387,7 +387,7 @@ impl FlowCallData {
                 Amount::Worked(w) => {
                     let value = eval(&w.expr).map_err(|e| format!("{field}: {e}"))?;
                     if !value.is_finite() {
-                        return Err(format!("{field}: `{}` isn't a number", w.expr.as_str()));
+                        return Err(format!("{field}: `{}` is not a number", w.expr.as_str()));
                     }
                     let kept = bring_in(value, service.number_field(field));
                     notes.push(if kept == value {
@@ -477,7 +477,7 @@ impl Node {
                     // worked out.
                     if service.number_field(field).is_none() {
                         return Err(inv(format!(
-                            "{field} can't be worked out: {service} has no number called that"
+                            "{field} cannot be worked out: {service} has no number called that"
                         )));
                     }
                 }
@@ -598,7 +598,7 @@ impl FromStr for Port {
                 .and_then(|n| n.parse::<u8>().ok())
             {
                 Some(n) if n >= 1 => Self::Case(n),
-                _ => return Err(inv(format!("`{text}` isn't a port"))),
+                _ => return Err(inv(format!("`{text}` is not a port"))),
             },
         })
     }

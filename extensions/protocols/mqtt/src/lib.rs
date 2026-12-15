@@ -475,7 +475,7 @@ async fn unsubscribe_unused(
 async fn route(incoming: IncomingCall, registry: &Registry, broker: &impl Publisher) {
     let Some(entity) = registry.entities.get(&incoming.call.unique_id) else {
         let why = format!(
-            "`{}` belongs to a device Irori isn't tracking right now",
+            "`{}` belongs to a device that Irori is not tracking",
             incoming.call.unique_id
         );
         incoming.reply(Err(ServiceError::unavailable(why)));
@@ -717,7 +717,7 @@ mod tests {
         assert!(
             seen.iter()
                 .any(|op| op.starts_with("Unavailable") && op.contains("0x0017880104e45520_light")),
-            "it's marked unavailable: {seen:?}"
+            "it is marked unavailable: {seen:?}"
         );
         assert!(
             registry.state_topics.is_empty(),

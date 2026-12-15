@@ -78,7 +78,7 @@ impl Soap {
             )
             .await?;
         let text = String::from_utf8(response.body)
-            .map_err(|_| HttpError::Failed("the camera's answer isn't text".into()))?;
+            .map_err(|_| HttpError::Failed("the camera's answer is not text".into()))?;
         if let Some(fault) = fault(&text) {
             return Err(fault);
         }

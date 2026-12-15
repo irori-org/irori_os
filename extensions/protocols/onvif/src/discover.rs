@@ -83,7 +83,7 @@ pub fn start(
                         }
                     }
                 }
-                Err(why) => tracing::warn!("couldn't look for cameras: {why}"),
+                Err(why) => tracing::warn!("could not look for cameras: {why}"),
             }
             tokio::time::sleep(AGAIN_FIRST.get(round).copied().unwrap_or(AGAIN)).await;
             round += 1;
@@ -103,7 +103,7 @@ async fn probe(hosts: &[String], known: &[IpAddr]) -> Result<Vec<Found>, String>
             tokio::time::sleep(REPEAT_GAP).await;
         }
         if let Err(error) = socket.send_to(message.as_bytes(), MULTICAST).await {
-            tracing::debug!("the discovery multicast didn't go out: {error}");
+            tracing::debug!("the discovery multicast did not go out: {error}");
         }
     }
     for ip in known {
@@ -113,7 +113,7 @@ async fn probe(hosts: &[String], known: &[IpAddr]) -> Result<Vec<Found>, String>
     }
     for host in hosts {
         let Ok(addresses) = tokio::net::lookup_host((host.as_str(), PORT)).await else {
-            tracing::debug!("a camera host didn't resolve");
+            tracing::debug!("a camera host did not resolve");
             continue;
         };
         for address in addresses.filter(|address| is_lan_ip(address.ip())) {

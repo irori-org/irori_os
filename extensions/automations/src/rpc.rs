@@ -141,9 +141,9 @@ fn theirs(service: &Service, who: &Who, named: Option<&Value>, taken: bool) -> R
 
 fn not_free(id: &RuleId, taken: bool) -> String {
     if taken {
-        format!("a flow called `{id}` exists already; give this one another name")
+        format!("a flow named `{id}` already exists; use a different name")
     } else {
-        format!("there's no flow `{id}`")
+        format!("there is no flow `{id}`")
     }
 }
 
@@ -182,7 +182,7 @@ fn allowed(service: &Service, who: &Who, method: &str, raw: &Value) -> Result<()
             });
             match flow {
                 Some(flow) => theirs(service, who, Some(&json!(flow)), false)
-                    .map_err(|_| "that run isn't going".to_owned()),
+                    .map_err(|_| "that run is not going".to_owned()),
                 None => Ok(()),
             }
         }
@@ -209,7 +209,7 @@ fn stamped(service: &Service, who: &Who, flow: &mut Flow) {
 }
 
 fn params<T: DeserializeOwned>(params: Value) -> Result<T, String> {
-    serde_json::from_value(params).map_err(|e| format!("the request didn't make sense: {e}"))
+    serde_json::from_value(params).map_err(|e| format!("the request did not make sense: {e}"))
 }
 
 fn answer(value: impl serde::Serialize) -> Result<Value, String> {
@@ -260,7 +260,7 @@ fn propose(service: &Service, who: &Who, raw: Value) -> Result<Value, String> {
                 .store
                 .flow(id)
                 .cloned()
-                .ok_or_else(|| format!("there's no flow `{id}`"))?,
+                .ok_or_else(|| format!("there is no flow `{id}`"))?,
         ),
         None => None,
     };
@@ -428,7 +428,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
                 .store
                 .flow(&id)
                 .cloned()
-                .ok_or_else(|| format!("there's no flow `{id}`"))?;
+                .ok_or_else(|| format!("there is no flow `{id}`"))?;
             let problems = service.problems(&flow);
             let view = service.view(flow.owner.as_ref())?;
             let armed = service
@@ -478,7 +478,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
                 .store
                 .flow(&id)
                 .cloned()
-                .ok_or_else(|| format!("there's no flow `{id}`"))?;
+                .ok_or_else(|| format!("there is no flow `{id}`"))?;
             let armed = service
                 .engine
                 .armed()
@@ -510,7 +510,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
                 .store
                 .flow(&id)
                 .cloned()
-                .ok_or_else(|| format!("there's no flow `{id}`"))?;
+                .ok_or_else(|| format!("there is no flow `{id}`"))?;
             let mut value = serde_json::to_value(&flow).map_err(|error| error.to_string())?;
             if let Some(object) = value.as_object_mut() {
                 object.remove("layout");
@@ -544,7 +544,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
                 .store
                 .flow(&id)
                 .cloned()
-                .ok_or_else(|| format!("there's no flow `{id}`"))?;
+                .ok_or_else(|| format!("there is no flow `{id}`"))?;
             flow.enabled = enabled;
             service.store.save(&flow, now(), who.by().as_ref())?;
             service.arm();
@@ -576,7 +576,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
             }
             let mut flow = entry
                 .flow
-                .ok_or_else(|| "that version's definition wasn't kept".to_owned())?;
+                .ok_or_else(|| "that version's definition was not kept".to_owned())?;
             // What the old definition said of its owner is not what this one's is.
             stamped(service, who, &mut flow);
             service.store.save(&flow, now(), who.by().as_ref())?;
@@ -604,7 +604,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
                 run_id: ContextId,
             }
             let Which { id, run_id } = params(raw)?;
-            answer(find_run(service, &id, &run_id).ok_or("that run isn't kept any more")?)
+            answer(find_run(service, &id, &run_id).ok_or("that run is not kept any more")?)
         }
         "runs.active" => {
             #[derive(Deserialize)]
@@ -647,7 +647,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
             let Settings { id, settings } = params(raw)?;
             // Only for a flow there is: nothing would ever clean up after one there isn't.
             if service.store.flow(&id).is_none() {
-                return Err(format!("there's no flow `{id}`"));
+                return Err(format!("there is no flow `{id}`"));
             }
             service.store.keep_test_settings(&id, &settings)?;
             answer(json!({}))
@@ -767,7 +767,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
                         who.by(),
                         at,
                     )?
-                    .ok_or("the flow's mode didn't start a run: one is already going")?;
+                    .ok_or("the flow's mode did not start a run: a run is already active")?;
                 service.apply_effects();
                 answer(find_run(service, &request.id, &run_id).ok_or("the run went missing")?)
             }
@@ -913,7 +913,7 @@ pub fn finish_fetched(service: &mut Service, fetched: home_assistant::Fetched) {
                 }
                 Ok(_) => {}
                 Err(_) if looking => {}
-                Err(why) => tracing::warn!(%why, "couldn't read what Irori switched off"),
+                Err(why) => tracing::warn!(%why, "could not read what Irori switched off"),
             }
         }
         Fetched::Setup {
@@ -1013,7 +1013,7 @@ pub fn restore_or_forget(service: &mut Service, request: AppRequest) {
     });
     if underway {
         request.answer(Err(
-            "Home Assistant is still being asked about this automation; try again in a moment"
+            "a request to Home Assistant about this automation is still in progress; try again shortly"
                 .to_owned(),
         ));
         return;
@@ -1096,7 +1096,7 @@ fn bring_over(
     // Checked last, just before anything is written.
     if asked.elapsed() > home_assistant::SAVE_WITHIN {
         return json!({ "untranslatable": [
-            "Irori took too long to get to it, so nothing was brought over; try again"
+            "the request timed out, so nothing was imported; try again"
         ] });
     }
     if let Err(why) = service.store.save(&flow, now(), None) {

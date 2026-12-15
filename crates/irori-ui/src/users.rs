@@ -41,7 +41,7 @@ pub fn password_trouble(password: &str, again: &str, needed: bool) -> Option<&'s
     if password.chars().count() < irori_types::PASSWORD_MIN_LEN {
         return Some("A password needs at least 8 characters.");
     }
-    (password != again).then_some("The two passwords aren't the same.")
+    (password != again).then_some("The passwords do not match.")
 }
 
 /// The first letter of a name, for the circle before it.
@@ -458,10 +458,9 @@ pub fn Section() -> impl IntoView {
                 if !locked() {
                     "This home has no owner with a password yet. The welcome sets one up."
                 } else {
-                    "IroriOS asks who is there. An owner runs the home; a user uses it, and \
-                     changes nothing else. A user has the whole home, or only the rooms they \
-                     are given: what is not in them is not there for them. Everybody has a \
-                     password of their own."
+                    "IroriOS requires sign-in. An owner manages the home. A user can control \
+                     devices but cannot change the configuration. A user has access to the whole \
+                     home or only to assigned rooms. Each person has their own password."
                 }
             }}
         </p>

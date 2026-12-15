@@ -1,10 +1,10 @@
 [extension]
 id = "demo"
 name = "Demo"
-version = "0.9.0"
+version = "0.9.1"
 irori = ">=1.5.0"
 # 1.5.0 is the first core that draws a protocol's network map.
-description = "A whole demo house for trying Irori without hardware, living a day every minute: door, presence, vibration and leak sensors; a garage door, a smart lock and a video doorbell; lights, a TV and metered plugs; cameras indoors and in the garden; climate, soil and light sensors; a thermostat, a smoke detector and a water boiler."
+description = "A simulated house for testing Irori without hardware, where one day passes every minute: door, presence, vibration and leak sensors; a garage door, a smart lock and a video doorbell; lights, a TV and metered plugs; cameras indoors and in the garden; climate, soil and light sensors; a thermostat, a smoke detector and a water boiler."
 icon = "icon.svg"
 
 [[contributes.protocol]]

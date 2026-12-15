@@ -417,6 +417,7 @@ no template helper.
 | `[derivatives.<id>]` | `sensor.<id>` | `source`, `field`, `per`, `over` | How fast it changes, per `per`, over the last `over` seconds |
 | `[statistics.<id>]` | `sensor.<id>` | `source`, `field`, `of` (`mean`, `min`, `max`), `over` | Over the last `over` seconds; the mean counts each reading for as long as it held |
 | `[history.<id>]` | `sensor.<id>` | `source`, `is` (`true`, `false` or a text), `measure` (`time` in hours, `count`, `ratio` in %), `over` | Since midnight at home, or over the last `over` seconds |
+| `[mould_risk.<id>]` | `sensor.<id>` | `indoor_temperature`, `indoor_humidity`, `outdoor_temperature`, `calibration_factor` (1 or more) | The relative humidity, in %, at the coldest spot of an outside wall: the room's air cooled to it without losing water (the Magnus formula). The spot is `outdoor + (indoor − outdoor) / calibration_factor`, the factor measured once on a cold day. From about 70 % mould can grow. Home Assistant's mould indicator |
 
 Windows are a week at most. Helpers that read each other in a ring are refused, naming the
 ring. Their unit follows the source's where it has one (`Wh` from `W`, `°C/h`).

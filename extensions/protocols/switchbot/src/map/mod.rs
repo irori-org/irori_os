@@ -120,7 +120,7 @@ pub fn command(
 }
 
 pub(crate) fn unsupported() -> ServiceError {
-    ServiceError::failed("SwitchBot can't do that on this device")
+    ServiceError::failed("SwitchBot cannot do that on this device")
 }
 
 #[cfg(test)]
@@ -197,7 +197,7 @@ mod tests {
                 };
                 assert!(
                     kinds.contains(&described.kind()),
-                    "{family:?} {} is a {}, which the manifest doesn't list",
+                    "{family:?} {} is a {}, which the manifest does not list",
                     entity.key,
                     described.kind()
                 );
@@ -218,7 +218,7 @@ mod tests {
                         | Family::Relay2
                         | Family::Bot
                 )),
-                "{family:?}: one main feature, unless it's a sensor, has channels, or is a Bot"
+                "{family:?}: one main feature, unless it is a sensor, has channels, or is a Bot"
             );
         }
     }

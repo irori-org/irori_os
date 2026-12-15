@@ -109,9 +109,9 @@ fn infrared_button(id: EntityId, live: crate::Live, controls: Controls) -> impl 
             title={
                 let on = on.clone();
                 move || if on() {
-                    "Infrared lights on when it's dark: press to turn them off"
+                    "Infrared lights on in the dark: select to turn them off"
                 } else {
-                    "Infrared lights off: press to let them come on when it's dark"
+                    "Infrared lights off: select to turn them on in the dark"
                 }
             }
             on:click=click
@@ -161,7 +161,7 @@ fn siren_button(id: EntityId, live: crate::Live, controls: Controls) -> impl Int
         let on = on.clone();
         move || {
             if on() {
-                "Quiet the siren"
+                "Silence the siren"
             } else if armed.get() {
                 "Press again to sound the siren"
             } else {

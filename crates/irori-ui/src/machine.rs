@@ -143,7 +143,7 @@ pub fn Panel(#[prop(into)] open: Signal<bool>) -> impl IntoView {
                                 if m.disk.total > 0 {
                                     format!("{} free", bytes(m.disk.available))
                                 } else {
-                                    "The volume with the data didn't answer.".to_owned()
+                                    "The data volume did not respond.".to_owned()
                                 }
                             })
                         })
@@ -454,7 +454,7 @@ fn processor_breakdown(machine: &System, usage: Option<&Usage>) -> AnyView {
             })}
         </dl>
         {using(
-            "Busiest just now",
+            "Highest load now",
             usage.map(|usage| {
                 let mut processes: Vec<&Process> = usage.processes.iter().collect();
                 processes.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
@@ -470,7 +470,7 @@ fn processor_breakdown(machine: &System, usage: Option<&Usage>) -> AnyView {
                     })
                     .collect()
             }),
-            "Nothing is busy right now.",
+            "No significant load.",
         )}
     }
     .into_any()

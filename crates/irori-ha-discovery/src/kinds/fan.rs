@@ -129,7 +129,7 @@ pub(crate) fn decode(
         match message.said(fan.power.state.as_ref()).flatten() {
             Some(said) if said == fan.payload_on => state.on = true,
             Some(said) if said == fan.payload_off => state.on = false,
-            Some(said) => return Err(format!("{said:?} isn't on or off for this fan")),
+            Some(said) => return Err(format!("{said:?} is not on or off for this fan")),
             None => {}
         }
         if let Some(raw) = message.number(state_of(fan.speed.as_ref())).flatten() {
@@ -195,7 +195,7 @@ pub(crate) fn encode(fan: &FanTopics, service: &Service) -> Result<Vec<Publish>,
         Service::FanSetPercentage(data) => Ok(vec![speed(data.percentage)?]),
         Service::FanSetPresetMode(data) => Ok(vec![preset(&data.preset_mode)?]),
         Service::FanOscillate(data) => {
-            let setting = fan.oscillation.as_ref().ok_or("this fan doesn't swing")?;
+            let setting = fan.oscillation.as_ref().ok_or("this fan does not swing")?;
             let payload = if data.oscillating {
                 &fan.payload_oscillation_on
             } else {

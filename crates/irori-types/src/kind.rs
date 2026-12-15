@@ -169,8 +169,174 @@ impl EntityKind {
     }
 }
 
+impl EntityKind {
+    /// Whether an entity of this kind can be told to do something, rather than only read: a
+    /// switch, a number, a water heater or a camera can; a sensor, an event, a schedule or a
+    /// weather report can't.
+    /// Every kind is named, so a new one has to be decided here before it builds.
+    pub fn takes_commands(self) -> bool {
+        match self {
+            Self::Light
+            | Self::Switch
+            | Self::Number
+            | Self::Select
+            | Self::Text
+            | Self::Button
+            | Self::Cover
+            | Self::Lock
+            | Self::Fan
+            | Self::Valve
+            | Self::Siren
+            | Self::Climate
+            | Self::WaterHeater
+            | Self::Humidifier
+            | Self::MediaPlayer
+            | Self::Update
+            | Self::AlarmControlPanel
+            | Self::Date
+            | Self::Time
+            | Self::Datetime
+            | Self::Vacuum
+            | Self::LawnMower
+            | Self::Scene
+            | Self::Timer
+            | Self::Notify
+            | Self::Remote
+            | Self::Todo
+            | Self::Camera => true,
+            Self::Sensor
+            | Self::BinarySensor
+            | Self::Event
+            | Self::DeviceTracker
+            | Self::Schedule
+            | Self::Image
+            | Self::Weather
+            | Self::Calendar => false,
+        }
+    }
+}
+
+/// Where an entity is listed on its device's page. Ordered as the page lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EntityGroup {
+    /// What you operate: the device's own entity, its switches, numbers, choices and buttons.
+    Controls,
+    /// What you read: readings, states and events.
+    Sensors,
+    /// The device's settings: `entity_category` is `config`.
+    Settings,
+    /// How the device is doing: `entity_category` is `diagnostic`.
+    Diagnostics,
+}
+
+impl EntityGroup {
+    /// The group of an entity of `kind` with `category`. The category decides first, for every
+    /// kind; without one, a kind that takes commands is a control and any other a sensor.
+    pub fn of(kind: EntityKind, category: Option<crate::EntityCategory>) -> Self {
+        match category {
+            Some(crate::EntityCategory::Config) => Self::Settings,
+            Some(crate::EntityCategory::Diagnostic) => Self::Diagnostics,
+            None if kind.takes_commands() => Self::Controls,
+            None => Self::Sensors,
+        }
+    }
+
+    /// Its heading on a page.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Controls => "Controls",
+            Self::Sensors => "Sensors",
+            Self::Settings => "Settings",
+            Self::Diagnostics => "Diagnostics",
+        }
+    }
+}
+
 impl std::fmt::Display for EntityKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.domain())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::EntityCategory;
+
+    #[test]
+    fn a_category_decides_the_group_for_every_kind() {
+        for kind in EntityKind::ALL {
+            assert_eq!(
+                EntityGroup::of(*kind, Some(EntityCategory::Config)),
+                EntityGroup::Settings,
+                "{kind}"
+            );
+            assert_eq!(
+                EntityGroup::of(*kind, Some(EntityCategory::Diagnostic)),
+                EntityGroup::Diagnostics,
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_category_what_takes_commands_is_a_control_and_the_rest_sensors() {
+        let sensors: Vec<&str> = EntityKind::ALL
+            .iter()
+            .filter(|kind| EntityGroup::of(**kind, None) == EntityGroup::Sensors)
+            .map(|kind| kind.domain())
+            .collect();
+        assert_eq!(
+            sensors,
+            [
+                "sensor",
+                "binary_sensor",
+                "event",
+                "device_tracker",
+                "schedule",
+                "image",
+                "weather",
+                "calendar",
+            ]
+        );
+        for kind in [
+            "water_heater",
+            "switch",
+            "number",
+            "select",
+            "button",
+            "notify",
+            "todo",
+        ] {
+            let kind = EntityKind::from_domain(kind).expect("a kind");
+            assert_eq!(EntityGroup::of(kind, None), EntityGroup::Controls, "{kind}");
+        }
+    }
+
+    /// What takes commands is exactly what has a service: a kind that gains its first service
+    /// (a calendar's `create_event`, say) moves to Controls, or this fails.
+    #[test]
+    fn a_kind_takes_commands_when_it_has_a_service() {
+        for kind in EntityKind::ALL {
+            let has_service = crate::ServiceName::ALL
+                .iter()
+                .any(|name| name.kind() == *kind);
+            assert_eq!(kind.takes_commands(), has_service, "{kind}");
+        }
+    }
+
+    #[test]
+    fn groups_are_ordered_as_a_page_lists_them() {
+        let mut groups = [
+            EntityGroup::Diagnostics,
+            EntityGroup::Sensors,
+            EntityGroup::Settings,
+            EntityGroup::Controls,
+        ];
+        groups.sort();
+        assert_eq!(
+            groups.map(EntityGroup::title),
+            ["Controls", "Sensors", "Settings", "Diagnostics"]
+        );
     }
 }

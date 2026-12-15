@@ -34,16 +34,16 @@ pub struct Settings {
     /// Connect over TLS.
     #[serde(default)]
     pub tls: bool,
-    /// Sent as the MQTT client id. A generated one is used when this is left out.
+    /// Sent as the MQTT client ID. If not set, a generated ID is used.
     #[serde(default)]
     pub client_id: Option<String>,
     /// The topic prefix Home Assistant MQTT Discovery configs are published under.
     #[serde(default = "default_discovery_prefix")]
     pub discovery_prefix: String,
-    /// The largest message accepted from the broker, in KiB, 10 to 65536. 1024 (1 MiB) when left
-    /// out. A bigger message, such as a camera snapshot, drops the connection: the MQTT library
-    /// can't skip it. The extension then shows the message's size and retries with growing
-    /// pauses.
+    /// The largest message accepted from the broker, in KiB, 10 to 65536. Default: 1024 (1 MiB). A
+    /// larger message, such as a camera snapshot, closes the connection because the MQTT library
+    /// cannot skip it. The extension then shows the message size and retries with increasing
+    /// delays.
     #[serde(default, deserialize_with = "max_message_kib")]
     #[schemars(range(min = 10, max = 65536))]
     pub max_message_kib: Option<u32>,
@@ -100,7 +100,7 @@ fn ensure_lan_host(host: &str) -> Result<(), String> {
             Ok(())
         } else {
             Err(format!(
-                "`{host}` is not on the local network. This extension can only reach a broker there."
+                "`{host}` is not on the local network. This extension connects only to a local broker."
             ))
         };
     }
@@ -109,7 +109,7 @@ fn ensure_lan_host(host: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "`{host}` is not on the local network. This extension can only reach a broker there."
+            "`{host}` is not on the local network. This extension connects only to a local broker."
         ))
     }
 }

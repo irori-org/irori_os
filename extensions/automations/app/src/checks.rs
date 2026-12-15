@@ -312,14 +312,14 @@ impl Thing {
                     "<" => "below",
                     "<=" => "at most",
                     "==" => "is",
-                    "!=" => "isn't",
+                    "!=" => "is not",
                     ">=" => "at least",
                     _ => "above",
                 };
                 format!("{name} {op} {value}")
             }
             Test::Text { equal, value } => {
-                format!("{name} {} “{value}”", if *equal { "is" } else { "isn't" })
+                format!("{name} {} “{value}”", if *equal { "is" } else { "is not" })
             }
         }
     }

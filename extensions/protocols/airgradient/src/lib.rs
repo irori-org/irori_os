@@ -121,8 +121,8 @@ impl Monitors {
         }
         match self.hosts.iter().filter(|host| host.silent).count() {
             0 => Health::Running,
-            1 => Health::Degraded("1 AirGradient monitor isn't answering".to_owned()),
-            n => Health::Degraded(format!("{n} AirGradient monitors aren't answering")),
+            1 => Health::Degraded("1 AirGradient monitor is not responding".to_owned()),
+            n => Health::Degraded(format!("{n} AirGradient monitors are not responding")),
         }
     }
 }
@@ -318,7 +318,7 @@ async fn read(
     let described = match map::describe(reading, &monitor.seen) {
         Ok(described) => described,
         Err(error) => {
-            tracing::warn!("an AirGradient monitor couldn't be described: {error}");
+            tracing::warn!("an AirGradient monitor could not be described: {error}");
             return;
         }
     };
@@ -338,7 +338,7 @@ async fn read(
     let states = match map::states(reading, &monitor.seen) {
         Ok(states) => states,
         Err(error) => {
-            tracing::warn!("an AirGradient reading couldn't be used: {error}");
+            tracing::warn!("an AirGradient reading could not be used: {error}");
             return;
         }
     };
@@ -409,12 +409,12 @@ fn report(
 
 async fn describe(ctx: &ProtocolContext, described: &Described) -> bool {
     if let Err(error) = ctx.describe_device(described.device.clone()).await {
-        tracing::warn!("an AirGradient monitor couldn't be added: {}", error.0);
+        tracing::warn!("an AirGradient monitor could not be added: {}", error.0);
         return false;
     }
     for entity in &described.entities {
         if let Err(error) = ctx.describe_entity(entity.clone()).await {
-            tracing::warn!("an AirGradient sensor couldn't be added: {}", error.0);
+            tracing::warn!("an AirGradient sensor could not be added: {}", error.0);
             return false;
         }
     }

@@ -53,7 +53,7 @@ pub(crate) fn decode(mower: &LawnMowerTopics, message: Message) -> Option<Result
         decode_text(message.payload, &mower.activity_value_template).and_then(|said| {
             MowerActivity::parse(said.trim())
                 .map(|activity| State::LawnMower(LawnMowerState { activity }))
-                .ok_or_else(|| format!("{said:?} isn't something a mower does"))
+                .ok_or_else(|| format!("{said:?} is not something a mower does"))
         })
     })
 }

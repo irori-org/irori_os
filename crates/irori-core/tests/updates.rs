@@ -211,13 +211,13 @@ async fn installs_on_one_protocol_take_turns() {
         .collect();
     assert!(waiting.contains(&(b.clone(), 1)), "{waiting:?}");
     assert!(waiting.contains(&(deaf.clone(), 2)), "{waiting:?}");
-    eventually("the first plug says it's installing", || {
+    eventually("the first plug says it is installing", || {
         state(&core, &a).is_some_and(|plug| plug.in_progress)
     })
     .await;
     assert!(
         matches!(install(&core, &a).await, Err(CallError::NotSupported(why)) if why.contains("already")),
-        "an install that's running isn't started again"
+        "an install that is running is not started again"
     );
 
     eventually("both plugs are on version 2", || {
@@ -229,7 +229,7 @@ async fn installs_on_one_protocol_take_turns() {
     assert_eq!(AT_ONCE.load(Ordering::SeqCst), 1, "never two at once");
     assert!(
         matches!(install(&core, &a).await, Err(CallError::NotSupported(why)) if why.contains("no update")),
-        "an up-to-date plug isn't sent an install to sit on"
+        "an up-to-date plug is not sent an install to sit on"
     );
 
     // The deaf plug took its turn last, said nothing, and was given up on.

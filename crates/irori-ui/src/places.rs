@@ -32,7 +32,7 @@ const THINGS_THAT_TRAVEL: usize = 80;
 pub fn name_of(typed: &str) -> Result<Name, String> {
     match Name::try_from(typed.trim()) {
         Ok(name) => Ok(name),
-        Err(_) if typed.trim().is_empty() => Err("A name can't be empty.".to_owned()),
+        Err(_) if typed.trim().is_empty() => Err("A name is required.".to_owned()),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -48,7 +48,8 @@ pub fn floor_draft(name: &str, level: &str) -> Result<(Name, i8), String> {
         }
     })?;
     let level = level.trim().parse::<i8>().map_err(|_| {
-        "A floor's level is a whole number: 0 for the entrance, 1 above it, -1 below.".to_owned()
+        "A floor's level is an integer: 0 for the entrance level, 1 above it, -1 below it."
+            .to_owned()
     })?;
     Ok((name, level))
 }
@@ -392,8 +393,8 @@ pub fn Section() -> impl IntoView {
                 view! {
                     {floors.is_empty().then(|| view! {
                         <p class="muted small places-note">
-                            "No floors yet. A floor is a level of the home; the areas on it come "
-                            "after. Level 0 is the entrance, 1 above it, -1 below."
+                            "No floors yet. A floor is a level of the home and contains areas. "
+                            "Level 0 is the entrance level, 1 is above it and -1 is below it."
                         </p>
                     })}
                     {floors
@@ -434,7 +435,7 @@ pub fn Section() -> impl IntoView {
                             places,
                             None,
                             unassigned,
-                            "Nothing here. Drag a device out of its area to unplace it.",
+                            "No devices. Drag a device out of its area to unassign it.",
                             travels,
                         )}
                     </div>
@@ -921,7 +922,7 @@ mod tests {
         assert!(
             floor_draft("Cellar", "below")
                 .expect_err("not a number")
-                .starts_with("A floor's level is a whole number")
+                .starts_with("A floor's level is an integer")
         );
     }
 

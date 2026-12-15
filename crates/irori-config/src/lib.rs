@@ -202,7 +202,7 @@ impl Store {
         if let Err(error) = self.save_secrets(secrets) {
             if self.save_users(&previous).is_err() {
                 return Err(std::io::Error::other(format!(
-                    "{error}; also couldn't restore users.toml"
+                    "{error}; also could not restore users.toml"
                 )));
             }
             return Err(error);
@@ -313,7 +313,7 @@ impl Store {
             };
             if !restored {
                 return Err(std::io::Error::other(format!(
-                    "{error}; also couldn't restore extensions/{extension}.toml"
+                    "{error}; also could not restore extensions/{extension}.toml"
                 )));
             }
             return Err(error);
@@ -375,7 +375,7 @@ impl Store {
             tracing::warn!(
                 room = %room,
                 floor = %floor,
-                "room names a floor that isn't there; it's listed without a floor"
+                "room names a floor that is not there; it is listed without a floor"
             );
         }
         self.missing_floors = missing_floors;
@@ -395,7 +395,7 @@ impl Store {
             tracing::warn!(
                 user = %user,
                 room = %room,
-                "users.toml gives a room that isn't there; they have one room fewer until it is made"
+                "users.toml gives a room that is not there; they have one room fewer until it is made"
             );
         }
         self.missing_rooms = missing_rooms;
@@ -419,7 +419,7 @@ impl Store {
                         Err(e) => {
                             problems.push(Problem {
                                 file: "extensions".to_owned(),
-                                reason: format!("can't list it: {e}"),
+                                reason: format!("cannot list it: {e}"),
                             });
                             return problems;
                         }
@@ -431,7 +431,7 @@ impl Store {
             Err(e) => {
                 problems.push(Problem {
                     file: "extensions".to_owned(),
-                    reason: format!("can't read it: {e}"),
+                    reason: format!("cannot read it: {e}"),
                 });
                 return problems;
             }
@@ -463,7 +463,7 @@ impl Store {
                 continue;
             }
             let parsed = std::fs::read_to_string(&path)
-                .map_err(|e| format!("can't read it: {e}"))
+                .map_err(|e| format!("cannot read it: {e}"))
                 .and_then(|text| files::read_extension(&text));
             match parsed {
                 Ok(value) => {
@@ -494,7 +494,7 @@ impl Store {
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(format!("can't read {}: {e}", path.display())),
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
         };
         match file {
             File::Irori => self.irori.value = files::read_irori(&text)?,
@@ -601,7 +601,7 @@ impl Store {
                 discard(&prepared);
                 return Err(std::io::Error::new(
                     kind,
-                    format!("couldn't put {file} in place ({landed}): {e}"),
+                    format!("could not put {file} in place ({landed}): {e}"),
                 ));
             }
             written.push(*file);

@@ -85,10 +85,10 @@ impl Firmware {
     pub(super) fn call(&mut self, service: &Service, now: Instant) -> Result<&'static str, String> {
         match service {
             Service::UpdateInstall if self.flashing_since.is_some() => {
-                return Err("it's already installing".to_owned());
+                return Err("it is already installing".to_owned());
             }
             Service::UpdateInstall if self.latest == self.installed => {
-                return Err("it's up to date".to_owned());
+                return Err("it is up to date".to_owned());
             }
             Service::UpdateInstall => {
                 self.flashing_since = Some(now);

@@ -62,12 +62,12 @@ many homes. [Why not `rs-matter`](#why-wrap-a-server-instead-of-rs-matter) is be
 code is the 11 digits (dashes and spaces are fine) or the text of a QR code (`MT:…`). A typo is
 caught at once: the last digit is a check digit.
 
-- **It's set up in another app** (the common case). Share it from there, which gives a fresh
+- **It is set up in another app** (the common case). Share it from there, which gives a fresh
   code good for about 15 minutes. It stays in that app too:
   - Google Home: the device → Settings → Linked Matter apps & services → Link apps & services.
   - Apple Home: the device → Settings → Turn On Pairing Mode.
   - Home Assistant: the device → Share device.
-- **It's new, or reset**: the code printed on it or its box. The form also shows Bluetooth, the
+- **It is new, or reset**: the code printed on it or its box. The form also shows Bluetooth, the
   Wi-Fi network and the Thread network, the same settings as behind the gear icon, so they can be
   set right there. Each is a section that folds away once it's set:
   - A wired device, or one already on the network, needs neither.

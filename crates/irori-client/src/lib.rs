@@ -153,12 +153,12 @@ impl Builder {
         }
         if let Some(pem) = &self.ca_pem {
             let cert = reqwest::Certificate::from_pem(pem).map_err(|error| {
-                Error::message(format!("couldn't read the CA certificate: {error}"))
+                Error::message(format!("could not read the CA certificate: {error}"))
             })?;
             builder = builder.add_root_certificate(cert);
         }
         let http = builder.build().map_err(|error| {
-            Error::message(format!("couldn't prepare the HTTP client: {error}"))
+            Error::message(format!("could not prepare the HTTP client: {error}"))
         })?;
         Ok(Client {
             http,
@@ -338,7 +338,7 @@ impl Client {
         }
         serde_json::from_slice(&bytes).map_err(|error| {
             Error::message(format!(
-                "Irori sent something this client can't read: {error}"
+                "Irori sent something this client cannot read: {error}"
             ))
         })
     }
@@ -392,7 +392,7 @@ impl Client {
         };
         let session = response.json().await.map_err(|error| {
             Error::message(format!(
-                "Irori sent something this client can't read: {error}"
+                "Irori sent something this client cannot read: {error}"
             ))
         })?;
         Ok((session, cookie))
@@ -412,7 +412,7 @@ impl Client {
         }
         response.json().await.map_err(|error| {
             Error::message(format!(
-                "Irori sent something this client can't read: {error}"
+                "Irori sent something this client cannot read: {error}"
             ))
         })
     }
@@ -459,7 +459,7 @@ impl Client {
         request
             .send()
             .await
-            .map_err(|error| Error::message(format!("couldn't reach {}: {error}", self.origin)))
+            .map_err(|error| Error::message(format!("could not reach {}: {error}", self.origin)))
     }
 }
 
@@ -672,7 +672,7 @@ mod tests {
     async fn an_error_body_is_the_servers_sentence() {
         let (origin, _) = serve(
             StatusCode::FORBIDDEN,
-            r#"{"error":"a token can't change how the home is set up","code":"token"}"#,
+            r#"{"error":"a token cannot change how the home is set up","code":"token"}"#,
             false,
         )
         .await;
@@ -682,7 +682,7 @@ mod tests {
             .await
             .expect_err("refused");
         assert_eq!(error.status, Some(403));
-        assert!(error.message.contains("token can't change"));
+        assert!(error.message.contains("token cannot change"));
         assert_eq!(error.code.as_deref(), Some("token"));
     }
 

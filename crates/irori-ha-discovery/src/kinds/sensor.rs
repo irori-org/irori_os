@@ -94,7 +94,7 @@ fn read(payload: &[u8], topics: &SensorTopics) -> Result<State, String> {
         other => Some(SensorValue::Text(other.to_string())),
     };
     let value = match (
-        value.ok_or("sensor value couldn't be read")?,
+        value.ok_or("sensor value could not be read")?,
         topics.conversion,
     ) {
         (SensorValue::Number(n), Some(conversion)) => SensorValue::Number(conversion.to_model(n)),

@@ -397,7 +397,7 @@ impl Drop for CliUrlGuard {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                tracing::warn!(path = %self.path.display(), %error, "couldn't remove cli.url")
+                tracing::warn!(path = %self.path.display(), %error, "could not remove cli.url")
             }
         }
     }
@@ -419,7 +419,7 @@ fn write_cli_url(data: &std::path::Path, address: SocketAddr, tls: bool) {
     let path = data.join("cli.url");
     let body = format!("{}\n", cli_origin(address, tls));
     if let Err(error) = std::fs::write(&path, body) {
-        tracing::warn!(path = %path.display(), %error, "couldn't write cli.url");
+        tracing::warn!(path = %path.display(), %error, "could not write cli.url");
     }
 }
 
@@ -585,7 +585,7 @@ async fn shutdown_signal(restart: Arc<Notify>) {
 #[cfg(unix)]
 fn restart_process(bind: SocketAddr, carry_bind: bool) -> anyhow::Result<()> {
     use std::os::unix::process::CommandExt;
-    let current = self_update::exe().context("can't find what to restart")?;
+    let current = self_update::exe().context("cannot find what to restart")?;
     let mut command = std::process::Command::new(current);
     command.args(restart_args());
     if carry_bind {

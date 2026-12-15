@@ -1,7 +1,7 @@
 [extension]
 id = "bambu"
 name = "Bambu Lab"
-version = "0.1.0"
+version = "0.1.1"
 # The core after 1.6.0 is the first that clears a secret when the address it was entered for
 # changes (`x-irori-secret-for`), so the access code is never sent to another address. The
 # Home Assistant bridge asks for 1.7.0 for the same reason.
