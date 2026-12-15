@@ -578,6 +578,9 @@ pub enum HelperKind {
     /// How long, how often or how much of the time something was a value:
     /// `--set source=… --set is=true --set measure=time`.
     History,
+    /// How damp an outside wall's coldest spot is: `--set indoor_temperature=…
+    /// --set indoor_humidity=… --set outdoor_temperature=… --set calibration_factor=2`.
+    MouldRisk,
 }
 
 impl HelperKind {
@@ -605,6 +608,7 @@ impl HelperKind {
             Self::Derivative => "derivatives",
             Self::Statistics => "statistics",
             Self::History => "history",
+            Self::MouldRisk => "mould_risk",
         }
     }
 }

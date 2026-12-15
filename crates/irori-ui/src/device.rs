@@ -6,8 +6,8 @@
 //! entities belong to it.
 
 use irori_types::{
-    Area, AreaId, Availability, Capabilities, Device, Entity, EntityCategory, EntityId,
-    EntityState, SensorValue, State, StateClass,
+    Area, AreaId, Availability, Capabilities, Device, Entity, EntityGroup, EntityId, EntityState,
+    SensorValue, State, StateClass,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -172,7 +172,8 @@ fn twin_of(home: &Home, twin: &irori_types::DeviceId) -> (String, Option<String>
     }
 }
 
-/// The device's entities, in the order the list pages use them.
+/// The device's entities, in the order its page lists them: by group, then the device's own
+/// entity, then by name. (The list pages keep their own order, by category and name.)
 fn of_device(home: &Home, device: &Device) -> Vec<Entity> {
     let mut entities: Vec<Entity> = home
         .entities
@@ -180,11 +181,93 @@ fn of_device(home: &Home, device: &Device) -> Vec<Entity> {
         .filter(|entity| entity.device_id.as_ref() == Some(&device.id))
         .cloned()
         .collect();
-    // What the device is for first, then its settings and diagnostics.
-    entities.sort_by(|a, b| {
-        (a.entity_category, &a.name, &a.id).cmp(&(b.entity_category, &b.name, &b.id))
-    });
+    // By group, as the page lists them; in each, the device's own entity first (the one named
+    // after it), then by name.
+    let key = |entity: &Entity| {
+        (
+            group_of(entity),
+            entity.name != device.name,
+            entity.name.to_string(),
+            entity.id.clone(),
+        )
+    };
+    entities.sort_by_cached_key(key);
     entities
+}
+
+/// Where an entity is listed on its device's page.
+fn group_of(entity: &Entity) -> EntityGroup {
+    EntityGroup::of(entity.capabilities.kind(), entity.entity_category)
+}
+
+/// One thing in a group: an entity's row, or a table of the entities that share its title.
+#[derive(Debug, Clone, PartialEq)]
+enum Item {
+    Row(Box<Entity>),
+    Table(String, Vec<Entity>),
+}
+
+/// The device's entities in their groups, in the order given, each group with something in it.
+/// Entities that share a table become one grid, in the group of the first of them and where it
+/// would have been, so a table is never split between groups.
+fn in_groups(entities: Vec<Entity>) -> Vec<(EntityGroup, Vec<Item>)> {
+    let mut items: Vec<(EntityGroup, Item)> = Vec::new();
+    for entity in entities {
+        let title = entity.table.as_ref().map(|cell| cell.title.clone());
+        let table = title.as_ref().and_then(|title| {
+            items.iter_mut().find_map(|(_, item)| match item {
+                Item::Table(t, members) if t == title => Some(members),
+                _ => None,
+            })
+        });
+        match (title, table) {
+            (_, Some(members)) => members.push(entity),
+            (Some(title), None) => {
+                items.push((group_of(&entity), Item::Table(title, vec![entity])))
+            }
+            (None, None) => items.push((group_of(&entity), Item::Row(Box::new(entity)))),
+        }
+    }
+    let mut groups: Vec<(EntityGroup, Vec<Item>)> = Vec::new();
+    for (group, item) in items {
+        match groups.iter_mut().find(|(g, _)| *g == group) {
+            Some((_, members)) => members.push(item),
+            None => groups.push((group, vec![item])),
+        }
+    }
+    groups.sort_by_key(|(group, _)| *group);
+    groups
+}
+
+/// How many entities a group holds, counting each of a table's.
+fn entity_count(items: &[Item]) -> usize {
+    items
+        .iter()
+        .map(|item| match item {
+            Item::Row(_) => 1,
+            Item::Table(_, members) => members.len(),
+        })
+        .sum()
+}
+
+/// What a group has above it on the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heading {
+    /// Nothing: the page's only group is its Controls or its Sensors.
+    None,
+    /// The group's title.
+    Plain,
+    /// A fold, closed until clicked, with the title and how many entities are in it.
+    Folded(usize),
+}
+
+/// The heading of `group`, given whether it is the page's only group.
+fn heading(group: EntityGroup, items: &[Item], only: bool) -> Heading {
+    match group {
+        EntityGroup::Controls | EntityGroup::Sensors if only => Heading::None,
+        EntityGroup::Diagnostics if !only => Heading::Folded(entity_count(items)),
+        _ => Heading::Plain,
+    }
 }
 
 /// Which of the things on this page that are a person's to decide is being changed.
@@ -620,8 +703,10 @@ fn page(
                 })
                 .into_any()
             } else {
-                // What the device is for, then its settings and diagnostics under their own
-                // headings, as the protocol marked them.
+                // Controls, Sensors, Settings, then Diagnostics, each under its heading.
+                // A page with only controls or only sensors needs no heading: the card's title
+                // says enough. Diagnostics start folded away, with their count, unless they're
+                // all the page has.
                 let row = move |entity: Entity| {
                     view! {
                         <EntityRow
@@ -632,52 +717,37 @@ fn page(
                         />
                     }
                 };
-                let (main, rest): (Vec<_>, Vec<_>) =
-                    entities.into_iter().partition(|e| e.entity_category.is_none());
-                let (settings, diagnostics): (Vec<_>, Vec<_>) = rest
-                    .into_iter()
-                    .partition(|e| e.entity_category == Some(EntityCategory::Config));
-                // Entities that share a table are drawn as one grid, where the first of them
-                // would have been; the rest are a row each.
-                let rows = move |group: Vec<Entity>| {
-                    let mut tables: Vec<(String, Vec<Entity>)> = Vec::new();
-                    let mut order: Vec<Result<Entity, usize>> = Vec::new();
-                    for entity in group {
-                        match entity.table.as_ref().map(|cell| cell.title.clone()) {
-                            None => order.push(Ok(entity)),
-                            Some(title) => match tables.iter().position(|(t, _)| *t == title) {
-                                Some(at) => tables[at].1.push(entity),
-                                None => {
-                                    order.push(Err(tables.len()));
-                                    tables.push((title, vec![entity]));
-                                }
-                            },
-                        }
-                    }
-                    order
+                let rows = move |items: Vec<Item>| {
+                    items
                         .into_iter()
                         .map(|item| match item {
-                            Ok(entity) => row(entity).into_any(),
-                            Err(at) => {
-                                let (title, members) = tables[at].clone();
-                                entity_table(title, members)
-                            }
+                            Item::Row(entity) => row(*entity).into_any(),
+                            Item::Table(title, members) => entity_table(title, members),
                         })
                         .collect_view()
                 };
-                let section = move |title: &'static str, group: Vec<Entity>| {
-                    (!group.is_empty()).then(|| {
-                        view! {
-                            <h3 class="entity-group">{title}</h3>
-                            {rows(group)}
+                let groups = in_groups(entities);
+                let only = groups.len() == 1;
+                groups
+                    .into_iter()
+                    .map(|(group, items)| match heading(group, &items, only) {
+                        Heading::None => rows(items).into_any(),
+                        Heading::Folded(count) => view! {
+                            <details class="entity-fold">
+                                <summary class="entity-group">
+                                    {format!("{} ({count})", group.title())}
+                                </summary>
+                                {rows(items)}
+                            </details>
                         }
+                        .into_any(),
+                        Heading::Plain => view! {
+                            <h3 class="entity-group">{group.title()}</h3>
+                            {rows(items)}
+                        }
+                        .into_any(),
                     })
-                };
-                view! {
-                    {rows(main)}
-                    {section("Settings", settings)}
-                    {section("Diagnostics", diagnostics)}
-                }
+                    .collect_view()
                 .into_any()
             }}
             {also_has.map(|text| view! { <p class="muted small">{text}</p> })}
@@ -1936,6 +2006,168 @@ mod tests {
             states: vec![state],
             ..Home::default()
         }
+    }
+
+    /// One of the radar's entities: `kind` is `switch`, `button`, `event` or `binary_sensor`.
+    fn one(kind: &str, name: &str, category: Option<irori_types::EntityCategory>) -> Entity {
+        let capabilities = match kind {
+            "switch" => {
+                Capabilities::Switch(irori_types::SwitchCapabilities { device_class: None })
+            }
+            "button" => {
+                Capabilities::Button(irori_types::ButtonCapabilities { device_class: None })
+            }
+            "event" => Capabilities::Event(irori_types::EventCapabilities {
+                event_types: vec!["pressed".to_owned()],
+                device_class: None,
+            }),
+            _ => Capabilities::BinarySensor(BinarySensorCapabilities { device_class: None }),
+        };
+        let slug = name.to_lowercase().replace(' ', "_");
+        Entity {
+            id: format!("{}.radar_{slug}", capabilities.kind())
+                .parse()
+                .expect("a valid entity id"),
+            unique_id: format!("radar-{slug}").parse().expect("a valid unique id"),
+            name: name.parse().expect("a valid name"),
+            capabilities,
+            entity_category: category,
+            ..entity()
+        }
+    }
+
+    fn in_table(mut entity: Entity, row: &str) -> Entity {
+        entity.table = Some(irori_types::TableCell {
+            title: "Zones".to_owned(),
+            row: row.to_owned(),
+            column: "Occupied".to_owned(),
+        });
+        entity
+    }
+
+    /// The page as names under headings, a table as its title and its members.
+    fn outline(entities: Vec<Entity>) -> Vec<(&'static str, Vec<String>)> {
+        let home = Home {
+            devices: vec![device()],
+            entities,
+            ..Home::default()
+        };
+        in_groups(of_device(&home, &device()))
+            .into_iter()
+            .map(|(group, items)| {
+                let names = items
+                    .into_iter()
+                    .map(|item| match item {
+                        Item::Row(entity) => entity.name.to_string(),
+                        Item::Table(title, members) => format!(
+                            "{title}: {}",
+                            members
+                                .iter()
+                                .map(|m| m.name.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    })
+                    .collect();
+                (group.title(), names)
+            })
+            .collect()
+    }
+
+    /// What you operate apart from what you read, as Home Assistant's device page has them:
+    /// the switch and button under Controls, the readings and events under Sensors, settings
+    /// and diagnostics after them. The device's own entity, named after it, leads its group.
+    #[test]
+    fn entities_are_grouped_controls_sensors_settings_diagnostics() {
+        use irori_types::EntityCategory::{Config, Diagnostic};
+        let page = outline(vec![
+            one("binary_sensor", "Signal lost", Some(Diagnostic)),
+            one("binary_sensor", "Moving", None),
+            one("switch", "Auto calibrate", Some(Config)),
+            one("button", "Restart", None),
+            one("event", "Tapped", None),
+            one("switch", "Radar", None),
+            one("switch", "Bluetooth", None),
+            one("binary_sensor", "Still", None),
+        ]);
+        assert_eq!(
+            page,
+            [
+                (
+                    "Controls",
+                    vec!["Radar".into(), "Bluetooth".into(), "Restart".into()]
+                ),
+                (
+                    "Sensors",
+                    vec!["Moving".into(), "Still".into(), "Tapped".into()]
+                ),
+                ("Settings", vec!["Auto calibrate".into()]),
+                ("Diagnostics", vec!["Signal lost".into()]),
+            ]
+        );
+    }
+
+    /// A group with nothing in it isn't there, and a table is never split between groups: it
+    /// goes where its first member would, with all its members, even one marked a diagnostic.
+    #[test]
+    fn a_table_stays_whole_in_the_group_of_its_first_member() {
+        use irori_types::EntityCategory::Diagnostic;
+        let page = outline(vec![
+            in_table(one("binary_sensor", "Zone 2", Some(Diagnostic)), "2"),
+            in_table(one("binary_sensor", "Zone 1", None), "1"),
+            one("binary_sensor", "Moving", None),
+            one("binary_sensor", "Uptime alarm", Some(Diagnostic)),
+        ]);
+        assert_eq!(
+            page,
+            [
+                (
+                    "Sensors",
+                    vec!["Moving".into(), "Zones: Zone 1, Zone 2".into()]
+                ),
+                ("Diagnostics", vec!["Uptime alarm".into()]),
+            ]
+        );
+        assert_eq!(
+            entity_count(
+                &in_groups(vec![
+                    in_table(one("binary_sensor", "Zone 1", None), "1"),
+                    in_table(one("binary_sensor", "Zone 2", None), "2"),
+                    one("binary_sensor", "Moving", None),
+                ])[0]
+                    .1
+            ),
+            3
+        );
+    }
+
+    /// A page with only controls or only sensors needs no heading; Diagnostics folds, with its
+    /// count, unless it is all the page has.
+    #[test]
+    fn headings_are_left_out_alone_and_diagnostics_fold() {
+        use irori_types::EntityCategory::Diagnostic;
+        let items = |entities: Vec<Entity>| -> Vec<Item> {
+            in_groups(entities).into_iter().flat_map(|(_, items)| items).collect()
+        };
+        let readings = items(vec![
+            in_table(one("binary_sensor", "Zone 1", None), "1"),
+            in_table(one("binary_sensor", "Zone 2", None), "2"),
+            one("binary_sensor", "Uptime alarm", None),
+        ]);
+        for group in [EntityGroup::Controls, EntityGroup::Sensors] {
+            assert_eq!(heading(group, &readings, true), Heading::None, "{group:?}");
+            assert_eq!(heading(group, &readings, false), Heading::Plain, "{group:?}");
+        }
+        assert_eq!(heading(EntityGroup::Settings, &readings, true), Heading::Plain);
+        let diagnostics = items(vec![one("binary_sensor", "Signal lost", Some(Diagnostic))]);
+        assert_eq!(
+            heading(EntityGroup::Diagnostics, &readings, false),
+            Heading::Folded(3)
+        );
+        assert_eq!(
+            heading(EntityGroup::Diagnostics, &diagnostics, true),
+            Heading::Plain
+        );
     }
 
     /// The rule that keeps a half-typed name on the page. A presence sensor reports every
