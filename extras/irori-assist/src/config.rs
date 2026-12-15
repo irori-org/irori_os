@@ -55,6 +55,8 @@ pub enum Mode {
     Off,
     Local,
     Cloud,
+    /// The person's own Claude Code on this machine, signed in to their Claude subscription.
+    Subscription,
 }
 
 /// A cloud preset. `Compatible` is any OpenAI-shaped endpoint the person names.
@@ -97,7 +99,24 @@ pub struct AssistantFile {
     pub local: LocalFile,
     #[serde(default)]
     pub cloud: CloudFile,
+    #[serde(default)]
+    pub subscription: SubscriptionFile,
 }
+
+/// What Irori asks of Claude Code. Both are left empty to use Claude Code's own defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubscriptionFile {
+    /// A model alias such as `sonnet` or `opus`, or a full model name.
+    #[serde(default)]
+    pub model: String,
+    /// One of [`EFFORTS`].
+    #[serde(default)]
+    pub effort: String,
+}
+
+/// The effort levels Claude Code accepts.
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,6 +173,7 @@ impl Default for AssistantFile {
             instructions: String::new(),
             local: LocalFile::default(),
             cloud: CloudFile::default(),
+            subscription: SubscriptionFile::default(),
         }
     }
 }
@@ -197,6 +217,19 @@ impl AssistantFile {
         self.cloud.model = self.cloud.model.trim().to_owned();
         if self.cloud.model.len() > 128 {
             return Err("a cloud model name is too long".to_owned());
+        }
+        self.subscription.model = self.subscription.model.trim().to_owned();
+        let model = &self.subscription.model;
+        let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '[' | ']');
+        if model.len() > 64 || !model.chars().all(named) {
+            return Err(
+                "a Claude model is an alias such as sonnet, or a full model name".to_owned(),
+            );
+        }
+        self.subscription.effort = self.subscription.effort.trim().to_lowercase();
+        let effort = &self.subscription.effort;
+        if !effort.is_empty() && !EFFORTS.contains(&effort.as_str()) {
+            return Err(format!("an effort is one of {}", EFFORTS.join(", ")));
         }
         Ok(self)
     }
@@ -278,6 +311,25 @@ pub fn library_page(tag: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_claude_subscription_is_read_and_checked() {
+        let file = AssistantFile::parse(
+            "mode = \"subscription\"\n[subscription]\nmodel = \" sonnet \"\neffort = \"High\"\n",
+        )
+        .expect("a valid file");
+        assert_eq!(file.mode, Mode::Subscription);
+        assert_eq!(file.subscription.model, "sonnet");
+        assert_eq!(file.subscription.effort, "high");
+        assert!(AssistantFile::parse("[subscription]\neffort = \"extreme\"").is_err());
+        assert!(AssistantFile::parse("[subscription]\nmodel = \"a b; rm\"").is_err());
+        assert!(
+            AssistantFile::default()
+                .to_toml()
+                .expect("toml")
+                .contains("[subscription]")
+        );
+    }
 
     #[test]
     fn a_missing_file_is_the_small_default() {

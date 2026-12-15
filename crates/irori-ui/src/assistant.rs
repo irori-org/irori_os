@@ -1191,6 +1191,7 @@ pub fn Chat(
 pub enum Side {
     Local,
     Cloud,
+    Subscription,
 }
 
 /// Which side of the Settings card is showing. `None` until the first status says which model
@@ -1201,10 +1202,28 @@ pub struct ModelSide(pub RwSignal<Option<Side>>);
 
 /// The side the card opens on: the one whose model is in use, and this machine when none is.
 fn first_side(mode: &str) -> Side {
-    if mode == "cloud" {
-        Side::Cloud
-    } else {
-        Side::Local
+    match mode {
+        "cloud" => Side::Cloud,
+        "subscription" => Side::Subscription,
+        _ => Side::Local,
+    }
+}
+
+/// What Settings says of Claude Code, in a few words.
+fn claude_words(sub: &api::SubscriptionStatus) -> String {
+    let version = sub.version.clone().unwrap_or_default();
+    match sub.state.as_str() {
+        "not_found" => "Claude Code not found".to_owned(),
+        "too_old" => format!(
+            "Claude Code {version} is too old. Irori needs {} or newer. Run `claude update` in a \
+             terminal.",
+            sub.min_version
+        ),
+        "installed" => format!("Claude Code {version} found. Checking whether it is signed in…"),
+        "not_signed_in" => "Not signed in".to_owned(),
+        "ready" => format!("Ready (Claude Code {version})"),
+        "broken" => sub.problem.clone(),
+        _ => "Checking Claude Code…".to_owned(),
     }
 }
 
@@ -1218,6 +1237,11 @@ pub fn Section() -> impl IntoView {
     let preset = RwSignal::new("openai".to_owned());
     let base_url = RwSignal::new(String::new());
     let model = RwSignal::new(String::new());
+    let claude_model = RwSignal::new(String::new());
+    let claude_effort = RwSignal::new(String::new());
+    // The line the installer printed last, and whether its steps are being asked about.
+    let claude_line = RwSignal::new(String::new());
+    let confirming = RwSignal::new(false);
     let api_key = RwSignal::new(String::new());
     // As typed: a number of tokens, checked when it is applied.
     let context = RwSignal::new(String::new());
@@ -1238,6 +1262,8 @@ pub fn Section() -> impl IntoView {
         preset.set(status.preset.clone());
         base_url.set(status.base_url.clone());
         model.set(status.cloud_model.clone());
+        claude_model.set(status.subscription.model.clone());
+        claude_effort.set(status.subscription.effort.clone());
     };
 
     // The fields follow the first status to arrive, and after that only what this card saved:
@@ -1419,6 +1445,31 @@ pub fn Section() -> impl IntoView {
         });
     };
     let ollama_up = move || status().is_some_and(|status| status.ollama == "up");
+    let claude_state = move || status().map(|status| status.subscription.state).unwrap_or_default();
+    // Looking at Claude Code again: its version and whether it is signed in.
+    let claude_check = move || {
+        change(Box::pin(async { api::assistant_claude_check().await }), false);
+    };
+    // Only after the person confirmed the steps shown.
+    let claude_install = move || {
+        confirming.set(false);
+        claude_line.set("Starting".to_owned());
+        change(
+            Box::pin(async move {
+                api::assistant_claude_install(move |line| claude_line.set(line)).await?;
+                api::assistant_claude_check().await
+            }),
+            false,
+        );
+    };
+    // Opening the Claude side looks at the install, so what it says is current.
+    Effect::new(move |previous: Option<Side>| {
+        let now = side.get();
+        if loaded.get() && now == Side::Subscription && previous != Some(now) {
+            claude_check();
+        }
+        now
+    });
     // The models the provider says its key can use, suggested in the model box. Irori asks,
     // with the key typed or the one it keeps; an answer for fields since changed is dropped.
     let suggested = RwSignal::new(Vec::<String>::new());
@@ -1448,18 +1499,27 @@ pub fn Section() -> impl IntoView {
     view! {
         <div class="assistant-card">
             <p class="muted small">
-                "Answers questions about the home, using a model on this machine or a cloud API. \
-                 It cannot control devices. Until a model is ready, Ask opens this section."
+                "Answers questions about the home, using a model on this machine, a cloud API or \
+                 your Claude subscription. It cannot control devices. Until a model is ready, \
+                 Ask opens this section."
             </p>
             {move || trouble.get().map(|why| view! { <p class="banner">{why}</p> })}
             <div
                 class="modes"
                 role="radiogroup"
                 aria-label="Where the model runs"
-                style=move || format!("--at: {}", if side.get() == Side::Cloud { 1 } else { 0 })
+                style=move || format!("--n: 3; --at: {}", match side.get() {
+                    Side::Local => 0,
+                    Side::Cloud => 1,
+                    Side::Subscription => 2,
+                })
             >
                 <span class="modes-thumb"></span>
-                {[(Side::Local, "local", "On this machine"), (Side::Cloud, "cloud", "Cloud model")]
+                {[
+                    (Side::Local, "local", "On this machine"),
+                    (Side::Cloud, "cloud", "Cloud model"),
+                    (Side::Subscription, "subscription", "Claude subscription"),
+                ]
                     .into_iter()
                     .map(|(which, mode, words)| view! {
                         <button
@@ -1958,6 +2018,189 @@ pub fn Section() -> impl IntoView {
                                 }.into_any()
                             }}
                         </div>
+                    </form>
+                }
+                .into_any(),
+                Side::Subscription => view! {
+                    <form class="mode-body about-form" on:submit=move |event: ev::SubmitEvent| {
+                        event.prevent_default();
+                        save(serde_json::json!({
+                            "mode": "subscription",
+                            "subscription_model": claude_model.get_untracked(),
+                            "subscription_effort": claude_effort.get_untracked(),
+                        }));
+                    }>
+                        <p class="muted small">
+                            "Irori runs the Claude Code program that is installed on this machine, \
+                             as you, and asks it your questions. Your Claude sign-in stays inside \
+                             Claude Code: Irori never reads, copies or stores it, and does not \
+                             contact Anthropic itself. This is for your own use on your own \
+                             machine. Do not share it with other people, and Anthropic's terms \
+                             for your plan apply. Your plan's usage limits are used."
+                        </p>
+                        <div class="field">
+                            <span>"CLAUDE CODE"</span>
+                            <p class="assistant-ollama-state"
+                                class:ok=move || claude_state() == "ready">
+                                {move || status()
+                                    .map(|status| claude_words(&status.subscription))
+                                    .unwrap_or_default()}
+                            </p>
+                        </div>
+                        // Not there, or too old: Irori offers to install it, and shows what
+                        // that does before it does anything.
+                        {move || {
+                            let sub = status().map(|status| status.subscription)?;
+                            if !matches!(sub.state.as_str(), "not_found" | "too_old") {
+                                return None;
+                            }
+                            if !sub.can_install {
+                                return Some(view! {
+                                    <p class="muted small">
+                                        "Irori can install Claude Code on macOS and Linux. On this \
+                                         system, follow the steps at "
+                                        <a href="https://code.claude.com/docs/en/setup"
+                                            target="_blank" rel="noopener">
+                                            "code.claude.com/docs/en/setup"
+                                        </a>
+                                        "."
+                                    </p>
+                                }.into_any());
+                            }
+                            if !confirming.get() {
+                                return Some(view! {
+                                    <div class="assistant-actions">
+                                        <button type="button" class="quiet-button"
+                                            disabled=move || busy.get()
+                                            on:click=move |_| confirming.set(true)>
+                                            "Install Claude Code…"
+                                        </button>
+                                        <button type="button" class="quiet-button"
+                                            disabled=move || busy.get()
+                                            on:click=move |_| claude_check()>
+                                            "Check again"
+                                        </button>
+                                    </div>
+                                }.into_any());
+                            }
+                            Some(view! {
+                                <div class="assistant-ollama">
+                                    <p class="muted small">"Installing does these two things, and nothing else:"</p>
+                                    <ol class="muted small">
+                                        {sub.install_steps.into_iter()
+                                            .map(|step| view! { <li>{step}</li> })
+                                            .collect_view()}
+                                    </ol>
+                                    <p class="muted small">
+                                        "Irori does not sign you in. Afterwards you run \
+                                         `claude auth login` yourself, in a terminal."
+                                    </p>
+                                    <div class="assistant-actions">
+                                        <button type="button" class="primary"
+                                            disabled=move || busy.get()
+                                            on:click=move |_| claude_install()>
+                                            "Install"
+                                        </button>
+                                        <button type="button" class="quiet-button"
+                                            on:click=move |_| confirming.set(false)>
+                                            "Cancel"
+                                        </button>
+                                    </div>
+                                </div>
+                            }.into_any())
+                        }}
+                        {move || (busy.get() && !claude_line.get().is_empty()).then(|| view! {
+                            <p class="model-check asking" aria-live="polite">
+                                <span class="dots"><i></i><i></i><i></i></span>
+                                {claude_line.get()}
+                            </p>
+                        })}
+                        // Installed but not signed in: signing in is the person's to do.
+                        {move || (claude_state() == "not_signed_in").then(|| {
+                            let command = status()
+                                .map(|status| status.subscription.login_command)
+                                .unwrap_or_default();
+                            view! {
+                                <div class="assistant-ollama">
+                                    <p class="muted small">
+                                        "Run this in a terminal on this machine, as the account \
+                                         Irori runs as, and choose your Claude account:"
+                                    </p>
+                                    <p><code>{command}</code></p>
+                                    <div class="assistant-actions">
+                                        <button type="button" class="quiet-button"
+                                            disabled=move || busy.get()
+                                            on:click=move |_| claude_check()>
+                                            "Check again"
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                        })}
+                        {move || (claude_state() == "broken" || claude_state() == "too_old"
+                            && !status().is_some_and(|status| status.subscription.can_install))
+                            .then(|| view! {
+                                <div class="assistant-actions">
+                                    <button type="button" class="quiet-button"
+                                        disabled=move || busy.get()
+                                        on:click=move |_| claude_check()>
+                                        "Check again"
+                                    </button>
+                                </div>
+                            })}
+                        // Which model and how much effort, when Claude Code is there to use.
+                        {move || (claude_state() == "ready").then(|| {
+                            let sub = status().map(|status| status.subscription).unwrap_or_default();
+                            view! {
+                                <label>
+                                    <span>"MODEL"</span>
+                                    <input type="text" list="claude-models" autocomplete="off"
+                                        placeholder="Claude Code's default"
+                                        prop:value=move || claude_model.get()
+                                        on:input=move |event| claude_model.set(event_target_value(&event)) />
+                                    <datalist id="claude-models">
+                                        {sub.models.into_iter()
+                                            .map(|name| view! { <option value=name></option> })
+                                            .collect_view()}
+                                    </datalist>
+                                </label>
+                                <label>
+                                    <span>"EFFORT"</span>
+                                    <select
+                                        prop:value=move || claude_effort.get()
+                                        on:change=move |event| claude_effort.set(event_target_value(&event))>
+                                        <option value="">"Claude Code's default"</option>
+                                        {sub.efforts.into_iter()
+                                            .map(|name| view! { <option value=name.clone()>{name.clone()}</option> })
+                                            .collect_view()}
+                                    </select>
+                                </label>
+                                <p class="muted small">
+                                    "Every question, with device names and states, automations, \
+                                     the floorplan, Irori's settings and log lines, goes to \
+                                     Claude through your subscription. Drawing a floor from a \
+                                     picture or PDF is not available with this choice: Claude \
+                                     Code is run as text only."
+                                </p>
+                                <div class="assistant-actions end">
+                                    <button type="button" class="quiet-button"
+                                        disabled=move || busy.get()
+                                        on:click=move |_| claude_check()>
+                                        "Check again"
+                                    </button>
+                                    <button type="submit" class="primary" disabled=move || busy.get()>
+                                        {move || if status().is_some_and(|status| status.mode == "subscription") {
+                                            "Save"
+                                        } else {
+                                            "Use my Claude subscription"
+                                        }}
+                                    </button>
+                                </div>
+                            }
+                        })}
+                        {move || status().filter(|status| status.mode == "subscription").map(|status| {
+                            view! { <p class="assistant-detail" class:ok=status.ready>{status.detail}</p> }
+                        })}
                     </form>
                 }
                 .into_any(),

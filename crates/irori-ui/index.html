@@ -3446,11 +3446,11 @@
     .send.stop { background: var(--fg); color: var(--bg); }
 
     /* The Settings card. It folds like the others, and says beside its name how it is set. */
-    .assistant-card .modes { position: relative; display: grid; grid-template-columns: 1fr 1fr;
+    .assistant-card .modes { position: relative; display: grid; grid-template-columns: repeat(var(--n, 2), 1fr);
                              padding: 4px; margin: .9rem 0 1rem; background: var(--sunk);
                              border: 1px solid var(--line); border-radius: 999px; }
     .assistant-card .modes-thumb { position: absolute; top: 4px; bottom: 4px; left: 4px;
-                                   width: calc((100% - 8px) / 2); border-radius: 999px;
+                                   width: calc((100% - 8px) / var(--n, 2)); border-radius: 999px;
                                    background: var(--card); translate: calc(var(--at) * 100%) 0;
                                    box-shadow: 0 1px 3px rgb(0 0 0 / .14);
                                    transition: translate var(--dur-expressive) var(--ease-spring); }

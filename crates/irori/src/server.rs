@@ -307,6 +307,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/assistant/pull", post(assistant::pull))
         .route("/api/assistant/forget", post(assistant::forget))
         .route("/api/assistant/install", post(assistant::install))
+        .route("/api/assistant/claude/check", post(assistant::claude_check))
+        .route(
+            "/api/assistant/claude/install",
+            post(assistant::claude_install),
+        )
         .route("/api/assistant/uninstall", post(assistant::uninstall))
         .route("/api/assistant/log", get(assistant::model_log))
         .route("/api/assistant/load", post(assistant::load))
@@ -11988,6 +11993,7 @@ mod tests {
                 Some(serde_json::json!({ "url": "https://example.com/x.tar.gz" })),
             ),
             ("POST", "/api/assistant/install", None),
+            ("POST", "/api/assistant/claude/install", None),
             (
                 "POST",
                 "/api/areas",
@@ -14547,6 +14553,8 @@ mod tests {
         ("POST", "/api/assistant/pull", Run),
         ("POST", "/api/assistant/forget", Run),
         ("POST", "/api/assistant/install", Run),
+        ("POST", "/api/assistant/claude/check", Run),
+        ("POST", "/api/assistant/claude/install", Run),
         ("POST", "/api/assistant/uninstall", Run),
         ("GET", "/api/assistant/log", Run),
         ("POST", "/api/assistant/load", Run),

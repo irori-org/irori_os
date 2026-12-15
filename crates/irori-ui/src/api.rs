@@ -1957,6 +1957,37 @@ pub struct AssistantStatus {
     pub instructions: String,
     #[serde(default)]
     pub instructions_max: usize,
+    /// The person's own Claude Code, as a way to answer.
+    #[serde(default)]
+    pub subscription: SubscriptionStatus,
+}
+
+/// How Claude Code stands on the machine Irori runs on.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct SubscriptionStatus {
+    /// `not_found`, `too_old`, `installed`, `not_signed_in`, `ready` or `broken`.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub problem: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub min_version: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub effort: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default)]
+    pub login_command: String,
+    #[serde(default)]
+    pub install_steps: Vec<String>,
+    #[serde(default)]
+    pub can_install: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -2223,6 +2254,33 @@ pub async fn assistant_install(mut on: impl FnMut(Progress)) -> Result<(), Strin
                 completed: value["completed"].as_u64().unwrap_or(0),
                 total: value["total"].as_u64().unwrap_or(0),
             });
+        }
+    })
+    .await
+}
+
+/// Looks at Claude Code on the machine Irori runs on again, its sign-in included.
+pub async fn assistant_claude_check() -> Result<AssistantStatus, String> {
+    let response = post("/api/assistant/claude/check")
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if !response.ok() {
+        return match checked(response).await {
+            Err(reason) => Err(reason),
+            Ok(()) => Err("the server refused without a reason".into()),
+        };
+    }
+    response.json().await.map_err(unreachable)
+}
+
+/// Installs Claude Code with Anthropic's installer. `on` hears each line it prints.
+pub async fn assistant_claude_install(mut on: impl FnMut(String)) -> Result<(), String> {
+    stream("/api/assistant/claude/install", &serde_json::json!({}), |event| {
+        if let Streamed::Delta(line) = event
+            && let Ok(value) = serde_json::from_str::<serde_json::Value>(&line)
+        {
+            on(value["status"].as_str().unwrap_or_default().to_owned());
         }
     })
     .await
