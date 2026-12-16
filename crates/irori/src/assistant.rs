@@ -125,6 +125,8 @@ fn dashboard_brief(scope: &str, fresh: bool, home: &str, now: Option<&str>) -> S
 
 /// Marks the `propose_dashboard` call Irori makes for files written with no call after them.
 const IRORI_MADE: &str = "irori_made";
+/// Marks that call when the answer reached its length limit before any call came.
+const CUT_OFF: &str = "cut_off";
 
 /// How the model writes a flow.
 const FLOW_GRAMMAR: &str = "\
@@ -1398,9 +1400,10 @@ async fn answer(
                             let dashboard: String =
                                 sent["dashboard"].to_string().chars().take(400).collect();
                             let made_by_irori = sent[IRORI_MADE] == true;
+                            let cut_off = sent[CUT_OFF] == true;
                             tracing::info!(
                                 %scope, %result, id = %sent["id"], %dashboard, ?files,
-                                made_by_irori, "a dashboard proposal was refused"
+                                made_by_irori, cut_off, "a dashboard proposal was refused"
                             );
                             refused = Some(result.clone());
                         }
@@ -1829,7 +1832,8 @@ async fn complete(
                 // A whole floor is a long list of walls: drawing gets room to finish one.
                 // A whole dashboard, a page with its script, longer still.
                 "max_tokens": match tools_for {
-                    Some((scope, _, _)) if writes_dashboard(scope) => 16_000,
+                    // A page of 30 KB, full of icons, came to more than 16,000 and was cut off.
+                    Some((scope, _, _)) if writes_dashboard(scope) => 32_000,
                     Some((_, true, _)) => 4096,
                     _ => 1024,
                 },
@@ -1886,6 +1890,8 @@ async fn complete(
     let mut stream = response.bytes_stream();
     let mut text = String::new();
     let mut parts = Vec::new();
+    // Whether the answer stopped at its length limit rather than because it was done.
+    let mut cut_off = false;
     let mut counted = (None, None);
     let mut openai = OpenAiParser::default();
     let mut ollama = OllamaParser::default();
@@ -1959,6 +1965,7 @@ async fn complete(
                 Piece::Usage { prompt, output } => {
                     counted = (prompt.or(counted.0), output.or(counted.1));
                 }
+                Piece::CutOff => cut_off = true,
                 Piece::Done => {}
             }
         }
@@ -1978,6 +1985,12 @@ async fn complete(
             return Err(CLIENT_LEFT.to_owned());
         }
     }
+    if cut_off {
+        tracing::warn!(
+            scope = tools_for.map(|(scope, _, _)| scope),
+            "an answer was cut off at its length limit"
+        );
+    }
     // Tools asked for on the round that wasn't offered any are ignored: the words stand.
     let mut calls = if tools_for.is_some() {
         assemble(&parts)
@@ -1993,8 +2006,9 @@ async fn complete(
         calls.push(ToolCall {
             id: format!("irori_files_{}", calls.len()),
             name: "propose_dashboard".to_owned(),
-            // Marked as Irori's own, so a refusal can say that no call came, and the log too.
-            arguments: json!({ "id": id, IRORI_MADE: true }).to_string(),
+            // Marked as Irori's own, so a refusal can say that no call came, and the log too,
+            // and whether the answer was cut off before the call could come.
+            arguments: json!({ "id": id, IRORI_MADE: true, CUT_OFF: cut_off }).to_string(),
         });
     }
     // A dashboard's files written in the words go with the call that names the dashboard,
@@ -3094,6 +3108,13 @@ async fn propose_dashboard(
         match now {
             Some(now) => dashboard = serde_json::to_value(&now.dashboard).unwrap_or_default(),
             None => {
+                if args.get(CUT_OFF) == Some(&Value::Bool(true)) {
+                    return "The draft was not shown: your answer reached its length limit and \
+                            was cut off, so the last file is not whole and the call never came. \
+                            Write the files again, shorter: a page that does the same with less \
+                            CSS, fewer comments and simpler icons. Then call propose_dashboard."
+                        .to_owned();
+                }
                 let what = if args.get(IRORI_MADE) == Some(&Value::Bool(true)) {
                     "your answer wrote the files but did not call propose_dashboard"
                 } else {
