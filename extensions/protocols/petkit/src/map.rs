@@ -306,6 +306,8 @@ mod tests {
                     suggested_object_id: None,
                     capabilities: entity.capabilities,
                     entity_category: entity.category,
+                    description: None,
+                    table: None,
                 };
                 assert!(
                     kinds.contains(&described.kind()),

@@ -767,6 +767,8 @@ impl World {
                     suggested_object_id: None,
                     capabilities: entity.capabilities,
                     entity_category: entity.category,
+                    description: None,
+                    table: None,
                 };
                 if self.ctx.describe_entity(description).await.is_err() {
                     tracing::warn!("a PetKit entity couldn't be added");
