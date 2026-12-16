@@ -1,14 +1,20 @@
-//! One task per known host: read it, wait, read it again.
+//! One task per known host: read it, wait, read it again, and carry out the changes asked of it
+//! in between.
 //!
 //! A host that misses two readings in a row is reported as not answering, and asked less and
 //! less often until it answers again. Nothing here remembers a monitor between readings: each
-//! one resolves the name, opens a connection, and checks the answer from scratch.
+//! one resolves the name, opens a connection, and checks the answer from scratch. A change goes
+//! through the same task, so it is never sent while a reading is under way.
 
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use irori_protocol::{IncomingCall, ServiceError};
+use irori_types::{ContextId, UniqueId};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
+use crate::config::{self, Change, Config};
 use crate::http;
 use crate::measures::{self, Reading};
 use crate::settings;
@@ -28,12 +34,35 @@ pub struct Target {
     pub port: u16,
 }
 
+/// A change to send to the monitor at one host.
+#[derive(Debug)]
+pub struct Command {
+    pub call: IncomingCall,
+    pub change: Change,
+    /// The monitor the change is for, by its serial number.
+    pub serial: String,
+    /// Past this, the change isn't sent: the caller has stopped waiting for an answer.
+    pub deadline: Instant,
+}
+
 #[derive(Debug)]
 pub enum Event {
-    /// The host at this place in the list answered with a reading.
-    Read { host: usize, reading: Box<Reading> },
+    /// The host at this place in the list answered with a reading, and with its settings when
+    /// it gave them.
+    Read {
+        host: usize,
+        reading: Box<Reading>,
+        config: Option<Config>,
+    },
     /// It has missed two readings in a row.
     Silent { host: usize },
+    /// A change was taken. `config` is what the monitor said its settings were afterwards.
+    Changed {
+        serial: String,
+        config: Config,
+        /// The setting's entity and the call that changed it.
+        answers: (UniqueId, ContextId),
+    },
 }
 
 pub fn spawn(
@@ -41,16 +70,18 @@ pub fn spawn(
     target: Target,
     poll: Duration,
     events: mpsc::Sender<Event>,
+    mut commands: mpsc::Receiver<Command>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut misses = 0u32;
         loop {
             let wait = match read(&target).await {
-                Ok(reading) => {
+                Ok((reading, config)) => {
                     misses = 0;
                     let event = Event::Read {
                         host,
                         reading: Box::new(reading),
+                        config,
                     };
                     if events.send(event).await.is_err() {
                         return;
@@ -66,7 +97,20 @@ pub fn spawn(
                     backoff(poll, misses)
                 }
             };
-            tokio::time::sleep(wait).await;
+            let until = Instant::now() + wait;
+            loop {
+                tokio::select! {
+                    () = tokio::time::sleep_until(until) => break,
+                    command = commands.recv() => {
+                        let Some(command) = command else { return };
+                        if let Some(event) = change(&target, command).await
+                            && events.send(event).await.is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
         }
     })
 }
@@ -76,7 +120,9 @@ fn backoff(poll: Duration, misses: u32) -> Duration {
     poll.saturating_mul(misses).min(MAX_BACKOFF.max(poll))
 }
 
-async fn read(target: &Target) -> Result<Reading, String> {
+/// A reading, and the monitor's settings when it gives them: a monitor that answers for its
+/// readings but not for its settings is still read.
+async fn read(target: &Target) -> Result<(Reading, Option<Config>), String> {
     let address = resolve(target).await?;
     let response = http::get(address, &target.host, measures::PATH, http::EXCHANGE)
         .await
@@ -85,7 +131,88 @@ async fn read(target: &Target) -> Result<Reading, String> {
     if response.status != 200 {
         return Err(format!("it returned status {}", response.status));
     }
-    measures::parse(&response.body).map_err(str::to_owned)
+    let reading = measures::parse(&response.body).map_err(str::to_owned)?;
+    let config = match settings_at(address, target).await {
+        Ok(config) => Some(config),
+        Err(why) => {
+            tracing::debug!("the monitor at {} gave no settings: {why}", target.host);
+            None
+        }
+    };
+    Ok((reading, config))
+}
+
+async fn settings_at(address: SocketAddr, target: &Target) -> Result<Config, String> {
+    let response = http::get(address, &target.host, config::PATH, http::EXCHANGE)
+        .await
+        .map_err(|error| error.to_string())?;
+    if response.status != 200 {
+        return Err(format!("it answered with status {}", response.status));
+    }
+    config::parse(&response.body).map_err(str::to_owned)
+}
+
+/// Sends one change, and answers the call: done once the monitor took it, refused in the
+/// monitor's own words when it turned it down, unavailable when it couldn't be asked. Nothing is
+/// sent twice: after a timeout the monitor may have taken the change, and the next reading of its
+/// settings says whether it did.
+async fn change(target: &Target, command: Command) -> Option<Event> {
+    let Command {
+        call,
+        change,
+        serial,
+        deadline,
+    } = command;
+    if Instant::now() >= deadline {
+        call.reply(Err(ServiceError::unavailable(
+            "the AirGradient monitor was busy for too long; nothing was sent to it",
+        )));
+        return None;
+    }
+    let address = match resolve(target).await {
+        Ok(address) => address,
+        Err(why) => {
+            call.reply(Err(ServiceError::unavailable(format!(
+                "the AirGradient monitor can't be reached: {why}"
+            ))));
+            return None;
+        }
+    };
+    let budget = deadline.saturating_duration_since(Instant::now());
+    let sent = http::put(address, &target.host, config::PATH, &change.body(), budget).await;
+    match sent {
+        Ok(response) if response.status == 200 => {}
+        Ok(response) => {
+            call.reply(Err(ServiceError::failed(config::refusal(
+                response.status,
+                &response.body,
+            ))));
+            return None;
+        }
+        Err(error) => {
+            call.reply(Err(ServiceError::unavailable(format!(
+                "the AirGradient monitor can't be reached: {error}"
+            ))));
+            return None;
+        }
+    }
+    let answers = (call.call.unique_id.clone(), call.call.context.id.clone());
+    call.reply(Ok(()));
+    // What is shown is what the monitor says now, never the value asked for.
+    match settings_at(address, target).await {
+        Ok(config) => Some(Event::Changed {
+            serial,
+            config,
+            answers,
+        }),
+        Err(why) => {
+            tracing::debug!(
+                "the monitor at {} took a change but gave no settings after it: {why}",
+                target.host
+            );
+            None
+        }
+    }
 }
 
 /// The address to ask. A name is looked up every time, so a monitor that moves is found again,
