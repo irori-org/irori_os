@@ -2285,6 +2285,27 @@ pub async fn assistant_install(mut on: impl FnMut(Progress)) -> Result<(), Strin
     .await
 }
 
+/// Trades the owner's password for a ticket that opens one terminal.
+pub async fn terminal_ticket(password: &str) -> Result<String, String> {
+    let response = post("/api/terminal")
+        .json(&serde_json::json!({ "password": password }))
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if !response.ok() {
+        return match checked(response).await {
+            Err(reason) => Err(reason),
+            Ok(()) => Err("Irori refused without a reason.".into()),
+        };
+    }
+    let answer: serde_json::Value = response.json().await.map_err(unreachable)?;
+    answer["ticket"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "Irori sent no terminal ticket.".to_owned())
+}
+
 /// Looks at Claude Code on the machine Irori runs on again, its sign-in included.
 pub async fn assistant_claude_check() -> Result<AssistantStatus, String> {
     let response = post("/api/assistant/claude/check")
@@ -2302,13 +2323,17 @@ pub async fn assistant_claude_check() -> Result<AssistantStatus, String> {
 
 /// Installs Claude Code with Anthropic's installer. `on` hears each line it prints.
 pub async fn assistant_claude_install(mut on: impl FnMut(String)) -> Result<(), String> {
-    stream("/api/assistant/claude/install", &serde_json::json!({}), |event| {
-        if let Streamed::Delta(line) = event
-            && let Ok(value) = serde_json::from_str::<serde_json::Value>(&line)
-        {
-            on(value["status"].as_str().unwrap_or_default().to_owned());
-        }
-    })
+    stream(
+        "/api/assistant/claude/install",
+        &serde_json::json!({}),
+        |event| {
+            if let Streamed::Delta(line) = event
+                && let Ok(value) = serde_json::from_str::<serde_json::Value>(&line)
+            {
+                on(value["status"].as_str().unwrap_or_default().to_owned());
+            }
+        },
+    )
     .await
 }
 

@@ -101,6 +101,7 @@ pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("PATCH", "/api/users/{id}", Now("person_changed")),
     ("DELETE", "/api/users/{id}", Now("person_removed")),
     ("PUT", "/api/place", Later("place_changed")),
+    ("POST", "/api/terminal", Now("terminal_opened")),
     ("POST", "/api/command", Later("command")),
     ("POST", "/api/tokens", Now("token_made")),
     ("DELETE", "/api/tokens/{id}", Now("token_revoked")),

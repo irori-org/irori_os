@@ -3130,6 +3130,36 @@
     @keyframes dim { from { background: rgba(28, 23, 20, 0); } }
     @keyframes rise-in { from { opacity: 0; translate: 0 .75rem; scale: .98; } }
 
+    /* The terminal (terminal.rs). Dark in both themes: it is a window onto the machine, with
+       Irori's ink, paper and ember. */
+    .modal.wide:has(.terminal) { max-width: 56rem; }
+    .terminal-gate { display: flex; flex-direction: column; gap: .75rem; }
+    .terminal-gate label { display: flex; flex-direction: column; gap: .35rem; }
+    .terminal-gate label span { color: var(--muted); font: .65rem var(--mono);
+                                letter-spacing: .08em; }
+    .terminal-gate input { width: 100%; box-sizing: border-box; padding: .5rem .6rem;
+                           font: inherit; color: var(--fg); background: var(--sunk);
+                           border: 1px solid var(--line); border-radius: .4rem; }
+    .terminal { display: flex; flex-direction: column; gap: .6rem; min-width: 0;
+                --term-bg: #1c1714; --term-fg: #f3ede7;
+                --term-0: #3a322d; --term-1: #e0705a; --term-2: #9dbb6c; --term-3: #e8b25c;
+                --term-4: #7fa7d9; --term-5: #c99ac4; --term-6: #7cc0b4; --term-7: #d8d0c8;
+                --term-8: #8a7f76; --term-9: #f08b73; --term-10: #b5d383; --term-11: #f4c675;
+                --term-12: #9cc0ee; --term-13: #deb3d9; --term-14: #97d6ca; --term-15: #faf7f4; }
+    .terminal-screen { position: relative; height: min(56vh, 28rem); overflow: hidden;
+                       padding: 8px 10px; border-radius: .5rem; cursor: text;
+                       background: var(--term-bg); color: var(--term-fg);
+                       border: 1px solid var(--line); font: 13px/1.3 var(--mono); }
+    .terminal-screen:focus-within { border-color: var(--ember); }
+    .terminal-row { height: 1.3em; white-space: pre; overflow: hidden; }
+    .terminal-cursor { background: var(--ember); color: var(--term-fg); }
+    .terminal-ruler { position: absolute; visibility: hidden; white-space: pre; }
+    .terminal-input { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px;
+                      padding: 0; border: 0; opacity: 0; resize: none; }
+    .terminal-link { display: flex; align-items: center; gap: .6rem; min-width: 0; }
+    .terminal-link a { white-space: nowrap; }
+    .terminal-link span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
     /* Asking before something that can't be taken back. */
     .confirm p { margin: 0 0 .6rem; }
     .confirm-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }

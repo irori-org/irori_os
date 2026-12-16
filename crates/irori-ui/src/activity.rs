@@ -87,6 +87,7 @@ pub fn what(entry: &AuditEntry) -> String {
         "assistant_changed" => "changed the assistant".to_owned(),
         "conversation_cleared" => "cleared a conversation".to_owned(),
         "backup_made" => "made a backup".to_owned(),
+        "terminal_opened" => "opened a terminal".to_owned(),
         "backup_uploaded" => "uploaded a backup".to_owned(),
         "backup_settings_changed" => "changed how backups are made".to_owned(),
         "backup_key_shown" => "looked at the backup recovery key".to_owned(),
