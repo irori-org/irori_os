@@ -95,7 +95,7 @@ fn dashboard_brief(scope: &str, fresh: bool, home: &str, now: Option<&str>) -> S
     brief.push_str(
         "Nothing is saved until the person presses Save, so say in a sentence what you \
          made or changed. If `propose_dashboard` refuses it, put right what it says and \
-         call it again. Follow this guide exactly; above all, no inline scripts and no \
+         call it again; when it says the files are kept, call it without writing them again. Follow this guide exactly; above all, no inline scripts and no \
          files from the internet.\n\
          How to write it: first say in one short sentence what you are making. Then write \
          each of the page's files in your answer, every one in full, between a line \
@@ -122,6 +122,9 @@ fn dashboard_brief(scope: &str, fresh: bool, home: &str, now: Option<&str>) -> S
     brief.push_str(crate::server::DASHBOARD_GUIDE);
     brief
 }
+
+/// Marks the `propose_dashboard` call Irori makes for files written with no call after them.
+const IRORI_MADE: &str = "irori_made";
 
 /// How the model writes a flow.
 const FLOW_GRAMMAR: &str = "\
@@ -1394,9 +1397,10 @@ async fn answer(
                                 .unwrap_or_default();
                             let dashboard: String =
                                 sent["dashboard"].to_string().chars().take(400).collect();
+                            let made_by_irori = sent[IRORI_MADE] == true;
                             tracing::info!(
                                 %scope, %result, id = %sent["id"], %dashboard, ?files,
-                                "a dashboard proposal was refused"
+                                made_by_irori, "a dashboard proposal was refused"
                             );
                             refused = Some(result.clone());
                         }
@@ -1989,7 +1993,8 @@ async fn complete(
         calls.push(ToolCall {
             id: format!("irori_files_{}", calls.len()),
             name: "propose_dashboard".to_owned(),
-            arguments: json!({ "id": id }).to_string(),
+            // Marked as Irori's own, so a refusal can say that no call came, and the log too.
+            arguments: json!({ "id": id, IRORI_MADE: true }).to_string(),
         });
     }
     // A dashboard's files written in the words go with the call that names the dashboard,
@@ -3077,8 +3082,8 @@ async fn propose_dashboard(
         Err(why) => {
             return format!(
                 "The draft was not shown: `dashboard` could not be read ({why}). The files you \
-                 wrote are kept: call propose_dashboard again with the id and `dashboard` as a \
-                 JSON object, and leave `files` out."
+                 wrote are kept, so do not write them again: call propose_dashboard with the \
+                 id and `dashboard` as a JSON object only."
             );
         }
     };
@@ -3089,10 +3094,16 @@ async fn propose_dashboard(
         match now {
             Some(now) => dashboard = serde_json::to_value(&now.dashboard).unwrap_or_default(),
             None => {
-                return "The draft was not shown: it has no `dashboard`. The files you wrote \
-                        are kept: call propose_dashboard again with the id and `dashboard`, \
-                        and leave `files` out."
-                    .to_owned();
+                let what = if args.get(IRORI_MADE) == Some(&Value::Bool(true)) {
+                    "your answer wrote the files but did not call propose_dashboard"
+                } else {
+                    "the call has no `dashboard`"
+                };
+                return format!(
+                    "The draft was not shown: {what}. The files you wrote are kept, so do not \
+                     write them again: call propose_dashboard with the id and `dashboard` \
+                     only."
+                );
             }
         }
     }
