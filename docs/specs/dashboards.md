@@ -165,6 +165,7 @@ same answers.
 | `op` | Checked against | Does |
 |---|---|---|
 | `hello` `{ button? }` | — | `{ bridge: 1, dashboard: { id, name }, theme, can: { entities, control, ask } }`. `button` says whether the page has a `data-irori-ask` button of its own; if not, the shell shows one for an owner. `ask` is true when the person looking may change the dashboard: an owner |
+| `button` `{ button }` | — | The page put up or took down its own `data-irori-ask` button after `hello`; `irori.js` sends it as that happens. `null` |
 | `ask` | `can.ask` | Opens the assistant beside the dashboard, or in kiosk opens the dashboard with the assistant. `null`, or an error |
 | `home` | `entities` + `control` | `{ entities, devices, areas, states }`: only the entities the page may read, the devices they belong to, and the areas those are in |
 | `command` `{ entity_id, command, data? }` | `control` | Sends the command as the person looking at the page (`POST /api/command`). `null`, or an error |

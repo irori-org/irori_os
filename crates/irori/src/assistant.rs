@@ -1825,7 +1825,7 @@ impl Conversation {
         self.items.push(Item::Result {
             id: call.id.clone(),
             name: call.name.clone(),
-            body: result.chars().take(TOOL_ANSWER).collect(),
+            body: fitted(result, most_answer(&call.name)),
         });
     }
 
@@ -2079,10 +2079,15 @@ async fn complete(
                 let mut files = serde_json::Map::new();
                 for (path, text) in &written {
                     if path == irori_types::dashboard::DESCRIPTION {
-                        if args.get("dashboard").is_none_or(Value::is_null)
-                            && let Ok(dashboard) = toml::from_str::<Value>(text)
-                        {
-                            args["dashboard"] = dashboard;
+                        if args.get("dashboard").is_none_or(Value::is_null) {
+                            // One that cannot be read is told to the model, rather than the
+                            // dashboard's old description standing in for it unsaid.
+                            match toml::from_str::<Value>(text) {
+                                Ok(dashboard) => args["dashboard"] = dashboard,
+                                Err(error) => {
+                                    args["dashboard_error"] = error.message().to_owned().into();
+                                }
+                            }
                         }
                     } else {
                         files.insert(path.clone(), Value::String(text.clone()));
@@ -2136,6 +2141,11 @@ async fn take_blocks(
                 if tx.send(ChatEvent::Delta(said)).await.is_err() {
                     return false;
                 }
+            }
+            // Written again in the same answer, as a model correcting itself does: the new one
+            // stands, rather than both one after the other.
+            irori_assist::Block::Opened(path) => {
+                written.retain(|(known, _)| *known != path);
             }
             irori_assist::Block::File { path, text: more } => {
                 match written.iter_mut().find(|(known, _)| *known == path) {
@@ -2798,6 +2808,19 @@ fn find_device(env: &Env<'_>, asked: &str) -> Option<irori_types::Device> {
 /// How large a dashboard's files may be, in all, to be put in its chat's prompt as they are.
 /// A larger one is read with `read_dashboard`.
 const DASHBOARD_SHOWN: usize = 60_000;
+/// The most of a dashboard `read_dashboard` hands a model: what is too large for the prompt, in
+/// one answer, up to about 50,000 tokens.
+const DASHBOARD_READ: usize = 200_000;
+
+/// The most of a tool's answer a conversation keeps. A dashboard is read whole, as it is
+/// written whole; every other answer is a short list or a sentence.
+fn most_answer(tool: &str) -> usize {
+    if tool == "read_dashboard" {
+        DASHBOARD_READ
+    } else {
+        TOOL_ANSWER
+    }
+}
 
 /// The dashboard a chat is about as it is now, written as the model is asked to write it.
 fn dashboard_now(
@@ -3070,6 +3093,12 @@ async fn propose_dashboard(
                 living_room."
             .to_owned();
     };
+    if let Some(error) = args.get("dashboard_error").and_then(Value::as_str) {
+        return format!(
+            "The dashboard.toml you wrote cannot be read ({error}). Write it again, whole, with \
+             the page's files, and call propose_dashboard again."
+        );
+    }
     // A new dashboard must not land on one that is saved: Save would replace it.
     if scope == NEW_DASHBOARD
         && crate::server::dashboards::one(&env.config.dir().await, &id).is_some()
@@ -3417,6 +3446,12 @@ fn plan_brief(env: &Env<'_>, plan: &Floorplan, floor: &FloorId) -> String {
 
 fn automations_extension() -> ExtensionId {
     ExtensionId::try_from("automations").expect("automations is an extension id")
+}
+
+/// Whether only an owner may hold the conversation: Settings and the helper builder are how the
+/// home is set up, and dashboards are drafted by an owner, from what every dashboard holds.
+pub fn owners_only(scope: &str) -> bool {
+    matches!(scope, "settings" | "helpers") || writes_dashboard(scope)
 }
 
 /// Whether a conversation may draft a dashboard: one being made, or one that is saved.
@@ -3906,8 +3941,8 @@ async fn system_prompt(
         ));
         return Ok(prompt);
     }
-    // Helpers and Settings are how the home is set up: an owner's.
-    if matches!(scope, "helpers" | "settings") && !env.owner {
+    // Helpers, Settings and dashboards are an owner's.
+    if owners_only(scope) && !env.owner {
         return Err("the conversation does not exist".into());
     }
     if scope == "helpers" {
@@ -5320,6 +5355,29 @@ mod tests {
         let long = fitted(&"wall\n".repeat(100), 120);
         assert_eq!(long.chars().count(), 120);
         assert!(long.ends_with("cut short here.)"), "{long}");
+    }
+
+    #[test]
+    fn a_dashboard_too_large_for_the_prompt_is_read_whole() {
+        let mut conversation = Conversation::from_turns("system", &[], "Change it");
+        let call = |name: &str| ToolCall {
+            id: "1".into(),
+            name: name.into(),
+            arguments: "{}".into(),
+        };
+        let large = "x".repeat(DASHBOARD_SHOWN + 1);
+        conversation.tool(&call("read_dashboard"), &large);
+        conversation.tool(&call("list_entities"), &large);
+        let bodies: Vec<&String> = conversation
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Result { body, .. } => Some(body),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bodies[0], &large);
+        assert_eq!(bodies[1].chars().count(), TOOL_ANSWER);
     }
 
     #[test]

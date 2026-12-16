@@ -34,12 +34,11 @@ pub async fn get(
     Json(state.0.readiness.of(turn(&state), data_dir(&state)).await)
 }
 
-/// Where `scope` is kept for whoever is asking, or why they have no such conversation. Settings
-/// and the helper builder are how the home is set up, and belong to an owner. Anybody else's
-/// chats are their own.
+/// Where `scope` is kept for whoever is asking, or why they have no such conversation. Settings,
+/// the helper builder and dashboards belong to an owner. Anybody else's chats are their own.
 fn conversation(who: &Actor, scope: &str) -> Result<String, String> {
     assistant::check_scope(scope)?;
-    if !who.owner && matches!(scope, "settings" | "helpers") {
+    if !who.owner && assistant::owners_only(scope) {
         return Err("the conversation does not exist".to_owned());
     }
     Ok(assistant::remembered_in(

@@ -335,6 +335,7 @@ pub(super) fn token_access(method: &Method, path: &str) -> TokenAccess {
                 | "/api/extensions"
                 | "/api/helpers"
                 | "/api/apps"
+                | "/api/dashboards"
         )
     {
         Some(SCOPE_REGISTRY)

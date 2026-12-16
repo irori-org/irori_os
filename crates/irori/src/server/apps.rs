@@ -291,7 +291,9 @@ pub(super) fn page_csp(request: &HeaderMap) -> String {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
         })
-        .map(|host| format!(" http://{host}"))
+        // Both schemes: in an opaque-origin sandbox `'self'` matches nothing in some browsers,
+        // so the host is named as it is reached, plain or behind TLS.
+        .map(|host| format!(" http://{host} https://{host}"))
         .unwrap_or_default();
     format!(
         "default-src 'self'{own}; script-src 'self'{own} 'wasm-unsafe-eval'; \
@@ -355,7 +357,10 @@ mod tests {
         request.insert(header::HOST, HeaderValue::from_static("192.168.1.20:8480"));
         let policy = page_csp(&request);
         assert!(
-            policy.contains("script-src 'self' http://192.168.1.20:8480 'wasm-unsafe-eval'"),
+            policy.contains(
+                "script-src 'self' http://192.168.1.20:8480 https://192.168.1.20:8480 \
+                 'wasm-unsafe-eval'"
+            ),
             "{policy}"
         );
         // The same sandbox as the shell's frame, whoever opens the page and however.

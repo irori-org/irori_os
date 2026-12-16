@@ -12,6 +12,8 @@ pub enum Block {
     Said(String),
     /// More of the file at `path`.
     File { path: String, text: String },
+    /// A file at `path` begins: one written again in the same answer starts over.
+    Opened(String),
 }
 
 /// The line that starts a file: the path follows.
@@ -26,6 +28,8 @@ pub struct FileBlocks {
     line: String,
     /// The file being written, when the answer is inside one.
     file: Option<String>,
+    /// Some of the line has already gone on, so what is left of it is never a fence.
+    mid_line: bool,
 }
 
 impl FileBlocks {
@@ -35,11 +39,18 @@ impl FileBlocks {
         for c in piece.chars() {
             self.line.push(c);
             if c == '\n' {
-                self.end_line(&mut out);
-            } else if !self.may_be_fence() {
+                if self.mid_line {
+                    let text = std::mem::take(&mut self.line);
+                    self.emit(&mut out, text);
+                } else {
+                    self.end_line(&mut out);
+                }
+                self.mid_line = false;
+            } else if self.mid_line || !self.may_be_fence() {
                 // Not a fence: what there is of the line goes on now.
                 let text = std::mem::take(&mut self.line);
                 self.emit(&mut out, text);
+                self.mid_line = true;
             }
         }
         merge(out)
@@ -51,6 +62,7 @@ impl FileBlocks {
         let rest = std::mem::take(&mut self.line);
         if !rest.is_empty() {
             match self.file.as_ref() {
+                _ if self.mid_line => self.emit(&mut out, rest),
                 // An unclosed file ends with the answer; a closing fence on its last line
                 // without a newline is still a fence.
                 Some(_) if rest.trim() == CLOSES => self.file = None,
@@ -74,7 +86,11 @@ impl FileBlocks {
         let bare = line.trim();
         match self.file.as_ref() {
             None => match bare.strip_prefix(OPENS) {
-                Some(path) if !path.trim().is_empty() => self.file = Some(path.trim().to_owned()),
+                Some(path) if !path.trim().is_empty() => {
+                    let path = path.trim().to_owned();
+                    out.push(Block::Opened(path.clone()));
+                    self.file = Some(path);
+                }
                 _ => self.emit(out, line),
             },
             Some(_) if bare == CLOSES => self.file = None,
@@ -135,6 +151,7 @@ mod tests {
                     Some((_, whole)) => whole.push_str(&text),
                     None => files.push((path, text)),
                 },
+                Block::Opened(path) => files.retain(|(p, _)| *p != path),
             }
         }
         (said, files)
@@ -175,5 +192,46 @@ mod tests {
         let (said, files) = all(&["```file:index.html\n<h1>Ha"]);
         assert_eq!(said, "");
         assert_eq!(files, vec![("index.html".into(), "<h1>Ha".into())]);
+    }
+
+    #[test]
+    fn a_fence_after_other_text_on_its_line_is_text() {
+        // Inside a file, a line that only ends in a fence does not close it.
+        let (said, files) =
+            all(&["Here:\n```file:app.js\nconst s = ```;\nconst t = 1;\n```\nDone."]);
+        assert_eq!(said, "Here:\nDone.");
+        assert_eq!(
+            files,
+            [(
+                "app.js".to_owned(),
+                "const s = ```;\nconst t = 1;\n".to_owned()
+            )]
+        );
+        // Outside one, words that end in a fence do not open a file.
+        let (said, files) = all(&["See ```file:x.html\nand more\n"]);
+        assert_eq!(said, "See ```file:x.html\nand more\n");
+        assert!(files.is_empty());
+        // The same, a character at a time.
+        let text = "```file:a.css\nb { c: \"```\"; }\n```\n";
+        let pieces: Vec<String> = text.chars().map(String::from).collect();
+        let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
+        let (said, files) = all(&pieces);
+        assert_eq!(said, "");
+        assert_eq!(
+            files,
+            [("a.css".to_owned(), "b { c: \"```\"; }\n".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_file_written_twice_in_one_answer_is_the_second() {
+        let (said, files) = all(&[
+            "```file:index.html\n<p>one</p>\n```\nOops, again:\n```file:index.html\n<p>two</p>\n```\n",
+        ]);
+        assert_eq!(said, "Oops, again:\n");
+        assert_eq!(
+            files,
+            [("index.html".to_owned(), "<p>two</p>\n".to_owned())]
+        );
     }
 }

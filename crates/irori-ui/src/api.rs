@@ -2889,9 +2889,13 @@ pub struct DashboardEntry {
     /// Who may open it besides the owner. Only an owner is told.
     #[serde(default)]
     pub people: Vec<irori_types::UserId>,
-    /// 0 for a draft that was never saved.
+    /// The newest version Irori kept: 0 for a draft that was never saved, and for a dashboard
+    /// put in its folder by hand.
     #[serde(default)]
     pub version: u32,
+    /// Whether it is saved, rather than only a draft of the assistant's.
+    #[serde(default)]
+    pub saved: bool,
     /// Where its page is framed.
     pub src: String,
     /// Which draft of it the assistant has waiting, if any. Only an owner is told.

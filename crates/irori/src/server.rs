@@ -15873,9 +15873,15 @@ mod tests {
             "the owner reads the log: {told}"
         );
 
-        // How the home is set up is an owner's, in the chats as it is in Settings.
+        // How the home is set up is an owner's, in the chats as it is in Settings, and so are
+        // dashboards' chats, which read every dashboard and its draft.
         for (who, cookie) in [("Leo", &leo), ("Mia", &mia)] {
-            for scope in ["settings", "helpers"] {
+            for scope in [
+                "settings",
+                "helpers",
+                "new-dashboard",
+                "dashboard:dashboard_1",
+            ] {
                 let told = asked(&app, cookie, scope, "Hi").await?;
                 assert_eq!(told, "the conversation does not exist", "{who} {scope}");
                 let (status, _, _) = call(

@@ -144,6 +144,22 @@ document.addEventListener("click", (event) => {
 
 irori.ready().then((hello) => {
   if (hello && hello.can && hello.can.ask) document.documentElement.dataset.iroriCanAsk = "";
+  // The greeting went before the page's own script ran, so a button it adds later, or takes
+  // away, is told to the shell as it happens: the shell shows its own only when there is none.
+  let told = !!document.querySelector("body [data-irori-ask]");
+  const check = () => {
+    const now = !!document.querySelector("body [data-irori-ask]");
+    if (now === told) return;
+    told = now;
+    ask("button", { button: now }).catch(() => {});
+  };
+  new MutationObserver(check).observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["data-irori-ask"],
+  });
+  check();
 });
 
 export default irori;

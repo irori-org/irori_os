@@ -136,6 +136,10 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// The id of the dashboard just started, for its sidebar tab to open up rather than appear.
     static ARRIVING: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// What tells the dashboard on show that the device went dark or light.
+    #[allow(clippy::type_complexity)]
+    static DARK_LISTENER: std::cell::RefCell<Option<(web_sys::MediaQueryList, Closure<dyn Fn()>)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Starts a new dashboard and opens it: a tab of its own in the sidebar, with the assistant in
@@ -197,7 +201,9 @@ pub fn CreateDashboard() -> impl IntoView {
 #[component]
 pub fn Dashboards() -> impl IntoView {
     let Session(session) = expect_context::<Session>();
-    let owner = move || session.with(|s| s.as_ref().is_none_or(|s| s.owner));
+    // Not taken for an owner until the session says so.
+    let owner = move || session.with(|s| s.as_ref().is_some_and(|s| s.owner));
+    let list = expect_context::<BoardList>();
     let boards = RwSignal::new(None::<Result<Vec<DashboardEntry>, String>>);
     let load = move || {
         spawn_local(async move {
@@ -256,6 +262,8 @@ pub fn Dashboards() -> impl IntoView {
                 <More entry=entry owner=owner() reload=move || {
                     more_of.set(None);
                     load();
+                    // The sidebar's tabs, too.
+                    list.refresh();
                 } />
             </crate::modal::Modal>
         })}
@@ -269,12 +277,13 @@ fn Card(
     owner: bool,
     more_of: RwSignal<Option<DashboardEntry>>,
 ) -> impl IntoView {
-    let saved = entry.version > 0;
+    let saved = entry.saved;
     let open = open_address(&entry);
-    let badge = if saved {
-        format!("version {}", entry.version)
-    } else {
-        "draft".to_owned()
+    let badge = match (saved, entry.version) {
+        (false, _) => "draft".to_owned(),
+        // Put in its folder by hand: Irori has kept no version of it yet.
+        (true, 0) => "saved".to_owned(),
+        (true, version) => format!("version {version}"),
     };
     let waiting = (owner && entry.draft.is_some()).then_some(if saved {
         "The assistant has a change waiting."
@@ -312,7 +321,7 @@ fn Card(
 /// Where a dashboard in the list opens: a draft of a new one opens as that draft, with Save.
 fn open_address(entry: &DashboardEntry) -> String {
     match entry.draft {
-        Some(n) if entry.version == 0 => format!("/d/{}?draft={n}", entry.id),
+        Some(n) if !entry.saved => format!("/d/{}?draft={n}", entry.id),
         _ => format!("/d/{}", entry.id),
     }
 }
@@ -343,7 +352,7 @@ fn More(
 ) -> impl IntoView {
     let trouble = RwSignal::new(None::<String>);
     let id = entry.id.clone();
-    let saved = entry.version > 0;
+    let saved = entry.saved;
     let waiting = (owner && saved)
         .then_some(entry.draft)
         .flatten()
@@ -590,7 +599,8 @@ pub fn DashboardPage() -> impl IntoView {
     let id = Memo::new(move |_| params.read().get("id").unwrap_or_default());
     let kiosk = Memo::new(move |_| query.read().get("kiosk").is_some());
     let Session(session) = expect_context::<Session>();
-    let owner = Memo::new(move |_| session.with(|s| s.as_ref().is_none_or(|s| s.owner)));
+    // Not taken for an owner until the session says so: until then nobody may ask.
+    let owner = Memo::new(move |_| session.with(|s| s.as_ref().is_some_and(|s| s.owner)));
     let theme = Memo::new(move |_| {
         query
             .read()
@@ -638,15 +648,21 @@ pub fn DashboardPage() -> impl IntoView {
     // Each load is numbered: one that comes back after a later one began, for this dashboard
     // or the one shown before it, is dropped rather than drawn over the newer.
     let loads = StoredValue::new(0u32);
-    Effect::new(move |before: Option<()>| {
+    Effect::new(move |before: Option<String>| {
         let id = id.get();
         let drafting = drafting.get();
         // The draft's number is in the address, so a new draft loads again.
         query.track();
         reload.track();
         if before.is_none() && started.as_deref() == Some(id.as_str()) {
-            return;
+            return id;
         }
+        // Gone to another dashboard: the one before's draft is let go at once, so Save and
+        // HTML, which read it, never take it for this one's while this one loads.
+        if before.is_some_and(|before| before != id) {
+            draft.set(None);
+        }
+        let shown_id = id.clone();
         loads.update_value(|n| *n = n.wrapping_add(1));
         let this = loads.get_value();
         let current = move || loads.try_get_value() == Some(this);
@@ -655,7 +671,7 @@ pub fn DashboardPage() -> impl IntoView {
                 .await
                 .map(|list| list.into_iter().find(|entry| entry.id.as_str() == id));
             // A new dashboard is only ever shown as its draft.
-            let never_saved = matches!(&saved, Ok(Some(entry)) if entry.version == 0);
+            let never_saved = matches!(&saved, Ok(Some(entry)) if !entry.saved);
             // Asked for only when there is one, so a dashboard with none is one request.
             let waiting = matches!(&saved, Ok(Some(entry)) if entry.draft.is_some());
             let drafting = drafting && (waiting || query.read_untracked().get("draft").is_some());
@@ -684,11 +700,12 @@ pub fn DashboardPage() -> impl IntoView {
             keep(draft, the_draft);
             keep(entry, Some(found));
         });
+        shown_id
     });
     // Nothing in it yet: started, and waiting for its first draft.
     let blank = Memo::new(move |_| {
         draft.with(|draft| draft.as_ref().is_some_and(|draft| draft.n == 0))
-            && entry.with(|found| matches!(found, Some(Ok(Some(found))) if found.version == 0))
+            && entry.with(|found| matches!(found, Some(Ok(Some(found))) if !found.saved))
     });
     // The chat beside the dashboard: open from `?chat`, from Ask, or from the page's own
     // button; always, while there is nothing else to show. Each dashboard remembers whether its
@@ -698,12 +715,16 @@ pub fn DashboardPage() -> impl IntoView {
             || crate::devices::stored(&chat_key(id)).as_deref() == Some("open")
     };
     let chat_open = RwSignal::new(chat_was_open(&id.get_untracked()));
-    Effect::new(move |before: Option<String>| {
+    Effect::new(move |before: Option<(String, bool)>| {
         let now = id.get();
-        if before.is_some_and(|before| before != now) {
-            chat_open.set(chat_was_open(&now));
+        let asked = query.read().get("chat").is_some();
+        match before {
+            Some((before, _)) if before != now => chat_open.set(chat_was_open(&now)),
+            // `?chat` added to this dashboard's address, as Ask does full screen.
+            Some((_, false)) if asked => chat_open.set(true),
+            _ => {}
         }
-        now
+        (now, asked)
     });
     Effect::new(move |_| {
         let open = chat_open.get();
@@ -736,9 +757,12 @@ pub fn DashboardPage() -> impl IntoView {
     // the right, as when Ask opens it.
     let studio = NodeRef::<leptos::html::Div>::new();
     let shift = RwSignal::new(-32.0f64);
-    Effect::new(move |before: Option<bool>| {
+    Effect::new(move |before: Option<(String, bool)>| {
         let now = centered.get();
-        if before == Some(true) && !now {
+        let this = id.get();
+        let same = before.as_ref().is_some_and(|(was, _)| *was == this);
+        let was_centered = before.is_some_and(|(_, was)| was);
+        if same && was_centered && !now {
             // Asked from the page's column: the chat stays beside what it draws, draft after
             // draft. It was where a page's column starts (index.html), 56rem wide in the
             // middle, and goes to the right edge, 26rem wide, in the browser's own rem.
@@ -752,7 +776,7 @@ pub fn DashboardPage() -> impl IntoView {
         } else if !now {
             shift.set(-32.0);
         }
-        now
+        (this, now)
     });
     Effect::new(move |_| {
         if !docked.get() && !centered.get_untracked() {
@@ -799,7 +823,7 @@ pub fn DashboardPage() -> impl IntoView {
                     Ok(()) => {
                         let saved = api::fetch_dashboards().await.is_ok_and(|list| {
                             list.iter()
-                                .any(|entry| entry.id == dashboard_id && entry.version > 0)
+                                .any(|entry| entry.id == dashboard_id && entry.saved)
                         });
                         list.refresh();
                         if saved {
@@ -908,15 +932,22 @@ pub fn DashboardPage() -> impl IntoView {
             }
         })
     };
-    let shown = move || {
-        // The dashboard as it is being written, over whatever was there: only while it is, so
-        // what is left of a finished answer never stands in for the draft.
-        if chat().answering()
-            && let Some(files) = chat()
+    // The dashboard as it is being written, over whatever was there: only while it is, so
+    // what is left of a finished answer never stands in for the draft. Only whether there is
+    // one is followed here; the preview follows the writing itself, so it is not built again
+    // with each piece, nor the dashboard with each question.
+    let previewing = Memo::new(move |_| {
+        chat().answering()
+            && chat()
                 .building
-                .with(|building| building.as_ref().map(files_of))
-            && !files.is_empty()
-        {
+                .with(|building| building.as_ref().is_some_and(|b| !files_of(b).is_empty()))
+    });
+    let shown = move || {
+        if previewing.get() {
+            let files = chat()
+                .building
+                .with_untracked(|building| building.as_ref().map(files_of))
+                .unwrap_or_default();
             return view! { <BuildPreview files /> }.into_any();
         }
         if blank.get() {
@@ -939,7 +970,7 @@ pub fn DashboardPage() -> impl IntoView {
             // Gone: the assistant's page is shown instead (below).
             Some(Ok(None)) => ().into_any(),
             Some(Ok(Some(found))) => {
-                let may_ask = owner.get_untracked().then_some(on_ask);
+                let may_ask = owner.get().then_some(on_ask);
                 view! {
                     <Board entry=found theme=theme.get() on_ask=may_ask own_button=own_button />
                 }
@@ -954,8 +985,13 @@ pub fn DashboardPage() -> impl IntoView {
         Effect::new(move |_| {
             if matches!(entry.get(), Some(Ok(None))) && !blank.get() {
                 details.set(false);
+                // The assistant's page is an owner's; anybody else goes back to the list.
                 navigate(
-                    "/assistant",
+                    if owner.get_untracked() {
+                        "/assistant"
+                    } else {
+                        "/dashboards"
+                    },
                     leptos_router::NavigateOptions {
                         replace: true,
                         ..Default::default()
@@ -1015,23 +1051,28 @@ pub fn DashboardPage() -> impl IntoView {
                             });
                             let name = shown.as_ref().map(|found| found.name.clone()).unwrap_or_default();
                             let icon = shown.as_ref().map(|found| found.icon.clone()).unwrap_or_default();
-                            let saved = shown.as_ref().is_some_and(|found| found.version > 0);
+                            let saved = shown.as_ref().is_some_and(|found| found.saved);
+                            // Before its first draft there is nothing to rename or copy.
+                            let written = !blank.get();
                             view! {
                                 <div class="studio-tools">
                                     <span class="dashboard-glyph"><BoardGlyph icon=icon /></span>
                                     <h1>{name}</h1>
+                                    {written.then(|| view! {
                                     <button type="button" class="quiet-button"
                                         title="Rename the dashboard or change its glyph"
                                         aria-expanded=move || editing.get().to_string()
                                         on:click=move |_| editing.update(|open| *open = !*open)>
                                         "Edit"
                                     </button>
+                                    })}
                                     {saved.then(|| view! {
                                         <button type="button" class="quiet-button"
                                             on:click=move |_| details.set(true)>
                                             "Details"
                                         </button>
                                     })}
+                                    {written.then(|| view! {
                                     <button type="button" class="quiet-button"
                                         title="Copy the page as one HTML file"
                                         on:click=copy_html>
@@ -1041,6 +1082,7 @@ pub fn DashboardPage() -> impl IntoView {
                                             None => "HTML",
                                         }}
                                     </button>
+                                    })}
                                 </div>
                             }
                         })}
@@ -1299,12 +1341,7 @@ fn preview_document(files: &[(String, String)], dark: bool) -> String {
         .unwrap_or_default();
     // Its own doctype is dropped: after the policy it would come too late, and the page would
     // be drawn in quirks mode.
-    let trimmed = html.trim_start();
-    let body = if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("<!doctype") {
-        trimmed.find('>').map_or("", |end| &trimmed[end + 1..])
-    } else {
-        trimmed
-    };
+    let body = without_doctype(html);
     let styles: String = files
         .iter()
         .filter(|(path, _)| path.ends_with(".css"))
@@ -1329,6 +1366,22 @@ fn preview_document(files: &[(String, String)], dark: bool) -> String {
          'unsafe-inline'; img-src data:; font-src data:\"><style>:root {{ color-scheme: \
          {theme}; {tokens} }}</style><style>{styles}</style>{body}"
     )
+}
+
+/// A page without its `<!doctype …>`, when it starts with one.
+fn without_doctype(html: &str) -> &str {
+    let trimmed = html.trim_start();
+    // Compared as bytes: a page that starts with other letters than English ones has no
+    // character boundary at 9 to cut a string at.
+    if trimmed
+        .as_bytes()
+        .get(..9)
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"<!doctype"))
+    {
+        trimmed.find('>').map_or("", |end| &trimmed[end + 1..])
+    } else {
+        trimmed
+    }
 }
 
 /// The dashboard taking shape as the model writes it. Two frames take turns, so each new
@@ -1431,8 +1484,10 @@ fn drafted(
         bridge: description.bridge,
         entities: description.entities.clone(),
         control: description.control.clone(),
+        // A draft of a saved dashboard is still that dashboard, with its versions and Details.
+        version: saved.as_ref().map_or(0, |saved| saved.version),
+        saved: saved.is_some(),
         people: saved.map(|saved| saved.people).unwrap_or_default(),
-        version: 0,
         // Each draft is a new address, so the frame loads it again.
         src: format!("{}?draft={}", draft.src, draft.n),
         draft: Some(draft.n),
@@ -1462,12 +1517,17 @@ fn Board(
     // Whether the device prefers dark, kept up to date.
     let prefers_dark = RwSignal::new(media("(prefers-color-scheme: dark)"));
     if let Ok(Some(list)) = window().match_media("(prefers-color-scheme: dark)") {
-        // One dashboard is shown at a time, so the newest one's handler replaces the last.
+        // One dashboard is shown at a time: the newest one's handler takes the place of the
+        // last, which is let go rather than kept for good.
         let changed = Closure::<dyn Fn()>::new(move || {
             let _ = prefers_dark.try_set(media("(prefers-color-scheme: dark)"));
         });
         list.set_onchange(Some(changed.as_ref().unchecked_ref()));
-        changed.forget();
+        DARK_LISTENER.with_borrow_mut(|listener| {
+            if let Some((before, _)) = listener.replace((list, changed)) {
+                before.set_onchange(None);
+            }
+        });
     }
 
     let post = move |reply: &Reply| {
@@ -1692,6 +1752,13 @@ fn Board(
                 };
                 post(&Reply::answer(request.id, result));
             }),
+            // The page put up or took down its own ask button after its greeting.
+            "button" => {
+                if let Some(own) = own_button {
+                    own.set(request.args["button"].as_bool().unwrap_or(false));
+                }
+                post(&Reply::answer(request.id, Ok(serde_json::Value::Null)));
+            }
             "ask" => {
                 let result = match on_ask {
                     Some(ask) => {
@@ -1837,6 +1904,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_page_in_other_letters_loses_its_doctype_without_failing() {
+        assert_eq!(without_doctype("ééééé<p>Hi</p>"), "ééééé<p>Hi</p>");
+        assert_eq!(without_doctype("日本語のページ"), "日本語のページ");
+        assert_eq!(without_doctype("  <!DOCTYPE html><p>Hi</p>"), "<p>Hi</p>");
+        assert_eq!(without_doctype("<p>"), "<p>");
+    }
 
     fn patterns(list: &[&str]) -> Vec<String> {
         list.iter().map(|p| (*p).to_owned()).collect()

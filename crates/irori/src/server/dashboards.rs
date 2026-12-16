@@ -68,6 +68,35 @@ impl Boards {
             .clone()
     }
 
+    /// Lets go of `id`'s keys: the addresses handed out before open nothing any more, and the
+    /// next ones asked for are new.
+    fn forget(&self, id: &DashboardId) {
+        self.keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+        self.forget_draft(id);
+    }
+
+    /// Lets go of the key in the address of `id`'s draft.
+    fn forget_draft(&self, id: &DashboardId) {
+        self.draft_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+    }
+
+    /// A save changed who `id` is shared with. Anybody taken off may still hold its address,
+    /// so it is replaced; the people left are handed the new one with the list.
+    fn shared(&self, id: &DashboardId, before: Option<&[UserId]>, now: &[UserId]) {
+        if before.is_some_and(|before| before.iter().any(|user| !now.contains(user))) {
+            self.keys
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(id);
+        }
+    }
+
     /// The dashboard a key belongs to.
     fn id_for(&self, key: &str) -> Option<DashboardId> {
         Self::id_in(&self.keys, key)
@@ -312,7 +341,7 @@ pub fn write(
 
 /// Where the assistant's drafts are kept, in the data directory: one per dashboard, the latest,
 /// until the owner saves it. A draft is not backed up.
-const DRAFTS: &str = "dashboard-drafts";
+pub(crate) const DRAFTS: &str = "dashboard-drafts";
 
 fn draft_folder(data: &FsPath, id: &DashboardId) -> PathBuf {
     data.join(DRAFTS).join(id.as_str())
@@ -340,7 +369,10 @@ pub fn save_draft(data: &FsPath, id: &DashboardId, saved: &Saved) -> Result<u32,
 
 fn write_draft(data: &FsPath, id: &DashboardId, saved: &Saved, n: u32) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("the draft could not be written: {error}");
-    let dir = draft_folder(data, id);
+    // Written beside the draft shown now and put in its place once whole, so its page is not
+    // missing while it is written.
+    let shown = draft_folder(data, id);
+    let dir = shown.with_extension("new");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(failed)?;
     for (path, text) in &saved.files {
@@ -357,6 +389,8 @@ fn write_draft(data: &FsPath, id: &DashboardId, saved: &Saved, n: u32) -> Result
     };
     let text = serde_json::to_string(&record).map_err(|error| error.to_string())?;
     std::fs::write(dir.join("draft.json"), text).map_err(failed)?;
+    let _ = std::fs::remove_dir_all(&shown);
+    std::fs::rename(&dir, &shown).map_err(failed)?;
     Ok(())
 }
 
@@ -448,8 +482,11 @@ struct Entry {
     control: Vec<String>,
     /// Who may open it besides the owner. Only an owner is told.
     people: Vec<UserId>,
-    /// 0 for a draft that was never saved.
+    /// The newest version Irori kept: 0 for a draft that was never saved, and for a dashboard
+    /// put in its folder by hand.
     version: u32,
+    /// Whether it is in the dashboards folder, rather than only a draft of the assistant's.
+    saved: bool,
     /// Where the shell frames its page.
     src: String,
     /// Which draft of it the assistant has waiting, if any. Only an owner is told.
@@ -469,6 +506,7 @@ impl Entry {
             control: dashboard.control,
             people: if owner { dashboard.people } else { Vec::new() },
             version,
+            saved: true,
             src,
             draft: None,
             id,
@@ -527,6 +565,7 @@ async fn list(
                 None => {
                     let src = format!("/drafts/{}/", boards.draft_key_for(&id));
                     let mut entry = Entry::of(id, draft.saved.dashboard, 0, src, true);
+                    entry.saved = false;
                     entry.draft = Some(draft.n);
                     listed.push(entry);
                 }
@@ -582,7 +621,15 @@ async fn save(
     let config = state.0.config.dir().await;
     let written = {
         let _writing = state.0.dashboards.writing.lock().await;
-        write(&config, &id, &saved, who.user.as_ref().map(|user| &user.id))
+        let before = one(&config, &id).map(|saved| saved.dashboard.people);
+        let written = write(&config, &id, &saved, who.user.as_ref().map(|user| &user.id));
+        if written.is_ok() {
+            state
+                .0
+                .dashboards
+                .shared(&id, before.as_deref(), &saved.dashboard.people);
+        }
+        written
     };
     match written {
         Ok(version) => {
@@ -619,12 +666,16 @@ async fn remove(
     };
     if matches!(removed, Ok(true)) {
         drop_draft(data_dir(&state), &id);
-        // Its chat goes with it, so a dashboard given the same id later starts afresh.
+        state.0.dashboards.forget(&id);
+        // Its chat goes with it, so a dashboard given the same id later starts afresh, and an
+        // answer under way stops rather than writing a draft of it again.
         #[cfg(feature = "assist")]
-        if let Err(why) =
-            crate::assistant::clear_for_all(&state.0.db.path, &format!("dashboard:{id}"))
         {
-            tracing::warn!(%id, %why, "the deleted dashboard's chat was not cleared");
+            let scope = format!("dashboard:{id}");
+            state.0.turns.stop(&scope);
+            if let Err(why) = crate::assistant::clear_for_all(&state.0.db.path, &scope) {
+                tracing::warn!(%id, %why, "the deleted dashboard's chat was not cleared");
+            }
         }
     }
     match removed {
@@ -677,12 +728,20 @@ async fn restore(
     };
     let written = {
         let _writing = state.0.dashboards.writing.lock().await;
-        write(
+        let before = one(&config, &id).map(|saved| saved.dashboard.people);
+        let written = write(
             &config,
             &id,
             &kept.saved,
             who.user.as_ref().map(|user| &user.id),
-        )
+        );
+        if written.is_ok() {
+            state
+                .0
+                .dashboards
+                .shared(&id, before.as_deref(), &kept.saved.dashboard.people);
+        }
+        written
     };
     match written {
         Ok(version) => Json(serde_json::json!({ "version": version })).into_response(),
@@ -843,6 +902,7 @@ async fn discard_draft(
 ) -> Response {
     trail.target(id.as_str());
     drop_draft(data_dir(&state), &id);
+    state.0.dashboards.forget_draft(&id);
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -1132,7 +1192,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_names_one_dashboard_and_is_the_same_until_restart() {
+    fn a_key_names_one_dashboard_until_somebody_loses_it() {
         let boards = Boards::default();
         let hall = id("hall");
         let key = boards.key_for(&hall);
@@ -1141,10 +1201,30 @@ mod tests {
         assert_ne!(boards.key_for(&id("kitchen")), key);
         assert_eq!(boards.id_for(&key), Some(hall.clone()));
         assert_eq!(boards.id_for("guess"), None);
+        // Somebody taken off the dashboard: its address changes. Somebody added: it does not.
+        let (leo, mia) = (
+            UserId::try_from("leo".to_owned()).expect("an id"),
+            UserId::try_from("mia".to_owned()).expect("an id"),
+        );
+        boards.shared(
+            &hall,
+            Some(std::slice::from_ref(&leo)),
+            &[leo.clone(), mia.clone()],
+        );
+        assert_eq!(boards.key_for(&hall), key);
+        boards.shared(&hall, Some(&[leo.clone(), mia]), &[leo]);
+        assert_eq!(boards.id_for(&key), None);
+        let key = boards.key_for(&hall);
+        assert_ne!(key, boards.key_for(&id("kitchen")));
         // A draft's key is another, so the dashboard's key does not open its draft.
         let draft = boards.draft_key_for(&hall);
         assert_ne!(draft, key);
         assert_eq!(boards.draft_id_for(&key), None);
         assert_eq!(boards.draft_id_for(&draft), Some(hall.clone()));
+        // Deleted: neither opens anything, and the same id later gets new ones.
+        boards.forget(&hall);
+        assert_eq!(boards.id_for(&key), None);
+        assert_eq!(boards.draft_id_for(&draft), None);
+        assert_ne!(boards.key_for(&hall), key);
     }
 }

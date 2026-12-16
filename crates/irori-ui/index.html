@@ -2046,7 +2046,7 @@
        tablet or a phone's home screen. */
     html.kiosk .shell, html.kiosk .shell.folded { grid-template-columns: 1fr; }
     html.kiosk .sidebar { display: none; }
-    html.kiosk .dashboard-frame { min-height: 100dvh; }
+    html.kiosk .dashboard-frame, html.kiosk .studio { min-height: 100dvh; }
     /* Above a dashboard: the way back, its name, and the page's own buttons, as on a device's
        page. Nothing of it in full screen. */
     .dashboard-head { flex-wrap: wrap; gap: .6rem; margin: 0; padding: 1.1rem 1.5rem .9rem; }
@@ -2128,6 +2128,8 @@
       .studio.docked .studio-chat { width: 100%; height: 55vh; position: static;
           border-left: 0; border-top: 1px solid var(--line); animation: none; }
       .studio.docked .studio-stage { min-height: 45vh; }
+      /* The frame's own full height would push the chat off the bottom of the screen. */
+      .studio.docked .dashboard-frame { min-height: 45vh; }
     }
     /* Questions to start a dashboard from. */
     .chat-start { margin: auto 0; display: grid; gap: 1rem; }
