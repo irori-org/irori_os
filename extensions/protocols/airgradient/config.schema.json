@@ -3,6 +3,14 @@
   "title": "Settings",
   "type": "object",
   "properties": {
+    "find_monitors": {
+      "description": "Whether to look for monitors on the local network, where each one announces itself. On\nwhen left out. Monitors in `known_hosts` are read either way.",
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "default": null
+    },
     "known_hosts": {
       "description": "The monitors to read, at most 32. Each one is a private, loopback, or link-local IPv4\naddress, or a name under `.local`, `.home.arpa`, `.internal`, `.lan`, or `.home`, such as\nthe `airgradient_<serial number>.local` a monitor gives itself. A port, a bare name, an\nIPv6 address, a public address, or an internet hostname is refused.",
       "type": "array",

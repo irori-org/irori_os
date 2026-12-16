@@ -247,9 +247,19 @@ impl Service {
         client: EngineClient,
         store: Store,
     ) -> Result<(Self, mpsc::UnboundedReceiver<(u64, Result<(), String>)>), String> {
+        Self::start_with_codes(client, store, BTreeMap::new()).await
+    }
+
+    /// Connects to the core with `codes` already in place before any resumed or startup call runs.
+    pub async fn start_with_codes(
+        client: EngineClient,
+        store: Store,
+        codes: BTreeMap<String, String>,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<(u64, Result<(), String>)>), String> {
         let (calls, answers) = mpsc::unbounded_channel();
         let (fetched_tx, fetched) = mpsc::unbounded_channel();
         let mut engine = Engine::new(Box::new(RandomIds));
+        engine.set_codes(codes);
         // Subscribed before reading, so nothing that happens in between is missed.
         client
             .subscribe(true, true)
@@ -692,17 +702,37 @@ pub fn command(
     (service.action().to_owned(), data)
 }
 
+/// The lock and alarm codes a flow can name, from this extension's table in `secrets.toml`:
+/// `[automations.codes]`, a name and its code on each line. One that isn't text is left out and
+/// said by its name only. A change to the table restarts the extension, which reads it again.
+fn codes(settings: &serde_json::Value) -> BTreeMap<String, String> {
+    let Some(table) = settings.get("codes").and_then(serde_json::Value::as_object) else {
+        return BTreeMap::new();
+    };
+    table
+        .iter()
+        .filter_map(|(name, code)| match code.as_str() {
+            Some(code) => Some((name.clone(), code.to_owned())),
+            None => {
+                tracing::warn!(%name, "a code in [automations.codes] isn't text; it's left out");
+                None
+            }
+        })
+        .collect()
+}
+
 /// Runs the extension until the core says stop.
 pub async fn run() -> Result<(), String> {
-    let (_settings, client, incoming) = irori_protocol::engine::connect_stdio()
+    let (settings, client, incoming) = irori_protocol::engine::connect_stdio()
         .await
         .map_err(|e| e.to_string())?;
+    let codes = codes(&settings);
     let (flows, data) = flows_dir();
     let store = Store::open(flows, data);
     for problem in store.problems() {
         tracing::warn!(file = %problem.file, "{}", problem.reason);
     }
-    let (service, answers) = Service::start(client, store).await?;
+    let (service, answers) = Service::start_with_codes(client, store, codes).await?;
     tracing::info!(flows = service.store.flows().count(), "automations started");
     serve(service, incoming, answers).await;
     Ok(())
@@ -914,4 +944,26 @@ pub(crate) async fn history(
         .get_history(entities, since)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_read_from_the_codes_table_and_anything_but_text_is_left_out() {
+        let settings = serde_json::json!({
+            "codes": { "front_door": "4321", "alarm": 1234, "garage": "0007" },
+            "other": "kept for something else"
+        });
+        assert_eq!(
+            codes(&settings),
+            BTreeMap::from([
+                ("front_door".to_owned(), "4321".to_owned()),
+                ("garage".to_owned(), "0007".to_owned()),
+            ])
+        );
+        assert!(codes(&serde_json::json!({})).is_empty());
+        assert!(codes(&serde_json::json!({ "codes": "not a table" })).is_empty());
+    }
 }

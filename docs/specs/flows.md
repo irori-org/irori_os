@@ -121,6 +121,31 @@ made earlier in the run:
 - A number written down is stored as it always was, so flows saved before this keep their
   version.
 
+A lock's or an alarm panel's `code` is never written down: a flow is a file people share and
+keep in git. It names a code kept in `secrets.toml`, under the automations extension's own
+table ([config.md](config.md) §3.4):
+
+```json
+"unlock": { "type": "call", "service": "lock.unlock", "entity": "lock.front_door",
+            "data": { "code": { "secret": "front_door" } } }
+```
+
+```toml
+[automations.codes]
+front_door = "4321"
+```
+
+- Only `code` can come from a secret, and only on a service that takes one. A code written down
+  is refused when the flow is saved.
+- It's read when the call runs. The flow, its versions, the step's call detail and anything kept
+  across a restart hold the name, never the code; the step's note says "code from secret
+  front_door". A backup holds the code only in its copy of `secrets.toml`, like every other
+  secret ([backup.md](backup.md) §2).
+- A name with no code in the table fails the call and nothing is sent: `error` if that's wired,
+  the run ends with `error` if not.
+- A dry run or a backtest never reads it: nothing it does is sent.
+- A change to the table restarts the extension, which reads it again.
+
 ### 2.3 How a run goes
 
 1. A trigger fires (§3). The mode decides whether a run starts; if not, that's a near-miss

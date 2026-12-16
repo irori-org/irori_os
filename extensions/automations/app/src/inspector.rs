@@ -5,7 +5,7 @@
 //! value the engine wouldn't take can't get into the draft; the form says why instead.
 
 use irori_flow_types::api::Severity;
-use irori_flow_types::{Amount, Flow, Node, NodeId, RuleService};
+use irori_flow_types::{Amount, CODE, Flow, Node, NodeId, RuleService};
 use irori_types::{EntityKind, ValueShape};
 use irori_types::{FieldShape, ServiceName};
 use leptos::prelude::*;
@@ -700,11 +700,12 @@ fn SettingFields(
     let RuleService::Named(name) = service else {
         return ().into_any();
     };
-    // A code is a secret, and a flow is a file people share: it isn't asked for here.
+    // A code is a secret, and a flow is a file people share: only the name of one kept in
+    // `secrets.toml` is asked for here.
     let fields: Vec<_> = name
         .fields()
         .iter()
-        .filter(|field| field.name != "code" && field.shape != FieldShape::Other)
+        .filter(|field| field.name == CODE || field.shape != FieldShape::Other)
         .cloned()
         .collect();
     if fields.is_empty() {
@@ -732,6 +733,28 @@ fn SettingFields(
             let hint = field.description.clone();
             let key = field.name.clone();
             let optional = !field.required;
+            if field.name == CODE {
+                let named = now
+                    .get("secret")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let edit = edit.clone();
+                return view! {
+                    <label title=hint>{format!("{label}, by its name in secrets.toml")}</label>
+                    <input type="text" prop:value=named
+                        placeholder=if optional { "none" } else { "front_door" }
+                        on:change=move |e| {
+                            let text = event_target_value(&e).trim().to_owned();
+                            let value = if text.is_empty() { Value::Null } else { json!({ "secret": text }) };
+                            write(&edit, key.clone(), value);
+                        } />
+                    <p class="muted" style="font-size:.8rem">
+                        "The code itself goes in secrets.toml, under [automations.codes]. The flow and its traces keep only this name."
+                    </p>
+                }
+                .into_any();
+            }
             let input = match &field.shape {
                 FieldShape::Number { min, max, integer } => {
                     let (edit_how, edit_number, edit_expr) = (edit.clone(), edit.clone(), edit.clone());
@@ -881,6 +904,7 @@ fn SettingFields(
                 <label title=hint>{label}</label>
                 {input}
             }
+            .into_any()
         })
         .collect_view()
         .into_any()

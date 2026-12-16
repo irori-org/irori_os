@@ -76,8 +76,8 @@ bin = "irori-ext-tplink"
 id = "airgradient"
 name = "AirGradient"
 category = "protocol"
-description = "AirGradient air monitors on the local network: particulates, carbon dioxide, temperature, humidity, and the VOC and NOx indexes, read from each monitor's own local API."
-version = "0.1.1"
+description = "AirGradient air monitors on the local network: particulates, carbon dioxide, temperature, humidity, and the VOC and NOx indexes, read from each monitor's own local API, and its LED bar, display and data-posting settings."
+version = "0.3.0"
 source = "extensions/protocols/airgradient"
 crate = "irori-protocol-airgradient"
 bin = "irori-ext-airgradient"
@@ -119,8 +119,8 @@ full_access = true
 id = "matter"
 name = "Matter"
 category = "protocol"
-description = "Matter devices on the local network, added with a pairing code or shared from Google Home, Apple Home or Home Assistant: lights, plugs, locks, blinds, thermostats, fans, sensors and firmware updates."
-version = "0.2.8"
+description = "Matter devices on the local network, added with a pairing code or shared from Google Home, Apple Home or Home Assistant: lights, plugs, locks, blinds, thermostats, fans, sensors, buttons and firmware updates."
+version = "0.3.0"
 source = "extensions/protocols/matter"
 crate = "irori-protocol-matter"
 bin = "irori-ext-matter"
@@ -139,6 +139,26 @@ crate = "irori-protocol-switchbot"
 bin = "irori-ext-switchbot"
 # Its manifest's `permissions.network`: the card says it uses the internet.
 network = ["api.switch-bot.com"]
+
+[[extension]]
+id = "petkit"
+name = "PetKit"
+category = "protocol"
+description = "PetKit feeders and litter boxes via the PetKit cloud: food, litter and waste bin levels, feeding, and litter box cleaning."
+version = "0.2.0"
+source = "extensions/protocols/petkit"
+crate = "irori-protocol-petkit"
+bin = "irori-ext-petkit"
+# Its manifest's `permissions.network`: the card says it uses the internet.
+network = [
+    "passport.petkt.com",
+    "api.petkt.com",
+    "api.eu-pet.com",
+    "api.petktasia.com",
+    "api.petkit.com",
+    "api.petkit.cn",
+    "api-ru.petkit.cn",
+]
 
 [[extension]]
 id = "automations"
