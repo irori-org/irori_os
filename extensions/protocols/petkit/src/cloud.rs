@@ -37,6 +37,9 @@ const CHINA: &str = "https://api.petkit.cn/6/";
 /// The app version Irori says it is. PetKit's servers want one they know.
 const APP_VERSION: &str = "13.2.1";
 
+/// Why a call failed when it never reached PetKit: no connection could be made.
+const NO_CONNECTION: &str = "no connection";
+
 /// What went wrong talking to PetKit, in terms of what Irori does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloudError {
@@ -63,6 +66,12 @@ pub enum CloudError {
 
 impl CloudError {
     /// A sentence for a person, never repeating a credential.
+    /// Whether the call certainly never reached PetKit: no connection was made, so nothing was
+    /// sent. A timeout or a dropped connection may have reached it.
+    pub fn never_reached(&self) -> bool {
+        matches!(self, CloudError::Unreachable(why) if why == NO_CONNECTION)
+    }
+
     pub fn describe(&self) -> String {
         match self {
             CloudError::SessionExpired => "PetKit session expired".into(),
@@ -466,8 +475,10 @@ impl Cloud {
         let response = request.send().await.map_err(|error| {
             CloudError::Unreachable(if error.is_timeout() {
                 "it didn't answer in time".into()
+            } else if error.is_connect() {
+                NO_CONNECTION.into()
             } else {
-                "no connection".into()
+                "the connection failed".into()
             })
         })?;
         let status = response.status();

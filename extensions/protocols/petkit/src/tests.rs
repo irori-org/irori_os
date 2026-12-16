@@ -927,3 +927,68 @@ async fn a_device_whose_reads_keep_being_refused_turns_unavailable() {
     assert!(fake.to("feedermini/device_detail").len() >= 3);
     world.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_sign_in_attempt_is_saved_before_the_login_goes_out() {
+    let fake = home().await;
+    fake.with(|state| state.login = Some(Answer::Http(500)));
+    let world = world(Some(&fake), BTreeMap::new(), FAST).await;
+    // Well before the 60 s save tick: only the save before the login can have written it.
+    let tried = world
+        .until("the attempt saved", |log| {
+            log.stored
+                .get("ledger")
+                .and_then(|l| l["tried_at"].as_u64())
+        })
+        .await;
+    assert_eq!(tried, noon());
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_sign_in_that_never_reached_petkit_doesnt_use_up_the_day() {
+    // Nothing listens on port 1: the connection is refused, so nothing is sent.
+    let (ctx, host) = host::connect();
+    let cloud = Cloud::new(
+        crate::cloud::http_client("irori-petkit-test").expect("a client"),
+        "http://127.0.0.1:1/",
+        account(),
+    );
+    let stored = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen = Arc::clone(&stored);
+    let mut ops = host.ops;
+    tokio::spawn(async move {
+        while let Some(op) = ops.recv().await {
+            match op {
+                host::Op::Store(key, Some(value), reply) => {
+                    if key == "ledger" {
+                        seen.lock().expect("log").push(value);
+                    }
+                    let _ = reply.send(Ok(()));
+                }
+                host::Op::Load(_, reply) => {
+                    let _ = reply.send(Ok(None));
+                }
+                _ => {}
+            }
+        }
+    });
+    let drive = tokio::spawn(drive(settings(), ctx, Some(cloud), FAST));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let ledgers = stored.lock().expect("log").clone();
+        // The first save is the attempt, counted; a later one gives it back.
+        let spent: Vec<u64> = ledgers
+            .iter()
+            .filter_map(|l| l["sign_ins"]["spent"].as_u64())
+            .collect();
+        if spent.first() == Some(&1) && spent.last() == Some(&0) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{spent:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(host.stop);
+    drop(host.calls);
+    let _ = tokio::time::timeout(Duration::from_secs(2), drive).await;
+}

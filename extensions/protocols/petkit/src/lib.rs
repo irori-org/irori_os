@@ -471,9 +471,11 @@ impl World {
         // Counted when tried, not when it works: a login that keeps failing is rationed too.
         self.ledger.sign_ins.spend(1, now);
         self.ledger.tried_at = Some(now);
-        self.ledger_dirty = true;
         // The passport server, then the login.
         self.spend(2);
+        // Saved before the login goes out, so a crash right after can't forget the attempt and
+        // send the login again on the next start.
+        self.save_ledger().await;
         let done = self.done.clone();
         tokio::spawn(async move {
             let _ = done.send(Done::SignedIn(cloud.sign_in(now).await)).await;
@@ -532,6 +534,13 @@ impl World {
                         self.trouble = Some(Trouble::LoginRefused(error.describe()));
                     }
                     other => {
+                        if other.never_reached() {
+                            // Nothing reached PetKit: the attempt doesn't count against the day's
+                            // sign-ins, so a network outage can't use them all up. The gap still
+                            // applies.
+                            self.ledger.sign_ins.refund(1, now);
+                            self.save_ledger().await;
+                        }
                         if !matches!(
                             self.trouble,
                             Some(Trouble::Contested | Trouble::SignInsSpent)

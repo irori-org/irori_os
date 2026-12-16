@@ -89,7 +89,8 @@ when Irori signs in, and sign Irori out in turn when they sign in again. So:
   is in the store; it is enough to read and feed until it expires. Both are in Irori's
   encrypted backup.
 - Irori tries to sign in at most once every 15 minutes, and at most 6 times a day (UTC). Failed
-  attempts count too, and the gap holds across restarts.
+  attempts count too, and the gap holds across restarts. An attempt that found no connection
+  at all reached nobody, so it doesn't count against the 6; the 15-minute gap still applies.
 - A refused password, or any other refusal of the sign-in itself (a locked account, say), is
   never tried again until the settings are saved, so the account isn't locked.
 - When PetKit ends Irori's session within an hour of signing in, the extension's health says
