@@ -1,0 +1,19 @@
+[extension]
+id = "tuya"
+name = "Tuya"
+version = "0.1.0"
+irori = ">=1.5.0"
+description = "Local control of Tuya Wi-Fi presence sensors and plugs, using each device's local key. Does not use the Tuya cloud."
+icon = "icon.svg"
+config_schema = "config.schema.json"
+
+[[contributes.protocol]]
+iot_class = "local_push"
+entity_kinds = ["binary_sensor", "sensor", "switch"]
+run = { command = "bin/irori-ext-tuya" }
+
+# Local only. Devices are heard on UDP 6666, 6667 and 7000 and talked to on TCP 6668, each with
+# its own local key, which is given by hand and never leaves this machine. Nothing talks to
+# Tuya's cloud, so the devices keep working here without the internet.
+[permissions]
+lan = true

@@ -1,0 +1,33 @@
+[package]
+name = "irori-protocol-tuya"
+description = "Tuya Wi-Fi devices on the local network, with keys given by hand."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+irori-types.workspace = true
+irori-protocol.workspace = true
+
+# Tuya's local protocol: AES-128 (ECB for 3.3 and 3.4, GCM for 3.5) keyed with each device's
+# local key, and HMAC-SHA256 for the 3.4 and 3.5 session handshake. All already in the tree.
+aes = "0.8.4"
+aes-gcm = "0.10.3"
+getrandom.workspace = true
+hmac.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[[bin]]
+name = "irori-ext-tuya"
+path = "src/main.rs"
+
+[lints]
+workspace = true

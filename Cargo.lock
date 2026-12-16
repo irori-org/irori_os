@@ -2268,6 +2268,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "irori-protocol-tuya"
+version = "0.0.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "getrandom 0.4.3",
+ "hmac",
+ "irori-protocol",
+ "irori-types",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "irori-protocol-zigbee"
 version = "0.0.0"
 dependencies = [
@@ -5347,6 +5366,7 @@ dependencies = [
  "irori-protocol-onvif",
  "irori-protocol-switchbot",
  "irori-protocol-tplink",
+ "irori-protocol-tuya",
  "irori-protocol-zigbee",
  "irori-rules",
  "irori-types",

@@ -26,6 +26,7 @@ members = [
     "extensions/protocols/switchbot",
     "extensions/protocols/homeassistant",
     "extensions/protocols/tplink",
+    "extensions/protocols/tuya",
     "extensions/protocols/airgradient",
     "extensions/protocols/echonet",
     "extensions/protocols/zigbee",
@@ -68,6 +69,7 @@ irori-protocol-cast = { path = "extensions/protocols/cast" }
 irori-protocol-esphome = { path = "extensions/protocols/esphome" }
 irori-protocol-zigbee = { path = "extensions/protocols/zigbee" }
 irori-protocol-tplink = { path = "extensions/protocols/tplink" }
+irori-protocol-tuya = { path = "extensions/protocols/tuya" }
 irori-protocol-airgradient = { path = "extensions/protocols/airgradient" }
 irori-protocol-echonet = { path = "extensions/protocols/echonet" }
 irori-protocol-matter = { path = "extensions/protocols/matter" }
