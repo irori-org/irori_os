@@ -997,22 +997,10 @@ pub fn Chat(
                         <p class="chat-empty">
                             "Ask about " {about.clone()} ": its rooms, their contents and the \
                              automations that use them. "
-                            {if local() {
-                                "Drawing on the plan requires a cloud model. The model on this \
-                                 machine can only answer questions."
-                            } else {
-                                "It can also draw walls, doors, windows and rooms, from a \
-                                 description or from an attached image or PDF of a plan. Each \
-                                 drawing is one step that can be undone. Nothing is saved until \
-                                 you select Save."
-                            }}
-                        </p>
-                    }.into_any()
-                } else if building && local() {
-                    view! {
-                        <p class="chat-empty">
-                            "Ask which kind of helper to use and how to configure it. Filling in \
-                             the form automatically requires a cloud model."
+                            "It can also draw walls, doors, windows and rooms, from a \
+                             description or from an attached image or PDF of a plan. Each \
+                             drawing is one step that can be undone. Nothing is saved until \
+                             you select Save."
                         </p>
                     }.into_any()
                 } else if building {
@@ -1022,12 +1010,6 @@ pub fn Chat(
                              me when the lounge is too warm\u{201d} or \u{201c}hours the heating \
                              ran today\u{201d}. The form is filled in from the home's contents. \
                              Nothing is created until you select Create."
-                        </p>
-                    }.into_any()
-                } else if (on_new_board || on_board) && local() {
-                    view! {
-                        <p class="chat-empty">
-                            "Drawing a dashboard requires a cloud model. Choose one in Settings."
                         </p>
                     }.into_any()
                 } else if on_new_board {
@@ -1063,14 +1045,9 @@ pub fn Chat(
                 } else if on_board {
                     view! {
                         <p class="chat-empty">
-                            "Describe a change to this dashboard. The draft replaces it on screen.                              Nothing is saved until you select Save. Discard keeps the saved                              version."
-                        </p>
-                    }.into_any()
-                } else if on_new_flow && local() {
-                    view! {
-                        <p class="chat-empty">
-                            "Creating an automation from a description requires a cloud model. \
-                             Choose one in Settings, or build the automation on the canvas."
+                            "Describe a change to this dashboard. The draft replaces it on \
+                             screen. Nothing is saved until you select Save. Discard keeps the \
+                             saved version."
                         </p>
                     }.into_any()
                 } else if on_new_flow {
@@ -1080,13 +1057,6 @@ pub fn Chat(
                              on at sunset\". The result is drawn on the canvas with dashed \
                              lines. Nothing is saved until you select Save. Discard clears the \
                              canvas."
-                        </p>
-                    }.into_any()
-                } else if on_flow && local() {
-                    view! {
-                        <p class="chat-empty">
-                            "Ask why it ran or did not run. Suggesting changes on the canvas \
-                             requires a cloud model."
                         </p>
                     }.into_any()
                 } else if on_flow {

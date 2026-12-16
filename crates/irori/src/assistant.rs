@@ -14,8 +14,8 @@ use irori_assist::{
     AnthropicParser, AssistantFile, AutomationLine, BriefLine, CloudPreset, DEFAULT_TAG,
     ExtensionLine, HOME_CAP, Lines, Mode, OllamaParser, OpenAiParser, Piece, Place, Role,
     SettingsPicture, Shape, ToolCall, Turn as Remembered, anthropic_tools, assemble,
-    automations_brief, cloud_ready, context_scale, device_brief, execute_round, home_brief,
-    library_page, local_context, model_tag, openai_tools, settings_brief,
+    automations_brief, cloud_ready, device_brief, execute_round, home_brief, library_page,
+    local_context, model_tag, openai_tools, settings_brief,
 };
 use irori_core::Core;
 use irori_types::{
@@ -44,30 +44,15 @@ const WENT_QUIET: &str = "the model stopped answering";
 /// How long Ollama keeps a model loaded after it was last used: until it is told to let go.
 /// Loaded is what "ready" means for a local model, so it must not lapse on its own.
 const KEEP_LOADED: i64 = -1;
-/// How much earlier conversation a local model is sent at the usual context
-/// ([`irori_assist::LOCAL_CONTEXT`] tokens), where the picture of the home takes about half.
-/// Everything a local model is handed is sized for that context, and grows with a larger one
-/// ([`roomy`]).
-const LOCAL_HISTORY_BYTES: usize = 3_000;
-/// The same, for the conversations whose picture is the larger part: an automation's logic and
-/// last run, or everything Settings holds.
-const LOCAL_HISTORY_BYTES_TIGHT: usize = 1_500;
-/// How long the picture of an automation, or of Settings, may be in characters: what a cloud
-/// model is sent, and what fits in front of a model on this machine with room left to answer.
+/// How long the picture of an automation, or of Settings, may be in characters.
 const AUTOMATION_BRIEF: usize = 12_000;
 const SETTINGS_BRIEF: usize = 8_000;
 /// One floor of the plan, in the prompt of the chat on the Floorplan page.
 const PLAN_BRIEF: usize = 8_000;
-const LOCAL_BRIEF: usize = 4_500;
 /// What the chat about the whole home is handed besides the home: Irori's settings in short,
-/// and a line for each automation. A cloud model reads the rest with tools.
+/// and a line for each automation. The model reads the rest with tools.
 const GENERAL_SETTINGS: usize = 2_500;
 const GENERAL_AUTOMATIONS: usize = 3_000;
-/// The same three for a model on this machine, which has no tools and little room: together
-/// they are what the home alone is given in front of a cloud model.
-const LOCAL_HOME: usize = 3_500;
-const LOCAL_GENERAL_SETTINGS: usize = 1_500;
-const LOCAL_GENERAL_AUTOMATIONS: usize = 1_000;
 /// The longest a tool's answer gets.
 const TOOL_ANSWER: usize = 4_000;
 
@@ -78,10 +63,9 @@ const NEW_AUTOMATION: &str = "new-automation";
 /// The chat about a dashboard that has not been saved yet.
 const NEW_DASHBOARD: &str = "new-dashboard";
 
-/// What the model is told in a chat about a dashboard (`docs/specs/dashboards.md`). A cloud
-/// model is handed the authors' guide and the home's entities, `home`, and writes drafts; a
-/// model on this machine has no tools and only explains.
-fn dashboard_brief(scope: &str, fresh: bool, home: Option<&str>, now: Option<&str>) -> String {
+/// What the model is told in a chat about a dashboard (`docs/specs/dashboards.md`): the
+/// authors' guide and the home's entities, `home`, from which it writes drafts.
+fn dashboard_brief(scope: &str, fresh: bool, home: &str, now: Option<&str>) -> String {
     let own = scope.strip_prefix("dashboard:").unwrap_or_default();
     let mut brief = if scope == NEW_DASHBOARD || fresh {
         let id = if own.is_empty() {
@@ -108,46 +92,38 @@ fn dashboard_brief(scope: &str, fresh: bool, home: Option<&str>, now: Option<&st
              list below.\n"
         )
     };
-    if let Some(home) = home {
-        brief.push_str(
-            "Nothing is saved until the person presses Save, so say in a sentence what you \
-             made or changed. If `propose_dashboard` refuses it, put right what it says and \
-             call it again. Follow this guide exactly; above all, no inline scripts and no \
-             files from the internet.\n\
-             How to write it: first say in one short sentence what you are making. Then write \
-             each of the page's files in your answer, every one in full, between a line \
-             ```file:<path> and a line ```, like\n```file:index.html\n<!doctype html>\n…\n```\n\
-             The person watches the page appear on their screen as you write it, and the files \
-             are not shown in the chat. So write `index.html` first, with its <style> block at \
-             the top and then every card, button and label in the page itself, with their words \
-             and glyphs; then the script, only to fill in values and handle presses. Then call \
-             `propose_dashboard` with the id and `dashboard`, and leave out `files`: the files \
-             in your answer go with it. Every change, however small, is the whole page written \
-             again this way: nothing changes on the page without it, so never say a change is \
-             made unless you wrote the files and propose_dashboard showed the draft. Your \
-             earlier answers in this chat show only your words, without the files you wrote \
-             then: write them in full again anyway. Always include one button with the \
-             attribute `data-irori-ask`, drawn in the page's own style, to ask you for \
-             changes.\n\n",
-        );
-        if let Some(now) = now {
-            brief.push_str(now);
-            brief.push('\n');
-        }
-        brief.push_str(home);
+    brief.push_str(
+        "Nothing is saved until the person presses Save, so say in a sentence what you \
+         made or changed. If `propose_dashboard` refuses it, put right what it says and \
+         call it again. Follow this guide exactly; above all, no inline scripts and no \
+         files from the internet.\n\
+         How to write it: first say in one short sentence what you are making. Then write \
+         each of the page's files in your answer, every one in full, between a line \
+         ```file:<path> and a line ```, like\n```file:index.html\n<!doctype html>\n…\n```\n\
+         The person watches the page appear on their screen as you write it, and the files \
+         are not shown in the chat. So write `index.html` first, with its <style> block at \
+         the top and then every card, button and label in the page itself, with their words \
+         and glyphs; then the script, only to fill in values and handle presses. Then call \
+         `propose_dashboard` with the id and `dashboard`, and leave out `files`: the files \
+         in your answer go with it. Every change, however small, is the whole page written \
+         again this way: nothing changes on the page without it, so never say a change is \
+         made unless you wrote the files and propose_dashboard showed the draft. Your \
+         earlier answers in this chat show only your words, without the files you wrote \
+         then: write them in full again anyway. Always include one button with the \
+         attribute `data-irori-ask`, drawn in the page's own style, to ask you for \
+         changes.\n\n",
+    );
+    if let Some(now) = now {
+        brief.push_str(now);
         brief.push('\n');
-        brief.push_str(crate::server::DASHBOARD_GUIDE);
-    } else {
-        brief.push_str(
-            "You cannot write dashboards here: that needs a cloud model. Explain, and say that \
-             an AI model given the guide at /irori/v1/guide.md can write one.\n",
-        );
     }
+    brief.push_str(home);
+    brief.push('\n');
+    brief.push_str(crate::server::DASHBOARD_GUIDE);
     brief
 }
 
-/// How a cloud model writes a flow. A model on this machine is not offered the tools, so it
-/// is not handed this: it would not fit, and it could not call them.
+/// How the model writes a flow.
 const FLOW_GRAMMAR: &str = "\
 To change it, call `read_flow`, then `propose_flow` with the whole flow as JSON. Keep this \
 flow's id. Leave out layout, groups and enabled: the canvas keeps those. Never put a `code` \
@@ -964,23 +940,6 @@ pub async fn wake(config: &Config, data_dir: &Path) {
     }
 }
 
-/// The tail of `turns` that fits in `bytes`, whole turns only and never starting on an answer.
-fn recent(turns: &[Remembered], bytes: usize) -> &[Remembered] {
-    let mut start = turns.len();
-    let mut total = 0usize;
-    while start > 0 && total + turns[start - 1].body.len() <= bytes {
-        start -= 1;
-        total += turns[start].body.len();
-    }
-    if turns
-        .get(start)
-        .is_some_and(|turn| turn.role == Role::Assistant)
-    {
-        start += 1;
-    }
-    &turns[start.min(turns.len())..]
-}
-
 /// Loads a downloaded model into memory ahead of the first question, with room for `context`
 /// tokens (or as many as the model was made for, when that is fewer), or lets it go.
 pub async fn hold(data_dir: &Path, tag: &str, load: bool, context: u64) -> Result<(), String> {
@@ -1185,22 +1144,14 @@ async fn answer(
             return;
         }
     };
-    let system = match system_prompt(
-        &env,
-        &scope,
-        &provider,
-        &picture,
-        drawing.as_ref(),
-        unsound.as_deref(),
-    )
-    .await
-    {
-        Ok(system) => system,
-        Err(error) => {
-            let _ = tx.send(ChatEvent::Error(error)).await;
-            return;
-        }
-    };
+    let system =
+        match system_prompt(&env, &scope, &picture, drawing.as_ref(), unsound.as_deref()).await {
+            Ok(system) => system,
+            Err(error) => {
+                let _ = tx.send(ChatEvent::Error(error)).await;
+                return;
+            }
+        };
     let memory = env.memory(&scope);
     if !env.owner
         && let Some(user) = &env.user
@@ -1216,26 +1167,8 @@ async fn answer(
             return;
         }
     };
-    let earlier = if let Some(context) = provider.context() {
-        let wide = scope == "general" || scope.starts_with("device:");
-        recent(
-            &turns,
-            roomy(
-                if wide {
-                    LOCAL_HISTORY_BYTES
-                } else {
-                    LOCAL_HISTORY_BYTES_TIGHT
-                },
-                context,
-                irori_assist::LIMIT_BYTES,
-            ),
-        )
-    } else {
-        &turns[..]
-    };
-    // A small model on this machine is not offered the tools. It asks for the list it was
-    // just given, then again, and never gets to the answer. The picture of the home is
-    // already in front of it, and leaving the tools out is fewer words for it to read.
+    let earlier = &turns[..];
+    // Ollama takes pictures but not a PDF.
     if provider.local() && attachment.as_ref().is_some_and(Attachment::is_pdf) {
         let _ = tx
             .send(ChatEvent::Error(
@@ -1256,14 +1189,6 @@ async fn answer(
              their corner exactly, and put doors and windows where it shows them. Where it \
              shows rooms the home does not have yet, make them first with `edit_home`, then \
              trace each by the id you are given back.\n"
-        )
-    } else {
-        system
-    };
-    let system = if provider.local() {
-        format!(
-            "{system}Answer only from what is written above. When the answer is not there, say \
-             you cannot see it.\n"
         )
     } else {
         system
@@ -1296,7 +1221,8 @@ async fn answer(
     let mut rounds = 0u8;
     // How many floors and rooms this one question has had added, across every go at it.
     let mut added = 0usize;
-    let mut tools_work = !provider.local();
+    // Every model is offered the tools; one that turns them down is asked again without them.
+    let mut tools_work = true;
     // Writing a dashboard, a reasoning model is asked to think less: at its usual effort Grok
     // thinks for many minutes before it writes the first line, and the page is written as
     // well with less. A model that refuses the setting is asked again without it.
@@ -1750,18 +1676,6 @@ impl Provider {
             _ => None,
         }
     }
-}
-
-/// `chars` of something a local model is handed at the usual context, grown for the context
-/// it really has, and never past `most`.
-fn roomy(chars: usize, context: u64, most: usize) -> usize {
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss
-    )]
-    let grown = (chars as f64 * context_scale(context)) as usize;
-    grown.min(most.max(chars))
 }
 
 /// `context` is what the model in use is loaded with, for a model on this machine.
@@ -3851,12 +3765,11 @@ fn lasted(seconds: u64) -> String {
 }
 
 /// What the model reads before the conversation: who it is, what the person asked it to keep
-/// to, and the picture of what `scope` is about. A model on this machine is handed a shorter
-/// picture, since it has to fit, with the conversation and its own answer, in its context.
+/// to, and the picture of what `scope` is about. Every model, on this machine or in the cloud,
+/// is handed the same.
 async fn system_prompt(
     env: &Env<'_>,
     scope: &str,
-    provider: &Provider,
     status: &Status,
     // The plan the person is editing, when the conversation is the Floorplan page's and they
     // are.
@@ -3864,25 +3777,12 @@ async fn system_prompt(
     // Why the plan they are editing can't be drawn on as it stands, when it can't.
     unsound: Option<&str>,
 ) -> Result<String, String> {
-    let local = provider.context();
-    // What something is cut to: `tight` for a model on this machine, grown with its context,
-    // and `full` for a cloud model.
-    // The person's instructions come out of the same room, so a model on this machine is
-    // handed that much less of the picture, down to a quarter of it.
     // The standing instructions are the owner's, who may name things a person with rooms has no
     // room for: they go to the owner's questions and nobody else's.
     let instructions = if env.owner {
         status.instructions.as_str()
     } else {
         ""
-    };
-    let spent = instructions.chars().count();
-    let within = |tight: usize, full: usize| match local {
-        Some(context) => {
-            let room = roomy(tight, context, full);
-            room.saturating_sub(spent / 2).max(room / 4)
-        }
-        None => full,
     };
     let mut prompt = String::from(
         "You are Irori's assistant. Talk about this home in plain words. \
@@ -3904,16 +3804,15 @@ async fn system_prompt(
              can answer about those. That is all of the home they have: if they ask about \
              anything else, say you cannot see it. Never guess at what is not written here.\n",
         );
-        if local.is_none() {
-            prompt.push_str(
-                "Tools read more than is pasted here: `list_automations` and `get_automation` \
-                 for an automation's logic, its last run, and what is wrong with it.\n",
-            );
-        }
-        prompt.push_str(&home_brief(&lines(env, None), within(LOCAL_HOME, HOME_CAP)));
+        prompt.push_str(
+            "Tools read more than is pasted here: `list_automations` and `get_automation` \
+             for an automation's logic, its last run, and what is wrong with it.\n",
+        );
+
+        prompt.push_str(&home_brief(&lines(env, None), HOME_CAP));
         prompt.push_str(&automations_brief(
             automations(env).await.as_deref().map_err(String::as_str),
-            within(LOCAL_GENERAL_AUTOMATIONS, GENERAL_AUTOMATIONS),
+            GENERAL_AUTOMATIONS,
         ));
         return Ok(prompt);
     }
@@ -3922,22 +3821,21 @@ async fn system_prompt(
             "Below the home are Irori itself (the machine, its settings, extensions and log) \
              and the home's automations, so you can answer about those too.\n",
         );
-        if local.is_none() {
-            prompt.push_str(
-                "Tools read more than is pasted here: `read_settings` and `read_logs` for \
-                 Irori itself, `list_automations` and `get_automation` for an automation's \
-                 logic, its last run, and what is wrong with it.\n",
-            );
-        }
-        prompt.push_str(&home_brief(&lines(env, None), within(LOCAL_HOME, HOME_CAP)));
+        prompt.push_str(
+            "Tools read more than is pasted here: `read_settings` and `read_logs` for \
+             Irori itself, `list_automations` and `get_automation` for an automation's \
+             logic, its last run, and what is wrong with it.\n",
+        );
+
+        prompt.push_str(&home_brief(&lines(env, None), HOME_CAP));
         prompt.push_str(&settings_brief(
             &settings_picture(env, status).await,
-            within(LOCAL_GENERAL_SETTINGS, GENERAL_SETTINGS),
+            GENERAL_SETTINGS,
             false,
         ));
         prompt.push_str(&automations_brief(
             automations(env).await.as_deref().map_err(String::as_str),
-            within(LOCAL_GENERAL_AUTOMATIONS, GENERAL_AUTOMATIONS),
+            GENERAL_AUTOMATIONS,
         ));
         return Ok(prompt);
     }
@@ -3956,11 +3854,6 @@ async fn system_prompt(
              what they ask for needs something a helper cannot do, say so, and suggest the \
              nearest one, or an automation.\n",
         );
-        if local.is_some() {
-            prompt.push_str("The kinds of helper:\n");
-            prompt.push_str(&irori_helpers::guide());
-            prompt.push('\n');
-        }
         return Ok(prompt);
     }
     if scope == "settings" {
@@ -3969,15 +3862,14 @@ async fn system_prompt(
              in plain words, quoting the line that shows it. Where a setting should change, say \
              which row of Settings it is under.\n",
         );
-        if local.is_none() {
-            prompt.push_str(
-                "The tool `read_logs` reads more of a log than is pasted here, and an \
-                 extension's own output.\n",
-            );
-        }
+        prompt.push_str(
+            "The tool `read_logs` reads more of a log than is pasted here, and an \
+             extension's own output.\n",
+        );
+
         prompt.push_str(&settings_brief(
             &settings_picture(env, status).await,
-            within(LOCAL_BRIEF, SETTINGS_BRIEF),
+            SETTINGS_BRIEF,
             true,
         ));
         return Ok(prompt);
@@ -4005,7 +3897,7 @@ async fn system_prompt(
         return Ok(prompt);
     }
     if scope == NEW_DASHBOARD || scope.starts_with("dashboard:") {
-        let home = local.is_none().then(|| dashboard_home(env, DASHBOARD_HOME));
+        let home = dashboard_home(env, DASHBOARD_HOME);
         let fresh = match scope
             .strip_prefix("dashboard:")
             .and_then(|id| irori_types::DashboardId::try_from(id.to_owned()).ok())
@@ -4021,7 +3913,7 @@ async fn system_prompt(
             .strip_prefix("dashboard:")
             .and_then(|id| irori_types::DashboardId::try_from(id.to_owned()).ok())
         {
-            Some(id) if !fresh && local.is_none() => {
+            Some(id) if !fresh => {
                 let data = env.db.parent().unwrap_or(env.db);
                 let draft = crate::server::dashboards::draft_of(data, &id);
                 let shown = match draft {
@@ -4045,12 +3937,7 @@ async fn system_prompt(
                 })
             }
         };
-        prompt.push_str(&dashboard_brief(
-            scope,
-            fresh,
-            home.as_deref(),
-            now.as_deref(),
-        ));
+        prompt.push_str(&dashboard_brief(scope, fresh, &home, now.as_deref()));
         return Ok(prompt);
     }
     if scope == NEW_AUTOMATION {
@@ -4061,13 +3948,12 @@ async fn system_prompt(
              choosing is fine, the editor names it from its title when they save. Use only \
              entities the home has.\n",
         );
-        if local.is_none() {
-            prompt.push_str(FLOW_GRAMMAR);
-        }
+        prompt.push_str(FLOW_GRAMMAR);
+
         return Ok(prompt);
     }
     if let Some(id) = scope.strip_prefix("automation:") {
-        let brief = automation_brief(env, id, within(LOCAL_BRIEF, AUTOMATION_BRIEF)).await;
+        let brief = automation_brief(env, id, AUTOMATION_BRIEF).await;
         prompt.push_str(
             "The person is asking about one automation. Below are its logic, the current value \
              of every entity it reads or acts on, its last run, and what is wrong with it. \
@@ -4080,11 +3966,8 @@ async fn system_prompt(
              in the automation's editor to fix it. If nothing here answers the question, say \
              so.\n",
         );
-        // A model on this machine has no tools and a small context. It explains; it does not
-        // rewrite the flow.
-        if local.is_none() {
-            prompt.push_str(FLOW_GRAMMAR);
-        }
+        prompt.push_str(FLOW_GRAMMAR);
+
         prompt.push_str(&brief);
         return Ok(prompt);
     }
@@ -4095,14 +3978,14 @@ async fn system_prompt(
              so you can answer about the rooms, what is in them, and what acts on them. A room \
              4 m by 3 m is 400 by 300; up the page is smaller y.\n",
         );
-        match (drawing.is_some(), local.is_some()) {
+        match drawing.is_some() {
             _ if unsound.is_some() => prompt.push_str(&format!(
                 "The person is editing the plan, but you cannot draw on it as it stands: {}. \
                  If you are asked to draw, say that needs putting right first, and what it \
                  is. What is described below is the plan as it was last saved.\n",
                 unsound.unwrap_or_default()
             )),
-            (true, false) => prompt.push_str(
+            true => prompt.push_str(
                 "Here you may draw on the plan with `edit_floorplan`, whether or not the \
                  person has pressed Edit — drawing opens the plan for editing if it was not: walls, doors, windows, and the outlines of rooms the home \
                  already has. Put everything a request needs into one call. Draw a room as \
@@ -4119,30 +4002,25 @@ async fn system_prompt(
                  the page, and nothing is removed until they do, so say that it is waiting on \
                  them. Only an owner of the home can do either.\n",
             ),
-            (true, true) => prompt.push_str(
-                "You cannot draw on the plan: drawing needs a cloud model, which is chosen in \
-                 Settings under Assistant. Say so if you are asked to draw.\n",
-            ),
-            (false, _) => prompt.push_str(
+            false => prompt.push_str(
                 "You cannot draw on the plan now. If you are asked to, say the person needs to \
                  press Edit on this page first.\n",
             ),
         }
-        if local.is_none() {
-            prompt.push_str(
-                "Tools read more than is pasted here: `read_floorplan` for this floor again or \
-                 another one, `list_automations` and `get_automation` for an automation's \
-                 logic.\n",
-            );
-        }
+        prompt.push_str(
+            "Tools read more than is pasted here: `read_floorplan` for this floor again or \
+             another one, `list_automations` and `get_automation` for an automation's \
+             logic.\n",
+        );
+
         let plan = drawing.cloned().unwrap_or_else(|| env.floorplan());
         let brief = plan_brief(env, &plan, &floor);
-        prompt.extend(brief.chars().take(within(LOCAL_BRIEF, PLAN_BRIEF)));
+        prompt.extend(brief.chars().take(PLAN_BRIEF));
         prompt.push('\n');
-        prompt.push_str(&home_brief(&lines(env, None), within(LOCAL_HOME, HOME_CAP)));
+        prompt.push_str(&home_brief(&lines(env, None), HOME_CAP));
         prompt.push_str(&automations_brief(
             automations(env).await.as_deref().map_err(String::as_str),
-            within(LOCAL_GENERAL_AUTOMATIONS, GENERAL_AUTOMATIONS),
+            GENERAL_AUTOMATIONS,
         ));
         return Ok(prompt);
     }
@@ -5133,26 +5011,6 @@ mod tests {
         for nothing in [&b"not json"[..], b"{}", b"[]", br#"{"data":{}}"#, b""] {
             assert!(model_names(nothing, true).is_empty());
         }
-    }
-
-    #[test]
-    fn a_local_model_is_sent_only_the_end_of_a_long_conversation() {
-        let said = |role, body: &str| Remembered {
-            role,
-            body: body.to_owned(),
-        };
-        let turns = [
-            said(Role::User, &"a".repeat(40)),
-            said(Role::Assistant, &"b".repeat(40)),
-            said(Role::User, "second"),
-            said(Role::Assistant, "answer"),
-        ];
-        assert_eq!(recent(&turns, 1_000).len(), 4);
-        // The first answer would fit, but not its question, so neither is sent.
-        let kept = recent(&turns, 60);
-        assert_eq!(kept.len(), 2);
-        assert_eq!(kept[0].body, "second");
-        assert!(recent(&turns, 3).is_empty());
     }
 
     #[test]

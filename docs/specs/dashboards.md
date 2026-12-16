@@ -210,7 +210,8 @@ needs no sign-in and `list` needs any. The others need an owner signed in with `
 
 ## 8a. The assistant
 
-This is how a dashboard is normally made. With a cloud model set up, an owner asks the assistant
+This is how a dashboard is normally made. With a model set up, on this machine or in the
+cloud, an owner asks the assistant
 to write one: **Create dashboard** starts a new one (`POST /api/dashboards`) and opens its tab,
 with the dashboard's chat and example requests where the assistant's own chat was, so nothing
 moves but what is written in it. After the first request the chat
@@ -251,8 +252,7 @@ waiting draft at `/d/<id>` too, however the page is reached (the sidebar, a relo
 shows what is saved. The answer runs on in Irori when the page is left, and a draft of another
 dashboard than the one on show does not take the screen. Save sends it
 through `PUT /api/dashboards/<id>`, so it is checked again, kept as a version and logged. Saving
-drops the draft; Discard deletes it. A model on this machine
-has no tools: it explains and points to the guide.
+drops the draft; Discard deletes it.
 
 ## 9. Not in this version
 
