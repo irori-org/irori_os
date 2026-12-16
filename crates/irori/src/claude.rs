@@ -132,7 +132,8 @@ pub fn locate() -> Option<PathBuf> {
     let mut folders: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default();
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    if let Some(home) = std::env::var_os(home).map(PathBuf::from) {
         folders.push(home.join(".local/bin"));
         folders.push(home.join(".claude/local"));
     }
@@ -171,6 +172,8 @@ fn command(path: &Path) -> Command {
         "CLAUDE_CODE_USE_BEDROCK",
         "CLAUDE_CODE_USE_VERTEX",
         "CLAUDE_CODE_USE_FOUNDRY",
+        // Set inside a Claude Code session, where it would refuse to start another.
+        "CLAUDECODE",
     ] {
         command.env_remove(name);
     }
@@ -634,6 +637,10 @@ pub async fn install(
                 .to_owned(),
         );
     }
+    static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_only_one) = INSTALLING.try_lock() else {
+        return Err("Irori is installing Claude Code already. Wait until it stops.".to_owned());
+    };
     install_from(INSTALL_URL, work_dir, report).await?;
     if locate().is_none() {
         return Err(
@@ -653,6 +660,9 @@ async fn install_from(
 ) -> Result<(), String> {
     report("Irori downloads the installer".to_owned());
     let client = reqwest::Client::builder()
+        // What is downloaded is run, so a redirect must not take it to plain HTTP. (The tests
+        // serve their own script over HTTP.)
+        .https_only(url.starts_with("https://"))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
         .build()
@@ -698,11 +708,19 @@ async fn run_script(
         .spawn()
         .map_err(|error| format!("Irori could not start the installer: {error}"))?;
     let stdout = child.stdout.take().ok_or("The installer has no output")?;
-    let mut lines = BufReader::new(stdout).lines();
+    let mut output = BufReader::new(stdout);
+    let mut bytes = Vec::new();
     let mut tail = std::collections::VecDeque::new();
     let finished = tokio::time::timeout(Duration::from_secs(600), async {
-        while let Ok(Some(line)) = lines.next_line().await {
-            let line = line.trim().to_owned();
+        // As bytes: a progress bar need not be UTF-8, and a line that stops the reading would
+        // leave the installer waiting on a full pipe.
+        while output
+            .read_until(b'\n', &mut bytes)
+            .await
+            .is_ok_and(|read| read > 0)
+        {
+            let line = String::from_utf8_lossy(&bytes).trim().to_owned();
+            bytes.clear();
             if line.is_empty() {
                 continue;
             }

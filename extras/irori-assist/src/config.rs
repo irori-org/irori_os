@@ -221,7 +221,8 @@ impl AssistantFile {
         self.subscription.model = self.subscription.model.trim().to_owned();
         let model = &self.subscription.model;
         let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '[' | ']');
-        if model.len() > 64 || !model.chars().all(named) {
+        // A leading `-` would reach `claude` as an option.
+        if model.len() > 64 || model.starts_with('-') || !model.chars().all(named) {
             return Err(
                 "a Claude model is a short name such as sonnet, or a full model name".to_owned(),
             );
@@ -323,6 +324,7 @@ mod tests {
         assert_eq!(file.subscription.effort, "high");
         assert!(AssistantFile::parse("[subscription]\neffort = \"extreme\"").is_err());
         assert!(AssistantFile::parse("[subscription]\nmodel = \"a b; rm\"").is_err());
+        assert!(AssistantFile::parse("[subscription]\nmodel = \"--verbose\"").is_err());
         assert!(
             AssistantFile::default()
                 .to_toml()

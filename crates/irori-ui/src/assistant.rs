@@ -1587,7 +1587,11 @@ pub fn Section() -> impl IntoView {
         claude_line.set("Starting".to_owned());
         change(
             Box::pin(async move {
-                api::assistant_claude_install(move |line| claude_line.set(line)).await?;
+                let installed =
+                    api::assistant_claude_install(move |line| claude_line.set(line)).await;
+                // Or the last line would stand by every later spinner.
+                claude_line.try_set(String::new());
+                installed?;
                 api::assistant_claude_check().await
             }),
             false,

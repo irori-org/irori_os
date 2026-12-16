@@ -55,6 +55,9 @@ const SKIPPED_DATA: &[&str] = &[
     "ollama",
     "ollama.log",
     "ollama.pid",
+    // Claude Code's empty working folder, and the installer's.
+    "claude",
+    "claude-install",
     "extensions",
     "cli.url",
     crate::server::SETUP_CODE_FILE,

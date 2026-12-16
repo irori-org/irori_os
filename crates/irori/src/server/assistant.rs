@@ -215,7 +215,10 @@ pub async fn claude_install(State(state): State<AppState>) -> impl IntoResponse 
                 serde_json::json!({ "status": line }).to_string(),
             ));
         };
-        match crate::claude::install(&work, &mut report).await {
+        let installed = crate::claude::install(&work, &mut report).await;
+        // Asked for while the installer ran, "not ready" must not be kept.
+        state.0.readiness.forget();
+        match installed {
             Ok(()) => {
                 let _ = tx.send(ChatEvent::Done).await;
             }
