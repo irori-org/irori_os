@@ -143,13 +143,22 @@ pub enum Event {
         path: Path,
         value: Value,
     },
+    /// Something happened on a node (`node_event`): a switch pressed, an alarm raised. `data` is
+    /// the event's fields by name, when it has any.
+    Happened {
+        node: NodeId,
+        endpoint: u16,
+        cluster: u32,
+        event: u32,
+        data: Option<Value>,
+    },
     /// The server is going away. The connection closes next.
     ServerShutdown,
 }
 
 impl Event {
-    /// An event message, or `None` for one this extension doesn't use (`node_event`,
-    /// `endpoint_added`: the server follows those with a `node_updated` when it matters).
+    /// An event message, or `None` for one this extension doesn't use (`endpoint_added`: the
+    /// server follows it with a `node_updated` when it matters).
     fn from_json(name: &str, data: &Value) -> Result<Option<Self>, String> {
         Ok(Some(match name {
             "node_added" | "node_updated" => Self::Node(Node::from_json(data)?),
@@ -170,6 +179,26 @@ impl Event {
                     node,
                     path: path.parse()?,
                     value: value.clone(),
+                }
+            }
+            "node_event" => {
+                let number = |key: &str| data.get(key).and_then(Value::as_u64);
+                let (Some(node), Some(endpoint), Some(cluster), Some(event)) = (
+                    number("node_id"),
+                    number("endpoint_id").and_then(|e| u16::try_from(e).ok()),
+                    number("cluster_id").and_then(|c| u32::try_from(c).ok()),
+                    number("event_id").and_then(|e| u32::try_from(e).ok()),
+                ) else {
+                    return Err(
+                        "node_event without its node, endpoint, cluster and event".to_owned()
+                    );
+                };
+                Self::Happened {
+                    node,
+                    endpoint,
+                    cluster,
+                    event,
+                    data: data.get("data").filter(|data| !data.is_null()).cloned(),
                 }
             }
             "server_shutdown" => Self::ServerShutdown,
@@ -551,8 +580,35 @@ mod tests {
             Event::from_json("node_removed", &json!(7)),
             Ok(Some(Event::NodeRemoved(7)))
         );
+        // As matter-server 1.4.0 sends a switch's press.
         assert_eq!(
-            Event::from_json("node_event", &json!({})),
+            Event::from_json(
+                "node_event",
+                &json!({
+                    "node_id": 5, "endpoint_id": 1, "cluster_id": 59, "event_id": 6,
+                    "event_number": 12, "priority": 1, "timestamp": 1_765_640_000_000_u64,
+                    "timestamp_type": 1,
+                    "data": {"previousPosition": 1, "totalNumberOfPressesCounted": 2}
+                })
+            ),
+            Ok(Some(Event::Happened {
+                node: 5,
+                endpoint: 1,
+                cluster: 59,
+                event: 6,
+                data: Some(json!({"previousPosition": 1, "totalNumberOfPressesCounted": 2})),
+            }))
+        );
+        assert!(matches!(
+            Event::from_json(
+                "node_event",
+                &json!({"node_id": 5, "endpoint_id": 1, "cluster_id": 59, "event_id": 1, "data": null})
+            ),
+            Ok(Some(Event::Happened { data: None, .. }))
+        ));
+        assert!(Event::from_json("node_event", &json!({})).is_err());
+        assert_eq!(
+            Event::from_json("endpoint_added", &json!({"node_id": 5, "endpoint_id": 2})),
             Ok(None),
             "not one this extension uses"
         );
