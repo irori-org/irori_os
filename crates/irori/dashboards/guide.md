@@ -66,7 +66,9 @@ import { irori } from "/irori/v1/irori.js";
 const hello = await irori.ready();   // { bridge, dashboard: { id, name }, theme, can }
 let home = await irori.home();       // { entities, devices, areas, states }
 
-irori.on("state", ({ entity_id, state }) => { /* redraw that entity */ });
+// `record` is the entity's whole state record, like one item of home.states: the light is on
+// when record.state?.on is true. Replace that item with it and redraw the entity.
+irori.on("state", ({ entity_id, state: record }) => { /* redraw that entity */ });
 irori.on("changed", async () => { home = await irori.home(); /* redraw everything */ });
 irori.on("theme", (theme) => { /* theme.dark changed */ });
 
@@ -104,8 +106,10 @@ leave out animations and transitions.
 An entity: `{ id, name, device_id?, area_id?, capabilities: { kind, … } }`. The kind is the part
 of the id before the dot. Its room is `entity.area_id ?? device.area_id`.
 
-A state: `{ entity_id, availability: "available" | "unavailable", state, last_changed, … }`.
-`state` is `null` when unknown, else tagged by kind:
+A state record, in `home.states` and in each `state` event:
+`{ entity_id, availability: "available" | "unavailable", state, last_changed, … }`. Its own
+`state` field is `null` when unknown, else tagged by kind, so a light is on when
+`record.state?.on` is true:
 
 | Kind | State | Common commands (`data`) |
 |---|---|---|

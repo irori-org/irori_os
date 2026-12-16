@@ -138,7 +138,7 @@ dashboard's theme, so form controls and scroll bars match.
 const hello = await irori.ready();          // { bridge, dashboard: { id, name }, theme, can }
 await irori.ask();                          // open the assistant to change this dashboard
 const home = await irori.home();            // { entities, devices, areas, states }
-irori.on("state", ({ entity_id, state }) => …);
+irori.on("state", ({ entity_id, state }) => …);  // `state`: the whole record, as in home().states
 irori.on("changed", () => …);               // devices or entities changed: read home() again
 irori.on("theme", (theme) => …);
 await irori.command("light.living_room_lamp", "turn_on", { brightness: 128 });
@@ -176,7 +176,7 @@ same answers.
 
 | `event` | When |
 |---|---|
-| `state` `{ entity_id, state }` | An entity the page may read changed state |
+| `state` `{ entity_id, state }` | An entity the page may read changed state. `state` is its whole state record, the same as its item in `home`'s `states` |
 | `changed` | Entities, devices or areas changed. Read `home` again |
 | `theme` `{ dark, reduced_motion, tokens }` | The theme changed |
 

@@ -1481,7 +1481,6 @@ fn morph_children(
     target: &web_sys::Document,
     motion: bool,
 ) -> Option<()> {
-    use web_sys::wasm_bindgen::JsCast;
     let news = new.child_nodes();
     for i in 0..news.length() {
         let wanted = news.item(i)?;
@@ -1500,10 +1499,7 @@ fn morph_children(
             {
                 there.set_node_value(wanted.node_value().as_deref());
             }
-            Some(there) => match (
-                there.dyn_ref::<web_sys::Element>(),
-                wanted.dyn_ref::<web_sys::Element>(),
-            ) {
+            Some(there) => match (element_of(&there), element_of(&wanted)) {
                 (Some(was), Some(now)) if was.tag_name() == now.tag_name() => {
                     same_attributes(was, now);
                     morph_children(&there, &wanted, target, motion)?;
@@ -1523,6 +1519,14 @@ fn morph_children(
         old.remove_child(&last).ok()?;
     }
     Some(())
+}
+
+/// The node as an element, when it is one. Asked by its node type, not by `instanceof`: the
+/// preview's nodes belong to its frame, whose `Element` is another object than this page's, so
+/// `dyn_ref` would never see an element there, and the whole page would be drawn again.
+fn element_of(node: &web_sys::Node) -> Option<&web_sys::Element> {
+    use web_sys::wasm_bindgen::JsCast;
+    (node.node_type() == web_sys::Node::ELEMENT_NODE).then(|| node.unchecked_ref())
 }
 
 /// Gives `was` the attributes `now` has, and only those.
@@ -1547,25 +1551,25 @@ fn same_attributes(was: &web_sys::Element, now: &web_sys::Element) {
     }
 }
 
-/// Fades an element just written into the preview in, rising a little into its place.
+/// Fades an element just written into the preview in. Only its opacity changes: moving it
+/// as well made the page bob as each piece arrived.
 fn arrive(node: &web_sys::Node) {
     use web_sys::js_sys::{Array, Object, Reflect};
     use web_sys::wasm_bindgen::{JsCast, JsValue};
-    let Some(element) = node.dyn_ref::<web_sys::Element>() else {
+    let Some(element) = element_of(node) else {
         return;
     };
-    let frame = |opacity: f64, transform: &str| {
+    let frame = |opacity: f64| {
         let frame = Object::new();
         let _ = Reflect::set(&frame, &"opacity".into(), &JsValue::from_f64(opacity));
-        let _ = Reflect::set(&frame, &"transform".into(), &transform.into());
         frame
     };
-    let frames = Array::of2(&frame(0.0, "translateY(6px)"), &frame(1.0, "none"));
+    let frames = Array::of2(&frame(0.0), &frame(1.0));
     // `Element.animate`, called by name: it needs no more of web-sys than this.
     if let Ok(animate) = Reflect::get(element, &"animate".into())
         && let Some(animate) = animate.dyn_ref::<web_sys::js_sys::Function>()
     {
-        let _ = animate.call2(element, &frames, &JsValue::from_f64(420.0));
+        let _ = animate.call2(element, &frames, &JsValue::from_f64(300.0));
     }
 }
 
