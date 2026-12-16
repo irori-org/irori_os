@@ -2147,7 +2147,10 @@ mod tests {
     fn headings_are_left_out_alone_and_diagnostics_fold() {
         use irori_types::EntityCategory::Diagnostic;
         let items = |entities: Vec<Entity>| -> Vec<Item> {
-            in_groups(entities).into_iter().flat_map(|(_, items)| items).collect()
+            in_groups(entities)
+                .into_iter()
+                .flat_map(|(_, items)| items)
+                .collect()
         };
         let readings = items(vec![
             in_table(one("binary_sensor", "Zone 1", None), "1"),
@@ -2156,9 +2159,16 @@ mod tests {
         ]);
         for group in [EntityGroup::Controls, EntityGroup::Sensors] {
             assert_eq!(heading(group, &readings, true), Heading::None, "{group:?}");
-            assert_eq!(heading(group, &readings, false), Heading::Plain, "{group:?}");
+            assert_eq!(
+                heading(group, &readings, false),
+                Heading::Plain,
+                "{group:?}"
+            );
         }
-        assert_eq!(heading(EntityGroup::Settings, &readings, true), Heading::Plain);
+        assert_eq!(
+            heading(EntityGroup::Settings, &readings, true),
+            Heading::Plain
+        );
         let diagnostics = items(vec![one("binary_sensor", "Signal lost", Some(Diagnostic))]);
         assert_eq!(
             heading(EntityGroup::Diagnostics, &readings, false),

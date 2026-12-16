@@ -93,6 +93,10 @@ fn extension_config_schemas() -> Vec<(&'static str, schemars::Schema)> {
             schemars::schema_for!(irori_protocol_switchbot::settings::Settings),
         ),
         (
+            "extensions/protocols/petkit",
+            schemars::schema_for!(irori_protocol_petkit::settings::Settings),
+        ),
+        (
             "extensions/protocols/airgradient",
             schemars::schema_for!(irori_protocol_airgradient::settings::Settings),
         ),

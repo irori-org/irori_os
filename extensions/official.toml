@@ -141,6 +141,26 @@ bin = "irori-ext-switchbot"
 network = ["api.switch-bot.com"]
 
 [[extension]]
+id = "petkit"
+name = "PetKit"
+category = "protocol"
+description = "PetKit feeders and litter boxes via the PetKit cloud: food, litter and waste bin levels, feeding, and litter box cleaning."
+version = "0.2.0"
+source = "extensions/protocols/petkit"
+crate = "irori-protocol-petkit"
+bin = "irori-ext-petkit"
+# Its manifest's `permissions.network`: the card says it uses the internet.
+network = [
+    "passport.petkt.com",
+    "api.petkt.com",
+    "api.eu-pet.com",
+    "api.petktasia.com",
+    "api.petkit.com",
+    "api.petkit.cn",
+    "api-ru.petkit.cn",
+]
+
+[[extension]]
 id = "automations"
 name = "Automations"
 category = "automation"

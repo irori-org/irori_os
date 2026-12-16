@@ -2227,6 +2227,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "irori-protocol-petkit"
+version = "0.0.0"
+dependencies = [
+ "irori-cloud",
+ "irori-protocol",
+ "irori-types",
+ "jiff",
+ "md-5",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "irori-protocol-switchbot"
 version = "0.0.0"
 dependencies = [
@@ -5345,6 +5362,7 @@ dependencies = [
  "irori-protocol-matter",
  "irori-protocol-mqtt",
  "irori-protocol-onvif",
+ "irori-protocol-petkit",
  "irori-protocol-switchbot",
  "irori-protocol-tplink",
  "irori-protocol-zigbee",
