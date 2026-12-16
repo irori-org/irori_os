@@ -176,6 +176,7 @@ fn answer(state: &mut State, request: &Request, addr: SocketAddr) -> Answer {
         _ if path.ends_with("/save_dailyfeed") => {
             state.feed.clone().unwrap_or(Answer::Ok(json!("success")))
         }
+        _ if path.ends_with("/controlDevice") => Answer::Ok(json!("success")),
         _ => Answer::Http(404),
     }
 }

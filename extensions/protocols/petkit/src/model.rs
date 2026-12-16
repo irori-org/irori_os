@@ -13,7 +13,7 @@ use crate::cloud::{number, text};
 pub enum Family {
     /// Fresh Element Mini (Pro): one hopper, fed in grams, 5 to 50 at a time.
     FeederMini,
-    /// A self-cleaning litter box. Read only, for now.
+    /// A self-cleaning litter box.
     Litter(LitterModel),
 }
 
@@ -70,6 +70,7 @@ pub const LITTER_STATUSES: &[&str] = &[
     "levelling",
     "calibrating",
     "maintenance",
+    "paused",
     "busy",
 ];
 
@@ -100,6 +101,10 @@ pub struct Reading {
     // Litter boxes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// PetKit's number for what the box is doing (`workState.workMode`), while it's doing
+    /// something: pausing, resuming or stopping it names this. Stale while `status` is idle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_mode: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub litter_percent: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,7 +154,9 @@ impl Reading {
                 }
             }
             Family::Litter(model) => {
-                reading.status = Some(litter_status(state));
+                let (status, work_mode) = litter_status(state);
+                reading.status = Some(status);
+                reading.work_mode = work_mode;
                 reading.litter_percent = get("sandPercent");
                 // Grams, shown in kilograms.
                 reading.litter_kg = get("sandWeight").map(|grams| (grams / 100.0).round() / 10.0);
@@ -186,6 +193,7 @@ impl Reading {
             planned_today,
             desiccant_days,
             status,
+            work_mode,
             litter_percent,
             litter_kg,
             litter_low,
@@ -221,18 +229,25 @@ fn error_of(state: &Value) -> String {
     message.unwrap_or(code).chars().take(200).collect()
 }
 
-/// What a litter box's `workState` says it's doing; no `workState` is idle.
-fn litter_status(state: &Value) -> String {
+/// What a litter box's `workState` says it's doing, and its mode number; no `workState` is idle.
+/// `workProcess` is two digits: a tens digit of 2 or 4 means the work is paused.
+fn litter_status(state: &Value) -> (String, Option<i64>) {
     let Some(work) = state.get("workState").filter(|work| !work.is_null()) else {
-        return "idle".into();
+        return ("idle".into(), None);
     };
     // Whole numbers only: a fraction isn't a mode.
-    let mode = work
-        .get("workMode")
-        .and_then(number)
-        .filter(|mode| mode.fract() == 0.0)
-        .map(|mode| mode as i64);
-    match mode {
+    let whole = |key: &str| {
+        work.get(key)
+            .and_then(number)
+            .filter(|value| value.fract() == 0.0)
+            .map(|value| value as i64)
+    };
+    let mode = whole("workMode");
+    let paused = whole("workProcess").is_some_and(|process| matches!(process / 10, 2 | 4));
+    if paused && mode.is_some() {
+        return ("paused".into(), mode);
+    }
+    let status = match mode {
         Some(0) => "cleaning",
         Some(1) => "dumping",
         Some(2) => "deodorizing",
@@ -241,8 +256,8 @@ fn litter_status(state: &Value) -> String {
         Some(5) => "calibrating",
         Some(9) => "maintenance",
         _ => "busy",
-    }
-    .into()
+    };
+    (status.into(), mode)
 }
 
 #[cfg(test)]
@@ -303,6 +318,20 @@ mod tests {
         assert_eq!(idle.status.as_deref(), Some("idle"));
         assert_eq!(idle.deodorant_percent, Some(80.0));
         assert!(LITTER_STATUSES.contains(&"busy"));
+        assert_eq!(reading.work_mode, Some(0));
+    }
+
+    #[test]
+    fn a_paused_litter_box_says_so_and_keeps_its_mode() {
+        for process in [21, 22, 41] {
+            let paused = Reading::from_detail(
+                Family::Litter(LitterModel::PuraX),
+                &json!({ "state": { "workState": { "workMode": 1, "workProcess": process } } }),
+            );
+            assert_eq!(paused.status.as_deref(), Some("paused"), "{process}");
+            assert_eq!(paused.work_mode, Some(1));
+        }
+        assert!(LITTER_STATUSES.contains(&"paused"));
     }
 
     #[test]

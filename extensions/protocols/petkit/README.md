@@ -2,8 +2,9 @@
 
 PetKit feeders and litter boxes through PetKit's cloud: the Fresh Element Mini (and Mini Pro)
 feeder, and the Pura X, Pura Max, Pura Max 2 and Purobot litter boxes. Feeders show their food,
-desiccant and what they've dispensed today, and can be fed from an automation. Litter boxes show
-their litter, waste bin, deodorant and what they're doing; they're read only for now.
+desiccant and what they've dispensed today, and can be fed from a page or an automation. Litter
+boxes show their litter, waste bin, deodorant and what they're doing, and can be told to clean,
+dump, deodorize or level, or to pause, resume or stop.
 
 PetKit publishes no API. This talks to PetKit's cloud the way the PetKit app does, as the
 community worked it out for Home Assistant: [`pypetkitapi`](https://github.com/Jezza34000/py-petkit-api)
@@ -32,34 +33,43 @@ the calls, fields and codes are. PetKit can change any of it without notice.
 
 | Entity | What |
 |---|---|
-| Feed | A select of 5 g to 50 g, in fives. Picking one dispenses it now, once. It keeps no value |
+| Feed amount | A slider of 5 g to 50 g, in fives: what Serve dispenses. Irori keeps it; nothing is sent until Serve. 10 g to begin with |
+| Serve | A button: dispenses the feed amount now, once |
 | Food low | On when the hopper's sensor sees too little food |
 | Fed today | Grams dispensed today, planned meals and extra feeds together |
 | Planned today | Grams today's meal plan dispenses |
 | Desiccant left | Days until the desiccant needs changing |
 | Error, Wi-Fi signal | Diagnostics |
 
-The feed select is how Home Assistant's PetKit integration offers a manual feed, so an automation
-that feeds there by picking an option feeds here the same way: `select.select_option` with
-`"20 g"` (or `"20g"`). Any amount the feeder doesn't dispense (0, 55, 12…) is refused before it
-reaches PetKit, so a typo can't empty the hopper. The day of the feed is counted in the home's
-time zone, as PetKit counts it.
+An automation feeds in two steps: `number.set_value` on Feed amount, then `button.press` on
+Serve. Any amount the feeder doesn't dispense (0, 55, 12…) is refused before it reaches PetKit,
+so a typo can't empty the hopper. The day of the feed is counted in the home's time zone, as
+PetKit counts it.
 
-**A feed is never sent twice on its own.** When PetKit doesn't answer, or answers that it's busy,
-the call fails and says the feeder may or may not have dispensed: sending it again could feed
-twice. The one exception is PetKit refusing the session, which it does before acting: Irori
+**A feed, or a litter box command, is never sent twice on its own.** When PetKit doesn't answer,
+or answers that it's busy, the call fails and says the device may have carried it out: sending
+it again could feed twice. The one exception is PetKit refusing the session, which it does before acting: Irori
 signs in and sends it once more.
 
 ### Litter boxes (Pura X, Pura Max, Pura Max 2, Purobot)
 
 | Entity | What |
 |---|---|
-| Status | idle, cleaning, dumping, deodorizing, resetting, levelling, calibrating, maintenance, or busy |
+| Status | idle, cleaning, dumping, deodorizing, resetting, levelling, calibrating, maintenance, paused, or busy |
 | Litter level, Litter weight | In %, and in kg |
 | Litter low, Waste bin full | Problems to act on |
 | Uses today | Visits counted today |
 | Deodorant level (Pura X), Odour eliminator left (Pura Max), Purifier left (Purobot) | In % or days |
 | Error, Wi-Fi signal | Diagnostics |
+| Clean | Starts a cleaning cycle |
+| Dump litter (Pura X, Pura Max) | Empties all the litter into the waste bin |
+| Deodorize (Pura X) | Sprays its deodorant |
+| Level litter | Levels the litter |
+| Pause, Resume, Stop | Pause, resume or end what the box is doing. Refused while it's idle |
+
+The buttons send what the PetKit app sends (`controlDevice`); the box's own safety checks still
+apply. Deodorize isn't offered on the Pura Max: it
+needs the separate odour eliminator spray, which the extension can't see.
 
 ## Settings
 
@@ -107,7 +117,7 @@ back.
 
 ## Not yet
 
-- Litter box commands (clean, dump, deodorize, pause), and settings like auto-cleaning.
+- Litter box settings, such as auto-cleaning, and maintenance mode.
 - Other feeders (Solo, Gemini, YumShare), fountains and purifiers.
 - PetKit's records: which cat used the box, how much each ate.
 - Tried on real devices and a real account: everything here was built against a stand-in for

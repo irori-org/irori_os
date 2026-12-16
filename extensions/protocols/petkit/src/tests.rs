@@ -8,7 +8,7 @@ use irori_cloud::Secret;
 use irori_protocol::host::{self, Reports};
 use irori_protocol::{AvailabilityTarget, Health, IncomingCall, ProtocolError, ServiceError};
 use irori_types::{
-    Availability, BinarySensorState, Context, ContextId, DeviceDescription, Origin, SelectOption,
+    Availability, BinarySensorState, Context, ContextId, DeviceDescription, NumberSetValue, Origin,
     SensorState, SensorValue, Service, ServiceCall, State, StateReport, UniqueId, Unmodeled,
 };
 use serde_json::{Value, json};
@@ -208,12 +208,26 @@ impl World {
         }
     }
 
+    /// Sets the feed amount from "15 g", then presses "Serve".
     async fn feed(&self, option: &str) -> Result<(), ServiceError> {
+        let grams: f64 = option
+            .trim_end_matches('g')
+            .trim()
+            .parse()
+            .expect("an amount");
+        self.call(
+            FEEDER,
+            "feed_amount",
+            Service::NumberSetValue(NumberSetValue { value: grams }),
+        )
+        .await?;
+        self.call(FEEDER, "serve", Service::ButtonPress).await
+    }
+
+    async fn call(&self, device: &str, key: &str, service: Service) -> Result<(), ServiceError> {
         let (incoming, answer) = host::incoming_call(ServiceCall {
-            unique_id: UniqueId::try_from(format!("{FEEDER}:feed")).expect("an entity id"),
-            service: Service::SelectSelectOption(SelectOption {
-                option: option.into(),
-            }),
+            unique_id: UniqueId::try_from(format!("{device}:{key}")).expect("an entity id"),
+            service,
             context: Context {
                 id: context(),
                 parent_id: None,
@@ -490,7 +504,7 @@ async fn a_feed_whose_answer_is_unclear_is_not_sent_again() {
         .await;
     let error = world.feed("10 g").await.expect_err("PetKit was busy");
     assert!(
-        format!("{error:?}").contains("may have dispensed"),
+        format!("{error:?}").contains("may have carried out"),
         "{error:?}"
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -991,4 +1005,94 @@ async fn a_sign_in_that_never_reached_petkit_doesnt_use_up_the_day() {
     drop(host.stop);
     drop(host.calls);
     let _ = tokio::time::timeout(Duration::from_secs(2), drive).await;
+}
+
+#[tokio::test]
+async fn the_feed_amount_is_kept_and_reported_and_serve_dispenses_it() {
+    let fake = home().await;
+    let mut world = world(Some(&fake), BTreeMap::new(), FAST).await;
+    let amount = world
+        .state(&format!("{FEEDER}:feed_amount"), |r| r.state.is_some())
+        .await;
+    assert_eq!(
+        amount.state,
+        Some(State::Number(irori_types::NumberState { value: 10.0 })),
+        "the default"
+    );
+    world
+        .call(
+            FEEDER,
+            "feed_amount",
+            Service::NumberSetValue(NumberSetValue { value: 25.0 }),
+        )
+        .await
+        .expect("set");
+    world
+        .state(&format!("{FEEDER}:feed_amount"), |r| {
+            r.state == Some(State::Number(irori_types::NumberState { value: 25.0 }))
+        })
+        .await;
+    assert!(
+        fake.to("feedermini/save_dailyfeed").is_empty(),
+        "setting the amount feeds nothing"
+    );
+    world
+        .call(FEEDER, "serve", Service::ButtonPress)
+        .await
+        .expect("served");
+    let feeds = fake.to("feedermini/save_dailyfeed");
+    assert_eq!(feeds.len(), 1);
+    assert_eq!(feeds[0].form.get("amount").map(String::as_str), Some("25"));
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_litter_box_cleans_and_pauses_what_it_is_doing() {
+    let fake = home().await;
+    let mut world = world(Some(&fake), BTreeMap::new(), FAST).await;
+    world
+        .state(&format!("{LITTER}:status"), |r| text(r).is_some())
+        .await;
+    world
+        .call(LITTER, "clean", Service::ButtonPress)
+        .await
+        .expect("cleaning");
+    let sent = fake.to("t4/controlDevice");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].form.get("id").map(String::as_str), Some(LITTER));
+    assert_eq!(
+        sent[0].form.get("kv").map(String::as_str),
+        Some(r#"{"start_action":0}"#)
+    );
+    assert_eq!(sent[0].form.get("type").map(String::as_str), Some("start"));
+
+    // Idle: nothing to pause, and nothing is sent.
+    let idle = world.call(LITTER, "pause", Service::ButtonPress).await;
+    assert!(idle.is_err());
+    assert_eq!(fake.to("t4/controlDevice").len(), 1);
+
+    // Dumping: pausing names what it's doing.
+    fake.with(|state| {
+        state.details.insert(
+            LITTER.into(),
+            Answer::Ok(json!({ "state": { "workState": { "workMode": 1, "workProcess": 10 } } })),
+        );
+    });
+    world
+        .state(&format!("{LITTER}:status"), |r| {
+            text(r).as_deref() == Some("dumping")
+        })
+        .await;
+    world
+        .call(LITTER, "pause", Service::ButtonPress)
+        .await
+        .expect("paused");
+    let sent = fake.to("t4/controlDevice");
+    assert_eq!(
+        sent.last()
+            .and_then(|r| r.form.get("kv"))
+            .map(String::as_str),
+        Some(r#"{"stop_action":1}"#)
+    );
+    world.shutdown().await;
 }

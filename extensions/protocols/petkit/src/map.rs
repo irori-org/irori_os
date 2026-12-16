@@ -1,14 +1,15 @@
 //! From a PetKit device to Irori entities, and from a service call back to what PetKit is asked.
 //!
-//! A feeder's one command is "Feed": a select of amounts, 5 g to 50 g, the way Home Assistant's
-//! PetKit integration offers it, so an automation that feeds there feeds here the same way.
-//! Picking an amount dispenses it once; the select keeps no value. Litter boxes are read only.
+//! A feeder is fed with two entities: "Feed amount", a slider of 5 g to 50 g that Irori keeps,
+//! and "Serve", a button that dispenses that amount once. A litter box has a button for each of
+//! the actions the PetKit app offers it: clean, dump, deodorize, level, and pause, resume or stop
+//! what it's doing.
 
 use irori_protocol::ServiceError;
 use irori_types::{
-    BinarySensorCapabilities, BinarySensorClass, BinarySensorState, Capabilities, EntityCategory,
-    SelectCapabilities, SensorCapabilities, SensorClass, SensorState, SensorValue, SensorValueType,
-    Service, State, StateClass,
+    BinarySensorCapabilities, BinarySensorClass, BinarySensorState, ButtonCapabilities,
+    Capabilities, EntityCategory, NumberCapabilities, NumberMode, NumberState, SensorCapabilities,
+    SensorClass, SensorState, SensorValue, SensorValueType, Service, State, StateClass,
 };
 
 use crate::model::{Family, LITTER_STATUSES, LitterModel, Reading};
@@ -16,6 +17,8 @@ use crate::model::{Family, LITTER_STATUSES, LitterModel, Reading};
 /// The amounts a Fresh Element Mini dispenses, in grams.
 pub const FEED_GRAMS: std::ops::RangeInclusive<u32> = 5..=50;
 pub const FEED_STEP: u32 = 5;
+/// The feed amount until a person sets one.
+pub const DEFAULT_FEED_GRAMS: u32 = 10;
 
 /// One entity of a device: its key (the end of its unique id), its name, what it can do, and
 /// whether it's a diagnostic.
@@ -27,23 +30,69 @@ pub struct Entity {
     pub category: Option<EntityCategory>,
 }
 
-/// What a service call asks of PetKit.
+/// What a service call asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    /// Remember the amount "Serve" dispenses. Nothing is sent to PetKit.
+    SetAmount { grams: u32 },
+    /// Dispense now, once.
     Feed { grams: u32 },
+    /// Ask a litter box to do something.
+    Litter(LitterCommand),
 }
+
+/// A litter box command as PetKit's `controlDevice` takes it: an action and a mode number,
+/// sent as `kv={"<action>_action": <mode>}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LitterCommand {
+    pub action: LitterAction,
+    pub mode: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LitterAction {
+    Start,
+    /// Pauses the work in progress.
+    Stop,
+    Continue,
+    /// Ends the work in progress.
+    End,
+}
+
+impl LitterAction {
+    pub fn name(self) -> &'static str {
+        match self {
+            LitterAction::Start => "start",
+            LitterAction::Stop => "stop",
+            LitterAction::Continue => "continue",
+            LitterAction::End => "end",
+        }
+    }
+}
+
+/// PetKit's mode numbers for the work a litter box starts.
+const CLEAN: i64 = 0;
+const DUMP: i64 = 1;
+const DEODORIZE: i64 = 2;
+const LEVEL: i64 = 4;
 
 pub fn entities(family: Family) -> Vec<Entity> {
     let mut list = match family {
         Family::FeederMini => vec![
             Entity {
-                key: "feed",
-                name: "Feed",
-                capabilities: Capabilities::Select(SelectCapabilities {
-                    options: feed_options(),
+                key: "feed_amount",
+                name: "Feed amount",
+                capabilities: Capabilities::Number(NumberCapabilities {
+                    min: f64::from(*FEED_GRAMS.start()),
+                    max: f64::from(*FEED_GRAMS.end()),
+                    step: f64::from(FEED_STEP),
+                    unit: Some("g".to_owned()),
+                    device_class: Some(SensorClass::Weight),
+                    mode: NumberMode::Slider,
                 }),
                 category: None,
             },
+            button("serve", "Serve"),
             binary("food_low", "Food low", BinarySensorClass::Problem),
             measured(
                 "fed_today",
@@ -105,6 +154,19 @@ pub fn entities(family: Family) -> Vec<Entity> {
                     StateClass::TotalIncreasing,
                 ),
             ];
+            list.push(button("clean", "Clean"));
+            if matches!(model, LitterModel::PuraX | LitterModel::PuraMax) {
+                // The Purobot Crystal Duo can't dump, and Purobot is all three newer models.
+                list.push(button("dump", "Dump litter"));
+            }
+            if model == LitterModel::PuraX {
+                // The Pura X sprays its own deodorant; the Pura Max needs an add-on to.
+                list.push(button("deodorize", "Deodorize"));
+            }
+            list.push(button("level", "Level litter"));
+            list.push(button("pause", "Pause"));
+            list.push(button("resume", "Resume"));
+            list.push(button("stop", "Stop"));
             list.push(match model {
                 LitterModel::PuraX => measured(
                     "deodorant_level",
@@ -156,9 +218,9 @@ pub fn entities(family: Family) -> Vec<Entity> {
     list
 }
 
-/// The state of the entity with `key`, or `None` while nothing is known. The feed select has
-/// none: it's an action, not a setting.
-pub fn state(key: &str, reading: &Reading) -> Option<State> {
+/// The state of the entity with `key`, or `None` while nothing is known or it has none (a
+/// button). `amount` is the feeder's feed amount.
+pub fn state(key: &str, reading: &Reading, amount: u32) -> Option<State> {
     let number = |value: Option<f64>| {
         value.map(|value| {
             State::Sensor(SensorState {
@@ -175,6 +237,9 @@ pub fn state(key: &str, reading: &Reading) -> Option<State> {
         })
     };
     match key {
+        "feed_amount" => Some(State::Number(NumberState {
+            value: f64::from(amount),
+        })),
         "food_low" => on(reading.food_low),
         "fed_today" => number(reading.fed_today),
         "planned_today" => number(reading.planned_today),
@@ -201,39 +266,79 @@ pub fn state(key: &str, reading: &Reading) -> Option<State> {
     }
 }
 
-/// What carrying out `service` on the entity with `key` asks of PetKit.
-pub fn command(family: Family, key: &str, service: &Service) -> Result<Command, ServiceError> {
+/// What carrying out `service` on the entity with `key` asks for. `reading` is what the device
+/// last said, `amount` the feeder's feed amount.
+pub fn command(
+    family: Family,
+    key: &str,
+    service: &Service,
+    reading: &Reading,
+    amount: u32,
+) -> Result<Command, ServiceError> {
+    let start = |mode| {
+        Ok(Command::Litter(LitterCommand {
+            action: LitterAction::Start,
+            mode,
+        }))
+    };
+    let on_work = |action| {
+        let idle = reading
+            .status
+            .as_deref()
+            .is_none_or(|status| status == "idle");
+        match reading.work_mode {
+            Some(mode) if !idle => Ok(Command::Litter(LitterCommand { action, mode })),
+            _ => Err(ServiceError::failed(
+                "The litter box is idle; there is nothing to pause, resume or stop",
+            )),
+        }
+    };
+    let entity_here = entities(family).iter().any(|entity| entity.key == key);
     match (family, key, service) {
-        (Family::FeederMini, "feed", Service::SelectSelectOption(choice)) => {
-            let grams = grams_of(&choice.option).ok_or_else(|| {
+        _ if !entity_here => Err(unsupported()),
+        (Family::FeederMini, "feed_amount", Service::NumberSetValue(set)) => {
+            let grams = grams_of(set.value).ok_or_else(|| {
                 ServiceError::failed(format!(
                     "Feed amount must be {} to {} g, in steps of {FEED_STEP} g",
                     FEED_GRAMS.start(),
                     FEED_GRAMS.end()
                 ))
             })?;
-            Ok(Command::Feed { grams })
+            Ok(Command::SetAmount { grams })
         }
-        _ => Err(ServiceError::failed(
-            "This device does not support this action",
-        )),
+        (Family::FeederMini, "serve", Service::ButtonPress) => Ok(Command::Feed { grams: amount }),
+        (Family::Litter(_), "clean", Service::ButtonPress) => start(CLEAN),
+        (Family::Litter(_), "dump", Service::ButtonPress) => start(DUMP),
+        (Family::Litter(_), "deodorize", Service::ButtonPress) => start(DEODORIZE),
+        (Family::Litter(_), "level", Service::ButtonPress) => start(LEVEL),
+        (Family::Litter(_), "pause", Service::ButtonPress) => on_work(LitterAction::Stop),
+        (Family::Litter(_), "resume", Service::ButtonPress) => on_work(LitterAction::Continue),
+        (Family::Litter(_), "stop", Service::ButtonPress) => on_work(LitterAction::End),
+        _ => Err(unsupported()),
     }
 }
 
-/// The feed select's options: "5 g" to "50 g".
-fn feed_options() -> Vec<String> {
-    FEED_GRAMS
-        .step_by(FEED_STEP as usize)
-        .map(|grams| format!("{grams} g"))
-        .collect()
+fn unsupported() -> ServiceError {
+    ServiceError::failed("This device does not support this action")
 }
 
-/// The grams an option asks for, when it's one a feeder dispenses. "20 g", "20g" and "20" all
-/// read as 20; anything else, 0 included, is refused, so a typo can't empty the hopper.
-pub fn grams_of(option: &str) -> Option<u32> {
-    let digits = option.trim().trim_end_matches('g').trim();
-    let grams: u32 = digits.parse().ok()?;
+/// The grams a feed amount asks for, when it's one a feeder dispenses: a whole multiple of 5
+/// from 5 to 50. Anything else, 0 included, is refused, so a typo can't empty the hopper.
+pub fn grams_of(value: f64) -> Option<u32> {
+    if !value.is_finite() || value.fract() != 0.0 || value < 0.0 {
+        return None;
+    }
+    let grams = value as u32;
     (FEED_GRAMS.contains(&grams) && grams.is_multiple_of(FEED_STEP)).then_some(grams)
+}
+
+fn button(key: &'static str, name: &'static str) -> Entity {
+    Entity {
+        key,
+        name,
+        capabilities: Capabilities::Button(ButtonCapabilities { device_class: None }),
+        category: None,
+    }
 }
 
 fn measured(
@@ -271,7 +376,7 @@ fn binary(key: &'static str, name: &'static str, class: BinarySensorClass) -> En
 #[cfg(test)]
 mod tests {
     use super::*;
-    use irori_types::{EntityDescription, Name, SelectOption, UniqueId};
+    use irori_types::{EntityDescription, Name, NumberSetValue, UniqueId};
 
     /// Every entity of every family is one the core accepts, of a kind the manifest lists, and
     /// every state it can report is one its entity takes.
@@ -319,7 +424,7 @@ mod tests {
                     .unwrap_or_else(|error| panic!("{family:?} {}: {error}", entity.key));
             }
             assert_eq!(
-                state("status", &full),
+                state("status", &full, DEFAULT_FEED_GRAMS),
                 Some(State::Sensor(SensorState {
                     value: SensorValue::Text("cleaning".into())
                 }))
@@ -328,30 +433,95 @@ mod tests {
     }
 
     #[test]
-    fn a_feed_is_one_of_the_amounts_the_feeder_dispenses() {
-        let feed = |option: &str| {
+    fn the_feed_amount_is_one_the_feeder_dispenses_and_serve_feeds_it() {
+        let idle = Reading::default();
+        let set = |value: f64| {
             command(
                 Family::FeederMini,
-                "feed",
-                &Service::SelectSelectOption(SelectOption {
-                    option: option.into(),
-                }),
+                "feed_amount",
+                &Service::NumberSetValue(NumberSetValue { value }),
+                &idle,
+                DEFAULT_FEED_GRAMS,
             )
         };
-        assert_eq!(feed("20 g"), Ok(Command::Feed { grams: 20 }));
-        assert_eq!(feed("50g"), Ok(Command::Feed { grams: 50 }));
-        for refused in ["0 g", "55 g", "7 g", "500", "-5", "lots", ""] {
-            assert!(feed(refused).is_err(), "{refused:?} would feed");
+        assert_eq!(set(20.0), Ok(Command::SetAmount { grams: 20 }));
+        assert_eq!(set(50.0), Ok(Command::SetAmount { grams: 50 }));
+        for refused in [0.0, 55.0, 7.0, 12.5, -5.0, f64::NAN, 500.0] {
+            assert!(set(refused).is_err(), "{refused} would be fed");
         }
-        assert_eq!(feed_options().first().map(String::as_str), Some("5 g"));
-        assert_eq!(feed_options().len(), 10);
+        assert_eq!(
+            command(
+                Family::FeederMini,
+                "serve",
+                &Service::ButtonPress,
+                &idle,
+                25
+            ),
+            Ok(Command::Feed { grams: 25 })
+        );
         assert!(
             command(
                 Family::Litter(LitterModel::PuraMax),
-                "feed",
-                &Service::ButtonPress
+                "serve",
+                &Service::ButtonPress,
+                &idle,
+                25
             )
             .is_err()
         );
+        assert_eq!(
+            state("feed_amount", &idle, 25),
+            Some(State::Number(NumberState { value: 25.0 }))
+        );
+    }
+
+    #[test]
+    fn litter_buttons_start_work_and_pause_resume_or_stop_what_it_is_doing() {
+        let press = |model, key: &str, reading: &Reading| {
+            command(
+                Family::Litter(model),
+                key,
+                &Service::ButtonPress,
+                reading,
+                10,
+            )
+        };
+        let idle = Reading {
+            status: Some("idle".into()),
+            work_mode: Some(1),
+            ..Reading::default()
+        };
+        let start = |mode| {
+            Ok(Command::Litter(LitterCommand {
+                action: LitterAction::Start,
+                mode,
+            }))
+        };
+        assert_eq!(press(LitterModel::PuraMax, "clean", &idle), start(0));
+        assert_eq!(press(LitterModel::PuraMax, "dump", &idle), start(1));
+        assert_eq!(press(LitterModel::PuraX, "deodorize", &idle), start(2));
+        assert_eq!(press(LitterModel::PuraMax, "level", &idle), start(4));
+        assert!(press(LitterModel::PuraMax, "deodorize", &idle).is_err());
+        assert!(press(LitterModel::Purobot, "dump", &idle).is_err());
+        // Idle, even with an old mode: nothing to pause.
+        for key in ["pause", "resume", "stop"] {
+            assert!(press(LitterModel::PuraX, key, &idle).is_err(), "{key}");
+        }
+        let dumping = Reading {
+            status: Some("paused".into()),
+            work_mode: Some(1),
+            ..Reading::default()
+        };
+        for (key, action) in [
+            ("pause", LitterAction::Stop),
+            ("resume", LitterAction::Continue),
+            ("stop", LitterAction::End),
+        ] {
+            assert_eq!(
+                press(LitterModel::PuraX, key, &dumping),
+                Ok(Command::Litter(LitterCommand { action, mode: 1 })),
+                "{key}"
+            );
+        }
     }
 }

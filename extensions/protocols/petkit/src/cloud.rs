@@ -14,6 +14,7 @@ use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::map::LitterCommand;
 use crate::settings::Account;
 
 /// Where PetKit's passport server lives: it names the server that holds an account.
@@ -406,6 +407,34 @@ impl Cloud {
         self.call(
             &session.gateway,
             &format!("{}/save_dailyfeed", listed.device_type),
+            &[],
+            &form,
+            Some(session),
+            now,
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Asks a litter box to start, pause, resume or end some work: `controlDevice`, with the
+    /// command as `kv={"<action>_action": <mode>}` and the action again as `type`.
+    pub async fn control(
+        &self,
+        session: &Session,
+        listed: &Listed,
+        command: LitterCommand,
+        now: u64,
+    ) -> Result<(), CloudError> {
+        let action = command.action.name();
+        let kv = json!({ format!("{action}_action"): command.mode });
+        let form = [
+            ("id", listed.id.clone()),
+            ("kv", kv.to_string()),
+            ("type", action.to_owned()),
+        ];
+        self.call(
+            &session.gateway,
+            &format!("{}/controlDevice", listed.device_type),
             &[],
             &form,
             Some(session),

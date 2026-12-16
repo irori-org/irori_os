@@ -139,6 +139,13 @@ const DEVICES_KEY: &str = "devices";
 struct Saved {
     listed: Listed,
     reading: Reading,
+    /// A feeder's feed amount, in grams.
+    #[serde(default = "default_amount")]
+    amount: u32,
+}
+
+fn default_amount() -> u32 {
+    map::DEFAULT_FEED_GRAMS
 }
 
 #[derive(Debug)]
@@ -153,6 +160,8 @@ struct Known {
     last_read: Option<Instant>,
     /// Reads PetKit refused in a row.
     refusals: u32,
+    /// A feeder's feed amount, in grams: what "Serve" dispenses.
+    amount: u32,
 }
 
 /// Refused reads in a row after which a device is marked unavailable, so a reading that stopped
@@ -659,6 +668,7 @@ impl World {
                 listed: saved.listed,
                 family,
                 reading: saved.reading,
+                amount: map::grams_of(f64::from(saved.amount)).unwrap_or(map::DEFAULT_FEED_GRAMS),
                 described: false,
                 firmware: None,
                 available: true,
@@ -725,6 +735,7 @@ impl World {
                         listed,
                         family,
                         reading: Reading::default(),
+                        amount: map::DEFAULT_FEED_GRAMS,
                         described: false,
                         firmware: None,
                         available: true,
@@ -790,7 +801,7 @@ impl World {
 
     fn report(&self, known: &Known, caused_by: Option<ContextId>, replayed: bool) {
         for entity in map::entities(known.family) {
-            let Some(state) = map::state(entity.key, &known.reading) else {
+            let Some(state) = map::state(entity.key, &known.reading, known.amount) else {
                 continue;
             };
             let Ok(unique_id) = entity_id(&known.listed.id, entity.key) else {
@@ -1018,13 +1029,32 @@ impl World {
             )));
             return;
         };
-        let command = match map::command(known.family, key, &call.call.service) {
+        let command = match map::command(
+            known.family,
+            key,
+            &call.call.service,
+            &known.reading,
+            known.amount,
+        ) {
             Ok(command) => command,
             Err(error) => {
                 call.reply(Err(error));
                 return;
             }
         };
+        if let Command::SetAmount { grams } = command {
+            // Kept here, not on the feeder: nothing goes to PetKit until "Serve".
+            let caused_by = call.call.context.id.clone();
+            if let Some(known) = self.devices.get_mut(id) {
+                known.amount = grams;
+            }
+            self.readings_dirty = true;
+            call.reply(Ok(()));
+            if let Some(known) = self.devices.get(id) {
+                self.report(known, Some(caused_by), false);
+            }
+            return;
+        }
         let listed = known.listed.clone();
         let Some(cloud) = self.cloud.clone() else {
             call.reply(Err(ServiceError::unavailable(
@@ -1042,8 +1072,12 @@ impl World {
         let done = self.done.clone();
         let caused_by = call.call.context.id.clone();
         tokio::spawn(async move {
-            let Command::Feed { grams } = command;
-            match cloud.feed(&session, &listed, grams, now).await {
+            let sent = match command {
+                Command::Feed { grams } => cloud.feed(&session, &listed, grams, now).await,
+                Command::Litter(litter) => cloud.control(&session, &listed, litter, now).await,
+                Command::SetAmount { .. } => Ok(()),
+            };
+            match sent {
                 Ok(()) => {
                     call.reply(Ok(()));
                     let _ = done
@@ -1061,7 +1095,7 @@ impl World {
                     let reply = match &error {
                         CloudError::Busy | CloudError::Unreachable(_) => {
                             ServiceError::failed(format!(
-                                "{}. The feeder may have dispensed; the command was not resent",
+                                "{}. The device may have carried out the command; it was not resent",
                                 error.describe()
                             ))
                         }
@@ -1135,6 +1169,7 @@ impl World {
             .map(|known| Saved {
                 listed: known.listed.clone(),
                 reading: known.reading.clone(),
+                amount: known.amount,
             })
             .collect();
         if let Ok(value) = serde_json::to_value(&saved)
