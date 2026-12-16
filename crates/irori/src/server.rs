@@ -38,6 +38,7 @@ mod handover;
 mod live;
 mod people;
 mod setup_code;
+mod terminal;
 
 /// The setup code's file in the data directory, which a backup leaves out.
 pub const SETUP_CODE_FILE: &str = setup_code::FILE;
@@ -93,6 +94,8 @@ struct Inner {
     /// Whether a model is ready, as anybody who is not an owner is told.
     #[cfg(feature = "assist")]
     readiness: crate::assistant::Readiness,
+    /// Tickets for the terminal, and how many are open.
+    terminals: terminal::Terminals,
 }
 
 impl AppState {
@@ -129,6 +132,7 @@ impl AppState {
             turns: crate::assistant::Turns::default(),
             #[cfg(feature = "assist")]
             readiness: crate::assistant::Readiness::default(),
+            terminals: terminal::Terminals::default(),
         }))
     }
 }
@@ -161,6 +165,10 @@ fn boot_id() -> String {
 }
 
 /// Says whether this server is serving over https, so its cookies are marked for https only.
+pub fn allow_terminal(access: irori_config::TerminalAccess) {
+    terminal::allow(access);
+}
+
 pub fn serve_cookies_over_tls(tls: bool) {
     auth::over_tls(tls);
 }
@@ -190,6 +198,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/home", get(home))
         .route("/api/command", post(command))
         .route("/api/ws", get(live::feed))
+        .route("/api/terminal", post(terminal::ticket))
+        .route("/api/terminal/ws", get(terminal::socket))
         .route("/api/extension", get(live::extension))
         .route("/api/tokens", get(tokens::list).post(tokens::create))
         .route("/api/tokens/{id}", axum::routing::delete(tokens::revoke))
@@ -12533,6 +12543,167 @@ mod tests {
         Ok(())
     }
 
+    /// The same app, as reached from `address`.
+    fn reached_from(app: Router, address: &str) -> anyhow::Result<Router> {
+        let address: std::net::SocketAddr = address.parse()?;
+        Ok(app.layer(axum::Extension(axum::extract::ConnectInfo(
+            crate::tls::ClientAddr(address),
+        ))))
+    }
+
+    #[tokio::test]
+    async fn a_terminal_ticket_needs_an_owner_their_password_and_this_machine() -> anyhow::Result<()>
+    {
+        let server = Server::new(core())?;
+        let open = reached_from(server.app()?, "127.0.0.1:50000")?;
+        let password = |p: &str| Some(serde_json::json!({ "password": p }));
+        // Nobody is set up, so there is no password to ask for, and no shell.
+        let (status, _, _) = ask(&open, "POST", "/api/terminal", password("x"), None, true).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (app, cookie) = locked_home(&server).await?;
+        let right = password("correct horse");
+        let far = reached_from(app.clone(), "192.0.2.7:50000")?;
+        let near = reached_from(app.clone(), "127.0.0.1:50000")?;
+        let cookie = Some(cookie.as_str());
+        let (status, _, _) =
+            ask(&far, "POST", "/api/terminal", right.clone(), cookie, true).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, _) = ask(&near, "POST", "/api/terminal", right.clone(), None, true).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _, _) =
+            ask(&near, "POST", "/api/terminal", right.clone(), cookie, false).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "not from the page");
+        let (status, given, _) =
+            ask(&near, "POST", "/api/terminal", right.clone(), cookie, true).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(given["ticket"].as_str().map(str::len), Some(64));
+        for _ in 0..5 {
+            let (status, _, _) = ask(
+                &near,
+                "POST",
+                "/api/terminal",
+                password("battery staple"),
+                cookie,
+                true,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, _, _) = ask(&near, "POST", "/api/terminal", right, cookie, true).await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_ticket_opens_a_shell_one_time() -> anyhow::Result<()> {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::tungstenite::Message;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+        let server = Server::new(core())?;
+        let (app, cookie) = locked_home(&server).await?;
+        let app = reached_from(app, "127.0.0.1:50000")?;
+        let (_, given, _) = ask(
+            &app,
+            "POST",
+            "/api/terminal",
+            Some(serde_json::json!({ "password": "correct horse" })),
+            Some(&cookie),
+            true,
+        )
+        .await?;
+        let start = serde_json::json!({ "ticket": given["ticket"], "cols": 80, "rows": 24 });
+        let app_again = app.clone();
+        let address = listen(app).await?;
+        let request = |origin: bool| -> anyhow::Result<_> {
+            let mut request = format!("ws://{address}/api/terminal/ws").into_client_request()?;
+            request.headers_mut().insert("cookie", cookie.parse()?);
+            if origin {
+                request
+                    .headers_mut()
+                    .insert("origin", format!("http://{address}").parse()?);
+            }
+            Ok(request)
+        };
+        match tokio_tungstenite::connect_async(request(false)?).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            }
+            other => anyhow::bail!("expected a refusal with no origin, got {other:?}"),
+        }
+
+        let (mut socket, _) = tokio_tungstenite::connect_async(request(true)?).await?;
+        socket.send(Message::text(start.to_string())).await?;
+        socket
+            .send(Message::binary(b"echo irori-$((40+2)); exit\r".to_vec()))
+            .await?;
+        let mut seen = Vec::new();
+        while let Ok(Some(Ok(message))) =
+            tokio::time::timeout(Duration::from_secs(20), socket.next()).await
+        {
+            match message {
+                Message::Binary(bytes) => seen.extend_from_slice(&bytes),
+                Message::Text(text) if text.contains("exit") => break,
+                _ => {}
+            }
+        }
+        let seen = String::from_utf8_lossy(&seen);
+        assert!(
+            seen.contains("irori-42"),
+            "the shell ran the command: {seen}"
+        );
+
+        // Much more than the pty holds, sent at once: it must not stall the terminal.
+        let (_, given, _) = ask(
+            &app_again,
+            "POST",
+            "/api/terminal",
+            Some(serde_json::json!({ "password": "correct horse" })),
+            Some(&cookie),
+            true,
+        )
+        .await?;
+        let (mut big, _) = tokio_tungstenite::connect_async(request(true)?).await?;
+        let begin = serde_json::json!({ "ticket": given["ticket"], "cols": 80, "rows": 24 });
+        big.send(Message::text(begin.to_string())).await?;
+        let mut lines = b"cat > /dev/null\r".to_vec();
+        lines.extend(
+            "0123456789012345678901234567890123456789\r"
+                .repeat(5000)
+                .bytes(),
+        );
+        big.send(Message::binary(lines)).await?;
+        big.send(Message::binary(
+            b"\x04echo irori-$((50+5)); exit\r".to_vec(),
+        ))
+        .await?;
+        let mut tail = Vec::new();
+        while let Ok(Some(Ok(message))) =
+            tokio::time::timeout(Duration::from_secs(30), big.next()).await
+        {
+            match message {
+                Message::Binary(bytes) => tail.extend_from_slice(&bytes),
+                Message::Text(text) if text.contains("exit") => break,
+                _ => {}
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&tail).contains("irori-55"),
+            "the terminal still answers after a large paste"
+        );
+
+        let (mut again, _) = tokio_tungstenite::connect_async(request(true)?).await?;
+        again.send(Message::text(start.to_string())).await?;
+        let answer = tokio::time::timeout(Duration::from_secs(5), again.next()).await?;
+        assert!(
+            matches!(&answer, Some(Ok(Message::Text(text))) if text.contains("not valid")),
+            "a used ticket is refused: {answer:?}"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn too_many_wrong_passwords_have_to_wait() -> anyhow::Result<()> {
         let server = Server::new(core())?;
@@ -14487,6 +14658,8 @@ mod tests {
         ("GET", "/api/home", Filtered),
         ("POST", "/api/command", Hidden),
         ("GET", "/api/ws", Socket),
+        ("POST", "/api/terminal", Run),
+        ("GET", "/api/terminal/ws", Run),
         ("GET", "/api/extension", Run),
         ("GET", "/api/tokens", Run),
         ("POST", "/api/tokens", Run),

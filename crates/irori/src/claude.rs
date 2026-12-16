@@ -24,6 +24,17 @@ use tokio::process::{Child, ChildStdout, Command};
 pub const MIN_VERSION: [u32; 3] = [2, 1, 248];
 /// The command that signs Claude Code in, which the person runs themselves.
 pub const LOGIN_COMMAND: &str = "claude auth login";
+/// [`LOGIN_COMMAND`] with the program Irori found, so that a shell with another `PATH` runs the
+/// same one.
+pub fn login_command(found: Option<&Path>) -> String {
+    match found.and_then(Path::to_str) {
+        Some(path) if path.contains([' ', '\'', '"', '$', '`', '\\']) => {
+            format!("'{}' auth login", path.replace('\'', r"'\''"))
+        }
+        Some(path) => format!("{path} auth login"),
+        None => LOGIN_COMMAND.to_owned(),
+    }
+}
 /// Model aliases Claude Code understands, offered as suggestions. Any other name is accepted.
 pub const MODELS: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
 /// Anthropic's own installer for Claude Code.

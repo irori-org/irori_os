@@ -160,7 +160,7 @@ pub struct SubscriptionStatus {
     pub models: Vec<&'static str>,
     pub efforts: Vec<&'static str>,
     /// The command that signs Claude Code in, which the person runs in a terminal.
-    pub login_command: &'static str,
+    pub login_command: String,
     /// What installing does, shown before it is done, and whether Irori can do it here.
     pub install_steps: Vec<String>,
     pub can_install: bool,
@@ -180,7 +180,7 @@ impl SubscriptionStatus {
             effort: file.subscription.effort.clone(),
             models: claude::MODELS.to_vec(),
             efforts: irori_assist::EFFORTS.to_vec(),
-            login_command: claude::LOGIN_COMMAND,
+            login_command: claude::login_command(check.path.as_deref()),
             install_steps: claude::install_steps(),
             can_install: claude::can_install(),
         }

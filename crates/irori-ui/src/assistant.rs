@@ -8,6 +8,8 @@ use std::collections::HashMap;
 
 use leptos::ev;
 use leptos::prelude::*;
+
+use crate::terminal::TerminalButton;
 use leptos::task::spawn_local;
 use leptos_router::NavigateOptions;
 use leptos_router::hooks::{use_location, use_navigate};
@@ -1460,6 +1462,9 @@ pub fn Section() -> impl IntoView {
             false,
         );
     };
+    // For the terminal, when it closes. Made here, and not in the part of the card that holds the
+    // button, because that part is drawn again with each status.
+    let after_terminal = Callback::new(move |()| claude_check());
     // Only after the person confirmed the steps shown.
     let claude_install = move || {
         confirming.set(false);
@@ -2133,11 +2138,16 @@ pub fn Section() -> impl IntoView {
                             view! {
                                 <div class="assistant-ollama">
                                     <p class="muted small">
-                                        "Run this command in a terminal on this machine. Use the Irori user account. \
-                                         Then select your Claude account."
+                                        "Sign in one time with this command. You can run it in Irori's \
+                                         terminal, or in a terminal on the Irori machine with the Irori \
+                                         user account."
                                     </p>
-                                    <p><code>{command}</code></p>
+                                    <p><code>{command.clone()}</code></p>
                                     <div class="assistant-actions">
+                                        <TerminalButton
+                                            label="Open terminal"
+                                            command=command
+                                            on_close=after_terminal />
                                         <button type="button" class="quiet-button"
                                             disabled=move || busy.get()
                                             on:click=move |_| claude_check()>

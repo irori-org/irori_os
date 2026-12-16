@@ -319,6 +319,24 @@ the pages that limit what they can do (`automations.md` §B1, `access.md` §4.1)
 the page, not for a token. A regular user's question is answered only by such an extension,
 as the person who asked, and is `404` for any other.
 
+### The terminal
+
+The page's terminal is a shell on the Irori machine. Only an owner who is signed in with a
+password can use it. An access token cannot.
+
+- `POST /api/terminal` with `{ "password": "…" }` gives `{ "ticket": "…" }`. The ticket works one
+  time, for 30 seconds, for the same sign-in. A wrong password counts toward the same lockout as a
+  wrong password at sign-in. The activity log records the request, not the password.
+- `GET /api/terminal/ws` is a WebSocket. An `Origin` header of this server is necessary. The first
+  text frame is `{ "ticket", "cols", "rows" }`. After that, the page sends keys as binary frames
+  and a new size as `{ "cols", "rows" }`. Irori sends the output as binary frames, and
+  `{ "error" }` or `{ "exit" }` as text frames.
+
+Both refuse with `403` where `[server] terminal` does not permit it ([config.md](config.md) §3.5).
+The shell stops when the window closes, when the sign-in ends, when the person is no longer an
+owner, or after 30 minutes with no input and no output. At most three can be open. Irori does not
+record what you type or what the shell prints.
+
 ## 4. The websocket
 
 `GET /api/ws` upgrades. The cookie or the bearer token is checked on the upgrade, the same

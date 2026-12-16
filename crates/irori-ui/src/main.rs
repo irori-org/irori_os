@@ -48,6 +48,7 @@ mod settings;
 mod settings_form;
 mod side;
 mod start;
+mod terminal;
 mod timeline;
 mod transition;
 mod users;
@@ -136,6 +137,7 @@ fn App() -> impl IntoView {
     provide_context(backups::Backups(backups));
     let welcoming = RwSignal::new(false);
     provide_context(welcome::Showing(welcoming));
+    provide_context(terminal::Terminals(RwSignal::new(None)));
     let must_sign_in =
         Memo::new(move |_| session.with(|s| s.as_ref().is_some_and(api::Session::must_sign_in)));
     spawn_local(async move {
@@ -299,6 +301,7 @@ fn App() -> impl IntoView {
 
     view! {
         {move || must_sign_in.get().then(|| view! { <welcome::SignIn /> })}
+        {move || (!must_sign_in.get()).then(|| view! { <terminal::TerminalWindow /> })}
         {move || (welcoming.get() && !must_sign_in.get()).then(|| view! { <welcome::Welcome /> })}
         <Router>
             <div
