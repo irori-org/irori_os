@@ -27,7 +27,7 @@ const CONNECT_FOR: Duration = Duration::from_secs(60);
 /// What it says when the address is the kind of one Home Assistant answers at on most homes.
 pub const ADDRESS_HINT: &str = "http://homeassistant.local:8123";
 /// Said under an `http://` address, as the extension's own settings page says it.
-const NOT_ENCRYPTED: &str = "Not encrypted: your Home Assistant administrator's access token travels unencrypted on your local network. Use https:// if your Home Assistant has a certificate.";
+const NOT_ENCRYPTED: &str = "Not encrypted: the administrator access token is sent unencrypted on the local network. Use https:// if Home Assistant has a certificate.";
 
 /// How long the extension's install is waited for, when another try started it.
 const INSTALL_FOR: Duration = Duration::from_secs(600);
@@ -188,7 +188,7 @@ pub fn ConnectHomeAssistant(
         let only = only_look.get_untracked();
         trouble.set(None);
         waiting_for.set(None);
-        working.set(Some("Looking at your home…".to_owned()));
+        working.set(Some("Reading the home…".to_owned()));
         spawn_local(async move {
             // Checked after every wait: a try that was stopped, or replaced by the next one,
             // writes nothing more to the form and adds nothing to the home.
@@ -223,15 +223,15 @@ pub fn ConnectHomeAssistant(
                 }
                 if waited >= INSTALL_FOR {
                     return stop(
-                        "The Home Assistant extension didn't finish installing. Look at the \
-                         Extensions page for why, and try again."
+                        "The Home Assistant extension did not finish installing. See the \
+                         Extensions page for the cause, then try again."
                             .to_owned(),
                     );
                 }
                 if !asked {
                     say(
-                        "Installing the Home Assistant extension. The first time can take a \
-                         few minutes.",
+                        "Installing the Home Assistant extension. The first installation can take \
+                         a few minutes.",
                     );
                     match api::install_extension(ID, false, false).await {
                         Ok(()) => {
@@ -321,15 +321,15 @@ pub fn ConnectHomeAssistant(
                     let why = waiting_for
                         .try_get_untracked()
                         .flatten()
-                        .unwrap_or_else(|| "Home Assistant didn't answer in time.".to_owned());
+                        .unwrap_or_else(|| "Home Assistant did not respond in time.".to_owned());
                     let stop_mark = if why.ends_with(['.', '!', '?']) {
                         ""
                     } else {
                         "."
                     };
                     return stop(format!(
-                        "Couldn't connect to Home Assistant: {why}{stop_mark} Check the address \
-                         and the token, and that Home Assistant is on."
+                        "Could not connect to Home Assistant: {why}{stop_mark} Check the address, \
+                         the token and that Home Assistant is running."
                     ));
                 }
                 gloo_timers::future::sleep(POLL).await;
@@ -345,7 +345,7 @@ pub fn ConnectHomeAssistant(
                     return;
                 }
                 if let Err(why) = accepted {
-                    return stop(format!("Couldn't bring your rooms over: {why}"));
+                    return stop(format!("Could not import the rooms: {why}"));
                 }
             }
             if held > 0 {
@@ -355,7 +355,7 @@ pub fn ConnectHomeAssistant(
                     return;
                 }
                 if let Err(why) = added {
-                    return stop(format!("Couldn't add your devices: {why}"));
+                    return stop(format!("Could not add the devices: {why}"));
                 }
             }
             crate::reload(live).await;
@@ -400,8 +400,8 @@ pub fn ConnectHomeAssistant(
                 Err(refused) => {
                     let _ = working.try_set(None);
                     let _ = trouble.try_set(Some(format!(
-                        "Couldn't remove the Home Assistant extension: {}. It can be removed \
-                         from the Extensions page.",
+                        "Could not remove the Home Assistant extension: {}. Remove it from the \
+                         Extensions page.",
                         refused.error
                     )));
                 }
@@ -419,9 +419,9 @@ pub fn ConnectHomeAssistant(
         >
             <h1>"Connect to Home Assistant"</h1>
             <p class="welcome-lede">
-                "Try IroriOS on the home Home Assistant already runs. Its devices, rooms and \
-                 floors come over, and Home Assistant keeps running them. Nothing changes in \
-                 Home Assistant's setup."
+                "Use IroriOS with an existing Home Assistant installation. Its devices, rooms and \
+                 floors are imported, and Home Assistant continues to control them. The Home \
+                 Assistant configuration is not changed."
             </p>
             <label class="settings-field">
                 "Home Assistant's address"
@@ -452,9 +452,9 @@ pub fn ConnectHomeAssistant(
                 />
             </label>
             <p class="muted small">
-                "In Home Assistant, signed in as an administrator: your profile, then Security, \
-                 then Long-lived access tokens, then Create token. Only an administrator's can \
-                 read the devices and rooms."
+                "In Home Assistant, signed in as an administrator, open your profile, then \
+                 Security, then Long-lived access tokens, then Create token. Only an \
+                 administrator token can read devices and rooms."
             </p>
             <label class="pick-all" style="white-space: normal">
                 <input
@@ -463,7 +463,7 @@ pub fn ConnectHomeAssistant(
                     prop:checked=move || only_look.get()
                     on:change=move |event| only_look.set(event_target_checked(&event))
                 />
-                " Only look: don't let IroriOS control anything in Home Assistant"
+                " Read-only: IroriOS does not control anything in Home Assistant"
             </label>
             {move || working.get().map(|what| view! {
                 <p class="muted small" role="status">
@@ -586,12 +586,12 @@ mod tests {
     fn a_token_without_rights_is_stuck_with_the_reason() {
         let home = running_home(vec![waiting(
             "homeassistant-not-admin",
-            "This access token's user isn't an administrator.",
+            "This access token's user is not an administrator.",
             true,
         )]);
         assert_eq!(
             read(&home),
-            Reading::Stuck("This access token's user isn't an administrator.".to_owned())
+            Reading::Stuck("This access token's user is not an administrator.".to_owned())
         );
         assert_eq!(starts(&home), Some(1));
         assert_eq!(starts(&Home::default()), None);

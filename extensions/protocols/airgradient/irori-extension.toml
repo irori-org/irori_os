@@ -1,19 +1,20 @@
 [extension]
 id = "airgradient"
 name = "AirGradient"
-version = "0.1.0"
+version = "0.3.0"
 irori = ">=1.4.0"
-description = "AirGradient air monitors on the local network: particulates, carbon dioxide, temperature, humidity, and the VOC and NOx indexes, read from each monitor's own local API."
+description = "AirGradient air monitors on the local network: particulates, carbon dioxide, temperature, humidity, and the VOC and NOx indexes, read from each monitor's own local API, and its LED bar, display and data-posting settings."
 icon = "icon.svg"
 config_schema = "config.schema.json"
 
 [[contributes.protocol]]
 iot_class = "local_polling"
-entity_kinds = ["sensor"]
+entity_kinds = ["sensor", "select", "number", "switch"]
 run = { command = "bin/irori-ext-airgradient" }
 
-# Each monitor's own HTTP API (port 80) on the local network, and nothing else: nothing talks to
-# AirGradient's cloud. A known host is checked when the settings are read, and the address its
-# name resolves to is checked again before each reading: only a local address is asked.
+# Each monitor's own HTTP API (port 80) on the local network, and the mDNS announcements that find
+# monitors there, and nothing else: nothing talks to AirGradient's cloud. A known host is checked
+# when the settings are read, and the address its name resolves to, or that a monitor announced,
+# is checked again before each reading and each change: only a local address is asked.
 [permissions]
 lan = true

@@ -24,9 +24,9 @@ pub async fn run(remote: &Remote, cmd: AssistantCmd) -> Result<(), String> {
         }
         AssistantCmd::Settings { file } => {
             let text = std::fs::read_to_string(&file)
-                .map_err(|error| format!("couldn't read {}: {error}", file.display()))?;
+                .map_err(|error| format!("could not read {}: {error}", file.display()))?;
             let body: Value = serde_json::from_str(&text)
-                .map_err(|error| format!("that file isn't JSON: {error}"))?;
+                .map_err(|error| format!("that file is not JSON: {error}"))?;
             let status = link
                 .client
                 .put::<Value>("/api/assistant", &body)

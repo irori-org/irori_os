@@ -144,7 +144,7 @@ fn node_id(device: &UniqueId, taken: &std::collections::BTreeSet<String>) -> Str
     (2..)
         .map(|n| format!("{id}-{n}"))
         .find(|id| !taken.contains(id))
-        .expect("there's always a next number")
+        .expect("there is always a next number")
 }
 
 fn cut(text: &str, most: usize) -> String {

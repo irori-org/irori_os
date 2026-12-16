@@ -115,11 +115,11 @@ pub async fn ask(stream: &str, ip: IpAddr, login: &Login) -> Option<TalkTrack> {
             Some(track)
         }
         Ok(Err(why)) => {
-            tracing::info!(%ip, "a camera can't be talked through: {why}");
+            tracing::info!(%ip, "a camera cannot be talked through: {why}");
             None
         }
         Err(_) => {
-            tracing::info!(%ip, "a camera can't be talked through: it took too long to say");
+            tracing::info!(%ip, "a camera cannot be talked through: it took too long to say");
             None
         }
     }
@@ -299,7 +299,9 @@ fn expect(answer: &Answer, step: &str) -> Result<(), String> {
     match answer.status {
         200..=299 => Ok(()),
         401 => Err(REFUSED.to_owned()),
-        status => Err(format!("the camera wouldn't {step} (it answered {status})")),
+        status => Err(format!(
+            "the camera would not {step} (it answered {status})"
+        )),
     }
 }
 
@@ -386,8 +388,8 @@ impl Rtsp {
         let port = url.port().unwrap_or(554);
         let stream = tokio::time::timeout(STEP, TcpStream::connect((host, port)))
             .await
-            .map_err(|_| "the camera didn't answer".to_owned())?
-            .map_err(|error| format!("the camera couldn't be reached: {error}"))?;
+            .map_err(|_| "the camera did not answer".to_owned())?
+            .map_err(|error| format!("the camera could not be reached: {error}"))?;
         let _ = stream.set_nodelay(true);
         Ok(Self {
             stream,
@@ -451,7 +453,7 @@ impl Rtsp {
                     body: Some(&[]),
                 })
                 .map_err(|error| {
-                    format!("the camera's login challenge can't be answered: {error}")
+                    format!("the camera's login challenge cannot be answered: {error}")
                 })?;
             text.push_str(&format!("Authorization: {answer}\r\n"));
         }
@@ -481,7 +483,7 @@ impl Rtsp {
             let mut chunk = [0u8; 4096];
             let read = tokio::time::timeout_at(deadline, self.stream.read(&mut chunk))
                 .await
-                .map_err(|_| "the camera didn't answer".to_owned())?
+                .map_err(|_| "the camera did not answer".to_owned())?
                 .map_err(|error| format!("the camera hung up: {error}"))?;
             if read == 0 {
                 return Err("the camera hung up".into());
@@ -516,7 +518,7 @@ fn take_answer(read: &mut Vec<u8>) -> Result<Option<Answer>, String> {
             .and_then(|line| line.strip_prefix("RTSP/1.0 "))
             .and_then(|rest| rest.split_whitespace().next())
             .and_then(|code| code.parse::<u16>().ok())
-            .ok_or_else(|| "the camera's answer isn't RTSP".to_owned())?;
+            .ok_or_else(|| "the camera's answer is not RTSP".to_owned())?;
         let headers: Vec<(String, String)> = lines
             .filter_map(|line| {
                 let (key, value) = line.split_once(':')?;

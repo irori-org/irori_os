@@ -412,6 +412,43 @@
       ]
     },
     {
+      "description": "The answer to `past_history` (`docs/specs/protocols.md` §5.7): the changes, or the hours\nwhen hours were asked for, oldest first; or why there's none. Empty lists when the\nsystem kept nothing for that stretch.",
+      "type": "object",
+      "properties": {
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PastChange"
+          }
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hours": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PastHour"
+          }
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "past_history_result"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ]
+    },
+    {
       "description": "A live stream's init segment (`docs/specs/protocols.md` §5.3), base64.",
       "type": "object",
       "properties": {
@@ -2403,6 +2440,15 @@
           "description": "What it can do. `capabilities.kind` is the entity's kind.",
           "$ref": "#/$defs/Capabilities"
         },
+        "description": {
+          "description": "What it is or does, in a sentence or two, for a page to show beside its name: what a\nsetting changes, or how a reading is counted. 1 to 300 characters.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 300,
+          "minLength": 1
+        },
         "device_unique_id": {
           "description": "The `unique_id` of the device it belongs to. The device must be described first.",
           "anyOf": [
@@ -2441,6 +2487,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/ObjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "table": {
+          "description": "Where it sits in a table of its device's entities. A page draws the entities that share\na table's title as one grid instead of a row each.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableCell"
             },
             {
               "type": "null"
@@ -3108,6 +3165,68 @@
         "opening",
         "closed",
         "closing"
+      ]
+    },
+    "PastChange": {
+      "description": "One change the bridged system recorded: when, and what the entity was then.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When it changed.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "availability": {
+          "description": "`unavailable` when the system had lost the device then.",
+          "$ref": "#/$defs/Availability"
+        },
+        "state": {
+          "description": "The value, as the entity's kind has it; `null` when the system didn't know it. While\n`unavailable`, the last value the system had.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/State"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "at"
+      ]
+    },
+    "PastHour": {
+      "description": "One hour of a sensor that measures or counts, as the bridged system summarized it: the\naverage for a measurement, how much a counter changed for one that counts.",
+      "type": "object",
+      "properties": {
+        "max": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "min": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "start": {
+          "description": "The start of the hour.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "value": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "value"
       ]
     },
     "Playback": {
@@ -4527,6 +4646,33 @@
         "switch"
       ]
     },
+    "TableCell": {
+      "description": "A place in a table of a device's entities: its title, and the row and column the entity's\nvalue is in. Each 1 to 60 characters. Rows and columns are drawn in the order their entities\ncome.",
+      "type": "object",
+      "properties": {
+        "column": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1
+        },
+        "row": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "row",
+        "column"
+      ]
+    },
     "TextMode": {
       "type": "string",
       "enum": [
@@ -4739,17 +4885,10 @@
       ]
     },
     "WaterHeaterMode": {
-      "description": "Home Assistant's operation modes.",
+      "description": "One of Home Assistant's modes (off, eco, electric, gas, heat_pump, high_demand, performance), or a device-specific mode: lowercase letters, digits and `_`, starting with a letter.",
       "type": "string",
-      "enum": [
-        "off",
-        "eco",
-        "electric",
-        "gas",
-        "heat_pump",
-        "high_demand",
-        "performance"
-      ]
+      "maxLength": 48,
+      "pattern": "^[a-z][a-z0-9_]*$"
     },
     "WeatherCondition": {
       "description": "The weather's condition. Home Assistant's, in its spelling.",

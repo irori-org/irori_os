@@ -65,9 +65,9 @@ pub fn installed_version() -> Option<String> {
 pub fn entry_point() -> Result<PathBuf, String> {
     let package = MATTER_SERVER.package_dir();
     let text = std::fs::read_to_string(package.join("package.json"))
-        .map_err(|e| format!("couldn't read the Matter server's package.json: {e}"))?;
+        .map_err(|e| format!("could not read the Matter server's package.json: {e}"))?;
     let manifest: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("the Matter server's package.json isn't JSON: {e}"))?;
+        .map_err(|e| format!("the Matter server's package.json is not JSON: {e}"))?;
     let named = entry_in(&manifest).ok_or("the Matter server's package.json names no program")?;
     // Inside the package, never out of it: it's a path someone else's file gives.
     let relative = Path::new(named);
@@ -296,10 +296,10 @@ mod tests {
     fn an_error_line_is_read_down_to_its_sentence() {
         assert_eq!(
             error_sentence(
-                "2026-10-21 13:06:13.384 ERROR MatterServer Couldn't bind to port 15580"
+                "2026-10-21 13:06:13.384 ERROR MatterServer Could not bind to port 15580"
             )
             .as_deref(),
-            Some("Couldn't bind to port 15580")
+            Some("Could not bind to port 15580")
         );
         assert_eq!(
             error_sentence("2026-10-21 13:06:13.384 NOTICE MatterServer Listening on 15580"),

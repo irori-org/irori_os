@@ -47,7 +47,7 @@ impl WaterBoiler {
     }
 
     fn set_mode(&mut self, mode: WaterHeaterMode) {
-        self.on_mode = mode;
+        self.on_mode = mode.clone();
         self.state.operation_mode = mode;
     }
 }
@@ -78,12 +78,14 @@ impl Gadget for WaterBoiler {
             (TANK_HEATER, Service::WaterHeaterTurnOff) => {
                 self.state.operation_mode = WaterHeaterMode::Off;
             }
-            (TANK_HEATER, Service::WaterHeaterTurnOn) => self.state.operation_mode = self.on_mode,
+            (TANK_HEATER, Service::WaterHeaterTurnOn) => {
+                self.state.operation_mode = self.on_mode.clone()
+            }
             (TANK_HEATER, Service::WaterHeaterSetOperationMode(data)) => {
-                self.set_mode(data.operation_mode);
+                self.set_mode(data.operation_mode.clone());
             }
             (TANK_HEATER, Service::WaterHeaterSetTemperature(data)) => {
-                if let Some(mode) = data.operation_mode {
+                if let Some(mode) = data.operation_mode.clone() {
                     self.set_mode(mode);
                 }
                 self.state.target_temperature = Some(data.temperature);
@@ -97,7 +99,7 @@ impl Gadget for WaterBoiler {
     /// isn't.
     fn tick(&mut self, _: Instant, _: &World) -> Vec<&'static str> {
         let water = self.state.current_temperature.unwrap_or(50.0);
-        let heated = match (self.state.operation_mode, self.state.target_temperature) {
+        let heated = match (&self.state.operation_mode, self.state.target_temperature) {
             (WaterHeaterMode::Off, _) => (water - 0.2).max(20.0),
             (WaterHeaterMode::Performance, Some(target)) if water < target => {
                 (water + 2.0).min(target)

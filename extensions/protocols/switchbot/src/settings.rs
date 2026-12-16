@@ -15,31 +15,31 @@ pub const ACCOUNT_DAILY_CALLS: u32 = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, JsonSchema)]
 pub struct Settings {
-    /// The account's API token. In the SwitchBot app: Profile → Preferences → About, tap App
-    /// Version ten times, then Developer Options.
+    /// The account's API token. In the SwitchBot app, open Profile → Preferences → About, tap App
+    /// Version ten times, then open Developer Options.
     #[schemars(title = "Token")]
     pub token: Option<Secret>,
     /// The secret key shown beside the token in Developer Options.
     #[schemars(title = "Secret key")]
     pub secret: Option<Secret>,
-    /// How many of the account's 10 000 calls a day Irori may use. Home Assistant or another app
-    /// signed in with the same token spends from the same 10 000, so leave them room.
+    /// The number of the account's 10 000 daily API calls that Irori can use. Other apps that use
+    /// the same token, such as Home Assistant, share this limit.
     #[schemars(
-        title = "Calls a day",
+        title = "Daily API calls",
         default = "default_daily_calls",
         range(min = 100, max = 10_000)
     )]
     pub daily_calls: u32,
-    /// Read SwitchBot devices near this machine from their Bluetooth adverts: no calls spent, and
-    /// changes seen within seconds. On Linux it needs BlueZ (`bluetoothd`); on a Mac, Bluetooth
-    /// permission for the app Irori runs in.
+    /// Read SwitchBot devices near this machine from their Bluetooth advertisements. This uses no
+    /// API calls and shows changes within seconds. On Linux it needs BlueZ (`bluetoothd`). On a
+    /// Mac, the app that runs Irori needs Bluetooth permission.
     #[schemars(
         title = "Read nearby devices over Bluetooth",
         default = "yes",
         extend("x-irori-group" = "Bluetooth")
     )]
     pub bluetooth: bool,
-    /// Which Bluetooth adapter, on Linux: 0 for `hci0`. A Mac has one, and ignores this.
+    /// The Bluetooth adapter on Linux: 0 for `hci0`. Ignored on a Mac.
     #[schemars(
         title = "Bluetooth adapter",
         default = "first_adapter",
@@ -98,12 +98,12 @@ impl<'de> Deserialize<'de> for Settings {
         let (token, secret) = (blank(raw.token), blank(raw.secret));
         if token.is_some() != secret.is_some() {
             return Err(serde::de::Error::custom(
-                "give both the token and the secret key, or neither",
+                "enter both the token and the secret key, or neither",
             ));
         }
         if !(100..=ACCOUNT_DAILY_CALLS).contains(&raw.daily_calls) {
             return Err(serde::de::Error::custom(
-                "calls a day has to be between 100 and 10000",
+                "daily API calls must be between 100 and 10000",
             ));
         }
         Ok(Settings {

@@ -252,7 +252,11 @@ mod tests {
         assert_eq!(pct_to_brightness(50), 127);
         assert_eq!(pct_to_brightness(71), 181);
         assert_eq!(pct_to_brightness(100), 255);
-        assert_eq!(pct_to_brightness(u16::MAX), 255, "a level can't exceed 255");
+        assert_eq!(
+            pct_to_brightness(u16::MAX),
+            255,
+            "a level cannot exceed 255"
+        );
         for pct in 1..=100 {
             assert_eq!(
                 brightness_pct(pct_to_brightness(pct)),
@@ -276,7 +280,7 @@ mod tests {
         assert_eq!(
             rgb_from_hex("#fff"),
             None,
-            "short form isn't what the input gives"
+            "short form is not what the input gives"
         );
         assert_eq!(rgb_from_hex("#ff00"), None);
         assert_eq!(rgb_from_hex("#gg0000"), None);

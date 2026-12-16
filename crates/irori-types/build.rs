@@ -38,7 +38,7 @@ fn version() -> String {
             let version = version.strip_prefix('v').unwrap_or(version);
             assert!(
                 release_version::is_release_version(version),
-                "IRORI_VERSION={version:?} isn't MAJOR.MINOR.PATCH with an optional -prerelease"
+                "IRORI_VERSION={version:?} is not MAJOR.MINOR.PATCH with an optional -prerelease"
             );
             return version.to_owned();
         }

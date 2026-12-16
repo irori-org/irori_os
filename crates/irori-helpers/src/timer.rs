@@ -159,7 +159,7 @@ pub(crate) fn apply(
                 },
                 Some(PAUSED),
             ),
-            _ => return Err("isn't running, so there's nothing to pause".to_owned()),
+            _ => return Err("is not running, so there is nothing to pause".to_owned()),
         },
         Service::TimerCancel => match state.state {
             TimerStatus::Idle => (idle, None),
@@ -167,13 +167,13 @@ pub(crate) fn apply(
         },
         Service::TimerFinish => match state.state {
             TimerStatus::Idle => {
-                return Err("isn't running, so there's nothing to finish".to_owned());
+                return Err("is not running, so there is nothing to finish".to_owned());
             }
             _ => (idle, Some(FINISHED)),
         },
         Service::TimerChange(data) => {
             let Some(left) = left() else {
-                return Err("isn't running, so there's no time left to change".to_owned());
+                return Err("is not running, so there is no time left to change".to_owned());
             };
             let left = left + data.by;
             match (state.state, left <= 0.0) {
@@ -189,7 +189,7 @@ pub(crate) fn apply(
                 _ => (running(left), None),
             }
         }
-        service => return Err(format!("can't do `{}`", service.name())),
+        service => return Err(format!("cannot do `{}`", service.name())),
     })
 }
 

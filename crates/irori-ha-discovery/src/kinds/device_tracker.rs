@@ -60,7 +60,7 @@ pub(crate) fn decode(
             decode_text(message.payload, &tracker.value_template).and_then(|said| {
                 let said = said.trim();
                 if said == tracker.payload_reset {
-                    return Err("it no longer knows where it is".to_owned());
+                    return Err("its location is unknown".to_owned());
                 }
                 // Home, or anywhere else: another zone's name is somewhere that isn't home.
                 let home = said == tracker.payload_home;
@@ -81,7 +81,7 @@ pub(crate) fn decode(
         };
         return Some(
             serde_json::from_slice::<serde_json::Value>(message.payload)
-                .map_err(|e| format!("its attributes aren't JSON: {e}"))
+                .map_err(|e| format!("its attributes are not JSON: {e}"))
                 .and_then(|said| {
                     let number = |key: &str| said.get(key).and_then(serde_json::Value::as_f64);
                     let state = TrackerState {
@@ -162,7 +162,7 @@ mod tests {
         );
         assert!(
             crate::state::encode(&parsed.topics, &irori_types::Service::SwitchTurnOn).is_err(),
-            "nothing can be asked of it"
+            "it accepts no commands"
         );
     }
 

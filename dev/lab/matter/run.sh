@@ -1,5 +1,5 @@
 #!/bin/sh
-# Eight Matter devices, one per [[matter]] row in dev/lab/home/catalog.toml, emulated with
+# Nine Matter devices, one per [[matter]] row in dev/lab/home/catalog.toml, emulated with
 # matter.js (`device.mjs`). The lab image carries Node.js for them in /opt/lab-node and their
 # packages beside this script (`npm ci`, from package-lock.json).
 #
@@ -46,4 +46,5 @@ start "Front door lock" lock "Nuki" "Smart Lock Pro" 5544 2816 20202025
 start "Bedroom blind" blind "IKEA of Sweden" "KADRILJ roller blind" 5545 3072 20202026
 start "Hallway thermostat" thermostat "Eve Systems" "Eve Thermo" 5546 3328 20202027
 start "Office fan" fan "Dreo" "Tower Fan" 5547 3584 20202028
+start "Hallway remote" button "IKEA of Sweden" "BILRESA remote control" 5548 2304 20202029
 wait

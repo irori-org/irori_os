@@ -12,7 +12,7 @@
       }
     },
     "known_hosts": {
-      "description": "Receivers to connect to by address, as well as anything found on the network. Empty means\nthe network announcement is the whole list. Each one has to be a private, loopback, or\nlink-local address, or a name under `.local`, `.home.arpa`, `.internal`, `.lan`, or\n`.home`. A port, a bare name, a public address, or an internet hostname is refused.",
+      "description": "Receivers to connect to by address, in addition to those found on the network. If empty,\nonly receivers found on the network are used. Each entry must be a private, loopback or\nlink-local address, or a name under `.local`, `.home.arpa`, `.internal`, `.lan` or `.home`.\nA port, a bare name, a public address or an internet hostname is refused.",
       "type": "array",
       "default": [],
       "items": {
@@ -20,7 +20,7 @@
       }
     },
     "uuids": {
-      "description": "Which receivers to adopt, as 32 lowercase hex characters with no dashes. Empty adopts\nevery one that announces itself.",
+      "description": "The receivers to add, as 32 lowercase hex characters without dashes. If empty, all receivers\nfound on the network are added.",
       "type": "array",
       "default": [],
       "items": {

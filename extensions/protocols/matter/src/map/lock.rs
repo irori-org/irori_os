@@ -61,7 +61,7 @@ pub(super) fn command(endpoint: u16, service: &Service) -> Result<Vec<Command>, 
         Service::LockLock(code) => ("lockDoor", code),
         Service::LockUnlock(code) => ("unlockDoor", code),
         Service::LockOpen(code) => ("unboltDoor", code),
-        other => return Err(format!("a lock doesn't take {}", other.name())),
+        other => return Err(format!("a lock does not take {}", other.name())),
     };
     Ok(vec![Command::Invoke {
         endpoint,

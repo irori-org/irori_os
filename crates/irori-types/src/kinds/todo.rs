@@ -90,7 +90,7 @@ pub(crate) fn asks_for(_: &Service) -> Option<Typed> {
 
 pub(crate) fn supports_service(caps: &TodoCapabilities, service: &Service) -> Result<(), String> {
     match service {
-        Service::TodoAddItem(_) if !caps.add => Err("can't be added to".into()),
+        Service::TodoAddItem(_) if !caps.add => Err("cannot be added to".into()),
         _ => Ok(()),
     }
 }

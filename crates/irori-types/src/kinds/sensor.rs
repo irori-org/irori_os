@@ -210,7 +210,7 @@ pub(crate) fn fits(caps: &SensorCapabilities, sensor: &SensorState) -> Result<()
             if !caps.options.is_empty() && !caps.options.contains(text) =>
         {
             Err(format!(
-                "{text:?} isn't one of its options ({})",
+                "{text:?} is not one of its options ({})",
                 caps.options.join(", ")
             ))
         }
@@ -273,7 +273,7 @@ mod tests {
         assert!(fits(&caps, &text("rinse")).is_ok());
         assert_eq!(
             fits(&caps, &text("spin")),
-            Err(r#""spin" isn't one of its options (wash, rinse)"#.to_owned())
+            Err(r#""spin" is not one of its options (wash, rinse)"#.to_owned())
         );
         let blank = SensorCapabilities {
             options: vec![" ".into()],

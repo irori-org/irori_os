@@ -15,6 +15,7 @@ use std::time::SystemTime;
 use irori_flow_types::Flow;
 use irori_flow_types::api::VersionEntry;
 use irori_flow_types::trace::{NearMiss, RunRecord};
+use irori_flows::SavedRun;
 use irori_types::{RuleId, Timestamp, UserId};
 use serde::de::DeserializeOwned;
 
@@ -101,7 +102,9 @@ impl Store {
         {
             self.problems.push(FileProblem {
                 file: self.flows_dir.display().to_string(),
-                reason: "can't read this folder; the flows already loaded keep running".into(),
+                reason:
+                    "cannot read this folder; the flows that are already loaded continue to run"
+                        .into(),
             });
             return;
         }
@@ -117,7 +120,7 @@ impl Store {
             let Ok(id) = RuleId::try_from(stem) else {
                 self.problems.push(FileProblem {
                     file,
-                    reason: "the file name has to be a flow id: lowercase letters, digits and _"
+                    reason: "the file name must be a flow ID: lowercase letters, digits and _"
                         .into(),
                 });
                 continue;
@@ -143,7 +146,7 @@ impl Store {
     /// regular user who saved it, if one did.
     pub fn save(&mut self, flow: &Flow, now: Timestamp, by: Option<&UserId>) -> Result<(), String> {
         std::fs::create_dir_all(&self.flows_dir)
-            .map_err(|e| format!("couldn't create {}: {e}", self.flows_dir.display()))?;
+            .map_err(|e| format!("could not create {}: {e}", self.flows_dir.display()))?;
         let path = self.flows_dir.join(format!("{}.json", flow.id));
         let text = serde_json::to_string_pretty(flow).map_err(|e| e.to_string())?;
         write_atomically(&path, text.as_bytes())?;
@@ -157,7 +160,7 @@ impl Store {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("couldn't delete {}: {e}", path.display())),
+            Err(e) => return Err(format!("could not delete {}: {e}", path.display())),
         }
         // Its versions and runs stay, to look back on; how it was tested goes with it.
         let _ = std::fs::remove_file(self.tests_file(id));
@@ -253,38 +256,61 @@ impl Store {
         self.data_dir.join("running.json")
     }
 
-    /// Keeps the runs in progress, as far as each has got, so a stop that gives no warning (a
-    /// crash, a kill, the power going) doesn't leave them without a record (issue #93). Written
-    /// whole each time, so a stop part-way through leaves the last good copy.
-    pub fn keep_running(&self, runs: &[RunRecord]) {
+    /// Keeps the runs in progress, as far as each has got, so the next start can resume them
+    /// (or, for those it can't, record why) whether this stop gives warning or not: a crash, a
+    /// kill, the power going (issue #93). Written whole each time, so a stop part-way through
+    /// leaves the last good copy, and synced to the disk when `sync` says the power going
+    /// mustn't lose it. No runs, no file. Answers whether it worked.
+    #[must_use]
+    pub fn keep_running(&self, runs: &[SavedRun], sync: bool) -> bool {
         let path = self.running_file();
         if runs.is_empty() {
-            match std::fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            return match std::fs::remove_file(&path) {
+                Ok(()) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
                 Err(error) => {
-                    tracing::warn!(path = %path.display(), %error, "couldn't clear the runs in progress");
+                    tracing::warn!(path = %path.display(), %error, "could not clear the runs in progress");
+                    false
                 }
-            }
-            return;
+            };
         }
         let Ok(text) = serde_json::to_string(runs) else {
-            return;
+            return false;
         };
         let _ = std::fs::create_dir_all(&self.data_dir);
-        let part = path.with_extension("json.part");
-        let written = std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, &path));
-        if let Err(error) = written {
-            tracing::warn!(path = %path.display(), %error, "couldn't keep the runs in progress");
+        let written = if sync {
+            write_atomically(&path, text.as_bytes())
+        } else {
+            let part = path.with_extension("json.part");
+            std::fs::write(&part, text)
+                .and_then(|()| std::fs::rename(&part, &path))
+                .map_err(|e| e.to_string())
+        };
+        match written {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "could not keep the runs in progress");
+                false
+            }
         }
     }
 
-    /// The runs a stop with no warning left in progress, taken: each is answered once.
-    pub fn take_running(&self) -> Vec<RunRecord> {
+    /// The runs in progress at the last stop, as last kept. A file from before runs could be
+    /// resumed holds their records only; a file that doesn't read is set aside, so it can't
+    /// stop the extension starting.
+    pub fn running(&self) -> Vec<SavedRun> {
         let path = self.running_file();
-        let runs = read_json(&path).unwrap_or_default();
-        let _ = std::fs::remove_file(&path);
-        runs
+        if !path.exists() {
+            return Vec::new();
+        }
+        match read_json(&path) {
+            Ok(runs) => runs,
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "could not read the runs in progress at the last stop");
+                let _ = std::fs::rename(&path, path.with_extension("json.unreadable"));
+                Vec::new()
+            }
+        }
     }
 
     pub fn add_run(&self, run: &RunRecord) {
@@ -330,11 +356,11 @@ fn listing(dir: &Path) -> BTreeMap<PathBuf, Option<SystemTime>> {
 }
 
 fn read_flow(path: &Path, id: &RuleId) -> Result<Flow, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("can't read it: {e}"))?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read it: {e}"))?;
     let flow: Flow = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     if &flow.id != id {
         return Err(format!(
-            "its id is \"{}\"; the file name has to match the id, like flows/{}.json",
+            "its ID is \"{}\"; the file name must match the ID, for example flows/{}.json",
             flow.id, flow.id
         ));
     }
@@ -368,7 +394,7 @@ fn append<T: serde::Serialize + DeserializeOwned>(path: &Path, value: &T, kept: 
         .open(path)
         .and_then(|mut file| writeln!(file, "{line}"));
     if let Err(error) = appended {
-        tracing::warn!(path = %path.display(), %error, "couldn't keep a record");
+        tracing::warn!(path = %path.display(), %error, "could not keep a record");
         return;
     }
     let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -384,11 +410,19 @@ fn append<T: serde::Serialize + DeserializeOwned>(path: &Path, value: &T, kept: 
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let writing = path.with_extension("writing");
     let mut file = std::fs::File::create(&writing)
-        .map_err(|e| format!("couldn't write {}: {e}", writing.display()))?;
+        .map_err(|e| format!("could not write {}: {e}", writing.display()))?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
-        .map_err(|e| format!("couldn't write {}: {e}", writing.display()))?;
-    std::fs::rename(&writing, path).map_err(|e| format!("couldn't write {}: {e}", path.display()))
+        .map_err(|e| format!("could not write {}: {e}", writing.display()))?;
+    std::fs::rename(&writing, path)
+        .map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    // The rename is only durable once the folder that holds the name is synced too.
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|e| format!("could not sync {}: {e}", dir.display()))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -434,7 +468,7 @@ mod tests {
             store
                 .problems()
                 .iter()
-                .any(|p| p.reason.contains("has to match the id"))
+                .any(|p| p.reason.contains("must match the ID"))
         );
     }
 
@@ -474,7 +508,7 @@ mod tests {
         assert!(
             store.problems()[0]
                 .reason
-                .contains("can't read this folder")
+                .contains("cannot read this folder")
         );
     }
 }

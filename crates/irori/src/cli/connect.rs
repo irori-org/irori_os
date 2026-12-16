@@ -37,7 +37,7 @@ pub fn resolve_origin(url: Option<&str>, data: Option<&Path>) -> Result<String, 
     let local = Path::new("./data/cli.url");
     if local.is_file() {
         let text = fs::read_to_string(local)
-            .map_err(|error| format!("couldn't read {}: {error}", local.display()))?;
+            .map_err(|error| format!("could not read {}: {error}", local.display()))?;
         return irori_client::normalize_origin(text.trim()).map_err(|error| error.message);
     }
     Ok("http://127.0.0.1:8480".to_owned())
@@ -60,7 +60,7 @@ pub fn encode(text: &str) -> String {
 /// part of the id, and `..` is refused: a URL would climb with it, encoded or not.
 pub fn seg(id: &str) -> Result<String, String> {
     if id.is_empty() || id == "." || id == ".." {
-        return Err(format!("`{id}` isn't an id"));
+        return Err(format!("`{id}` is not an id"));
     }
     Ok(encode(id))
 }
@@ -115,7 +115,7 @@ fn trusting(remote: &Remote, origin: &str) -> Result<Builder, String> {
     builder = builder.insecure(remote.insecure);
     if let Some(ca) = &remote.ca {
         let pem =
-            fs::read(ca).map_err(|error| format!("couldn't read {}: {error}", ca.display()))?;
+            fs::read(ca).map_err(|error| format!("could not read {}: {error}", ca.display()))?;
         builder = builder.ca_pem(pem);
     }
     Ok(builder)
@@ -152,9 +152,9 @@ pub fn session_for(origin: &str) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let text = fs::read_to_string(&path)
-        .map_err(|error| format!("couldn't read {}: {error}", path.display()))?;
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
     let saved: SavedSession = serde_json::from_str(&text)
-        .map_err(|error| format!("{} isn't a session file: {error}", path.display()))?;
+        .map_err(|error| format!("{} is not a session file: {error}", path.display()))?;
     Ok(saved.cookie_for(origin))
 }
 
@@ -169,7 +169,7 @@ pub fn save_session(origin: &str, cookie: &str) -> Result<(), String> {
     let path = session_path()?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
-            .map_err(|error| format!("couldn't create {}: {error}", parent.display()))?;
+            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -180,24 +180,24 @@ pub fn save_session(origin: &str, cookie: &str) -> Result<(), String> {
         origin: origin.to_owned(),
         cookie: cookie.to_owned(),
     })
-    .map_err(|error| format!("couldn't write the session: {error}"))?;
+    .map_err(|error| format!("could not write the session: {error}"))?;
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     options.mode(0o600);
     let mut file = options
         .open(&path)
-        .map_err(|error| format!("couldn't write {}: {error}", path.display()))?;
+        .map_err(|error| format!("could not write {}: {error}", path.display()))?;
     // `mode` above is only for a file this call created. One that was already there, from
     // a copy or an older umask, is narrowed before the cookie goes in.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("couldn't protect {}: {error}", path.display()))?;
+            .map_err(|error| format!("could not protect {}: {error}", path.display()))?;
     }
     file.write_all(body.as_bytes())
-        .map_err(|error| format!("couldn't write {}: {error}", path.display()))?;
+        .map_err(|error| format!("could not write {}: {error}", path.display()))?;
     Ok(())
 }
 
@@ -207,9 +207,9 @@ pub fn forget_session() -> Result<Option<SavedSession>, String> {
         return Ok(None);
     }
     let text = fs::read_to_string(&path)
-        .map_err(|error| format!("couldn't read {}: {error}", path.display()))?;
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
     fs::remove_file(&path)
-        .map_err(|error| format!("couldn't remove {}: {error}", path.display()))?;
+        .map_err(|error| format!("could not remove {}: {error}", path.display()))?;
     let saved = serde_json::from_str(&text).unwrap_or(SavedSession {
         origin: String::new(),
         cookie: String::new(),

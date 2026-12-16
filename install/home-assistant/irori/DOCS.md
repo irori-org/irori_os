@@ -11,7 +11,8 @@ in Irori unless you turn that off.
    while a backup is made, because its database must not change under it.
 2. Press **Open web UI**. Irori opens in its own browser tab on port 8480, over https with a
    certificate it made for itself: your browser asks about it once.
-3. **Set up the owner first.** The welcome asks who you are, with a password.
+3. **Set up the owner first.** The welcome asks for the setup code, which is in this app's
+   **Log** tab, then who you are, with a password.
 
 ## Connect Home Assistant
 

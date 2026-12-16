@@ -90,7 +90,7 @@ fn field(
         }
         let value: u8 = piece
             .parse()
-            .map_err(|_| format!("cron's {what} can't be {piece:?}"))?;
+            .map_err(|_| format!("cron's {what} cannot be {piece:?}"))?;
         if value < low || value > high {
             return Err(format!(
                 "cron's {what} goes from {low} to {high}, not {value}"
@@ -103,7 +103,7 @@ fn field(
         let (range, step) = match part.split_once('/') {
             Some((range, step)) => {
                 let step: u8 = step.parse().ok().filter(|step| *step > 0).ok_or_else(|| {
-                    format!("cron's {what} has a step that isn't a number above 0")
+                    format!("cron's {what} has a step that is not a number above 0")
                 })?;
                 (range, step)
             }

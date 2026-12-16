@@ -1,1 +1,1 @@
-`data` must be an object, not null; leave `data` out when there's nothing to send
+`data` must be an object, not null; leave `data` out when there is nothing to send

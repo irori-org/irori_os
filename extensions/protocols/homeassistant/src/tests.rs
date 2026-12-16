@@ -229,7 +229,7 @@ impl Running {
         let ended = tokio::time::timeout(Duration::from_secs(5), self.drive)
             .await
             .expect("stopped in time")
-            .expect("didn't panic");
+            .expect("did not panic");
         assert!(ended.is_ok(), "{ended:?}");
     }
 }
@@ -641,13 +641,13 @@ async fn a_refused_token_says_so_and_commands_meanwhile_are_unavailable() {
     let world = world_with(settings).await;
     world
         .until("health saying so", |log| match log.health.last() {
-            Some(Health::Degraded(why)) if why.contains("refused the access token") => Some(()),
+            Some(Health::Degraded(why)) if why.contains("rejected the access token") => Some(()),
             _ => None,
         })
         .await;
     let answer = world.ask("e-light", Service::LightTurnOff, 5).await;
     assert!(
-        matches!(answer, Err(ref e) if e.message.contains("isn't connected")),
+        matches!(answer, Err(ref e) if e.message.contains("is not connected")),
         "{answer:?}"
     );
     assert!(fake.calls().is_empty());
@@ -932,6 +932,123 @@ async fn a_picture_comes_over_the_same_checked_connection() {
 }
 
 impl Running {
+    /// Asks for an entity's history from before Irori, as the core does.
+    async fn past(
+        &self,
+        entity: &str,
+        hours: i64,
+        hourly: bool,
+    ) -> Result<irori_protocol::Past, String> {
+        let until = irori_types::Timestamp::from_jiff(jiff::Timestamp::now());
+        let since = irori_types::Timestamp::from_jiff(
+            until.as_jiff() - jiff::SignedDuration::from_hours(hours),
+        );
+        let (incoming, answer) = host::incoming_history(irori_protocol::PastAsk {
+            unique_id: UniqueId::try_from(entity).expect("an id"),
+            since,
+            until,
+            hourly,
+        });
+        self._actions.send(incoming).await.expect("running");
+        tokio::time::timeout(Duration::from_secs(5), answer)
+            .await
+            .expect("an answer in time")
+            .expect("an answer")
+    }
+}
+
+#[tokio::test]
+async fn history_from_before_irori_is_read_only_when_asked() {
+    let fake = FakeHa::start(home()).await.expect("a fake");
+    let mut world = world(&fake).await;
+    world.running().await;
+    world.report("e-temp", |_| true).await;
+    // Connecting asks for no history: nothing is read until a page or a backtest wants it.
+    let types = fake.received_types();
+    assert!(
+        !types
+            .iter()
+            .any(|t| t.starts_with("history/") || t.starts_with("recorder/")),
+        "{types:?}"
+    );
+
+    let day = world.past("e-temp", 24, false).await.expect("a day");
+    assert!(day.changes.len() > 80, "a reading every quarter hour");
+    assert!(day.changes.windows(2).all(|pair| pair[0].at < pair[1].at));
+    assert!(matches!(day.changes[0].state, Some(State::Sensor(_))));
+
+    let light = world.past("e-light", 24, false).await.expect("a day");
+    assert!(
+        (7..=9).contains(&light.changes.len()),
+        "{}",
+        light.changes.len()
+    );
+
+    let week = world.past("e-temp", 24 * 7, true).await.expect("a week");
+    assert!(
+        (166..=168).contains(&week.hours.len()),
+        "{}",
+        week.hours.len()
+    );
+    assert!(week.hours.iter().all(|hour| hour.min.is_some()));
+    // A light has no statistics: none asked for.
+    let none = world
+        .past("e-light", 24 * 7, true)
+        .await
+        .expect("an answer");
+    assert!(none.hours.is_empty());
+    assert!(world.past("nobody", 24, false).await.is_err());
+
+    world.stop().await;
+    let asked: Vec<serde_json::Value> = fake
+        .received()
+        .into_iter()
+        .filter(|message| message["type"] != "auth")
+        .collect();
+    let reads: Vec<&serde_json::Value> = asked
+        .iter()
+        .filter(|m| {
+            let kind = m["type"].as_str().unwrap_or("");
+            kind.starts_with("history/") || kind.starts_with("recorder/")
+        })
+        .collect();
+    assert_eq!(reads.len(), 3, "{reads:?}");
+    // One entity per question, for the stretch asked.
+    for read in &reads {
+        let ids = read
+            .get("entity_ids")
+            .or_else(|| read.get("statistic_ids"))
+            .and_then(|ids| ids.as_array())
+            .expect("ids");
+        assert_eq!(ids.len(), 1);
+        assert!(read["end_time"].is_string());
+    }
+    // A sensor's value is all in its state; a light's brightness is in its attributes, so every
+    // row's are asked for.
+    let minimal = |entity: &str| {
+        reads
+            .iter()
+            .find(|read| read["entity_ids"][0] == entity)
+            .map(|read| read["minimal_response"].clone())
+    };
+    assert_eq!(
+        minimal("sensor.kitchen_temperature"),
+        Some(serde_json::json!(true))
+    );
+    assert_eq!(minimal("light.kitchen"), Some(serde_json::json!(false)));
+    for message in &asked {
+        let kind = message["type"].as_str().unwrap_or("");
+        assert!(ALLOWED.contains(&kind), "{kind}");
+    }
+}
+
+#[test]
+fn the_manifest_reads_and_says_it_lends_history() {
+    let builtin = irori_protocol::builtin::<crate::HomeAssistant>().expect("a valid manifest");
+    assert!(builtin.manifest.contributes.protocol[0].history);
+}
+
+impl Running {
     /// The Automations extension asking this one something, as the core passes it on.
     async fn asked(
         &self,
@@ -1015,12 +1132,12 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
         )
         .await
         .expect_err("refused");
-    assert!(odd.contains("isn't an automation id"), "{odd}");
+    assert!(odd.contains("is not an automation id"), "{odd}");
     let stranger = world
         .asked("someone", "automations.list", json!({}))
         .await
         .expect_err("refused");
-    assert!(stranger.contains("can't ask"), "{stranger}");
+    assert!(stranger.contains("cannot ask"), "{stranger}");
     let other = world
         .asked(
             "automations",
@@ -1029,7 +1146,7 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
         )
         .await
         .expect_err("refused");
-    assert!(other.contains("doesn't answer"), "{other}");
+    assert!(other.contains("does not answer"), "{other}");
     world.stop().await;
 
     assert_eq!(
@@ -1155,14 +1272,14 @@ async fn a_twin_is_switched_off_and_given_back_and_nothing_else() {
         .await
         .expect_err("not an automation");
     assert!(
-        light.contains("isn't a Home Assistant automation"),
+        light.contains("is not a Home Assistant automation"),
         "{light}"
     );
     let stranger = world
         .asked("someone", "twin.give_back", hall.clone())
         .await
         .expect_err("refused");
-    assert!(stranger.contains("can't ask"), "{stranger}");
+    assert!(stranger.contains("cannot ask"), "{stranger}");
 
     let on = world
         .asked("automations", "twin.give_back", hall)
@@ -1209,7 +1326,7 @@ async fn a_refused_or_read_only_hand_over_leaves_it_on() {
         )
         .await
         .expect_err("refused");
-    assert!(why.contains("didn't switch it off"), "{why}");
+    assert!(why.contains("did not switch it off"), "{why}");
     assert_eq!(store.lock().expect("store")["twins"], json!([]));
     world.stop().await;
 
@@ -1415,9 +1532,9 @@ fn the_bridge_asks_for_the_local_network_and_nothing_else() {
 #[test]
 fn with_no_address_an_unreachable_home_assistant_is_looked_for_on_this_machine() {
     let here: Settings = serde_json::from_value(json!({ "token": TOKEN })).expect("settings");
-    let said = crate::unreachable(&here, "couldn't reach Home Assistant: refused".into());
+    let said = crate::unreachable(&here, "could not reach Home Assistant: refused".into());
     assert!(
-        said.contains("couldn't reach the Home Assistant on this machine (http://127.0.0.1:8123)"),
+        said.contains("could not reach the Home Assistant on this machine (http://127.0.0.1:8123)"),
         "{said}"
     );
     assert!(said.contains("enter its address"), "{said}");

@@ -151,6 +151,11 @@
       display: flex; align-items: baseline; gap: .35rem; min-width: 0; pointer-events: none;
       font-size: .95rem; }
     @container (max-width: 13rem) { .combo-shown { right: 2.4rem; } }
+    /* Where an entity comes from ("Home Assistant"): beside each option, and over the field's
+       right end, on its label's line, once it's picked. */
+    .combo-tag { flex: none; font-size: .7rem; line-height: 1.3; padding: .05rem .45rem;
+      border: 1px solid var(--line); border-radius: 999px; color: var(--muted); white-space: nowrap; }
+    .combo-tag.current { position: absolute; right: 0; bottom: calc(100% + .3rem); pointer-events: none; }
     .combo-option-detail { font-size: .75rem; color: var(--muted); font-family: var(--mono);
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .combo-list mark { background: color-mix(in srgb, var(--ember) 25%, transparent); color: inherit;

@@ -7,7 +7,7 @@ use irori_client::Error;
 
 pub fn json_out(value: &impl Serialize) -> Result<(), String> {
     let text = serde_json::to_string_pretty(value)
-        .map_err(|error| format!("couldn't write JSON: {error}"))?;
+        .map_err(|error| format!("could not write JSON: {error}"))?;
     println!("{text}");
     Ok(())
 }
@@ -34,7 +34,7 @@ pub fn done(json: bool, sentence: &str) -> Result<(), String> {
 pub fn explain(error: &Error) -> String {
     if error
         .message
-        .contains("a token can't change how the home is set up")
+        .contains("a token cannot change the home's configuration")
     {
         // A token wins over a saved session, so somebody who is signed in and has the
         // variable exported would be told to do what they already did.

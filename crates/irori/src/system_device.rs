@@ -144,6 +144,8 @@ fn unique(id: &str) -> Result<UniqueId, ProtocolError> {
 
 async fn describe(ctx: &ProtocolContext, reading: &Reading) -> Result<(), ProtocolError> {
     ctx.describe_entity(EntityDescription {
+        table: None,
+        description: None,
         unique_id: unique(reading.id)?,
         name: Some(Name::try_from(reading.name)?),
         device_unique_id: Some(UniqueId::try_from(DEVICE)?),
@@ -264,7 +266,7 @@ async fn run(mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
                         });
                     }
                     _ => incoming.reply(Err(ServiceError::failed(
-                        "Irori's readings can't be switched",
+                        "Irori's readings cannot be switched",
                     ))),
                 }
             }
@@ -349,7 +351,7 @@ impl Own {
         match said {
             Heard::Latest(Ok(release)) => self.latest = Some(release),
             // Offline, or GitHub is: what was last heard stands, and the next look tries again.
-            Heard::Latest(Err(why)) => tracing::debug!(%why, "couldn't look for a newer Irori"),
+            Heard::Latest(Err(why)) => tracing::debug!(%why, "could not look for a newer Irori"),
             // A restart is on its way; it stays "installing" until this process is replaced.
             Heard::Installed(Ok(())) => {}
             Heard::Installed(Err(why)) => {
@@ -361,6 +363,8 @@ impl Own {
 
     async fn describe(&self, ctx: &ProtocolContext) -> Result<(), ProtocolError> {
         ctx.describe_entity(EntityDescription {
+            table: None,
+            description: None,
             unique_id: own_id()?,
             name: Some(Name::try_from("Irori")?),
             device_unique_id: Some(UniqueId::try_from(DEVICE)?),
@@ -491,6 +495,8 @@ impl Extensions {
         for offered in offered {
             if !self.known.contains_key(&offered.id) {
                 ctx.describe_entity(EntityDescription {
+                    table: None,
+                    description: None,
                     unique_id: update_id(&offered.id)?,
                     name: Some(Name::try_from(format!("{} extension", offered.name))?),
                     device_unique_id: Some(UniqueId::try_from(DEVICE)?),

@@ -122,7 +122,7 @@ pub fn listen_for_border_routers() -> (
     let (daemon, browse) = match browse {
         Ok(started) => started,
         Err(e) => {
-            tracing::warn!(error = %e, "can't listen for Thread border routers");
+            tracing::warn!(error = %e, "cannot listen for Thread border routers");
             return (rx, None);
         }
     };
@@ -313,9 +313,9 @@ pub fn map(members: &[Member<'_>], routers: &[BorderRouter]) -> Network {
                 );
                 if rssi.is_none() {
                     let why = if node.has_cluster(0, WIFI_DIAGNOSTICS) {
-                        "It hasn't reported its Wi-Fi signal yet"
+                        "It has not reported its Wi-Fi signal yet"
                     } else {
-                        "It doesn't report its Wi-Fi signal over Matter"
+                        "It does not report its Wi-Fi signal over Matter"
                     };
                     unmeasured.push((id.clone(), access_point.clone(), why));
                 }
@@ -443,7 +443,7 @@ pub fn map(members: &[Member<'_>], routers: &[BorderRouter]) -> Network {
             medium: Some(NetworkMedium::Thread),
             device_unique_id: None,
             detail: Some(
-                "Thread devices reach Irori through one; it isn't announcing itself".to_owned(),
+                "Thread devices connect to Irori through a border router; this one is not advertising itself".to_owned(),
             ),
             host: None,
         });
@@ -755,7 +755,7 @@ mod tests {
         assert_eq!(to_wifi.quality, None);
         assert_eq!(
             to_wifi.detail.as_deref(),
-            Some("It doesn't report its Wi-Fi signal over Matter")
+            Some("It does not report its Wi-Fi signal over Matter")
         );
     }
 

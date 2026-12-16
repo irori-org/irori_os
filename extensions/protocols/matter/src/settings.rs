@@ -12,42 +12,42 @@ use serde::{Deserialize, Deserializer};
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Pins the Open Home Foundation Matter Server to one version, e.g. `1.5.0`. Left out, the
+    /// Pins the Open Home Foundation Matter Server to one version, e.g. `1.5.0`. If not set, the
     /// first start installs the version this extension was tested with, and keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matter_server_version: Option<String>,
-    /// The port the Matter server listens on for this extension. It only listens on this
-    /// machine's loopback address, never the network. Change it only if something else here
-    /// already uses it. Not 5580, which a Home Assistant Matter server on this machine may use.
+    /// The port the Matter server listens on for this extension, on the loopback address only.
+    /// Change it only if another program on this machine uses it. Do not use 5580, which a Home
+    /// Assistant Matter server can use.
     #[serde(default = "default_port")]
     #[schemars(range(min = 1))]
     pub port: u16,
-    /// The network interface Matter devices are on, e.g. `eth0` or `wlan0`, for a machine with
-    /// more than one. Left out, the server picks.
+    /// The network interface of the Matter devices, e.g. `eth0` or `wlan0`, on a machine with more
+    /// than one. If not set, the server selects one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary_interface: Option<String>,
-    /// Accept devices made with development certificates: samples from Matter SDKs, the dev lab's
-    /// emulated devices, a prototype. A shop-bought device never needs this. Turn it on only for
-    /// devices you made or trust.
+    /// Accept devices with development certificates: Matter SDK samples, emulated lab devices or
+    /// prototypes. Commercial devices do not need this. Turn it on only for devices that you built
+    /// or trust.
     #[serde(default)]
     pub allow_test_devices: bool,
-    /// Offer each device's firmware updates, from the Matter DCL (the CSA's register of devices
-    /// and their firmware). An update is only installed when someone installs it.
+    /// Show firmware updates for each device from the Matter DCL (the CSA's registry of devices and
+    /// their firmware). Updates are installed only on request.
     #[serde(default = "yes")]
     pub firmware_updates: bool,
-    /// Add new devices over Bluetooth: one fresh out of its box that isn't on a network yet.
-    /// Irori hands it the Wi-Fi or Thread network below. On Linux the Matter server's Node.js
-    /// needs `cap_net_raw` and `cap_net_admin` to reach the adapter; on a Mac, Bluetooth
-    /// permission for the app Irori runs in.
+    /// Add new devices over Bluetooth, for devices that are not yet on a network. Irori gives the
+    /// device the Wi-Fi or Thread network below. On Linux, the Matter server's Node.js needs
+    /// `cap_net_raw` and `cap_net_admin` to use the adapter. On a Mac, the app that runs Irori
+    /// needs Bluetooth permission.
     #[serde(default)]
     #[schemars(title = "Add over Bluetooth", extend("x-irori-group" = "Bluetooth"))]
     pub bluetooth: bool,
-    /// Which Bluetooth adapter, on Linux: 0 for `hci0`. A Mac has one, and ignores this.
+    /// The Bluetooth adapter on Linux: 0 for `hci0`. Ignored on a Mac.
     #[serde(default)]
     #[schemars(extend("x-irori-group" = "Bluetooth"))]
     pub bluetooth_adapter: u8,
-    /// The Wi-Fi network a new Wi-Fi device joins when it's added over Bluetooth. 2.4 GHz: most
-    /// Matter devices can't join a 5 GHz network.
+    /// The Wi-Fi network that a new Wi-Fi device joins when it is added over Bluetooth. Use 2.4
+    /// GHz: most Matter devices cannot join a 5 GHz network.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(title = "Wi-Fi network", extend("x-irori-group" = "Wi-Fi"))]
     pub wifi_ssid: Option<String>,
@@ -55,11 +55,11 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(title = "Wi-Fi password", extend("x-irori-group" = "Wi-Fi"))]
     pub wifi_password: Option<Secret>,
-    /// The Thread network a new Thread device joins when it's added over Bluetooth: its active
-    /// operational dataset, as hex, which holds the network's key. Home Assistant shows it in
-    /// its Thread settings (the network's ⓘ, "Thread dataset TLV"); an OpenThread border router
-    /// prints it with `ot-ctl dataset active -x`. Apple's and Google's border routers keep theirs
-    /// to themselves: add their Thread devices in their own apps first, then share them.
+    /// The Thread network that a new Thread device joins when it is added over Bluetooth: its
+    /// active operational dataset, as hex, which contains the network key. Home Assistant shows it
+    /// in its Thread settings (the network's ⓘ, "Thread dataset TLV"). An OpenThread border router
+    /// prints it with `ot-ctl dataset active -x`. Apple and Google border routers do not share
+    /// their dataset: add those Thread devices in the vendor's app first, then share them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         title = "Thread dataset",
@@ -137,8 +137,7 @@ impl Settings {
         }
         if self.port == 0 {
             return Err(
-                "`port` can't be 0: the extension has to know which port the Matter server is on"
-                    .to_owned(),
+                "`port` cannot be 0: the extension must know the Matter server's port".to_owned(),
             );
         }
         if let Some(interface) = &self.primary_interface {
@@ -149,7 +148,7 @@ impl Settings {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
             if !fine {
                 return Err(format!(
-                    "`{interface}` isn't a network interface name like `eth0` or `wlan0`"
+                    "`{interface}` is not a network interface name like `eth0` or `wlan0`"
                 ));
             }
         }
@@ -162,7 +161,7 @@ impl Settings {
             && self.wifi_ssid.is_none()
             && !password.expose().is_empty()
         {
-            return Err("a Wi-Fi password needs the network's name, `wifi_ssid`, too".to_owned());
+            return Err("a Wi-Fi password also requires the network name, `wifi_ssid`".to_owned());
         }
         if let Some(dataset) = &self.thread_dataset {
             let hex = dataset.expose();

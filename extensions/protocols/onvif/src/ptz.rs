@@ -237,7 +237,7 @@ pub async fn run(
                         return;
                     }
                 }
-                Err(error) => tracing::debug!("a camera's presets couldn't be read: {error}"),
+                Err(error) => tracing::debug!("a camera's presets could not be read: {error}"),
             }
         }
         let call = tokio::select! {
@@ -280,7 +280,7 @@ pub async fn run(
                 result
             }
             _ => {
-                call.reply(Err(ServiceError::failed("this camera can't do that")));
+                call.reply(Err(ServiceError::failed("this camera cannot do that")));
                 continue;
             }
         };

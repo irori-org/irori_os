@@ -172,7 +172,7 @@ fn state_form(
         return view! {
             {text_values_form(trigger, entity, edit)}
             <p class="muted" style="font-size:.8rem">
-                "Starts the flow every time it happens, the same one twice in a row included."
+                "Starts the flow every time it occurs, including repeated values."
             </p>
         }
         .into_any();
@@ -458,7 +458,7 @@ fn level_form(
         </div>
         {(watch != Watch::Change).then(|| view! {
             <p class="muted" style="font-size:.8rem">
-                "Only when it crosses the level, not while it's already there."
+                "Only when it crosses the level, not while it is already there."
                 {now.map(|n| format!(" It reads {n} now."))}
             </p>
         })}

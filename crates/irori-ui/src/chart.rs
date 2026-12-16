@@ -255,7 +255,7 @@ pub fn StepChart(
                 .map(|reading| with_unit(reading.value))
                 .unwrap_or_default();
             format!(
-                "{name}, {span}: between {} and {}, now {latest}. Arrow keys step \
+                "{name}, {span}: between {} and {}, now {latest}. Use the arrow keys to move \
                  through the readings.",
                 with_unit(layout.min),
                 with_unit(layout.max),

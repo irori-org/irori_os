@@ -73,15 +73,15 @@ const DEVICE_PREFIX: &str = "zigbee2mqtt_";
 pub fn ieee_address(device_identifier: &str) -> Result<&str, String> {
     let rest = device_identifier
         .strip_prefix(DEVICE_PREFIX)
-        .ok_or("it isn't a device Zigbee2MQTT paired")?;
+        .ok_or("it is not a device Zigbee2MQTT paired")?;
     if rest.starts_with("bridge_") {
         return Err(
-            "it's the Zigbee controller itself, which is the network rather than a device on it"
+            "it is the Zigbee controller itself, which is the network rather than a device on it"
                 .into(),
         );
     }
     if !rest.starts_with("0x") {
-        return Err("it's a group, not a device that pairs".into());
+        return Err("it is a group, not a device that pairs".into());
     }
     Ok(rest)
 }

@@ -418,7 +418,7 @@ pub(super) fn Peek(
             <button
                 type="button"
                 class="peek-picture"
-                aria-label=format!("{name} is ringing — see who's there")
+                aria-label=format!("{name} is ringing: open the camera")
                 on:click=move |_| on_open.run(())
             >
                 <img
@@ -450,6 +450,8 @@ mod tests {
 
     fn entity(id: &str, category: Option<EntityCategory>) -> Entity {
         Entity {
+            table: None,
+            description: None,
             id: id.parse().expect("a valid entity id"),
             protocol: "demo".parse().expect("a valid protocol id"),
             unique_id: id.replace('.', "-").parse().expect("a valid unique id"),

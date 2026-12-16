@@ -115,7 +115,8 @@ fn copy_out(config: &Path, settings: &Settings, file: &Path, status: &mut Status
         // Nothing leaves this machine readable (`settings::Settings::check`), whatever the
         // settings said when this backup was made.
         if !name.ends_with(".enc") {
-            state.last_error = Some("this backup isn't encrypted, so it wasn't copied".to_owned());
+            state.last_error =
+                Some("this backup is not encrypted, so it was not copied".to_owned());
             continue;
         }
         let secret = destination
@@ -163,7 +164,7 @@ pub async fn before_update() -> Result<(), String> {
         let plan = plan_for(&config, &settings, &mut key)?;
         let into = dir(&data);
         super::create_named(&config, &data, &into, super::UPDATE_PREFIX, plan)
-            .map_err(|e| format!("couldn't back up before updating: {e:#}"))?;
+            .map_err(|e| format!("could not back up before updating: {e:#}"))?;
         super::prune_kind(&into, super::UPDATE_PREFIX, 3, None);
         Ok(())
     })
@@ -368,7 +369,7 @@ mod tests {
         );
         assert!(
             place.join("notes.txt").exists(),
-            "what isn't ours is left alone"
+            "what is not ours is left alone"
         );
         let state = status(&data);
         assert_eq!(state.copies[&name], ["nas"]);

@@ -268,11 +268,11 @@ impl LightTurnOn {
 /// ("isn't dimmable").
 pub(crate) fn supports(caps: &LightCapabilities, data: &LightTurnOn) -> Result<(), String> {
     if data.brightness.is_some() && !caps.brightness {
-        return Err("isn't dimmable".into());
+        return Err("is not dimmable".into());
     }
     if let Some(kelvin) = data.color_temp_kelvin {
         match caps.color_temp_kelvin {
-            None => return Err("doesn't support color temperature".into()),
+            None => return Err("does not support color temperature".into()),
             Some(range) if !(range.min..=range.max).contains(&kelvin) => {
                 return Err(format!(
                     "supports color temperatures from {} to {} K, not {kelvin} K",
@@ -283,7 +283,7 @@ pub(crate) fn supports(caps: &LightCapabilities, data: &LightTurnOn) -> Result<(
         }
     }
     if data.rgb.is_some() && !caps.rgb {
-        return Err("doesn't support RGB color".into());
+        return Err("does not support RGB color".into());
     }
     Ok(())
 }
@@ -292,10 +292,10 @@ pub(crate) fn supports(caps: &LightCapabilities, data: &LightTurnOn) -> Result<(
 pub(crate) fn fits(caps: &LightCapabilities, light: &LightState) -> Result<(), String> {
     match light.color_mode {
         Some(ColorMode::ColorTemp) if caps.color_temp_kelvin.is_none() => {
-            return Err("it's in color_temp mode, but doesn't support color temperature".into());
+            return Err("it is in color_temp mode, but does not support color temperature".into());
         }
         Some(ColorMode::Rgb) if !caps.rgb => {
-            return Err("it's in rgb mode, but doesn't support RGB color".into());
+            return Err("it is in rgb mode, but does not support RGB color".into());
         }
         _ => {}
     }

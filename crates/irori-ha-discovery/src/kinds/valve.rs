@@ -114,7 +114,7 @@ mod tests {
         // Its errors are a valve's own, and a cover's service isn't one it sends.
         assert_eq!(
             crate::state::encode(&plain.topics, &irori_types::Service::ValveStop),
-            Err("this valve can't be stopped".to_owned())
+            Err("this valve cannot be stopped".to_owned())
         );
         assert!(crate::state::encode(&plain.topics, &irori_types::Service::CoverOpen).is_err());
 

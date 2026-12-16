@@ -107,8 +107,9 @@ crates/        irori-types, irori-core, irori-protocol, irori-rules, irori-recor
                irori-ha-discovery, irori-helpers, irori-node-runtime, irori-ui-kit,
                irori (the binary), and irori-ui
                (the Leptos web UI: wasm, built by `cargo xtask ui`, outside the workspace)
-extensions/    first-party extensions: automations, demo, and protocols/{airgradient, cast,
-               esphome, homeassistant, matter, mqtt, onvif, switchbot, tplink, zigbee}
+extensions/    first-party extensions: automations, demo, and protocols/{airgradient, bambu,
+               cast, echonet, esphome, homeassistant, matter, mqtt, onvif, switchbot, tplink,
+               zigbee}
 extras/        irori-assist (providers and prompts; the control plane is in the default build, weights are not)
 xtask/         repository automation (`cargo xtask …`)
 ```

@@ -154,7 +154,7 @@ impl TryFrom<String> for TimeZoneName {
             Ok(Self(text))
         } else {
             Err(InvariantError::new(format!(
-                "{text:?} isn't a time zone name; one looks like Europe/Brussels"
+                "{text:?} is not a time zone name; one looks like Europe/Brussels"
             )))
         }
     }

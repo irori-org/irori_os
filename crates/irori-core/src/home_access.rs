@@ -25,7 +25,7 @@ impl CoreHome {
             tracing::warn!(
                 extension = %self.extension,
                 %scope,
-                "a built-in asked for what its manifest doesn't let it have"
+                "a built-in asked for what its manifest does not let it have"
             );
         }
         may

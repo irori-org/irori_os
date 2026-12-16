@@ -113,6 +113,18 @@ pub enum FromExt {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// The answer to `past_history` (`docs/specs/protocols.md` §5.7): the changes, or the hours
+    /// when hours were asked for, oldest first; or why there's none. Empty lists when the
+    /// system kept nothing for that stretch.
+    PastHistoryResult {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changes: Vec<crate::PastChange>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hours: Vec<crate::PastHour>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// A live stream's init segment (`docs/specs/protocols.md` §5.3), base64.
     LiveInit {
         stream: u64,
@@ -286,6 +298,18 @@ pub enum ToExt {
         id: u64,
         unique_id: UniqueId,
     },
+    /// A page or an engine wants an entity's history from before Irori recorded it, from
+    /// `since` up to (not including) `until`: its changes, or with `hourly` its hourly
+    /// summaries. Only sent to a protocol whose manifest says `history`
+    /// (`docs/specs/protocols.md` §5.7). Answered with `past_history_result`.
+    PastHistory {
+        id: u64,
+        unique_id: UniqueId,
+        since: Timestamp,
+        until: Timestamp,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hourly: bool,
+    },
     /// A page wants to watch one of its cameras live. Answered with `live_init`, then
     /// `live_fragment`s, until `live_end` or `live_stop`.
     LiveStart {
@@ -364,6 +388,15 @@ pub fn schemas() -> Vec<irori_types::SchemaDoc> {
     ]
 }
 
+fn past_refused(id: u64, error: String) -> FromExt {
+    FromExt::PastHistoryResult {
+        id,
+        changes: Vec::new(),
+        hours: Vec::new(),
+        error: Some(error),
+    }
+}
+
 /// A picture on the wire: its type, and its bytes as base64.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WirePicture {
@@ -388,7 +421,7 @@ impl TryFrom<WirePicture> for Picture {
         use base64::Engine;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(wire.data.as_bytes())
-            .map_err(|e| format!("the picture isn't base64: {e}"))?;
+            .map_err(|e| format!("the picture is not base64: {e}"))?;
         Ok(Self {
             content_type: wire.content_type,
             bytes,
@@ -444,7 +477,7 @@ pub async fn serve<I: Protocol>() -> Result<(), ProtocolError> {
         .name("protocol-stdout".into())
         .spawn(move || write_stdout(out_rx, live_rx, &writer_runtime))
         .map_err(|e| {
-            ProtocolError::new(format!("couldn't start the protocol stdout thread: {e}"))
+            ProtocolError::new(format!("could not start the protocol stdout thread: {e}"))
         })?;
 
     let (ctx, host_end) = host::connect();
@@ -463,7 +496,7 @@ pub async fn serve<I: Protocol>() -> Result<(), ProtocolError> {
         .name("protocol-stdin".into())
         .spawn(move || read_stdin(hello_tx, pending_in, calls, actions, stop, out_in, runtime))
         .map_err(|e| {
-            ProtocolError::new(format!("couldn't start the protocol stdin thread: {e}"))
+            ProtocolError::new(format!("could not start the protocol stdin thread: {e}"))
         })?;
 
     let hello = tokio::task::spawn_blocking(move || hello_rx.recv())
@@ -704,7 +737,7 @@ fn queue_action(
                 out,
                 &FromExt::ActionResult {
                     id,
-                    error: Some("the extension is busy and can't take this action yet".into()),
+                    error: Some("the extension is busy and cannot take this action yet".into()),
                 },
             );
             true
@@ -764,7 +797,7 @@ fn handle_host_line(
                             id,
                             error: Some(WireServiceError {
                                 code: "unavailable".into(),
-                                message: "the extension is busy and can't take this call yet"
+                                message: "the extension is busy and cannot take this call yet"
                                     .into(),
                             }),
                         },
@@ -824,8 +857,45 @@ fn handle_host_line(
                     &FromExt::PictureResult {
                         id,
                         picture: None,
-                        error: Some("the extension is busy and can't take this yet".into()),
+                        error: Some("the extension is busy and cannot take this yet".into()),
                     },
+                ),
+            }
+        }
+        ToExt::PastHistory {
+            id,
+            unique_id,
+            since,
+            until,
+            hourly,
+        } => {
+            let (incoming, result) = host::incoming_history(crate::PastAsk {
+                unique_id,
+                since,
+                until,
+                hourly,
+            });
+            match actions.try_send(incoming) {
+                Ok(()) => {
+                    let out = out.clone();
+                    runtime.spawn(async move {
+                        let message = match result.await {
+                            Ok(Ok(past)) => FromExt::PastHistoryResult {
+                                id,
+                                changes: past.changes,
+                                hours: past.hours,
+                                error: None,
+                            },
+                            Ok(Err(error)) => past_refused(id, error),
+                            Err(_) => past_refused(id, "the protocol dropped the request".into()),
+                        };
+                        enqueue_json(&out, &message);
+                    });
+                }
+                Err(TrySendError::Closed(_)) => return ReadControl::Stop,
+                Err(TrySendError::Full(_)) => enqueue_json(
+                    out,
+                    &past_refused(id, "the extension is busy and cannot take this yet".into()),
                 ),
             }
         }
@@ -843,7 +913,7 @@ fn handle_host_line(
                     out,
                     &FromExt::LiveEnd {
                         stream,
-                        error: Some("the extension is busy and can't take this yet".into()),
+                        error: Some("the extension is busy and cannot take this yet".into()),
                     },
                 ),
             }
@@ -858,7 +928,7 @@ fn handle_host_line(
                     out,
                     &FromExt::TalkEnd {
                         stream,
-                        error: Some("the extension is busy and can't take this yet".into()),
+                        error: Some("the extension is busy and cannot take this yet".into()),
                     },
                 ),
             }
@@ -909,7 +979,7 @@ fn handle_host_line(
                     &FromExt::AppAnswer {
                         id,
                         value: None,
-                        error: Some("the extension is busy and can't take this yet".into()),
+                        error: Some("the extension is busy and cannot take this yet".into()),
                     },
                 ),
             }
@@ -1365,12 +1435,12 @@ pub fn spawn(
     // found it fine. Canonicalizing first makes the two independent.
     let command = command
         .canonicalize()
-        .map_err(|e| format!("couldn't resolve {}: {e}", command.display()))?;
+        .map_err(|e| format!("could not resolve {}: {e}", command.display()))?;
     // Absolute, because the child's own working directory is `package_dir`: a relative path here
     // would mean somewhere inside the very directory this exists to stay out of.
     let state_dir = std::path::absolute(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
     create_private_dir(&state_dir)
-        .map_err(|e| format!("couldn't create {}: {e}", state_dir.display()))?;
+        .map_err(|e| format!("could not create {}: {e}", state_dir.display()))?;
     let mut child_command = Command::new(&command);
     child_command
         .current_dir(package_dir)
@@ -1389,7 +1459,7 @@ pub fn spawn(
     #[cfg(unix)]
     child_command.process_group(0);
     let mut child = spawn_child(&mut child_command)
-        .map_err(|e| format!("couldn't start {}: {e}", command.display()))?;
+        .map_err(|e| format!("could not start {}: {e}", command.display()))?;
     let stdin = child
         .stdin
         .take()
@@ -1657,7 +1727,7 @@ mod tests {
         assert_eq!(control, ReadControl::Continue);
         assert!(
             actions_rx.try_recv().is_err(),
-            "a page's question isn't a protocol's"
+            "a page's question is not a protocol's"
         );
 
         let control = handle_host_line(
@@ -1744,7 +1814,7 @@ mod tests {
         assert_eq!(
             control,
             ReadControl::Continue,
-            "a ping doesn't end the reader"
+            "a ping does not end the reader"
         );
         let line = out_rx.recv().await.expect("an answer");
         assert_eq!(line, "{\"type\":\"pong\"}\n");
@@ -1808,7 +1878,7 @@ mod tests {
         );
         assert_eq!(control, ReadControl::Continue);
         let busy = out_rx.try_recv().expect("a full queue answers immediately");
-        assert!(busy.contains("can't take this action yet"));
+        assert!(busy.contains("cannot take this action yet"));
     }
 
     /// A page watching a camera: the request reaches the protocol as one, its video comes back

@@ -30,10 +30,10 @@ const LOGIN_MAX: usize = 255;
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
-    /// Cameras to ask directly, as well as any that answer on the network. For a network where
-    /// discovery doesn't reach, such as a container's. Each one is a private, loopback or
-    /// link-local address, or a name under `.local`, `.home.arpa`, `.internal`, `.lan` or
-    /// `.home`. A port, a public address or an internet hostname is refused.
+    /// Cameras to connect to by address, in addition to those found on the network. Use this where
+    /// discovery does not work, such as in a container. Each entry must be a private, loopback or
+    /// link-local address, or a name under `.local`, `.home.arpa`, `.internal`, `.lan` or `.home`.
+    /// A port, a public address or an internet hostname is refused.
     #[serde(default, deserialize_with = "hosts")]
     pub hosts: Vec<String>,
     /// Each camera's login, by its id. Given on the Add device screen, never in this form.
@@ -139,7 +139,7 @@ fn normalize_host(host: &str) -> Result<String, String> {
         };
     }
     if host.contains(':') {
-        return Err("a camera host can't include a port".into());
+        return Err("a camera host cannot include a port".into());
     }
     let name = host.to_ascii_lowercase();
     if is_lan_name(&name) {
@@ -235,7 +235,7 @@ mod tests {
                 "cam-4": { "username": "admin", "password": 12345 },
             }
         }))
-        .expect("one bad login doesn't refuse the rest");
+        .expect("one bad login does not refuse the rest");
         let good = settings.cameras["cam-1"].0.as_ref().expect("a login");
         assert_eq!(good.username, "admin");
         assert_eq!(good.password, "hunter2!");

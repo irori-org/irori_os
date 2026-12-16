@@ -90,7 +90,7 @@ impl UpdateState {
         }
         if self.available && self.skipped_version.is_some() && self.is_skipped() {
             return Err(InvariantError(
-                "a skipped version isn't available; clear the skip first".into(),
+                "a skipped version is not available; clear the skip first".into(),
             ));
         }
         Ok(())
@@ -169,9 +169,9 @@ pub(crate) fn asks_for(_: &Service) -> Option<Typed> {
 pub(crate) fn supports_service(caps: &UpdateCapabilities, service: &Service) -> Result<(), String> {
     match service {
         Service::UpdateInstall if !caps.install => {
-            Err("says when there's an update, but can't be told to install it".into())
+            Err("says when there is an update, but cannot be told to install it".into())
         }
-        Service::UpdateCheck if !caps.check => Err("can't be told to look for updates".into()),
+        Service::UpdateCheck if !caps.check => Err("cannot be told to look for updates".into()),
         _ => Ok(()),
     }
 }

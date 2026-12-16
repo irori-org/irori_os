@@ -120,6 +120,8 @@ pub fn descriptions(found: &Found) -> Result<(DeviceDescription, EntityDescripti
         connections: Vec::new(),
     };
     let entity = EntityDescription {
+        table: None,
+        description: None,
         unique_id: entity_id,
         name: None,
         device_unique_id: Some(device_id),
@@ -536,7 +538,7 @@ pub fn plan(service: &Service, snap: &Snap) -> Outcome {
         Service::MediaPlayerNextTrack => media_step(snap, "QUEUE_NEXT", None),
         Service::MediaPlayerPreviousTrack => media_step(snap, "QUEUE_PREV", None),
         Service::MediaPlayerPlayMedia(media) => play(snap, media),
-        _ => Outcome::Fail("this Cast device can't do that".into()),
+        _ => Outcome::Fail("this Cast device cannot do that".into()),
     }
 }
 

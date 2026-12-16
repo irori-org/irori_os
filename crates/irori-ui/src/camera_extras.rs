@@ -109,9 +109,9 @@ fn infrared_button(id: EntityId, live: crate::Live, controls: Controls) -> impl 
             title={
                 let on = on.clone();
                 move || if on() {
-                    "Infrared lights on when it's dark: press to turn them off"
+                    "Infrared lights on in the dark: select to turn them off"
                 } else {
-                    "Infrared lights off: press to let them come on when it's dark"
+                    "Infrared lights off: select to turn them on in the dark"
                 }
             }
             on:click=click
@@ -161,7 +161,7 @@ fn siren_button(id: EntityId, live: crate::Live, controls: Controls) -> impl Int
         let on = on.clone();
         move || {
             if on() {
-                "Quiet the siren"
+                "Silence the siren"
             } else if armed.get() {
                 "Press again to sound the siren"
             } else {
@@ -199,6 +199,8 @@ mod tests {
 
     fn entity(id: &str, unique: &str, device: &str, capabilities: Capabilities) -> Entity {
         Entity {
+            table: None,
+            description: None,
             id: EntityId::try_from(id).expect("an id"),
             protocol: ProtocolId::try_from("onvif").expect("a protocol"),
             unique_id: UniqueId::try_from(unique).expect("a unique id"),
