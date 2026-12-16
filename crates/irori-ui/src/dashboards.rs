@@ -1384,8 +1384,10 @@ fn without_doctype(html: &str) -> &str {
     }
 }
 
-/// The dashboard taking shape as the model writes it. Two frames take turns, so each new
-/// piece is drawn in the hidden one and shown once it has loaded, without a blank between.
+/// The dashboard taking shape as the model writes it, in one frame changed in place: what is
+/// already drawn stays, what changed changes, and what is new fades in, so the page unrolls
+/// rather than being drawn again at each step. The frame runs no script, as its sandbox allows
+/// none; being of this page's origin only lets the shell reach in and change it.
 #[component]
 fn BuildPreview(files: Vec<(String, String)>) -> impl IntoView {
     let chats = StoredValue::new(expect_context::<crate::assistant::Chats>());
@@ -1394,8 +1396,26 @@ fn BuildPreview(files: Vec<(String, String)>) -> impl IntoView {
         Memo::new(move |_| format!("dashboard:{}", params.read().get("id").unwrap_or_default()));
     let dark = media("(prefers-color-scheme: dark)");
     let first = preview_document(&files, dark);
-    let pages = [RwSignal::new(first), RwSignal::new(String::new())];
-    let front = RwSignal::new(0usize);
+    let frame = NodeRef::<leptos::html::Iframe>::new();
+    // What is on show, and the newest written, which waits while the frame first loads.
+    let shown = StoredValue::new(first.clone());
+    let newest = StoredValue::new(first.clone());
+    let loaded = StoredValue::new(false);
+    let draw = move || {
+        let document = newest.get_value();
+        if !loaded.get_value() || shown.with_value(|shown| *shown == document) {
+            return;
+        }
+        let Some(target) = frame
+            .get_untracked()
+            .and_then(|frame| frame.content_document())
+        else {
+            return;
+        };
+        if morph(&target, &document).is_some() {
+            shown.set_value(document);
+        }
+    };
     Effect::new(move |_| {
         let files = chats.with_value(|chats| {
             chats
@@ -1406,30 +1426,146 @@ fn BuildPreview(files: Vec<(String, String)>) -> impl IntoView {
         let Some(files) = files else {
             return;
         };
-        let document = preview_document(&files, dark);
-        let back = 1 - front.get_untracked();
-        if pages[front.get_untracked()].with_untracked(|shown| *shown != document) {
-            pages[back].set(document);
-        }
+        newest.set_value(preview_document(&files, dark));
+        draw();
     });
     view! {
         <div class="dashboard-preview" aria-label="The dashboard as it is being written">
-            {(0..2).map(|n| view! {
-                <iframe
-                    class="app-frame dashboard-frame"
-                    class:front=move || front.get() == n
-                    sandbox=""
-                    srcdoc=move || pages[n].get()
-                    on:load=move |_| {
-                        if pages[n].with_untracked(|page| !page.is_empty()) {
-                            front.set(n);
-                        }
-                    }
-                    title="Preview"
-                ></iframe>
-            }).collect_view()}
+            <iframe
+                class="app-frame dashboard-frame"
+                sandbox="allow-same-origin"
+                srcdoc=first
+                node_ref=frame
+                on:load=move |_| {
+                    loaded.set_value(true);
+                    draw();
+                }
+                title="Preview"
+            ></iframe>
             <span class="dashboard-preview-badge">"Writing…"</span>
         </div>
+    }
+}
+
+/// Changes the document in a preview frame into `html`, keeping every node that is the same.
+fn morph(target: &web_sys::Document, html: &str) -> Option<()> {
+    let parsed = web_sys::DomParser::new()
+        .ok()?
+        .parse_from_string(html, web_sys::SupportedType::TextHtml)
+        .ok()?;
+    if let (Some(old), Some(new)) = (target.document_element(), parsed.document_element()) {
+        same_attributes(&old, &new);
+    }
+    let motion = document()
+        .document_element()
+        .is_none_or(|root| root.get_attribute("data-motion").as_deref() != Some("off"));
+    morph_children(
+        target.head()?.as_ref(),
+        parsed.head()?.as_ref(),
+        target,
+        false,
+    )?;
+    morph_children(
+        target.body()?.as_ref(),
+        parsed.body()?.as_ref(),
+        target,
+        motion,
+    )
+}
+
+/// Makes `old`'s children `new`'s: equal ones are left, elements of the same kind are changed in
+/// place, and what is added fades in when `motion`.
+fn morph_children(
+    old: &web_sys::Node,
+    new: &web_sys::Node,
+    target: &web_sys::Document,
+    motion: bool,
+) -> Option<()> {
+    use web_sys::wasm_bindgen::JsCast;
+    let news = new.child_nodes();
+    for i in 0..news.length() {
+        let wanted = news.item(i)?;
+        match old.child_nodes().item(i) {
+            None => {
+                let added = target.import_node_with_deep(&wanted, true).ok()?;
+                old.append_child(&added).ok()?;
+                if motion {
+                    arrive(&added);
+                }
+            }
+            Some(there) if there.is_equal_node(Some(&wanted)) => {}
+            Some(there)
+                if there.node_type() == web_sys::Node::TEXT_NODE
+                    && wanted.node_type() == web_sys::Node::TEXT_NODE =>
+            {
+                there.set_node_value(wanted.node_value().as_deref());
+            }
+            Some(there) => match (
+                there.dyn_ref::<web_sys::Element>(),
+                wanted.dyn_ref::<web_sys::Element>(),
+            ) {
+                (Some(was), Some(now)) if was.tag_name() == now.tag_name() => {
+                    same_attributes(was, now);
+                    morph_children(&there, &wanted, target, motion)?;
+                }
+                _ => {
+                    let added = target.import_node_with_deep(&wanted, true).ok()?;
+                    old.replace_child(&added, &there).ok()?;
+                    if motion {
+                        arrive(&added);
+                    }
+                }
+            },
+        }
+    }
+    while old.child_nodes().length() > news.length() {
+        let last = old.last_child()?;
+        old.remove_child(&last).ok()?;
+    }
+    Some(())
+}
+
+/// Gives `was` the attributes `now` has, and only those.
+fn same_attributes(was: &web_sys::Element, now: &web_sys::Element) {
+    let names = |element: &web_sys::Element| -> Vec<String> {
+        element
+            .get_attribute_names()
+            .iter()
+            .filter_map(|name| name.as_string())
+            .collect()
+    };
+    for name in names(was) {
+        if !now.has_attribute(&name) {
+            let _ = was.remove_attribute(&name);
+        }
+    }
+    for name in names(now) {
+        let value = now.get_attribute(&name).unwrap_or_default();
+        if was.get_attribute(&name).as_deref() != Some(value.as_str()) {
+            let _ = was.set_attribute(&name, &value);
+        }
+    }
+}
+
+/// Fades an element just written into the preview in, rising a little into its place.
+fn arrive(node: &web_sys::Node) {
+    use web_sys::js_sys::{Array, Object, Reflect};
+    use web_sys::wasm_bindgen::{JsCast, JsValue};
+    let Some(element) = node.dyn_ref::<web_sys::Element>() else {
+        return;
+    };
+    let frame = |opacity: f64, transform: &str| {
+        let frame = Object::new();
+        let _ = Reflect::set(&frame, &"opacity".into(), &JsValue::from_f64(opacity));
+        let _ = Reflect::set(&frame, &"transform".into(), &transform.into());
+        frame
+    };
+    let frames = Array::of2(&frame(0.0, "translateY(6px)"), &frame(1.0, "none"));
+    // `Element.animate`, called by name: it needs no more of web-sys than this.
+    if let Ok(animate) = Reflect::get(element, &"animate".into())
+        && let Some(animate) = animate.dyn_ref::<web_sys::js_sys::Function>()
+    {
+        let _ = animate.call2(element, &frames, &JsValue::from_f64(420.0));
     }
 }
 

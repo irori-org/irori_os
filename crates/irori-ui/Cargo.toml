@@ -53,6 +53,10 @@ web-sys = { version = "0.3", features = [
     # Extensions' pages (app_frame.rs): the frame, its messages, the address bar, and the
     # shell's tokens as they compute.
     "HtmlIFrameElement",
+    "Document",
+    "DomParser",
+    "SupportedType",
+    "Node",
     "MessageEvent",
     "History",
     "CssStyleDeclaration",

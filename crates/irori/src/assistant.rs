@@ -1384,7 +1384,20 @@ async fn answer(
                             drafted_once = true;
                             refused = None;
                         } else {
-                            tracing::info!(%scope, %result, "a dashboard proposal was refused");
+                            // What it was sent, besides the files, so a refusal can be
+                            // understood from the log.
+                            let sent: Value =
+                                serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+                            let files: Vec<&str> = sent["files"]
+                                .as_object()
+                                .map(|files| files.keys().map(String::as_str).collect())
+                                .unwrap_or_default();
+                            let dashboard: String =
+                                sent["dashboard"].to_string().chars().take(400).collect();
+                            tracing::info!(
+                                %scope, %result, id = %sent["id"], %dashboard, ?files,
+                                "a dashboard proposal was refused"
+                            );
                             refused = Some(result.clone());
                         }
                     }
@@ -2028,6 +2041,26 @@ async fn complete(
     }
 }
 
+/// A call's `dashboard`: a JSON object, or the text of one, or dashboard.toml's own text, as
+/// models send it all three ways. Null when there is none.
+fn dashboard_sent(sent: Option<&Value>) -> Result<Value, String> {
+    match sent {
+        None | Some(Value::Null) => Ok(Value::Null),
+        Some(Value::String(text)) if text.trim().is_empty() => Ok(Value::Null),
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text)
+            .or_else(|json| {
+                toml::from_str::<Value>(text)
+                    .map_err(|_| format!("it is neither JSON nor TOML: {json}"))
+            })
+            .and_then(|value| match value {
+                Value::Object(_) => Ok(value),
+                _ => Err("it is not an object of dashboard.toml's fields".to_owned()),
+            }),
+        Some(value @ Value::Object(_)) => Ok(value.clone()),
+        Some(_) => Err("it is not an object of dashboard.toml's fields".to_owned()),
+    }
+}
+
 /// Whether a `propose_dashboard` call carries files of its own.
 fn has_files(args: &Value) -> bool {
     args.get("files").is_some_and(|files| match files {
@@ -2100,7 +2133,7 @@ fn building_of(written: &[(String, String)]) -> Value {
 }
 
 /// How often the page is sent a dashboard as the model writes it.
-const BUILDING_EVERY: Duration = Duration::from_millis(700);
+const BUILDING_EVERY: Duration = Duration::from_millis(250);
 
 /// Waits for `work`, but not past the page leaving or the far end going quiet.
 async fn waited<T>(
@@ -2996,12 +3029,8 @@ async fn propose_dashboard(
         None => Value::Null,
     };
     let id = args.get("id").and_then(Value::as_str).unwrap_or_default();
-    let id = match scope.strip_prefix("dashboard:") {
-        Some(own) if own != id => {
-            return format!("This chat is about the dashboard `{own}`: keep its id.");
-        }
-        _ => id,
-    };
+    // A dashboard's own chat drafts that dashboard, whatever id the model gives.
+    let id = scope.strip_prefix("dashboard:").unwrap_or(id);
     let Ok(id) = irori_types::DashboardId::try_from(id.to_owned()) else {
         return "propose_dashboard needs an id: lowercase letters, digits and _, like \
                 living_room."
@@ -3041,7 +3070,18 @@ async fn propose_dashboard(
     }
     let data = env.db.parent().unwrap_or(env.db);
     let config = env.config.dir().await;
-    let mut dashboard = object("dashboard");
+    let mut dashboard = match dashboard_sent(args.get("dashboard")) {
+        Ok(dashboard) => dashboard,
+        // Sent, but not readable: said as it is, rather than as missing, which has a model
+        // write the whole page again for nothing.
+        Err(why) => {
+            return format!(
+                "The draft was not shown: `dashboard` could not be read ({why}). The files you \
+                 wrote are kept: call propose_dashboard again with the id and `dashboard` as a \
+                 JSON object, and leave `files` out."
+            );
+        }
+    };
     if dashboard.is_null() {
         // Files with no dashboard.toml: a change keeps the one there is.
         let now = crate::server::dashboards::draft_of(data, &id)
@@ -5213,6 +5253,30 @@ mod tests {
         let long = fitted(&"wall\n".repeat(100), 120);
         assert_eq!(long.chars().count(), 120);
         assert!(long.ends_with("cut short here.)"), "{long}");
+    }
+
+    #[test]
+    fn a_dashboard_is_read_as_json_its_text_or_toml() {
+        let object = json!({ "name": "Hall", "bridge": 1 });
+        assert_eq!(dashboard_sent(Some(&object)), Ok(object.clone()));
+        assert_eq!(
+            dashboard_sent(Some(&json!("{\"name\":\"Hall\",\"bridge\":1}"))),
+            Ok(object.clone())
+        );
+        assert_eq!(
+            dashboard_sent(Some(&json!("name = \"Hall\"\nbridge = 1\n"))),
+            Ok(object)
+        );
+        assert_eq!(dashboard_sent(None), Ok(Value::Null));
+        assert_eq!(dashboard_sent(Some(&json!(""))), Ok(Value::Null));
+        let broken = dashboard_sent(Some(&json!("{\"name\": \"Hall\"")));
+        assert!(
+            broken
+                .as_ref()
+                .is_err_and(|why| why.contains("neither JSON nor TOML")),
+            "{broken:?}"
+        );
+        assert!(dashboard_sent(Some(&json!("[1, 2]"))).is_err());
     }
 
     #[test]

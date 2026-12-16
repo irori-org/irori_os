@@ -2158,11 +2158,9 @@
     @keyframes studio-shimmer { from { background-position: 100% 0; }
                                 to { background-position: 0 0; } }
     html[data-motion="off"] .dashboard-building-pane { animation: none; }
-    /* The page as it is being written: two frames taking turns, the newest in front. */
+    /* The page as it is being written, changed in place as it grows. */
     .dashboard-preview { position: relative; flex: 1; min-height: 70vh; }
-    .dashboard-preview iframe { position: absolute; inset: 0; height: 100%; min-height: 0;
-        visibility: hidden; }
-    .dashboard-preview iframe.front { visibility: visible; }
+    .dashboard-preview iframe { position: absolute; inset: 0; height: 100%; min-height: 0; }
     .dashboard-preview-badge { position: absolute; top: .75rem; right: .75rem; display: flex;
         align-items: center; gap: .4rem; padding: .3rem .65rem; border-radius: 999px;
         font-size: .75rem; color: var(--fg); background: var(--card);

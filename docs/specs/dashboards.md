@@ -231,12 +231,15 @@ effort Grok 4.7 thought for eight minutes before writing a page it then wrote in
 and at low effort it starts within seconds. A model that refuses the setting is asked again
 without it. The server takes the files out of the
 answer, so they are not shown as chat, and streams what has been written so far to the page as
-`building` events, `{ files: [[path, text, finished]], bytes }`, at most every 0.7 seconds. The
-shell draws them in a sandboxed frame with no scripts and no network, so the page appears while
-it is written; the real draft replaces it when the proposal is accepted. Files written this way
+`building` events, `{ files: [[path, text, finished]], bytes }`, at most every 0.25 seconds. The
+shell draws them in a sandboxed frame with no scripts and no network, changed in place: what is
+already drawn stays, and what is new fades in, so the page unrolls while it is written. The real
+draft replaces it when the proposal is accepted. Files written this way
 are put into a `propose_dashboard` call that has none, and a later call in the same answer
 that has none gets the last files written, so a refused proposal is put right without writing
-the page again. Files written with no call after them are proposed anyway, with the
+the page again. A call's `dashboard` may be a JSON object, its text, or dashboard.toml's own
+text; one that is none of these is refused with the reason. In a dashboard's own chat the
+dashboard's id is used, whatever id the call gives. Files written with no call after them are proposed anyway, with the
 dashboard's `dashboard.toml` as it is; a new dashboard has none, so the model is asked for it.
 The dashboard as it is now goes into the prompt only up to 60,000 characters of files; past
 that the model reads it with `read_dashboard`. A proposal is refused if a new
