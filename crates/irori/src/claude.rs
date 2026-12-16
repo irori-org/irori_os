@@ -74,6 +74,37 @@ pub struct Check {
 /// The install, as last read, and whether the login was part of it.
 static LAST: Mutex<Option<(Instant, bool, Check)>> = Mutex::new(None);
 
+/// The last answer to "is it signed in?", and the program and version it was about. A reading
+/// that doesn't ask again uses it, so a page that only looks at the install does not lose it.
+static SIGNED: Mutex<Option<(PathBuf, String, Health)>> = Mutex::new(None);
+
+fn remember(check: &mut Check, asked: bool) {
+    let (Some(path), Some(version)) = (&check.path, &check.version) else {
+        return;
+    };
+    let mut signed = SIGNED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if asked && matches!(check.health, Health::Ready | Health::NotSignedIn) {
+        *signed = Some((path.clone(), version.clone(), check.health.clone()));
+    } else if !asked
+        && check.health == Health::Installed
+        && let Some((of, at, health)) = signed.as_ref()
+        && of == path
+        && at == version
+    {
+        check.health = health.clone();
+    }
+}
+
+/// Forgets the sign-in answer, after Claude Code said it is not signed in.
+pub fn forget_login() {
+    *SIGNED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    forget();
+}
+
 /// Forgets what was last read, so the next [`inspect`] looks again.
 pub fn forget() {
     *LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
@@ -148,7 +179,7 @@ pub async fn inspect(with_login: bool) -> Check {
             return check.clone();
         }
     }
-    let check = match locate() {
+    let mut check = match locate() {
         Some(path) => inspect_at(&path, with_login).await,
         None => Check {
             health: Health::NotFound,
@@ -156,6 +187,7 @@ pub async fn inspect(with_login: bool) -> Check {
             path: None,
         },
     };
+    remember(&mut check, with_login);
     *LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
         Some((Instant::now(), with_login, check.clone()));
     check
@@ -170,16 +202,19 @@ async fn inspect_at(path: &Path, with_login: bool) -> Check {
     let output = match run(path, &["--version"], Duration::from_secs(10)).await {
         Ok(output) if output.success => output.stdout,
         Ok(_) | Err(_) => {
-            check.health = Health::Broken("`claude --version` did not run.".to_owned());
+            check.health = Health::Broken("The command `claude --version` failed.".to_owned());
             return check;
         }
     };
     let Some(version) = output.split_whitespace().next().map(str::to_owned) else {
-        check.health = Health::Broken("`claude --version` printed nothing.".to_owned());
+        check.health = Health::Broken("The command `claude --version` gave no output.".to_owned());
         return check;
     };
     let Some(numbers) = parse_version(&version) else {
-        check.health = Health::Broken(format!("`claude --version` said “{}”.", output.trim()));
+        check.health = Health::Broken(format!(
+            "The command `claude --version` gave this output: “{}”.",
+            output.trim()
+        ));
         return check;
     };
     check.version = Some(version);
@@ -230,8 +265,8 @@ async fn run(path: &Path, args: &[&str], within: Duration) -> Result<Output, Str
     command.args(args).stderr(Stdio::null());
     let output = tokio::time::timeout(within, command.output())
         .await
-        .map_err(|_| "Claude Code did not answer in time.".to_owned())?
-        .map_err(|error| format!("Claude Code could not be started: {error}"))?;
+        .map_err(|_| "Claude Code did not answer in the time limit.".to_owned())?
+        .map_err(|error| format!("Irori could not start Claude Code: {error}"))?;
     Ok(Output {
         success: output.status.success(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -310,7 +345,7 @@ impl Run {
         }
         let mut child = command
             .spawn()
-            .map_err(|error| format!("Claude Code could not be started: {error}"))?;
+            .map_err(|error| format!("Irori could not start Claude Code: {error}"))?;
         let mut stdin = child.stdin.take().ok_or("Claude Code has no input")?;
         let stdout = child.stdout.take().ok_or("Claude Code has no output")?;
         let mut stderr = child.stderr.take().ok_or("Claude Code has no errors")?;
@@ -355,9 +390,9 @@ impl Run {
                 };
                 let said = said.trim();
                 return Err(if said.is_empty() {
-                    "Claude Code ended without answering.".to_owned()
+                    "Claude Code stopped before it gave an answer.".to_owned()
                 } else {
-                    format!("Claude Code ended without answering: {said}")
+                    format!("Claude Code stopped before it gave an answer: {said}")
                 });
             };
             match parse_line(&line) {
@@ -563,9 +598,9 @@ fn call_from(body: &str) -> Option<ToolCall> {
 /// The steps Settings shows before anything is installed. They are what [`install`] does.
 pub fn install_steps() -> Vec<String> {
     vec![
-        format!("Download Anthropic's installer script from {INSTALL_URL}."),
-        "Run it with bash. It puts Claude Code in the .local/bin folder of the account Irori \
-         runs as, and does not need administrator rights."
+        format!("Irori downloads the Anthropic installer script from {INSTALL_URL}."),
+        "Irori runs the script with bash. The script installs Claude Code in the .local/bin \
+         folder of the Irori user account. Administrator rights are not necessary."
             .to_owned(),
     ]
 }
@@ -583,12 +618,21 @@ pub async fn install(
 ) -> Result<(), String> {
     if !can_install() {
         return Err(
-            "Irori can install Claude Code on macOS and Linux. On this system, \
-                    follow the steps at https://code.claude.com/docs/en/setup."
+            "Irori can install Claude Code only on macOS and Linux. Obey the \
+                    instructions at https://code.claude.com/docs/en/setup."
                 .to_owned(),
         );
     }
-    install_from(INSTALL_URL, work_dir, report).await
+    install_from(INSTALL_URL, work_dir, report).await?;
+    if locate().is_none() {
+        return Err(
+            "The installer stopped without an error, but Irori cannot find Claude \
+                    Code. If IRORI_CLAUDE_PATH is set, make sure that it points to the \
+                    installed program."
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 async fn install_from(
@@ -596,7 +640,7 @@ async fn install_from(
     work_dir: &Path,
     report: &mut (dyn FnMut(String) + Send),
 ) -> Result<(), String> {
-    report("Downloading the installer".to_owned());
+    report("Irori downloads the installer".to_owned());
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
@@ -607,17 +651,19 @@ async fn install_from(
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(|_| "Could not download Anthropic's installer.".to_owned())?
+        .map_err(|_| "Irori could not download the Anthropic installer.".to_owned())?
         .bytes()
         .await
-        .map_err(|_| "Could not download Anthropic's installer.".to_owned())?;
+        .map_err(|_| "Irori could not download the Anthropic installer.".to_owned())?;
     if script.is_empty() || script.len() > 2 * 1024 * 1024 {
-        return Err("Anthropic's installer was not the size of a script.".to_owned());
+        return Err(
+            "The downloaded Anthropic installer does not have the size of a script.".to_owned(),
+        );
     }
     std::fs::create_dir_all(work_dir).map_err(|error| error.to_string())?;
     let file = work_dir.join("install.sh");
     std::fs::write(&file, &script).map_err(|error| error.to_string())?;
-    report("Running the installer".to_owned());
+    report("Irori runs the installer".to_owned());
     let result = run_script(&file, work_dir, report).await;
     let _ = std::fs::remove_file(&file);
     forget();
@@ -639,7 +685,7 @@ async fn run_script(
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|error| format!("The installer could not be started: {error}"))?;
+        .map_err(|error| format!("Irori could not start the installer: {error}"))?;
     let stdout = child.stdout.take().ok_or("The installer has no output")?;
     let mut lines = BufReader::new(stdout).lines();
     let mut tail = std::collections::VecDeque::new();
@@ -664,7 +710,7 @@ async fn run_script(
             "The installer failed: {}",
             tail.into_iter().collect::<Vec<_>>().join(" ")
         )),
-        Err(_) => Err("The installer took more than ten minutes and was stopped.".to_owned()),
+        Err(_) => Err("Irori stopped the installer after ten minutes.".to_owned()),
     }
 }
 
@@ -745,6 +791,24 @@ mod tests {
             inspect_at(&odd, true).await.health,
             Health::Broken(_)
         ));
+    }
+
+    #[test]
+    fn a_reading_that_does_not_ask_keeps_the_last_sign_in_answer() {
+        let check = |health: Health, version: &str| Check {
+            health,
+            version: Some(version.to_owned()),
+            path: Some(PathBuf::from("/nowhere/claude-for-remember")),
+        };
+        remember(&mut check(Health::Ready, "2.1.312"), true);
+        let mut later = check(Health::Installed, "2.1.312");
+        remember(&mut later, false);
+        assert_eq!(later.health, Health::Ready);
+        // A new version is a new program: its sign-in has not been looked at.
+        let mut updated = check(Health::Installed, "2.1.400");
+        remember(&mut updated, false);
+        assert_eq!(updated.health, Health::Installed);
+        forget_login();
     }
 
     #[test]

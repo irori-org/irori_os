@@ -1329,17 +1329,20 @@ fn first_side(mode: &str) -> Side {
 fn claude_words(sub: &api::SubscriptionStatus) -> String {
     let version = sub.version.clone().unwrap_or_default();
     match sub.state.as_str() {
-        "not_found" => "Claude Code not found".to_owned(),
+        "not_found" => "Claude Code is not installed".to_owned(),
         "too_old" => format!(
-            "Claude Code {version} is too old. Irori needs {} or newer. Run `claude update` in a \
-             terminal.",
+            "Claude Code {version} is too old. Irori needs version {} or later. Run `claude \
+             update` in a terminal.",
             sub.min_version
         ),
-        "installed" => format!("Claude Code {version} found. Checking whether it is signed in…"),
-        "not_signed_in" => "Not signed in".to_owned(),
+        "installed" => format!(
+            "Irori found Claude Code {version}. Irori did not check the sign-in. Click Check \
+             again."
+        ),
+        "not_signed_in" => "Claude Code is not signed in".to_owned(),
         "ready" => format!("Ready (Claude Code {version})"),
         "broken" => sub.problem.clone(),
-        _ => "Checking Claude Code…".to_owned(),
+        _ => "Irori checks Claude Code…".to_owned(),
     }
 }
 
@@ -1561,10 +1564,17 @@ pub fn Section() -> impl IntoView {
         });
     };
     let ollama_up = move || status().is_some_and(|status| status.ollama == "up");
-    let claude_state = move || status().map(|status| status.subscription.state).unwrap_or_default();
+    let claude_state = move || {
+        status()
+            .map(|status| status.subscription.state)
+            .unwrap_or_default()
+    };
     // Looking at Claude Code again: its version and whether it is signed in.
     let claude_check = move || {
-        change(Box::pin(async { api::assistant_claude_check().await }), false);
+        change(
+            Box::pin(async { api::assistant_claude_check().await }),
+            false,
+        );
     };
     // Only after the person confirmed the steps shown.
     let claude_install = move || {
@@ -1579,9 +1589,10 @@ pub fn Section() -> impl IntoView {
         );
     };
     // Opening the Claude side looks at the install, so what it says is current.
-    Effect::new(move |previous: Option<Side>| {
-        let now = side.get();
-        if loaded.get() && now == Side::Subscription && previous != Some(now) {
+    Effect::new(move |previous: Option<Option<Side>>| {
+        // Nothing until the first status is in, so that the first look is not skipped.
+        let now = loaded.get().then(|| side.get());
+        if now == Some(Side::Subscription) && previous != Some(now) {
             claude_check();
         }
         now
@@ -1615,8 +1626,8 @@ pub fn Section() -> impl IntoView {
     view! {
         <div class="assistant-card">
             <p class="muted small">
-                "Answers questions about the home, using a model on this machine, a cloud API or \
-                 your Claude subscription. It cannot control devices. Until a model is ready, \
+                "The assistant answers questions about the home. It uses a local model, a cloud API \
+                 or your Claude subscription. It cannot control devices. Until a model is ready, \
                  Ask opens this section."
             </p>
             {move || trouble.get().map(|why| view! { <p class="banner">{why}</p> })}
@@ -2147,12 +2158,11 @@ pub fn Section() -> impl IntoView {
                         }));
                     }>
                         <p class="muted small">
-                            "Irori runs the Claude Code program that is installed on this machine, \
-                             as you, and asks it your questions. Your Claude sign-in stays inside \
-                             Claude Code: Irori never reads, copies or stores it, and does not \
-                             contact Anthropic itself. This is for your own use on your own \
-                             machine. Do not share it with other people, and Anthropic's terms \
-                             for your plan apply. Your plan's usage limits are used."
+                            "Irori runs the Claude Code program on this machine and sends your questions to it. \
+                             Claude Code keeps your Claude sign-in. Irori does not read, copy or keep \
+                             the sign-in. Irori does not connect to Anthropic. Use this only for \
+                             yourself, on your own machine. The Anthropic terms for your plan apply. \
+                             Each answer counts against the usage limits of your plan."
                         </p>
                         <div class="field">
                             <span>"CLAUDE CODE"</span>
@@ -2173,8 +2183,8 @@ pub fn Section() -> impl IntoView {
                             if !sub.can_install {
                                 return Some(view! {
                                     <p class="muted small">
-                                        "Irori can install Claude Code on macOS and Linux. On this \
-                                         system, follow the steps at "
+                                        "Irori can install Claude Code only on macOS and Linux. Obey the instructions \
+                                         at "
                                         <a href="https://code.claude.com/docs/en/setup"
                                             target="_blank" rel="noopener">
                                             "code.claude.com/docs/en/setup"
@@ -2201,15 +2211,15 @@ pub fn Section() -> impl IntoView {
                             }
                             Some(view! {
                                 <div class="assistant-ollama">
-                                    <p class="muted small">"Installing does these two things, and nothing else:"</p>
+                                    <p class="muted small">"The installation does only these two steps:"</p>
                                     <ol class="muted small">
                                         {sub.install_steps.into_iter()
                                             .map(|step| view! { <li>{step}</li> })
                                             .collect_view()}
                                     </ol>
                                     <p class="muted small">
-                                        "Irori does not sign you in. Afterwards you run \
-                                         `claude auth login` yourself, in a terminal."
+                                        "Irori does not sign you in. After the installation, run `claude auth login` \
+                                         in a terminal."
                                     </p>
                                     <div class="assistant-actions">
                                         <button type="button" class="primary"
@@ -2239,8 +2249,8 @@ pub fn Section() -> impl IntoView {
                             view! {
                                 <div class="assistant-ollama">
                                     <p class="muted small">
-                                        "Run this in a terminal on this machine, as the account \
-                                         Irori runs as, and choose your Claude account:"
+                                        "Run this command in a terminal on this machine. Use the Irori user account. \
+                                         Then select your Claude account."
                                     </p>
                                     <p><code>{command}</code></p>
                                     <div class="assistant-actions">
@@ -2253,7 +2263,7 @@ pub fn Section() -> impl IntoView {
                                 </div>
                             }
                         })}
-                        {move || (claude_state() == "broken" || claude_state() == "too_old"
+                        {move || (matches!(claude_state().as_str(), "broken" | "installed") || claude_state() == "too_old"
                             && !status().is_some_and(|status| status.subscription.can_install))
                             .then(|| view! {
                                 <div class="assistant-actions">
@@ -2271,7 +2281,7 @@ pub fn Section() -> impl IntoView {
                                 <label>
                                     <span>"MODEL"</span>
                                     <input type="text" list="claude-models" autocomplete="off"
-                                        placeholder="Claude Code's default"
+                                        placeholder="Claude Code default"
                                         prop:value=move || claude_model.get()
                                         on:input=move |event| claude_model.set(event_target_value(&event)) />
                                     <datalist id="claude-models">
@@ -2285,18 +2295,17 @@ pub fn Section() -> impl IntoView {
                                     <select
                                         prop:value=move || claude_effort.get()
                                         on:change=move |event| claude_effort.set(event_target_value(&event))>
-                                        <option value="">"Claude Code's default"</option>
+                                        <option value="">"Claude Code default"</option>
                                         {sub.efforts.into_iter()
                                             .map(|name| view! { <option value=name.clone()>{name.clone()}</option> })
                                             .collect_view()}
                                     </select>
                                 </label>
                                 <p class="muted small">
-                                    "Every question, with device names and states, automations, \
-                                     the floorplan, Irori's settings and log lines, goes to \
-                                     Claude through your subscription. Drawing a floor from a \
-                                     picture or PDF is not available with this choice: Claude \
-                                     Code is run as text only."
+                                    "Each question goes to Claude through your subscription. Device names and \
+                                     states, automations, the floorplan, Irori settings and log lines go \
+                                     with it. You cannot draw a floor from a picture or a PDF with this \
+                                     option, because Irori sends only text."
                                 </p>
                                 <div class="assistant-actions end">
                                     <button type="button" class="quiet-button"

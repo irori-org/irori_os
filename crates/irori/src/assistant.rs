@@ -248,9 +248,9 @@ impl Status {
     /// instructions are the owner's.
     pub fn for_a_person(self) -> Status {
         let detail = match (self.ready, self.cloud) {
-            (true, true) if self.mode == Mode::Subscription => "Answers come from Claude, through \
-                Claude Code on this machine. What you ask leaves the house, with the names and \
-                states of the devices in your rooms and your own automations."
+            (true, true) if self.mode == Mode::Subscription => "Claude gives the answers, through \
+                Claude Code on this machine. Your question goes out of the house. The names and \
+                states of the devices in your rooms and your automations go with it."
                 .to_owned(),
             (true, true) => "Answers come from a model outside the house. What you ask leaves it, \
                 with the names and states of the devices in your rooms and your own automations."
@@ -516,10 +516,10 @@ async fn status(env: &Env<'_>, data_dir: &Path) -> Status {
                 file.cloud.model, file.cloud.base_url
             ),
             Mode::Subscription => format!(
-                "Answers come from Claude, through the Claude Code on this machine{}. What you ask \
-                 leaves the house, and with it device names and states, your automations, the \
-                 floorplan, Irori's settings and lines of its log. Anthropic's terms apply to \
-                 your use of your subscription.",
+                "Claude gives the answers, through Claude Code on this machine{}. Your question \
+                 goes out of the house. Device names and states, automations, the floorplan, \
+                 Irori settings and log lines go with it. The Anthropic terms apply to your \
+                 subscription.",
                 if file.subscription.model.is_empty() {
                     String::new()
                 } else {
@@ -531,13 +531,14 @@ async fn status(env: &Env<'_>, data_dir: &Path) -> Status {
     } else {
         match file.mode {
             Mode::Off => {
-                "Choose a model on this machine, a cloud API, or your Claude subscription."
-                    .to_owned()
+                "Select a local model, a cloud API or your Claude subscription.".to_owned()
             }
             Mode::Subscription => match &claude.health {
-                claude::Health::NotFound => "Claude Code was not found on this machine.".to_owned(),
+                claude::Health::NotFound => {
+                    "Irori cannot find Claude Code on this machine.".to_owned()
+                }
                 claude::Health::TooOld => format!(
-                    "Claude Code {} is older than {}. Run `claude update`.",
+                    "Claude Code {} is older than version {}. Run `claude update`.",
                     claude.version.as_deref().unwrap_or("?"),
                     claude::MIN_VERSION.map(|n| n.to_string()).join(".")
                 ),
@@ -1286,8 +1287,8 @@ async fn answer(
     if matches!(provider, Provider::Claude(_)) && attachment.is_some() {
         let _ = tx
             .send(ChatEvent::Error(
-                "Claude Code is run here as text only, so it cannot read a picture or PDF. Choose \
-                 a cloud model or a model on this machine in Settings to draw a floor from one."
+                "Irori sends only text to Claude Code, so it cannot read a picture or a PDF. To draw a \
+                 floor from a file, select a cloud model or a local model in Settings."
                     .into(),
             ))
             .await;
@@ -1857,7 +1858,7 @@ fn provider_for(
             model: file.cloud.model.clone(),
         }),
         Mode::Subscription => Ok(Provider::Claude(claude::Settings {
-            path: claude::locate().ok_or("Claude Code was not found on this machine.")?,
+            path: claude::locate().ok_or("Irori cannot find Claude Code on this machine.")?,
             model: file.subscription.model.clone(),
             effort: file.subscription.effort.clone(),
             work_dir: data_dir.join("claude"),
@@ -2416,15 +2417,16 @@ fn claude_said(error: &str) -> String {
         || lower.contains("invalid api key")
         || lower.contains("authentication")
     {
+        claude::forget_login();
         return format!(
-            "Claude Code is not signed in. Run `{}` in a terminal, then ask again.",
+            "Claude Code is not signed in. Run `{}` in a terminal. Then ask again.",
             claude::LOGIN_COMMAND
         );
     }
     if lower.contains("limit") || lower.contains("usage") {
         return format!(
-            "Claude Code says your plan's usage limit is reached: {error}. Ask again later, or \
-             choose another model in Settings."
+            "Claude Code reports that you are at the usage limit of your plan: {error}. Ask again \
+             later, or select a different model in Settings."
         );
     }
     error.to_owned()
