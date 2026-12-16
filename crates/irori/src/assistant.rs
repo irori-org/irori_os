@@ -1992,6 +1992,8 @@ async fn complete_claude(
         .map_err(|error| claude_said(&error))?
     {
         match event {
+            // With no tools on offer, a block that looks like a call is part of the answer.
+            claude::Event::Text(delta) if tools.is_none() => show(delta, &mut text).await?,
             claude::Event::Text(delta) => show(splitter.push(&delta), &mut text).await?,
             claude::Event::Done {
                 text: whole,
@@ -2007,7 +2009,12 @@ async fn complete_claude(
                     }));
                 }
                 // An older Claude Code does not stream: the whole answer comes at the end.
-                show(splitter.push(&whole), &mut text).await?;
+                let whole = if tools.is_none() {
+                    whole
+                } else {
+                    splitter.push(&whole)
+                };
+                show(whole, &mut text).await?;
                 counted = (prompt, output);
             }
         }
