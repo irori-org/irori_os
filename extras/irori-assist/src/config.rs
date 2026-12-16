@@ -223,7 +223,7 @@ impl AssistantFile {
         let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '[' | ']');
         if model.len() > 64 || !model.chars().all(named) {
             return Err(
-                "a Claude model is an alias such as sonnet, or a full model name".to_owned(),
+                "a Claude model is a short name such as sonnet, or a full model name".to_owned(),
             );
         }
         self.subscription.effort = self.subscription.effort.trim().to_lowercase();
