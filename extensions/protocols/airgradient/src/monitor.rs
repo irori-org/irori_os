@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use irori_protocol::{IncomingCall, ServiceError};
 use irori_types::{ContextId, UniqueId};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use crate::config::{self, Change, Config};
@@ -65,9 +65,11 @@ pub enum Event {
     },
 }
 
+/// Reads the monitor at `place`, which moves when a monitor found on the network is announced at
+/// a new address.
 pub fn spawn(
     host: usize,
-    target: Target,
+    place: watch::Receiver<Target>,
     poll: Duration,
     events: mpsc::Sender<Event>,
     mut commands: mpsc::Receiver<Command>,
@@ -75,6 +77,7 @@ pub fn spawn(
     tokio::spawn(async move {
         let mut misses = 0u32;
         loop {
+            let target = place.borrow().clone();
             let wait = match read(&target).await {
                 Ok((reading, config)) => {
                     misses = 0;
@@ -228,7 +231,7 @@ async fn resolve(target: &Target) -> Result<SocketAddr, String> {
 
 /// The local address to ask, of those a name resolves to. Monitors are on IPv4, so that comes
 /// first when a name has both.
-fn pick(addresses: impl Iterator<Item = SocketAddr>) -> Option<SocketAddr> {
+pub(crate) fn pick(addresses: impl Iterator<Item = SocketAddr>) -> Option<SocketAddr> {
     let mut local: Vec<SocketAddr> = addresses
         .filter(|address| settings::is_lan_ip(address.ip()))
         .collect();

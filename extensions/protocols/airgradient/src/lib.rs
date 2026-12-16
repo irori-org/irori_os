@@ -9,6 +9,7 @@
 //! calibration, no test, no other setting.
 
 mod config;
+mod discover;
 mod http;
 mod map;
 mod measures;
@@ -28,10 +29,11 @@ use irori_protocol::{
     ServiceError,
 };
 use irori_types::{Availability, ContextId, State, StateReport, UniqueId};
-use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{mpsc, watch};
 
 use crate::config::Config;
+use crate::discover::Announcement;
 use crate::map::Described;
 use crate::measures::Reading;
 use crate::monitor::{Command, Event, Target};
@@ -47,7 +49,7 @@ impl Protocol for AirGradient {
     const ICON: Option<&'static str> = Some(include_str!("../icon.svg"));
 
     async fn run(settings: Settings, ctx: ProtocolContext) -> Result<(), ProtocolError> {
-        let targets = settings
+        let targets: Vec<Target> = settings
             .known_hosts
             .iter()
             .map(|host| Target {
@@ -55,11 +57,33 @@ impl Protocol for AirGradient {
                 port: monitor::PORT,
             })
             .collect();
-        drive(settings.poll(), ctx, targets).await
+        let (found_tx, found_rx) = mpsc::channel(FOUND);
+        let mut finding = None;
+        if settings.find_monitors() {
+            match discover::start(found_tx) {
+                Ok(handle) => finding = Some(handle),
+                Err(error) if targets.is_empty() => {
+                    return Err(ProtocolError::new(format!(
+                        "AirGradient monitors can't be looked for on this network: {error}"
+                    )));
+                }
+                Err(error) => tracing::warn!(
+                    "AirGradient monitors can't be looked for on this network ({error}); the known hosts are still read"
+                ),
+            }
+        }
+        let found = finding.is_some().then_some(found_rx);
+        let outcome = drive(settings.poll(), ctx, targets, found, Some(monitor::PORT)).await;
+        if let Some(handle) = finding {
+            handle.abort();
+        }
+        outcome
     }
 }
 
 const EVENTS: usize = 64;
+/// Announcements waiting to be looked at. A burst past this waits in the mDNS listener.
+const FOUND: usize = 16;
 /// Changes waiting for one monitor at most. More are refused rather than queued.
 const COMMANDS: usize = 4;
 /// How long a change may take, waiting included: less than the core waits for an answer.
@@ -72,9 +96,9 @@ const SILENT: &str = "the AirGradient monitor isn't answering; nothing was sent 
 const CLOUD_ONLY: &str = "this AirGradient monitor takes its settings only from AirGradient's cloud, so it refuses a change made here; nothing was sent to it. Allow local changes in AirGradient's dashboard first";
 const BUSY: &str = "the AirGradient monitor has too many changes waiting; nothing was sent to it";
 
-/// Shown while the settings list no monitor: there is no search to wait for.
-const NO_HOSTS: &str =
-    "no monitors listed: add each monitor's address to `known_hosts` in this extension's settings";
+/// Shown while the settings list no monitor and finding them is off: there is no search to wait
+/// for.
+const NO_HOSTS: &str = "no monitors listed and finding them is off: add each monitor's address to `known_hosts` in this extension's settings, or turn `find_monitors` on";
 
 /// The most monitors described in one run. Each known host is one monitor, but what it calls
 /// itself is its own word: one that gave a new serial number at every reading would otherwise add
@@ -108,15 +132,27 @@ struct Monitor {
 
 #[derive(Debug, Default)]
 struct Monitors {
+    /// The known hosts first, then those found on the network.
     hosts: Vec<Host>,
+    /// How many of `hosts` are known hosts.
+    known: usize,
+    /// Monitors are looked for on the network.
+    finding: bool,
     by_serial: BTreeMap<String, Monitor>,
     /// Said once: a monitor was passed over because there are already `MAX_MONITORS`.
     full: bool,
+    /// Said once: a monitor found on the network was passed over because there are already
+    /// `MAX_HOSTS` hosts to read.
+    full_hosts: bool,
 }
 
 impl Monitors {
     fn health(&self) -> Health {
         if self.hosts.is_empty() {
+            // Looking, and nothing found yet, is nothing to fix.
+            if self.finding {
+                return Health::Running;
+            }
             return Health::Degraded(NO_HOSTS.to_owned());
         }
         match self.hosts.iter().filter(|host| host.silent).count() {
@@ -133,21 +169,19 @@ pub(crate) async fn drive(
     poll: Duration,
     mut ctx: ProtocolContext,
     targets: Vec<Target>,
+    mut found: Option<mpsc::Receiver<Announcement>>,
+    discovered_port: Option<u16>,
 ) -> Result<(), ProtocolError> {
     let (events_tx, mut events) = mpsc::channel(EVENTS);
-    let mut monitors = Monitors::default();
-    let mut commands = Vec::new();
-    let handles: Vec<_> = targets
-        .into_iter()
-        .take(settings::MAX_HOSTS)
-        .enumerate()
-        .map(|(host, target)| {
-            monitors.hosts.push(Host::default());
-            let (commands_tx, commands_rx) = mpsc::channel(COMMANDS);
-            commands.push(commands_tx);
-            monitor::spawn(host, target, poll, events_tx.clone(), commands_rx)
-        })
-        .collect();
+    let mut monitors = Monitors {
+        finding: found.is_some(),
+        ..Monitors::default()
+    };
+    let mut readers = Readers::default();
+    for target in targets.into_iter().take(settings::MAX_HOSTS) {
+        readers.add(&mut monitors, target, poll, &events_tx);
+    }
+    monitors.known = monitors.hosts.len();
     let mut health = monitors.health();
     ctx.set_health(health.clone()).await;
 
@@ -155,10 +189,39 @@ pub(crate) async fn drive(
         tokio::select! {
             call = ctx.next_call() => {
                 let Some(call) = call else { break Ok(()) };
-                command(call, &monitors, &commands);
+                command(call, &monitors, &readers.commands);
             }
+            announcement = next_found(&mut found) => match announcement {
+                Some(announcement) => found_one(
+                    &mut monitors, &mut readers, announcement, discovered_port, poll, &events_tx,
+                ),
+                // The listener stopped: the monitors already found, and the known hosts, are
+                // still read.
+                None => found = None,
+            },
             event = events.recv() => match event {
-                Some(event) => apply(&ctx, &mut monitors, event).await,
+                Some(event) => {
+                    if let Some(serial) = apply(&ctx, &mut monitors, event).await {
+                        let waiting: Vec<String> = readers
+                            .deferred
+                            .iter()
+                            .filter(|(_, ann)| ann.serial.as_deref() == Some(serial.as_str()))
+                            .map(|(instance, _)| instance.clone())
+                            .collect();
+                        for instance in waiting {
+                            if let Some(announcement) = readers.deferred.remove(&instance) {
+                                found_one(
+                                    &mut monitors,
+                                    &mut readers,
+                                    announcement,
+                                    discovered_port,
+                                    poll,
+                                    &events_tx,
+                                );
+                            }
+                        }
+                    }
+                }
                 None => break Err(ProtocolError::new("stopped reading AirGradient monitors")),
             },
         }
@@ -172,10 +235,132 @@ pub(crate) async fn drive(
         }
     };
 
-    for handle in handles {
+    for handle in readers.handles {
         handle.abort();
     }
     outcome
+}
+
+/// The task reading each host, by its place in [`Monitors::hosts`].
+#[derive(Default)]
+struct Readers {
+    /// Where each host is asked. A host found on the network moves with its announcements.
+    places: Vec<watch::Sender<Target>>,
+    commands: Vec<mpsc::Sender<Command>>,
+    handles: Vec<tokio::task::JoinHandle<()>>,
+    /// Hosts found on the network, by the instance that announced them.
+    by_instance: BTreeMap<String, usize>,
+    /// Announcements left to a known host while it was answering, kept so discovery can take over
+    /// if that host goes quiet without needing a second announcement.
+    deferred: BTreeMap<String, Announcement>,
+}
+
+impl Readers {
+    fn add(
+        &mut self,
+        monitors: &mut Monitors,
+        target: Target,
+        poll: Duration,
+        events: &mpsc::Sender<Event>,
+    ) -> usize {
+        let host = monitors.hosts.len();
+        monitors.hosts.push(Host::default());
+        let (place_tx, place_rx) = watch::channel(target);
+        let (commands_tx, commands_rx) = mpsc::channel(COMMANDS);
+        self.handles.push(monitor::spawn(
+            host,
+            place_rx,
+            poll,
+            events.clone(),
+            commands_rx,
+        ));
+        self.places.push(place_tx);
+        self.commands.push(commands_tx);
+        host
+    }
+}
+
+async fn next_found(found: &mut Option<mpsc::Receiver<Announcement>>) -> Option<Announcement> {
+    match found {
+        Some(found) => found.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Starts reading a monitor found on the network, or moves one already found to its new address.
+/// `port` is the monitor's API port, always 80 outside tests.
+fn found_one(
+    monitors: &mut Monitors,
+    readers: &mut Readers,
+    announcement: Announcement,
+    port: Option<u16>,
+    poll: Duration,
+    events: &mpsc::Sender<Event>,
+) {
+    let port = port.unwrap_or(announcement.port);
+    let addresses = announcement
+        .addresses
+        .iter()
+        .map(|ip| std::net::SocketAddr::new(*ip, port));
+    // The same rule as for a known host's name: only a local address is ever asked.
+    let Some(address) = monitor::pick(addresses) else {
+        tracing::debug!("an AirGradient announcement gave no address on the local network");
+        return;
+    };
+    let target = Target {
+        host: address.ip().to_string(),
+        port,
+    };
+    if let Some(&host) = readers.by_instance.get(&announcement.instance) {
+        // Moved: asked at its new address from its next reading on, as the same device.
+        readers.places[host].send_if_modified(|place| {
+            let moved = *place != target;
+            if moved {
+                *place = target;
+            }
+            moved
+        });
+        return;
+    }
+    // Found both ways: a monitor a known host reads, and still answers at, is left to it, and the
+    // announcement is kept in case that known host goes quiet (mdns-sd does not send the same
+    // announcement twice). The serial number announced is only trusted this far; a monitor's
+    // identity is what it says in its readings.
+    if let Some(serial) = &announcement.serial
+        && monitors.by_serial.get(serial).is_some_and(|monitor| {
+            monitor.host < monitors.known
+                && monitors
+                    .hosts
+                    .get(monitor.host)
+                    .is_some_and(|host| !host.silent)
+        })
+    {
+        if readers.deferred.contains_key(&announcement.instance)
+            || readers.deferred.len() < settings::MAX_HOSTS
+        {
+            readers
+                .deferred
+                .insert(announcement.instance.clone(), announcement);
+        }
+        return;
+    }
+    readers.deferred.remove(&announcement.instance);
+    // Already asked there, as a known host or under another announced name.
+    if readers.places.iter().any(|place| *place.borrow() == target) {
+        return;
+    }
+    if monitors.hosts.len() >= settings::MAX_HOSTS {
+        if !monitors.full_hosts {
+            monitors.full_hosts = true;
+            tracing::warn!(
+                "{} AirGradient monitors are read already; any further one found on the network is passed over until the extension restarts",
+                settings::MAX_HOSTS
+            );
+        }
+        return;
+    }
+    let host = readers.add(monitors, target, poll, events);
+    readers.by_instance.insert(announcement.instance, host);
 }
 
 /// Passes a change to the task of the monitor it's for, or refuses it here when it can't be sent.
@@ -222,25 +407,30 @@ fn command(call: IncomingCall, monitors: &Monitors, commands: &[mpsc::Sender<Com
     }
 }
 
-async fn apply(ctx: &ProtocolContext, monitors: &mut Monitors, event: Event) {
+async fn apply(ctx: &ProtocolContext, monitors: &mut Monitors, event: Event) -> Option<String> {
     match event {
         Event::Read {
             host,
             reading,
             config,
-        } => read(ctx, monitors, host, &reading, config).await,
+        } => {
+            read(ctx, monitors, host, &reading, config).await;
+            None
+        }
         Event::Changed {
             serial,
             config,
             answers,
-        } => changed(ctx, monitors, &serial, config, answers),
+        } => {
+            changed(ctx, monitors, &serial, config, answers);
+            None
+        }
         Event::Silent { host } => {
-            let Some(entry) = monitors.hosts.get_mut(host) else {
-                return;
-            };
+            let entry = monitors.hosts.get_mut(host)?;
             entry.silent = true;
             let serial = entry.serial.clone();
             leave(ctx, monitors, host, serial.as_deref()).await;
+            (host < monitors.known).then_some(serial).flatten()
         }
     }
 }

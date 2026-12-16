@@ -16,6 +16,7 @@ use irori_types::{
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
+use crate::discover::Announcement;
 use crate::fake;
 use crate::measures::SENSORS;
 use crate::monitor::Target;
@@ -63,6 +64,16 @@ async fn world(targets: Vec<Target>) -> World {
 }
 
 async fn world_polling(targets: Vec<Target>, poll: Duration) -> World {
+    world_finding(targets, poll, None).await
+}
+
+/// A world that also looks for monitors: what is sent on `found` stands in for mDNS, and a
+/// monitor found is asked on the port it announced, as only a test does.
+async fn world_finding(
+    targets: Vec<Target>,
+    poll: Duration,
+    found: Option<mpsc::Receiver<Announcement>>,
+) -> World {
     let (ctx, host) = irori_protocol::host::connect();
     let log = Arc::new(Mutex::new(Log::default()));
     let recorded = Arc::clone(&log);
@@ -111,7 +122,7 @@ async fn world_polling(targets: Vec<Target>, poll: Duration) -> World {
             }
         }
     });
-    let drive = tokio::spawn(drive(poll, ctx, targets));
+    let drive = tokio::spawn(drive(poll, ctx, targets, found, None));
     World {
         calls: host.calls,
         reports: host.reports,
@@ -874,6 +885,169 @@ async fn an_undocumented_value_or_a_setting_that_isnt_there_is_never_sent() {
         assert_eq!(error.code, ServiceErrorCode::Failed, "{unique_id}");
     }
     assert!(fake.puts().is_empty(), "{:?}", fake.puts());
+    world.shutdown().await;
+}
+
+/// An announcement for the fake monitor `fake`, as instance `name`.
+fn announced(name: &str, fake: &fake::Fake, serial: Option<&str>) -> Announcement {
+    Announcement::new(
+        &format!("airgradient_{name}._airgradient._tcp.local."),
+        [fake.address.ip()].into_iter(),
+        fake.address.port(),
+        serial,
+    )
+    .expect("an announcement")
+}
+
+fn asked(fake: &fake::Fake) -> usize {
+    fake.requests().len()
+}
+
+#[tokio::test]
+async fn a_monitor_found_on_the_network_is_read_without_being_listed() {
+    let fake = fake::start(fake::indoor(FIRST)).await;
+    let (found, finding) = mpsc::channel(4);
+    let world = world_finding(Vec::new(), POLL, Some(finding)).await;
+    world.until("health", |log| !log.health.is_empty()).await;
+    assert_eq!(
+        world.log.lock().expect("log").health,
+        [Health::Running],
+        "looking, with nothing found yet, is nothing to fix"
+    );
+    found
+        .send(announced("a", &fake, Some(FIRST)))
+        .await
+        .expect("running");
+    world
+        .until_state(&id(FIRST, "co2"), |state| number(state) == 612.0)
+        .await;
+    assert_eq!(world.log.lock().expect("log").devices.len(), 1);
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_monitor_a_known_host_reads_is_left_to_it_until_it_stops_answering_there() {
+    // The same monitor at its known address and at the address it announces.
+    let known = fake::start(fake::indoor(FIRST)).await;
+    let announcing = fake::start(fake::indoor(FIRST)).await;
+    let (found, finding) = mpsc::channel(4);
+    let world = world_finding(vec![known.target()], POLL, Some(finding)).await;
+    world.states(&[&id(FIRST, "co2")]).await;
+    found
+        .send(announced("a", &announcing, Some(FIRST)))
+        .await
+        .expect("running");
+    tokio::time::sleep(POLL * 4).await;
+    assert_eq!(asked(&announcing), 0, "read through its known host only");
+
+    // The known host stops answering: the address announced earlier takes over without needing a
+    // second announcement, and it is still the one device, back as soon as it is read there.
+    known.gone(true);
+    world
+        .until("unavailable", |log| {
+            log.availability.iter().any(|(device, availability)| {
+                device == FIRST && *availability == Availability::Unavailable
+            })
+        })
+        .await;
+    world
+        .until("available again", |log| {
+            log.availability
+                .last()
+                .map(|(_, availability)| *availability)
+                == Some(Availability::Available)
+        })
+        .await;
+    assert!(asked(&announcing) > 0);
+    assert_eq!(world.log.lock().expect("log").devices.len(), 1);
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_monitor_that_moves_is_followed_as_the_same_device() {
+    let before = fake::start(fake::indoor(FIRST)).await;
+    let after = fake::start(fake::indoor(FIRST)).await;
+    let (found, finding) = mpsc::channel(4);
+    let world = world_finding(Vec::new(), POLL, Some(finding)).await;
+    found
+        .send(announced("a", &before, Some(FIRST)))
+        .await
+        .expect("running");
+    world.states(&[&id(FIRST, "co2")]).await;
+    // Announced again at a new address: asked there from its next reading on.
+    found
+        .send(announced("a", &after, Some(FIRST)))
+        .await
+        .expect("running");
+    after.set("rco2", json!(733));
+    world
+        .until_state(&id(FIRST, "co2"), |state| number(state) == 733.0)
+        .await;
+    let left = asked(&before);
+    tokio::time::sleep(POLL * 3).await;
+    assert_eq!(asked(&before), left, "the old address isn't asked any more");
+    let log = world.log.lock().expect("log");
+    assert_eq!(log.devices.len(), 1);
+    assert!(
+        log.availability.is_empty(),
+        "never unavailable: {:?}",
+        log.availability
+    );
+    each_sensor_described_once(&log);
+}
+
+#[tokio::test]
+async fn an_announced_address_off_the_local_network_is_never_asked() {
+    let (found, finding) = mpsc::channel(4);
+    let world = world_finding(Vec::new(), POLL, Some(finding)).await;
+    // A documentation address stands in for any public one.
+    let announcement = Announcement::new(
+        "airgradient_x._airgradient._tcp.local.",
+        ["192.0.2.10".parse().expect("an address")].into_iter(),
+        80,
+        Some(FIRST),
+    )
+    .expect("an announcement");
+    found.send(announcement).await.expect("running");
+    tokio::time::sleep(POLL * 4).await;
+    let log = world.log.lock().expect("log");
+    assert_eq!(
+        log.health.last(),
+        Some(&Health::Running),
+        "nothing was added to ask"
+    );
+    assert!(log.devices.is_empty());
+}
+
+#[tokio::test]
+async fn monitors_found_on_the_network_are_bounded() {
+    let (found, finding) = mpsc::channel(4);
+    let world = world_finding(Vec::new(), POLL, Some(finding)).await;
+    // Nothing listens on port 9 here: each one found never answers.
+    for last in 2..=(crate::settings::MAX_HOSTS as u8 + 10) {
+        let announcement = Announcement::new(
+            &format!("airgradient_{last}._airgradient._tcp.local."),
+            [std::net::IpAddr::from([127, 0, 0, last])].into_iter(),
+            9,
+            None,
+        )
+        .expect("an announcement");
+        found.send(announcement).await.expect("running");
+    }
+    let most = format!(
+        "{} AirGradient monitors are not responding",
+        crate::settings::MAX_HOSTS
+    );
+    world
+        .until("every one read is silent", |log| {
+            log.health.last() == Some(&Health::Degraded(most.clone()))
+        })
+        .await;
+    tokio::time::sleep(POLL * 3).await;
+    assert_eq!(
+        world.log.lock().expect("log").health.last(),
+        Some(&Health::Degraded(most))
+    );
     world.shutdown().await;
 }
 
