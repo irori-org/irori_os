@@ -570,7 +570,7 @@ pub enum HelperKind {
     Integral,
     /// How fast a reading changes: `--set source=… --set over=…`.
     Derivative,
-    /// A reading's mean, min or max: `--set source=… --set of=mean --set over=…`.
+    /// A reading's mean, min, max, median or change: `--set source=… --set of=mean --set over=…`.
     Statistics,
     /// How long, how often or how much of the time something was a value:
     /// `--set source=… --set is=true --set measure=time`.

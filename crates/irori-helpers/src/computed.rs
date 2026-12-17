@@ -226,7 +226,8 @@ pub struct DerivativeSettings {
     pub over: f64,
 }
 
-/// `[statistics.<id>]`: the average, least or most of a reading over the last `over` seconds.
+/// `[statistics.<id>]`: the average, least, most, middle or change of a reading over the last
+/// `over` seconds.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StatisticsSettings {
@@ -920,15 +921,7 @@ fn combined(
         SensorGroup::Min => least,
         SensorGroup::Max => most,
         SensorGroup::Range => most - least,
-        SensorGroup::Median => {
-            numbers.sort_by(f64::total_cmp);
-            let middle = numbers.len() / 2;
-            if numbers.len().is_multiple_of(2) {
-                f64::midpoint(numbers[middle - 1], numbers[middle])
-            } else {
-                numbers[middle]
-            }
-        }
+        SensorGroup::Median => maths::median(numbers).unwrap_or_default(),
         SensorGroup::Last => {
             said.sort_by_key(|(at, _)| *at);
             said.last().map_or(0.0, |(_, n)| *n)

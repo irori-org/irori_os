@@ -113,8 +113,8 @@ pub const GUIDE: &[Guide] = &[
     },
     Guide {
         table: "meters",
-        what: "How much a counting reading (an energy total, a water meter) went up since the hour, day, week, month or year began: sensor.<id>.",
-        settings: "source (a total that only goes up), every (hour, day, week, month or year)",
+        what: "How much a counting reading (an energy total, a water meter) went up since the quarter hour, hour, day, week, month, quarter or year began: sensor.<id>.",
+        settings: "source (a total that only goes up), every (quarter_hour, hour, day, week, month, quarter or year)",
         example: r#"{"name": "Energy today", "source": "sensor.house_energy", "every": "day"}"#,
     },
     Guide {
@@ -131,8 +131,8 @@ pub const GUIDE: &[Guide] = &[
     },
     Guide {
         table: "statistics",
-        what: "A reading's average, least or most over the last `over` seconds: sensor.<id>.",
-        settings: "source, field (optional), of (mean, min or max), over (seconds)",
+        what: "A reading's average, least, most, middle or change over the last `over` seconds: sensor.<id>.",
+        settings: "source, field (optional), of (mean, min, max, median or change: the last reading less the first), over (seconds)",
         example: r#"{"name": "Average outside temperature", "source": "sensor.outside_temperature", "of": "mean", "over": 3600}"#,
     },
     Guide {
