@@ -566,3 +566,90 @@ fn a_mode_max_is_said_as_written_and_each_reason_once() {
         .count();
     assert_eq!(nowhere, 1, "{missing:?}");
 }
+
+/// What a check reports: each entity with what it matched, and each reason with whether it only
+/// waits for something.
+fn report(setup: Value) -> (Result<Flow, NotTranslated>, Report) {
+    let registry = registry();
+    let home = Home::new(&registry, brought());
+    translate_reporting(
+        &setup,
+        &automation(),
+        RuleId::try_from("hall_light_on_motion").expect("an id"),
+        &home,
+    )
+}
+
+#[test]
+fn a_check_names_each_entity_and_what_it_matched() {
+    let (result, report) = report(json!({
+        "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on" }],
+        "actions": [
+            { "action": "light.turn_on", "target": { "entity_id": ["light.hall_ceiling", "light.kitchen", "light.porch"] } },
+        ],
+    }));
+    assert!(result.is_err());
+    assert_eq!(
+        report.entities,
+        BTreeMap::from([
+            (
+                "binary_sensor.hall_motion".to_owned(),
+                Match::Matched("binary_sensor.hall_motion".to_owned())
+            ),
+            (
+                "light.hall_ceiling".to_owned(),
+                Match::Matched("light.hall".to_owned())
+            ),
+            ("light.kitchen".to_owned(), Match::NeedsDevice),
+            ("light.porch".to_owned(), Match::NotImported),
+        ])
+    );
+    // The held one only needs its device; the one never brought over is in the way.
+    assert!(!report.only_waiting(), "{:?}", report.reasons);
+    assert!(
+        report
+            .reasons
+            .iter()
+            .any(|reason| reason.device && reason.why.contains("light.kitchen"))
+    );
+}
+
+#[test]
+fn scripts_and_repeats_wait_for_flows_that_call_flows() {
+    let (result, report) = report(json!({
+        "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on" }],
+        "actions": [
+            { "action": "script.turn_on", "target": { "entity_id": "script.announce" } },
+            { "action": "script.feed", "data": { "portion": "{{ 2 }}" } },
+            { "repeat": { "count": 3, "sequence": [{ "action": "light.toggle", "target": { "entity_id": "light.hall_ceiling" } }] } },
+        ],
+    }));
+    let Err(NotTranslated::Untranslatable(said)) = result else {
+        panic!("refused");
+    };
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(report.only_waiting(), "{:?}", report.reasons);
+    assert!(
+        report
+            .reasons
+            .iter()
+            .all(|reason| reason.waits == Some(Waits::ReusableFlows))
+    );
+    assert_eq!(
+        report.entities.get("script.announce"),
+        Some(&Match::Waiting(Waits::ReusableFlows))
+    );
+    assert_eq!(
+        report.entities.get("script.feed"),
+        Some(&Match::Waiting(Waits::ReusableFlows))
+    );
+    // Something refused besides: no longer only waiting.
+    let (_, report) = self::report(json!({
+        "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on" }],
+        "actions": [
+            { "action": "script.announce" },
+            { "action": "light.turn_on", "target": { "area_id": "hall" } },
+        ],
+    }));
+    assert!(!report.only_waiting(), "{:?}", report.reasons);
+}

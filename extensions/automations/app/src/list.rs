@@ -9,7 +9,7 @@ use leptos::task::spawn_local;
 
 use crate::time::ago;
 use crate::widgets::{HandOverAllWarning, HandOverWarning, Toggle};
-use crate::{Route, api, go};
+use crate::{Route, api, go, ha_report};
 
 fn status(summary: &FlowSummary) -> impl IntoView + use<> {
     let (class, text) = match (&summary.armed, summary.active_runs) {
@@ -92,6 +92,7 @@ pub fn List() -> impl IntoView {
         results: RwSignal::new(BTreeMap::new()),
         note: RwSignal::new(None),
         adding_all: RwSignal::new(None),
+        checks: RwSignal::new(BTreeMap::new()),
     };
     // A run finishing, or a flow file edited by hand, shows without reloading.
     let alive = StoredValue::new(true);
@@ -485,7 +486,10 @@ struct HaPanel {
     results: RwSignal<BTreeMap<String, Result<api::BroughtOver, String>>>,
     /// What Restore or Forget said, kept after the list is read again without that one.
     note: RwSignal<Option<Result<String, String>>>,
+    /// "Add all" or "Check all" underway: what it is doing.
     adding_all: RwSignal<Option<String>>,
+    /// What "Check all" found.
+    checks: ha_report::Checks,
 }
 
 impl HaPanel {
@@ -498,6 +502,7 @@ impl HaPanel {
 
     fn show(self) {
         self.results.set(BTreeMap::new());
+        self.checks.set(BTreeMap::new());
         self.note.set(None);
         self.open.set(true);
         self.load();
@@ -516,11 +521,24 @@ fn AddFromHomeAssistant(panel: HaPanel, brought: Callback<()>) -> impl IntoView 
         results,
         note,
         adding_all,
+        checks,
     } = panel;
     let close = move || {
         if adding_all.get_untracked().is_none() {
             open.set(false);
         }
+    };
+    // Checks each in turn. Nothing is written, in Irori or in Home Assistant.
+    let check_all = move |ids: Vec<String>| {
+        checks.set(BTreeMap::new());
+        spawn_local(async move {
+            for (n, entity_id) in ids.iter().enumerate() {
+                let _ = adding_all.try_set(Some(format!("Checking {} of {}…", n + 1, ids.len())));
+                let answer = api::check(entity_id).await;
+                let _ = checks.try_update(|all| all.insert(entity_id.clone(), answer));
+            }
+            let _ = adding_all.try_set(None);
+        });
     };
     let add_all = move |ids: Vec<String>| {
         spawn_local(async move {
@@ -615,6 +633,11 @@ fn AddFromHomeAssistant(panel: HaPanel, brought: Callback<()>) -> impl IntoView 
                                         .collect();
                                     let count = addable.len();
                                     let total = all.automations.len();
+                                    let every: Vec<String> = all
+                                        .automations
+                                        .iter()
+                                        .map(|automation| automation.entity_id.clone())
+                                        .collect();
                                     view! {
                                         <div class="row ha-window-bar">
                                             <span class="muted grow">
@@ -623,6 +646,14 @@ fn AddFromHomeAssistant(panel: HaPanel, brought: Callback<()>) -> impl IntoView 
                                                         if total == 1 { "" } else { "s" })
                                                 })}
                                             </span>
+                                            {(total > 0).then(|| view! {
+                                                <button class="btn"
+                                                    title="Checks how each automation would be added, without adding anything"
+                                                    disabled=move || adding_all.get().is_some()
+                                                    on:click=move |_| check_all(every.clone())>
+                                                    "Check all"
+                                                </button>
+                                            })}
                                             {(count > 0).then(|| view! {
                                                 <button class="btn primary"
                                                     disabled=move || adding_all.get().is_some()
@@ -631,6 +662,7 @@ fn AddFromHomeAssistant(panel: HaPanel, brought: Callback<()>) -> impl IntoView 
                                                 </button>
                                             })}
                                         </div>
+                                        <ha_report::CheckReport checks=checks />
                                         {if all.automations.is_empty() {
                                             view! { <p class="muted">"Home Assistant has no automations."</p> }.into_any()
                                         } else {
@@ -638,6 +670,7 @@ fn AddFromHomeAssistant(panel: HaPanel, brought: Callback<()>) -> impl IntoView 
                                                 <div class="cards ha-rows">
                                                     {all.automations.into_iter().map(|automation| view! {
                                                         <HaRow automation=automation results=results
+                                                            checks=checks
                                                             busy_all=adding_all
                                                             brought=Callback::new(move |()| {
                                                                 brought.run(());
@@ -673,6 +706,7 @@ fn AddFromHomeAssistant(panel: HaPanel, brought: Callback<()>) -> impl IntoView 
 fn HaRow(
     automation: api::HaAutomation,
     results: RwSignal<BTreeMap<String, Result<api::BroughtOver, String>>>,
+    checks: ha_report::Checks,
     /// "Add all" underway: one at a time.
     busy_all: RwSignal<Option<String>>,
     brought: Callback<()>,
@@ -682,6 +716,17 @@ fn HaRow(
     let result = {
         let entity_id = entity_id.clone();
         move || results.with(|all| all.get(&entity_id).cloned())
+    };
+    let checked = {
+        let entity_id = entity_id.clone();
+        move || {
+            let tried = results.with(|all| all.contains_key(&entity_id));
+            if tried {
+                None
+            } else {
+                checks.with(|all| all.get(&entity_id).cloned())
+            }
+        }
     };
     let bring = move |_| {
         let entity_id = entity_id.clone();
@@ -731,6 +776,10 @@ fn HaRow(
                 {action}
             </div>
             <div class="meta mono">{automation.entity_id.clone()}</div>
+            // What a check found, until Add says more.
+            {move || checked().map(|checked| view! {
+                <ha_report::CheckedRow checked=checked />
+            })}
             {move || result().map(|answer| match answer {
                 Err(why) => view! { <div class="problems-box">{why}</div> }.into_any(),
                 Ok(done) if !done.untranslatable.is_empty() => view! {

@@ -28,6 +28,9 @@ const BRIDGE: &str = "homeassistant";
 /// The page's questions.
 pub const AUTOMATIONS: &str = "home_assistant.automations";
 pub const BRING_OVER: &str = "home_assistant.bring_over";
+/// Translates one as bringing it over would, and writes nothing: for the report of what would
+/// come over, what would not and why, and which entities match.
+pub const CHECK: &str = "home_assistant.check";
 /// Switch back on one of Home Assistant's automations Irori switched off, turning its flow off.
 pub const RESTORE: &str = "home_assistant.restore";
 /// Take one off the list of what Irori switched off, without touching Home Assistant.
@@ -35,7 +38,7 @@ pub const FORGET: &str = "home_assistant.forget";
 
 /// Whether the page's question is one of these.
 pub fn asks(method: &str) -> bool {
-    matches!(method, AUTOMATIONS | BRING_OVER | RESTORE | FORGET)
+    matches!(method, AUTOMATIONS | BRING_OVER | CHECK | RESTORE | FORGET)
 }
 
 /// What came back from Home Assistant, for the service's own loop to finish with: the reading
@@ -359,6 +362,109 @@ pub enum NotTranslated {
     NeedsDevices(Vec<String>),
 }
 
+/// Work under way elsewhere in Irori that a part of an automation waits for. Such a part is not
+/// refused for good: it comes over once that work is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Waits {
+    /// A flow that calls another flow, and repeated steps (issue #151): Home Assistant's
+    /// scripts and `repeat`.
+    ReusableFlows,
+}
+
+impl Waits {
+    /// The name the page is given.
+    pub fn key(self) -> &'static str {
+        match self {
+            Waits::ReusableFlows => "reusable_flows",
+        }
+    }
+}
+
+/// What one of Home Assistant's entities an automation names is in Irori.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Match {
+    /// This Irori entity.
+    Matched(String),
+    /// The Home Assistant extension brought it over, but its device is not added yet.
+    NeedsDevice,
+    /// The Home Assistant extension did not bring it over.
+    NotImported,
+    /// It is something Irori does not have yet (a script, say).
+    Waiting(Waits),
+}
+
+impl Match {
+    pub fn key(&self) -> &'static str {
+        match self {
+            Match::Matched(_) => "matched",
+            Match::NeedsDevice => "needs_device",
+            Match::NotImported => "not_imported",
+            Match::Waiting(_) => "waiting",
+        }
+    }
+}
+
+/// One reason an automation does not come over, and whether it only waits for work under way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reason {
+    pub why: String,
+    pub waits: Option<Waits>,
+    /// It only needs a device added.
+    pub device: bool,
+}
+
+/// What translating an automation found, whether or not a flow was made: the entities it names,
+/// each with what it matched, and every reason it does not come over.
+#[derive(Debug, Clone, Default)]
+pub struct Report {
+    pub entities: BTreeMap<String, Match>,
+    pub reasons: Vec<Reason>,
+}
+
+impl Report {
+    /// Whether every reason only waits for something: a device to be added, or work under way.
+    pub fn only_waiting(&self) -> bool {
+        !self.reasons.is_empty()
+            && self
+                .reasons
+                .iter()
+                .all(|reason| reason.device || reason.waits.is_some())
+    }
+
+    /// The entities as the page is given them.
+    pub fn entities_json(&self) -> Vec<Value> {
+        self.entities
+            .iter()
+            .map(|(ha, found)| {
+                let mut row = json!({ "home_assistant": ha, "match": found.key() });
+                match found {
+                    Match::Matched(id) => row["entity"] = json!(id),
+                    Match::Waiting(waits) => row["waiting"] = json!(waits.key()),
+                    _ => {}
+                }
+                row
+            })
+            .collect()
+    }
+
+    /// The reasons as the page is given them.
+    pub fn reasons_json(&self) -> Vec<Value> {
+        self.reasons
+            .iter()
+            .map(|reason| {
+                let mut row = json!({ "why": reason.why });
+                if let Some(waits) = reason.waits {
+                    row["waiting"] = json!(waits.key());
+                }
+                if reason.device {
+                    row["device"] = json!(true);
+                }
+                row
+            })
+            .collect()
+    }
+}
+
 /// Translates one automation's setup into a flow, switched off and remembering its twin. Every
 /// part that can't be translated is listed instead, and then no flow is made.
 pub fn translate(
@@ -367,14 +473,36 @@ pub fn translate(
     id: RuleId,
     home: &Home<'_>,
 ) -> Result<Flow, NotTranslated> {
+    translate_reporting(setup, automation, id, home).0
+}
+
+/// [`translate`], with what it found on the way.
+pub fn translate_reporting(
+    setup: &Value,
+    automation: &Listed,
+    id: RuleId,
+    home: &Home<'_>,
+) -> (Result<Flow, NotTranslated>, Report) {
+    let refused = |why: &str| {
+        let report = Report {
+            entities: BTreeMap::new(),
+            reasons: vec![Reason {
+                why: why.to_owned(),
+                waits: None,
+                device: false,
+            }],
+        };
+        (
+            Err(NotTranslated::Untranslatable(vec![why.to_owned()])),
+            report,
+        )
+    };
     let Some(twin_id) = automation.id.clone() else {
-        return Err(NotTranslated::Untranslatable(vec![NO_ID.to_owned()]));
+        return refused(NO_ID);
     };
     // Made from a blueprint: its triggers and actions are in the blueprint, not here.
     if setup.get("use_blueprint").is_some() {
-        return Err(NotTranslated::Untranslatable(vec![
-            "it uses a blueprint, which this import does not support yet".to_owned(),
-        ]));
+        return refused("it uses a blueprint, which this import does not support yet");
     }
     let mut build = Build {
         home,
@@ -383,8 +511,33 @@ pub fn translate(
         missing: Vec::new(),
         held: BTreeMap::new(),
         count: BTreeMap::new(),
+        entities: BTreeMap::new(),
+        waiting: BTreeMap::new(),
     };
+    let result = build_flow(&mut build, setup, automation, id, twin_id);
+    let said_for_held: std::collections::BTreeSet<&String> = build.held.values().collect();
+    let report = Report {
+        reasons: build
+            .missing
+            .iter()
+            .map(|why| Reason {
+                why: why.clone(),
+                waits: build.waiting.get(why).copied(),
+                device: said_for_held.contains(why),
+            })
+            .collect(),
+        entities: build.entities.clone(),
+    };
+    (result, report)
+}
 
+fn build_flow(
+    build: &mut Build<'_, '_>,
+    setup: &Value,
+    automation: &Listed,
+    id: RuleId,
+    twin_id: String,
+) -> Result<Flow, NotTranslated> {
     // Triggers: each one starts the chain.
     let mut tails: Vec<String> = Vec::new();
     for trigger in items(setup, &["triggers", "trigger"]) {
@@ -439,10 +592,10 @@ pub fn translate(
         let said_for_held: std::collections::BTreeSet<&String> = build.held.values().collect();
         if build.missing.iter().all(|why| said_for_held.contains(why)) {
             return Err(NotTranslated::NeedsDevices(
-                build.held.into_keys().collect(),
+                build.held.keys().cloned().collect(),
             ));
         }
-        return Err(NotTranslated::Untranslatable(build.missing));
+        return Err(NotTranslated::Untranslatable(build.missing.clone()));
     }
     let name = setup["alias"]
         .as_str()
@@ -452,8 +605,8 @@ pub fn translate(
         "id": id,
         "name": clip(name, 80),
         "enabled": false,
-        "nodes": build.nodes,
-        "wires": build.wires,
+        "nodes": std::mem::take(&mut build.nodes),
+        "wires": std::mem::take(&mut build.wires),
         "home_assistant": { "entity_id": automation.entity_id, "id": twin_id },
     });
     if let Some(mode) = mode {
@@ -638,6 +791,10 @@ struct Build<'h, 'a> {
     /// Entities whose devices are held (their `unique_id`), each with what was said of it.
     held: BTreeMap<String, String>,
     count: BTreeMap<&'static str, usize>,
+    /// Every Home Assistant entity it names, with what it matched.
+    entities: BTreeMap<String, Match>,
+    /// The reasons that only wait for work under way, with what they wait for.
+    waiting: BTreeMap<String, Waits>,
 }
 
 impl Build<'_, '_> {
@@ -661,13 +818,28 @@ impl Build<'_, '_> {
         self.missing.push(what.into());
     }
 
+    /// A part that comes over once `on` is done.
+    fn wait(&mut self, on: Waits, what: impl Into<String>) {
+        let what = what.into();
+        self.waiting.insert(what.clone(), on);
+        self.missing.push(what);
+    }
+
     /// The Irori entity for `ha`, or why not (said once).
     fn entity(&mut self, ha: &str) -> Option<&Entity> {
         match self.home.entity(ha) {
-            Ok(entity) => Some(entity),
+            Ok(entity) => {
+                self.entities
+                    .entry(ha.to_owned())
+                    .or_insert_with(|| Match::Matched(entity.id.to_string()));
+                Some(entity)
+            }
             Err(why) => {
                 if let Some(unique) = self.home.held(ha) {
                     self.held.insert(unique.to_owned(), why.clone());
+                    self.entities.insert(ha.to_owned(), Match::NeedsDevice);
+                } else {
+                    self.entities.insert(ha.to_owned(), Match::NotImported);
                 }
                 self.miss(why);
                 None
@@ -1106,6 +1278,16 @@ impl Build<'_, '_> {
 
     /// One action, after `tails`: answers where the next one goes.
     fn action(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
+        // A script waits for flows that call flows, whatever it is given.
+        if let Some((service, name)) = action
+            .get("action")
+            .or_else(|| action.get("service"))
+            .and_then(Value::as_str)
+            .and_then(|service| Some((service, service.strip_prefix("script.")?)))
+        {
+            self.script(action, service, name);
+            return tails;
+        }
         if templated(action) {
             self.miss("an action that uses a template, which Irori does not run");
             return tails;
@@ -1184,18 +1366,56 @@ impl Build<'_, '_> {
                     .find(|key| !["alias", "enabled", "continue_on_error"].contains(&key.as_str()))
             })
             .map_or("an action", String::as_str);
+        if what == "repeat" {
+            self.wait(
+                Waits::ReusableFlows,
+                "a repeat: it can be imported once flows can repeat steps",
+            );
+            return tails;
+        }
         self.miss(match what {
             "choose" | "if" => {
                 "a choice between actions (`choose`/`if`), which this import does not support yet"
                     .to_owned()
             }
-            "repeat" => "a repeat, which Irori flows do not have yet".to_owned(),
             "wait_for_trigger" | "wait_template" => {
                 format!("a `{what}`, which this import does not support yet")
             }
             other => format!("Home Assistant's `{other}` action, which Irori flows do not have"),
         });
         tails
+    }
+
+    /// A call to one of Home Assistant's scripts: `script.turn_on` on some, or `script.<name>`.
+    /// Scripts come over as flows that other flows call, which Irori does not have yet.
+    fn script(&mut self, action: &Value, service: &str, name: &str) {
+        let scripts = if ["turn_on", "turn_off", "toggle"].contains(&name) {
+            action
+                .get("target")
+                .and_then(|target| target.get("entity_id"))
+                .or_else(|| action.get("entity_id"))
+                .or_else(|| action.get("data").and_then(|data| data.get("entity_id")))
+                .and_then(texts)
+                .unwrap_or_default()
+        } else {
+            vec![service.to_owned()]
+        };
+        for script in &scripts {
+            self.entities
+                .insert(script.clone(), Match::Waiting(Waits::ReusableFlows));
+        }
+        let which: Vec<String> = scripts.iter().map(|s| format!("`{s}`")).collect();
+        self.wait(
+            Waits::ReusableFlows,
+            if which.is_empty() {
+                format!("`{service}`: scripts can be imported once a flow can call another flow")
+            } else {
+                format!(
+                    "it runs the script {}: scripts can be imported once a flow can call another flow",
+                    which.join(", ")
+                )
+            },
+        );
     }
 
     /// A service call on each entity it targets, one after another.
