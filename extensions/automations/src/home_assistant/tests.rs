@@ -912,3 +912,131 @@ fn a_button_press_is_a_trigger_on_its_event_entity() {
         assert!(said.is_err(), "{trigger} came over");
     }
 }
+
+/// The expression a template condition comes over as, checked by the flow checker.
+fn template_condition(template: &str) -> Result<String, Vec<String>> {
+    let flow = bring(json!({
+        "triggers": [serde_json::from_str::<Value>(MOTION).expect("json")],
+        "variables": { "limit": 30, "label": "dim" },
+        "conditions": [{ "condition": "template", "value_template": template }],
+        "actions": [{ "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } }],
+    }))?;
+    let (nodes, _) = graph(&flow);
+    Ok(nodes["check_1"]["condition"]["expr"]
+        .as_str()
+        .expect("an expression")
+        .to_owned())
+}
+
+#[test]
+fn a_simple_template_condition_comes_over_as_an_expression() {
+    for (template, expr) in [
+        (
+            "{{ states('sensor.hall_lux') | float < 30 and is_state('light.hall_ceiling', 'off') }}",
+            "(num('sensor.hall_lux') < 30) && (!on('light.hall'))",
+        ),
+        (
+            "{{ states('light.hall_ceiling') == 'on' or is_state('binary_sensor.hall_motion', 'off') }}",
+            "(on('light.hall')) || (!on('binary_sensor.hall_motion'))",
+        ),
+        ("{{ not (now().hour > 6) }}", "!(hour() > 6)"),
+        ("{{ now().hour >= 22 }}", "hour() >= 22"),
+        (
+            "{{ states('sensor.hall_lux')|float < limit - 5 }}",
+            "num('sensor.hall_lux') < (var('limit')) - (5)",
+        ),
+        (
+            "{{ is_state('event.hall_button', ['single', 'double']) }}",
+            "(text('event.hall_button') == 'single' || text('event.hall_button') == 'double')",
+        ),
+        ("{{ label != 'bright' }}", "var('label') != 'bright'"),
+    ] {
+        match template_condition(template) {
+            Ok(said) => assert_eq!(said, expr, "{template}"),
+            Err(why) => panic!("{template} refused: {why:?}"),
+        }
+    }
+}
+
+#[test]
+fn templates_outside_the_subset_are_refused_and_said() {
+    for (template, said) in [
+        (
+            "{{ states('sensor.hall_lux') | float(0) < 30 }}",
+            "default for an unavailable entity",
+        ),
+        ("{{ states('sensor.hall_lux') | int < 30 }}", "`int`"),
+        (
+            "{{ trigger.to_state.state == 'on' }}",
+            "`trigger.to_state.state`",
+        ),
+        ("{% if true %}yes{% endif %}", "`{% … %}`"),
+        ("{{ states('sensor.hall_lux') < 30 }}", "not numbers"),
+        (
+            "{{ states('sensor.hall_lux') | float }}",
+            "not true or false",
+        ),
+        (
+            "{{ is_state('light.porch', 'on') }}",
+            "`light.porch` is not imported",
+        ),
+        (
+            "{{ is_state('light.hall_ceiling', 'dim') }}",
+            "Irori cannot detect",
+        ),
+        (
+            "{{ states.light.hall_ceiling.state == 'on' }}",
+            "`states.light.hall_ceiling.state`",
+        ),
+        ("{{ 'on' in ['on'] }}", "`in`"),
+        (
+            "{{ not is_state('light.hall_ceiling', 'on') }}",
+            "while it is unavailable",
+        ),
+        (
+            "{{ states('light.hall_ceiling') != 'on' }}",
+            "while it is unavailable",
+        ),
+        (
+            "{{ states('sensor.hall_lux') | float != 3 }}",
+            "while it is unavailable",
+        ),
+    ] {
+        let why = template_condition(template).expect_err(template).join("\n");
+        assert!(
+            why.contains(said),
+            "{template}: {said} is not said in {why}"
+        );
+    }
+}
+
+#[test]
+fn a_wait_template_is_a_wait_on_its_expression() {
+    let flow = bring(on_motion(json!([
+        { "wait_template": "{{ is_state('binary_sensor.hall_motion', 'off') }}", "timeout": "00:10:00", "continue_on_timeout": false },
+        { "action": "light.turn_off", "target": { "entity_id": "light.hall_ceiling" } },
+        { "wait_template": "{{ is_state('binary_sensor.hall_motion', 'on') }}" },
+        { "condition": "{{ states('sensor.hall_lux') | float > 5 }}" },
+    ])))
+    .expect("a flow");
+    let (nodes, wires) = graph(&flow);
+    assert_eq!(
+        nodes["until_1"],
+        json!({ "type": "wait", "until": { "type": "expr", "expr": "!on('binary_sensor.hall_motion')" }, "timeout": "10m" })
+    );
+    assert_eq!(nodes["until_2"]["timeout"], "7d");
+    assert_eq!(
+        nodes["check_1"],
+        json!({ "type": "gate", "condition": { "type": "expr", "expr": "num('sensor.hall_lux') > 5" } })
+    );
+    assert_eq!(
+        wires,
+        json!([
+            ["when_1", "until_1"],
+            ["until_1:matched", "do_1"],
+            ["do_1", "until_2"],
+            ["until_2:matched", "check_1"],
+            ["until_2:timeout", "check_1"],
+        ])
+    );
+}

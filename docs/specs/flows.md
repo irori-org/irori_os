@@ -466,6 +466,19 @@ would run differently from the whole one Home Assistant keeps running. What tran
   doesn't know beside an action (a device action's brightness, say) refuses the automation rather
   than being left out; `data` and the older `data_template` are merged as Home Assistant does,
   and one setting given in both is refused.
+- **Templates, a narrow part of them**: a template condition (written out, or as a text on its
+  own) becomes an `expr` condition, and a `wait_template` a `wait` on that expression (its
+  `timeout`, or 7 days without one; `continue_on_timeout: false` wires only `matched`). Only a
+  template that is one `{{ … }}` made of numbers, quoted text, `true`/`false`;
+  `states('…') | float` (as `num()`); `states('…')` compared with `==` to a state, and
+  `is_state('…', state or [states])` (each state as a state condition reads it: `on()`,
+  `num() ==` or `text() ==`); `now().hour` and `now().minute`; a variable set to a fixed value
+  (`var()`); `and`, `or`, `not`, comparisons, `+ - * /` and parentheses. Refused: a default for
+  an unavailable entity (`float(0)`) and `not` or `!=` on what an entity reports, since while
+  it is unavailable Home Assistant's would hold and Irori's would not (rules.md K5); `int`, which
+  drops the fraction; `trigger.*`, `states.x.y`, `{% … %}`, other functions and filters. A
+  template trigger, and a template anywhere else (a service call's settings, say), is still
+  refused.
 - **Its mode**: `single`, `restart`, and `queued`/`parallel` up to 32.
 - Both questions to Home Assistant together have 25 seconds, and nothing is saved later than 28
   seconds after the page asked: the page waits 30, so a flow isn't made after the page was told it
@@ -476,7 +489,7 @@ would run differently from the whole one Home Assistant keeps running. What tran
   is said as such. One whose device isn't added yet is said as such when something else is in the
   way too; when it's all that is, the answer is `needs_devices` (above).
 
-Not yet: automations made from a blueprint, templates, `wait_for_trigger`, `wait_template`,
+Not yet: automations made from a blueprint, templates beyond the part above, `wait_for_trigger`,
 events on Home Assistant's event bus (`event` triggers), calls on a whole area or device, triggers and conditions on attributes (but a button's
 `event_type`), and a
 state condition's `for`. Scripts and `repeat` wait for flows that call flows (#151): a check

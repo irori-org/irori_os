@@ -23,6 +23,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
+mod template;
+
 /// The extension that reads Home Assistant.
 const BRIDGE: &str = "homeassistant";
 /// The page's questions.
@@ -513,6 +515,7 @@ pub fn translate_reporting(
         count: BTreeMap::new(),
         parallel: 0,
         templated_variables: std::collections::BTreeSet::new(),
+        fixed_variables: BTreeMap::new(),
         entities: BTreeMap::new(),
         waiting: BTreeMap::new(),
     };
@@ -790,6 +793,8 @@ struct Build<'h, 'a> {
     count: BTreeMap<&'static str, usize>,
     /// How many `parallel` steps the action being read is inside.
     parallel: usize,
+    /// The variables set to a fixed value, which a template may read.
+    fixed_variables: BTreeMap<String, Value>,
     /// The automation's variables worked out by a template, left out: one read later is said.
     templated_variables: std::collections::BTreeSet<String>,
     /// Every Home Assistant entity it names, with what it matched.
@@ -1131,7 +1136,32 @@ impl Build<'_, '_> {
     }
 
     fn condition_of(&mut self, condition: &Value) -> Option<Value> {
-        if condition.is_string() || templated(condition) {
+        // A template condition, written out or as a text on its own.
+        let written = match condition {
+            Value::String(text) => Some(text.as_str()),
+            _ if condition["condition"] == "template" => condition["value_template"].as_str(),
+            // A condition step written as a template on its own.
+            _ => match condition["condition"].as_str() {
+                Some(text) if templated(&condition["condition"]) => Some(text),
+                _ => None,
+            },
+        };
+        if let Some(text) = written {
+            if condition.is_object()
+                && unknown_key(
+                    condition,
+                    &["condition", "value_template", "alias", "enabled"],
+                )
+                .is_some()
+            {
+                self.miss("a template condition with more than its template");
+                return None;
+            }
+            return self
+                .template(text)
+                .map(|expr| json!({ "type": "expr", "expr": expr }));
+        }
+        if templated(condition) {
             self.miss("a condition that is a template, which Irori does not run");
             return None;
         }
@@ -1449,11 +1479,56 @@ impl Build<'_, '_> {
                 ));
                 continue;
             };
+            self.fixed_variables.insert(name.clone(), value.clone());
             let id = self.add("var", json!({ "type": "set", "name": name, "expr": expr }));
             self.wire(&tails, &id);
             tails = vec![id];
         }
         tails
+    }
+
+    /// `wait_template`: a wait for its template to hold, as Home Assistant's goes on at once when
+    /// it holds already. Without a `timeout` it waits 7 days, the most a wait can.
+    fn wait_template(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
+        let keys = [
+            "wait_template",
+            "timeout",
+            "continue_on_timeout",
+            "alias",
+            "enabled",
+        ];
+        if let Some(extra) = unknown_key(action, &keys) {
+            self.miss(format!("a `wait_template` with `{extra}`"));
+            return tails;
+        }
+        let Some(expr) = action["wait_template"]
+            .as_str()
+            .and_then(|text| self.template(text))
+        else {
+            if !action["wait_template"].is_string() {
+                self.miss("a `wait_template` Irori cannot read");
+            }
+            return tails;
+        };
+        let timeout = match duration(action.get("timeout").unwrap_or(&Value::Null)) {
+            Ok(Some(timeout)) if !timeout.starts_with('-') => timeout,
+            Ok(_) => "7d".to_owned(),
+            Err(why) => {
+                self.miss(format!("a `wait_template` that times out after {why}"));
+                return tails;
+            }
+        };
+        let id = self.add(
+            "until",
+            json!({ "type": "wait", "until": { "type": "expr", "expr": expr }, "timeout": timeout }),
+        );
+        self.wire(&tails, &id);
+        if action.get("continue_on_timeout") == Some(&Value::Bool(false)) {
+            // Home Assistant stops there.
+            vec![format!("{id}:matched")]
+        } else {
+            vec![format!("{id}:matched"), format!("{id}:timeout")]
+        }
     }
 
     /// One action, after `tails`: answers where the next one goes.
@@ -1484,7 +1559,14 @@ impl Build<'_, '_> {
         if let Some(variables) = action.get("variables") {
             return self.variables(variables, tails, false);
         }
-        if templated(action) {
+        if action.get("wait_template").is_some() {
+            return self.wait_template(action, tails);
+        }
+        // A condition step and a `wait_template` read their templates themselves.
+        if templated(action)
+            && action.get("condition").is_none()
+            && action.get("wait_template").is_none()
+        {
             self.miss("an action that uses a template, which Irori does not run");
             return tails;
         }
@@ -1577,7 +1659,7 @@ impl Build<'_, '_> {
             return tails;
         }
         self.miss(match what {
-            "wait_for_trigger" | "wait_template" => {
+            "wait_for_trigger" => {
                 format!("a `{what}`, which this import does not support yet")
             }
             other => format!("Home Assistant's `{other}` action, which Irori flows do not have"),
