@@ -125,8 +125,11 @@ fn dashboard_brief(scope: &str, fresh: bool, home: &str, now: Option<&str>) -> S
 
 /// Marks the `propose_dashboard` call Irori makes for files written with no call after them.
 const IRORI_MADE: &str = "irori_made";
-/// Marks that call when the answer reached its length limit before any call came.
+/// Marks a `propose_dashboard` call of an answer that reached its length limit.
 const CUT_OFF: &str = "cut_off";
+/// Said in a dashboard's chat when the model in use cannot call tools.
+const NO_TOOLS_FOR_DASHBOARD: &str = "This model cannot call tools, so it cannot draft a \
+    dashboard. Choose a model that supports tool calling in Settings, under Assistant.";
 
 /// How the model writes a flow.
 const FLOW_GRAMMAR: &str = "\
@@ -1347,7 +1350,11 @@ async fn answer(
                         && let Ok(mut args) = serde_json::from_str::<Value>(&call.arguments)
                         && args.is_object()
                     {
-                        if has_files(&args) {
+                        // Files from an answer that was cut off are not whole: they are
+                        // not kept for a call that puts only the dashboard.toml right.
+                        if args.get(CUT_OFF) == Some(&Value::Bool(true)) {
+                            last_files = None;
+                        } else if has_files(&args) {
                             last_files = args.get("files").cloned();
                         } else if let Some(files) = &last_files {
                             args["files"] = files.clone();
@@ -1433,7 +1440,16 @@ async fn answer(
             Err(error) if error == CLIENT_LEFT => return,
             // A small local model may not take tools at all. It still has the picture of the
             // home in its prompt, so it is asked again without them.
+            // A dashboard is drafted only through its tool: without tools the page would be
+            // written into the chat as code, and nothing drafted.
             Err(error) if with_tools && error.contains("does not support tools") => {
+                if writes_dashboard(&scope) {
+                    tracing::info!(%scope, "the model takes no tools, so it cannot draft");
+                    let _ = tx
+                        .send(ChatEvent::Error(NO_TOOLS_FOR_DASHBOARD.to_owned()))
+                        .await;
+                    return;
+                }
                 tools_work = false;
             }
             Err(error) if think_less && error.to_ascii_lowercase().contains("reasoning") => {
@@ -2044,6 +2060,9 @@ async fn complete(
             }
         }
     }
+    if cut_off {
+        mark_cut_off(&mut calls);
+    }
     // What the provider counted, and where it didn't, about what the words come to. A count
     // of what it was sent that is under half of that is a provider counting only what it had
     // not already read, so the estimate stands in for it.
@@ -2077,6 +2096,23 @@ fn dashboard_sent(sent: Option<&Value>) -> Result<Value, String> {
             }),
         Some(value @ Value::Object(_)) => Ok(value.clone()),
         Some(_) => Err("it is not an object of dashboard.toml's fields".to_owned()),
+    }
+}
+
+/// Marks every `propose_dashboard` call of an answer that reached its length limit, the
+/// model's own as well as the one Irori makes, so none drafts files that are not whole. A call
+/// cut off in the middle of its arguments is marked too, as an object of that alone.
+fn mark_cut_off(calls: &mut [ToolCall]) {
+    for call in calls
+        .iter_mut()
+        .filter(|call| call.name == "propose_dashboard")
+    {
+        let mut args: Value = serde_json::from_str(&call.arguments).unwrap_or(json!({}));
+        if !args.is_object() {
+            args = json!({});
+        }
+        args[CUT_OFF] = true.into();
+        call.arguments = args.to_string();
     }
 }
 
@@ -3041,6 +3077,15 @@ async fn propose_dashboard(
     args: &Value,
     drafted: &mut Option<Value>,
 ) -> String {
+    // Whatever else the call holds, files from an answer that was cut off are not whole: they
+    // are never drafted, over a dashboard that is there or not.
+    if args.get(CUT_OFF) == Some(&Value::Bool(true)) {
+        return "The draft was not shown: your answer reached its length limit and was cut off, \
+                so the last file is not whole. Write the files again, shorter: a page that does \
+                the same with less CSS, fewer comments and simpler icons. Then call \
+                propose_dashboard."
+            .to_owned();
+    }
     // Some models send an object, some the text of one.
     let object = |name: &str| match args.get(name) {
         Some(Value::String(text)) => serde_json::from_str::<Value>(text).unwrap_or(Value::Null),
@@ -3057,8 +3102,9 @@ async fn propose_dashboard(
     };
     if let Some(error) = args.get("dashboard_error").and_then(Value::as_str) {
         return format!(
-            "The dashboard.toml you wrote cannot be read ({error}). Write it again, whole, with \
-             the page's files, and call propose_dashboard again."
+            "The draft was not shown: the dashboard.toml you wrote cannot be read ({error}). The \
+             files you wrote are kept, so do not write them again: call propose_dashboard with \
+             the id and `dashboard` as a JSON object only."
         );
     }
     // A new dashboard must not land on one that is saved: Save would replace it.
@@ -3108,13 +3154,6 @@ async fn propose_dashboard(
         match now {
             Some(now) => dashboard = serde_json::to_value(&now.dashboard).unwrap_or_default(),
             None => {
-                if args.get(CUT_OFF) == Some(&Value::Bool(true)) {
-                    return "The draft was not shown: your answer reached its length limit and \
-                            was cut off, so the last file is not whole and the call never came. \
-                            Write the files again, shorter: a page that does the same with less \
-                            CSS, fewer comments and simpler icons. Then call propose_dashboard."
-                        .to_owned();
-                }
                 let what = if args.get(IRORI_MADE) == Some(&Value::Bool(true)) {
                     "your answer wrote the files but did not call propose_dashboard"
                 } else {
@@ -5285,6 +5324,31 @@ mod tests {
         let long = fitted(&"wall\n".repeat(100), 120);
         assert_eq!(long.chars().count(), 120);
         assert!(long.ends_with("cut short here.)"), "{long}");
+    }
+
+    #[test]
+    fn every_dashboard_call_of_a_cut_off_answer_is_marked() {
+        let call = |name: &str, arguments: &str| ToolCall {
+            id: "c".to_owned(),
+            name: name.to_owned(),
+            arguments: arguments.to_owned(),
+        };
+        let mut calls = vec![
+            call(
+                "propose_dashboard",
+                r#"{"id":"hall","files":{"index.html":"<p"}}"#,
+            ),
+            // Cut off in the middle of its own arguments.
+            call("propose_dashboard", r#"{"id":"hall","files":{"index.ht"#),
+            call("read_entities", "{}"),
+        ];
+        mark_cut_off(&mut calls);
+        let args =
+            |n: usize| serde_json::from_str::<Value>(&calls[n].arguments).unwrap_or_default();
+        assert_eq!(args(0)[CUT_OFF], true);
+        assert_eq!(args(0)["id"], "hall");
+        assert_eq!(args(1)[CUT_OFF], true);
+        assert_eq!(calls[2].arguments, "{}");
     }
 
     #[test]
