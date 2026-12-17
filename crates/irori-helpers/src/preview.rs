@@ -91,12 +91,14 @@ impl HelperKind {
                 }],
                 computed: false,
             },
-            Role::Press { .. } | Role::Happens | Role::Timer { .. } => Preview {
-                entity_id,
-                capabilities,
-                said: Vec::new(),
-                computed: false,
-            },
+            Role::Press { .. } | Role::Happens | Role::Timer { .. } | Role::Thermostat(_) => {
+                Preview {
+                    entity_id,
+                    capabilities,
+                    said: Vec::new(),
+                    computed: false,
+                }
+            }
         })
     }
 }

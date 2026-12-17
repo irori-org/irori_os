@@ -78,6 +78,10 @@ enum Widget {
     Sources,
     /// The switch shown as something else.
     Switch,
+    /// One entity of a kind, with what to write when there's none.
+    OneOf(EntityKind, &'static str),
+    /// Entities of a kind, as a list.
+    ListOf(EntityKind, &'static str),
     /// The things a choice can be.
     Options,
     /// Which of those it starts as.
@@ -142,6 +146,8 @@ impl Field {
                 | Widget::Members
                 | Widget::Sources
                 | Widget::Switch
+                | Widget::OneOf(..)
+                | Widget::ListOf(..)
                 | Widget::Options
                 | Widget::Week
                 | Widget::OnOff
@@ -158,7 +164,7 @@ const SOURCE: Field = field(
 );
 const SOURCE_FIELD: Field = field("field", "Reading", Widget::SourceField);
 
-pub(crate) const HELPER_KINDS: [HelperKind; 22] = [
+pub(crate) const HELPER_KINDS: [HelperKind; 23] = [
     HelperKind {
         table: "toggles",
         word: "Toggle",
@@ -573,6 +579,45 @@ pub(crate) const HELPER_KINDS: [HelperKind; 22] = [
             ),
         ],
     },
+    HelperKind {
+        table: "room_thermostats",
+        word: "Room thermostat",
+        prefix: "roomthermostat",
+        about: "One thermostat for a room's radiator valves, steered by a sensor in the room: \
+                each valve's target is corrected by how much warmer it reads than the room. \
+                The valves turn off while a window is open, and a heater switch follows their \
+                demand. Home Assistant's Better Thermostat.",
+        example: "Living room heating",
+        shelf: Shelf::Worked,
+        start: r#"{"valves": [], "windows": [], "min_interval": 600}"#,
+        fields: &[
+            field(
+                "valves",
+                "Radiator valves",
+                Widget::ListOf(EntityKind::Climate, "Add a valve"),
+            ),
+            field(
+                "room_temperature",
+                "Room temperature",
+                Widget::OneOf(EntityKind::Sensor, "Pick a temperature sensor"),
+            ),
+            field(
+                "windows",
+                "Windows that turn it off while open",
+                Widget::ListOf(EntityKind::BinarySensor, "Add a window or door"),
+            ),
+            field(
+                "heater",
+                "Heater switch",
+                Widget::OneOf(EntityKind::Switch, "None"),
+            ),
+            field(
+                "min_interval",
+                "Least time between target changes sent to a valve",
+                Widget::Seconds,
+            ),
+        ],
+    },
 ];
 
 impl HelperKind {
@@ -940,6 +985,26 @@ fn setting(draft: Draft, field: Field) -> AnyView {
                 />
             }
             .into_any()
+        }
+        Widget::OneOf(kind, placeholder) => {
+            let choices = Signal::derive(move || {
+                live.home
+                    .with(|home| entity_choices(home, |entity| entity.id.kind() == kind, &[]))
+            });
+            view! {
+                <Combo
+                    choices=choices
+                    value=Signal::derive(move || draft.text(key))
+                    pick=Callback::new(move |picked: String| draft.put(key, Some(json!(picked))))
+                    placeholder=placeholder
+                />
+            }
+            .into_any()
+        }
+        Widget::ListOf(kind, placeholder) => {
+            picked(draft, key, placeholder, move |entity: &Entity| {
+                entity.id.kind() == kind
+            })
         }
         Widget::Options => options(draft),
         Widget::OptionPick => {

@@ -911,7 +911,7 @@ fn combined(
     if said.is_empty() {
         return Err("none of them is saying a number yet".to_owned());
     }
-    let mut numbers: Vec<f64> = said.iter().map(|(_, n)| *n).collect();
+    let numbers: Vec<f64> = said.iter().map(|(_, n)| *n).collect();
     let count = f64::from(u32::try_from(numbers.len()).unwrap_or(u32::MAX));
     let least = numbers.iter().copied().fold(f64::INFINITY, f64::min);
     let most = numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max);

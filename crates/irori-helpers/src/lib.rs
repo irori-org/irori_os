@@ -51,6 +51,7 @@ mod maths;
 mod moment;
 mod number;
 mod preview;
+mod room_thermostat;
 mod schedule;
 mod select;
 mod text;
@@ -60,8 +61,9 @@ mod toggle;
 use std::collections::{BTreeMap, BTreeSet};
 
 use irori_protocol::types::{
-    Capabilities, ContextId, EntityDescription, EntityId, EntityState, EventState, Name, ObjectId,
-    ScheduleState, Service, State, StateReport, TimerState, Timestamp, Typed, UniqueId,
+    Capabilities, ClimateCapabilities, ContextId, EntityDescription, EntityId, EntityState,
+    EventState, Name, ObjectId, ScheduleState, Service, State, StateReport, TimerState, Timestamp,
+    Typed, UniqueId,
 };
 use irori_protocol::{Protocol, ProtocolContext, ProtocolError, ServiceError};
 use schemars::JsonSchema;
@@ -77,6 +79,7 @@ pub use guide::{GUIDE, Guide, guide};
 pub use moment::{Date, Datetime, Time};
 pub use number::Number;
 pub use preview::{Preview, Said};
+pub use room_thermostat::RoomThermostat;
 pub use schedule::Schedule;
 pub use select::Select;
 pub use text::Text;
@@ -158,6 +161,10 @@ pub struct Settings {
     /// How damp the coldest spot of an outside wall is, in %: `sensor.<id>`.
     #[serde(default)]
     pub mould_risk: BTreeMap<ObjectId, MouldRisk>,
+    /// One thermostat for a room's radiator valves, steered by the room's own sensor:
+    /// `climate.<id>`.
+    #[serde(default)]
+    pub room_thermostats: BTreeMap<ObjectId, RoomThermostat>,
 }
 
 impl Protocol for Helpers {
@@ -294,6 +301,11 @@ pub const KINDS: &[HelperKind] = &[
         word: "mould risk",
         prefixes: &["mouldrisk"],
     },
+    HelperKind {
+        table: "room_thermostats",
+        word: "room thermostat",
+        prefixes: &["roomthermostat"],
+    },
 ];
 
 impl HelperKind {
@@ -356,6 +368,7 @@ impl HelperKind {
             "statistics" => computed_made(id, computed::Spec::Statistics(read(settings)?)),
             "history" => computed_made(id, computed::Spec::History(read(settings)?)),
             "mould_risk" => computed_made(id, computed::Spec::MouldRisk(read(settings)?)),
+            "room_thermostats" => thermostat_made(id, read(settings)?),
             other => return Err(format!("there are no helpers called `{other}`")),
         }
         .map_err(|e| e.to_string())?;
@@ -401,6 +414,8 @@ pub(crate) enum Role {
     Schedule(schedule::Week),
     /// Worked out from other entities. A group passes what it's asked on to its members.
     Computed(Box<computed::Spec>),
+    /// Steers radiator valves and a heater from the room's own sensor: it acts on its own.
+    Thermostat(Box<RoomThermostat>),
 }
 
 impl Made {
@@ -553,6 +568,20 @@ fn computed_made(id: &ObjectId, spec: computed::Spec) -> Result<Vec<Made>, Proto
     computed::made(what, id, &name, spec)
 }
 
+/// A room thermostat's one entity, `climate.<id>`, once its settings make sense.
+fn thermostat_made(id: &ObjectId, spec: RoomThermostat) -> Result<Vec<Made>, ProtocolError> {
+    spec.check()
+        .map_err(|why| ProtocolError::new(format!("{}: {why}", room_thermostat::named(id))))?;
+    let name = spec.name.clone();
+    Ok(vec![Made::new(
+        room_thermostat::what(),
+        id,
+        &name,
+        room_thermostat::capabilities(),
+        Role::Thermostat(Box::new(spec)),
+    )?])
+}
+
 /// Every entity the settings ask for. Two helpers that would be the same entity (a number and a
 /// counter with one id are both `number.<id>`) are refused, naming both.
 fn all(settings: &Settings) -> Result<Vec<Made>, ProtocolError> {
@@ -589,6 +618,9 @@ fn all(settings: &Settings) -> Result<Vec<Made>, ProtocolError> {
     }
     for (id, week) in &settings.schedules {
         made.extend(schedule::made(id, week)?);
+    }
+    for (id, thermostat) in &settings.room_thermostats {
+        made.extend(thermostat_made(id, thermostat.clone())?);
     }
     let computed = settings
         .groups
@@ -766,6 +798,9 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
     let mut running: BTreeMap<UniqueId, computed::Running> = BTreeMap::new();
     let mut said: BTreeMap<UniqueId, computed::Outcome> = BTreeMap::new();
     let mut with_unit: BTreeSet<UniqueId> = BTreeSet::new();
+    // The room thermostats: what each was set to and has sent, and the valves' ranges.
+    let mut steering: BTreeMap<UniqueId, Steering> = BTreeMap::new();
+    let mut climates: BTreeMap<EntityId, ClimateCapabilities> = climates_of(&entities);
     for (unique, helper) in &helpers {
         if let Role::Computed(spec) = &helper.role {
             let unit = computed::source_unit(spec, &entities);
@@ -795,6 +830,21 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
             continue;
         }
         ctx.describe_entity(helper.description.clone()).await?;
+        if let Role::Thermostat(_) = &helper.role {
+            let setting = ctx
+                .load(&value_key(unique.as_str()))
+                .await?
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or_default();
+            steering.insert(
+                unique.clone(),
+                Steering {
+                    setting,
+                    ..Steering::default()
+                },
+            );
+            continue;
+        }
         if let Role::Timer {
             fires,
             duration,
@@ -853,6 +903,19 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
             tell(&ctx, unique, &outcome, &mut said);
         }
     }
+    for (unique, helper) in &helpers {
+        if let (Role::Thermostat(spec), Some(steer)) = (&helper.role, steering.get_mut(unique)) {
+            steer.run(
+                &ctx,
+                home.as_ref(),
+                unique,
+                spec,
+                &latest,
+                &mut climates,
+                None,
+            );
+        }
+    }
     // The kinds that look back over time change as time passes, readings or not.
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -898,6 +961,15 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                     }
                     tell(&ctx, unique, &outcome, &mut said);
                 }
+                for (unique, helper) in &helpers {
+                    let Role::Thermostat(spec) = &helper.role else { continue };
+                    if !spec.sources().contains(&&entity) {
+                        continue;
+                    }
+                    if let Some(steer) = steering.get_mut(unique) {
+                        steer.run(&ctx, home.as_ref(), unique, spec, &latest, &mut climates, None);
+                    }
+                }
                 continue;
             }
             _ = tick.tick() => {
@@ -906,6 +978,10 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                     if let (Role::Computed(spec), Some(run)) = (&helper.role, running.get_mut(unique)) {
                         let outcome = run.outcome(spec, &|id: &EntityId| latest.get(id).cloned(), at, &zone);
                         tell(&ctx, unique, &outcome, &mut said);
+                    }
+                    // A write held back a while ago may be due now.
+                    if let (Role::Thermostat(spec), Some(steer)) = (&helper.role, steering.get_mut(unique)) {
+                        steer.run(&ctx, home.as_ref(), unique, spec, &latest, &mut climates, None);
                     }
                 }
                 continue;
@@ -1024,6 +1100,39 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                     "it accepts no commands: it reports events",
                 )));
             }
+            Role::Thermostat(spec) => {
+                let Some(steer) = steering.get_mut(&unique) else {
+                    incoming.reply(Err(ServiceError::failed("it is still starting")));
+                    continue;
+                };
+                let data = service.data().unwrap_or_default();
+                let setting = match steer.setting.apply(service.name().action(), &data) {
+                    Ok(setting) => setting,
+                    Err(why) => {
+                        incoming.reply(Err(ServiceError::failed(why)));
+                        continue;
+                    }
+                };
+                // Kept first, as a value is.
+                let value = serde_json::to_value(setting).unwrap_or(serde_json::Value::Null);
+                if let Err(e) = ctx.store(&value_key(unique.as_str()), value).await {
+                    incoming.reply(Err(ServiceError::failed(format!(
+                        "could not keep the setting: {e}"
+                    ))));
+                    continue;
+                }
+                steer.setting = setting;
+                incoming.reply(Ok(()));
+                steer.run(
+                    &ctx,
+                    home.as_ref(),
+                    &unique,
+                    spec,
+                    &latest,
+                    &mut climates,
+                    caused_by,
+                );
+            }
             Role::Schedule(_) => {
                 incoming.reply(Err(ServiceError::failed(
                     "it accepts no commands: it follows its weekly schedule",
@@ -1099,6 +1208,93 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
         }
     }
     Ok(())
+}
+
+/// A room thermostat as it runs: what it was set to, what it has sent, and what it last said.
+#[derive(Debug, Default)]
+struct Steering {
+    setting: room_thermostat::Setting,
+    sent: room_thermostat::Sent,
+    said: Option<(State, Option<String>)>,
+}
+
+impl Steering {
+    /// Works out what to do now, sends it, and says what the thermostat is.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &mut self,
+        ctx: &ProtocolContext,
+        home: Option<&std::sync::Arc<dyn irori_protocol::home::Home>>,
+        unique: &UniqueId,
+        spec: &RoomThermostat,
+        latest: &BTreeMap<EntityId, EntityState>,
+        climates: &mut BTreeMap<EntityId, ClimateCapabilities>,
+        caused_by: Option<ContextId>,
+    ) {
+        let Some(home) = home else {
+            return;
+        };
+        // A valve added since the helpers started: read the home's entities again for it.
+        if spec
+            .valves
+            .iter()
+            .any(|valve| !climates.contains_key(valve))
+        {
+            *climates = climates_of(&home.entities());
+        }
+        let decision = room_thermostat::decide(
+            spec,
+            self.setting,
+            &|id: &EntityId| latest.get(id).cloned(),
+            &|id: &EntityId| climates.get(id).cloned(),
+            &mut self.sent,
+            now(),
+        );
+        for command in decision.commands {
+            let home = std::sync::Arc::clone(home);
+            let caused_by = caused_by.clone();
+            tokio::spawn(async move {
+                let entity = command.entity.clone();
+                if let Err(why) = home
+                    .call(
+                        command.entity,
+                        command.action.to_owned(),
+                        command.data,
+                        caused_by,
+                    )
+                    .await
+                {
+                    tracing::warn!(%entity, action = command.action, %why, "a room thermostat could not steer");
+                }
+            });
+        }
+        let said = (decision.state, decision.problem);
+        if self.said.as_ref() == Some(&said) && caused_by.is_none() {
+            return;
+        }
+        let mut report = report(unique.clone(), said.0.clone(), caused_by);
+        if let (Some(problem), Ok(key)) = (
+            &said.1,
+            irori_protocol::types::AttributeKey::try_from("problem"),
+        ) {
+            report.attributes.insert(key, serde_json::json!(problem));
+        }
+        ctx.report_state(report);
+        self.said = Some(said);
+    }
+}
+
+/// The ranges of the home's climate entities, for a thermostat's valves.
+fn climates_of(
+    entities: &[irori_protocol::types::Entity],
+) -> BTreeMap<EntityId, ClimateCapabilities> {
+    entities
+        .iter()
+        .filter_map(|entity| match &entity.capabilities {
+            Capabilities::Climate(caps) => Some((entity.id.clone(), caps.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// How far back a computed helper reads history as it starts.

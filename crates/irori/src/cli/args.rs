@@ -578,6 +578,10 @@ pub enum HelperKind {
     /// How damp an outside wall's coldest spot is: `--set indoor_temperature=…
     /// --set indoor_humidity=… --set outdoor_temperature=… --set calibration_factor=2`.
     MouldRisk,
+    /// One thermostat for a room's radiator valves, steered by the room's own sensor:
+    /// `--set valves='["climate.valve"]' --set room_temperature=sensor.room
+    /// --set windows='["binary_sensor.window"]' --set heater=switch.boiler`.
+    RoomThermostat,
 }
 
 impl HelperKind {
@@ -606,6 +610,7 @@ impl HelperKind {
             Self::Statistics => "statistics",
             Self::History => "history",
             Self::MouldRisk => "mould_risk",
+            Self::RoomThermostat => "room_thermostats",
         }
     }
 }
