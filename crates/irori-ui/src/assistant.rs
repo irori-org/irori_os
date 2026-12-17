@@ -1590,32 +1590,36 @@ pub fn Section() -> impl IntoView {
     };
     // How one connection stands, under its own fields: its state, and for one that is set up,
     // the ways to make it the default or take it away.
-    let connection_state = move |id: &'static str| {
-        move || {
-            let status = status()?;
-            let Some(one) = status.connections.iter().find(|one| one.id == id).cloned() else {
-                // A model already in memory has no Load button to set it up with.
-                let loaded = status.pulled.iter().any(|model| model.active && model.loaded);
-                return (id == "local" && loaded).then(|| {
-                    view! {
-                        <div class="assistant-actions end">
-                            <button type="button" class="primary" disabled=move || busy.get()
-                                on:click=move |_| save(serde_json::json!({ "mode": "local" }))>
-                                "Use this model"
-                            </button>
-                        </div>
-                    }
-                    .into_any()
-                });
-            };
-            let default = status.mode == id;
-            let words = match (one.ready, default) {
-                (false, _) => one.detail.clone(),
-                (true, true) if status.detail.is_empty() => "The default.".to_owned(),
-                (true, true) => format!("The default. {}", status.detail),
-                (true, false) => "Set up. You can select it in a chat.".to_owned(),
-            };
-            Some(view! {
+    let connection_state =
+        move |id: &'static str| {
+            move || {
+                let status = status()?;
+                let Some(one) = status.connections.iter().find(|one| one.id == id).cloned() else {
+                    // A model already in memory has no Load button to set it up with.
+                    let loaded = status
+                        .pulled
+                        .iter()
+                        .any(|model| model.active && model.loaded);
+                    return (id == "local" && loaded).then(|| {
+                        view! {
+                            <div class="assistant-actions end">
+                                <button type="button" class="primary" disabled=move || busy.get()
+                                    on:click=move |_| save(serde_json::json!({ "mode": "local" }))>
+                                    "Use this model"
+                                </button>
+                            </div>
+                        }
+                        .into_any()
+                    });
+                };
+                let default = status.mode == id;
+                let words = match (one.ready, default) {
+                    (false, _) => one.detail.clone(),
+                    (true, true) if status.detail.is_empty() => "The default.".to_owned(),
+                    (true, true) => format!("The default. {}", status.detail),
+                    (true, false) => "Set up. You can select it in a chat.".to_owned(),
+                };
+                Some(view! {
                 <p class="assistant-detail" class:ok=one.ready>{words}</p>
                 <div class="assistant-actions">
                     {(!default).then(|| view! {
@@ -1633,8 +1637,8 @@ pub fn Section() -> impl IntoView {
                     })}
                 </div>
             }.into_any())
-        }
-    };
+            }
+        };
     let ollama_up = move || status().is_some_and(|status| status.ollama == "up");
     let claude_state = move || {
         status()
