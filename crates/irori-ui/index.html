@@ -1733,6 +1733,20 @@
     .about-form label > span { color: var(--muted); font: .7rem var(--mono); letter-spacing: .08em;
                                text-transform: uppercase; }
     .about-form input, .about-form textarea { padding: .45rem .6rem; resize: vertical; }
+    /* A choice list drawn like the fields around it, with its own arrow in place of the browser's. */
+    .about-form select {
+        appearance: none; -webkit-appearance: none; width: 100%; min-width: 0;
+        padding: .45rem 2rem .45rem .6rem; font: inherit; font-size: .9rem; color: var(--fg);
+        background: var(--bg)
+            linear-gradient(45deg, transparent 50%, var(--muted) 50%)
+            right .95rem center / .3rem .3rem no-repeat;
+        background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+                          linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+        background-position: right 1.1rem center, right .8rem center;
+        border: 1px solid var(--line); border-radius: .4rem; cursor: pointer;
+        transition: border-color var(--dur-fast); }
+    .about-form select:hover { border-color: color-mix(in srgb, var(--muted) 60%, var(--line)); }
+    .about-form select:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
 
     /* Found, and waiting for a person: a key to paste, a code to enter. */
     .waiting { border-color: var(--ember); }
