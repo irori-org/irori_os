@@ -404,7 +404,8 @@ fn check_home(
                     problems.push(warning(
                         Some(id),
                         None,
-                        "no protocol sends events yet, so this trigger will not fire",
+                        "no protocol sends events to this trigger, so it will not fire; for a \
+                         button, doorbell or detection, use a state trigger on its event entity",
                     ));
                 }
                 irori_rules::check_trigger("trigger", trigger, registry)
