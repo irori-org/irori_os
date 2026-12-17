@@ -2462,12 +2462,36 @@ pub fn state() -> AnyView {
     let assistant = expect_context::<Assistant>();
     (move || {
         assistant.0.get().map(|status| {
-            let (words, set) = match (status.mode.as_str(), status.ready, status.model) {
-                ("off", _, _) => ("not set".to_owned(), false),
-                (_, true, Some(model)) => (model, true),
-                _ => ("not ready".to_owned(), false),
-            };
-            view! { <span class:set=set>{words}</span> }
+            if status.mode == "off" || status.connections.is_empty() {
+                return view! { <span>"not set"</span> }.into_any();
+            }
+            // Every set-up connection, the default first. Those that work are orange.
+            let mut shown = status.connections.clone();
+            shown.sort_by_key(|one| one.id != status.mode);
+            let last = shown.len() - 1;
+            shown
+                .into_iter()
+                .enumerate()
+                .map(|(at, one)| {
+                    let name = match (one.id.as_str(), one.model.is_empty()) {
+                        (_, false) if one.id == "subscription" => format!("Claude {}", one.model),
+                        (_, false) => one.model.clone(),
+                        ("subscription", true) => "Claude".to_owned(),
+                        ("local", true) => "local model".to_owned(),
+                        _ => "cloud model".to_owned(),
+                    };
+                    let words = if one.ready {
+                        name
+                    } else {
+                        format!("{name} (not ready)")
+                    };
+                    view! {
+                        <span class:set=one.ready>{words}</span>
+                        {(at < last).then_some(", ")}
+                    }
+                })
+                .collect_view()
+                .into_any()
         })
     })
     .into_any()
