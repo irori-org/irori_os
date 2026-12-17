@@ -159,18 +159,12 @@ impl Pick {
         }
     }
 
-    /// The connection a question goes to: the one chosen while it is ready, then the default,
-    /// then any that is ready.
+    /// The connection a question goes to: the one chosen while it is set up, ready or not,
+    /// and otherwise the default. A connection that is not ready is never swapped for one
+    /// that is: the question could then leave the house when it was meant to stay here.
     fn connection<'a>(&self, status: &'a AssistantStatus) -> Option<&'a api::Connection> {
-        let ready = |id: &str| {
-            status
-                .connections
-                .iter()
-                .find(|one| one.id == id && one.ready)
-        };
-        ready(&self.connection)
-            .or_else(|| ready(&status.mode))
-            .or_else(|| status.connections.iter().find(|one| one.ready))
+        let set_up = |id: &str| status.connections.iter().find(|one| one.id == id);
+        set_up(&self.connection).or_else(|| set_up(&status.mode))
     }
 
     /// The effort chosen for `connection`, while its model still has it.
@@ -1196,13 +1190,12 @@ pub fn Chat(
             {move || {
                 let status = assistant.0.get()?;
                 let chosen = chosen.get()?;
-                let ready: Vec<_> = status.connections.iter().filter(|one| one.ready).cloned()
-                    .collect();
+                let all = status.connections.clone();
                 let effort = pick.with(|pick| pick.effort(&chosen)).unwrap_or_default();
                 let id = chosen.id.clone();
-                (ready.len() > 1 || !chosen.efforts.is_empty()).then(|| view! {
+                (all.len() > 1 || !chosen.efforts.is_empty()).then(|| view! {
                     <div class="chat-picks">
-                        {(ready.len() > 1).then(|| view! {
+                        {(all.len() > 1).then(|| view! {
                             <select aria-label="Connection"
                                 title=if chosen.cloud {
                                     "Your question and data about the home go out of the house."
@@ -1213,9 +1206,13 @@ pub fn Chat(
                                     pick.connection = event_target_value(&event);
                                     pick.write();
                                 })>
-                                {ready.iter().map(|one| view! {
+                                {all.iter().map(|one| view! {
                                     <option value=one.id.clone() selected=one.id == chosen.id>
-                                        {connection_name(one)}
+                                        {if one.ready {
+                                            connection_name(one)
+                                        } else {
+                                            format!("{} (not ready)", connection_name(one))
+                                        }}
                                     </option>
                                 }).collect_view()}
                             </select>
@@ -2396,6 +2393,7 @@ pub fn Section() -> impl IntoView {
                     status.mode != "off" && !status.connections.is_empty()
                 })?;
                 let mode = status.mode.clone();
+                let has_local = status.connections.iter().any(|one| one.id == "local");
                 Some(view! {
                     <div class="assistant-connections about-form">
                         <span class="label">"CONNECTIONS"</span>
@@ -2445,6 +2443,12 @@ pub fn Section() -> impl IntoView {
                              can ask a question can select any of them, including a cloud model \
                              that costs you money."
                         </p>
+                        {has_local.then(|| view! {
+                            <p class="muted small">
+                                "The local model stays loaded, also when chats use a different \
+                                 connection. Remove it here to free its memory."
+                            </p>
+                        })}
                         <div class="assistant-actions end">
                             <button type="button" class="quiet-button danger"
                                 disabled=move || busy.get()
@@ -2720,10 +2724,13 @@ mod tests {
             connection: "subscription".to_owned(),
             efforts: HashMap::from([("subscription".to_owned(), "max".to_owned())]),
         };
-        let chosen = pick.connection(&status).expect("one is ready");
+        let chosen = pick.connection(&status).expect("one is set up");
         assert_eq!(chosen.id, "subscription");
         assert_eq!(pick.effort(chosen), None, "an effort the model lost");
+        // Not ready is kept, so the question fails here and does not go to the cloud.
         pick.connection = "local".to_owned();
+        assert_eq!(pick.connection(&status).expect("still set up").id, "local");
+        pick.connection = "gone".to_owned();
         assert_eq!(pick.connection(&status).expect("the default").id, "cloud");
     }
 
