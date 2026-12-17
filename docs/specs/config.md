@@ -428,7 +428,8 @@ the radiator, which is warmer than the room. The room thermostat sets each valve
 plus how much warmer the valve reads than the room sensor, rounded to the valve's step and kept
 within its range. So the room, not the radiator, reaches the target.
 
-- **Batteries.** A valve's target is sent only when it changes by half a step or more, and a
+- **Batteries.** A valve's target is sent only when the wanted target is three quarters of a step
+  or more from the valve's (so readings on a rounding edge don't move it back and forth), and a
   correction (the room's reading moving) at most once per `min_interval` per valve. A target a
   person sets goes at once. The same write is not sent again within a minute, while the valve has
   not reported it yet.

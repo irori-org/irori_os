@@ -336,13 +336,14 @@ pub(crate) fn decide(
             (Some(room), Some(own)) => own - room,
             _ => 0.0,
         };
-        let target = (((setting.target + offset) / valve.step).round() * valve.step)
-            .clamp(valve.min, valve.max);
+        let wanted = (setting.target + offset).clamp(valve.min, valve.max);
+        let target = ((wanted / valve.step).round() * valve.step).clamp(valve.min, valve.max);
         let target = maths::round(target, 2);
-        let differs = valve
-            .state
-            .target_temperature
-            .is_none_or(|now| (now - target).abs() >= valve.step / 2.0);
+        // Three quarters of a step away, not half: two readings that jitter around a rounding
+        // edge would otherwise move the valve back and forth.
+        let differs = valve.state.target_temperature.is_none_or(|now| {
+            (now - target).abs() >= valve.step / 2.0 && (now - wanted).abs() >= valve.step * 0.75
+        });
         // A correction waits `min_interval`; a target a person just set, or a correction made
         // just after starting, only waits for the last write to have been reported.
         let recently = sent.targets.get(valve.id).is_some_and(|(at, last)| {
@@ -790,6 +791,23 @@ mod tests {
         );
         assert!(targets(&room.decide(TWENTY, &mut sent, at(700))).is_empty());
         assert_eq!(targets(&room.decide(TWENTY, &mut sent, at(1001))).len(), 2);
+    }
+
+    /// Readings that jitter around a rounding edge don't move the valve back and forth.
+    #[test]
+    fn a_correction_on_a_rounding_edge_is_left_alone() {
+        let mut room = Room::new(Some(20.0), false, true);
+        // 23.2 rounds to 23.0 and 23.3 to 23.5: each valve already has the other target.
+        room.set("climate.valve_a", valve(HvacMode::Heat, 23.2, 23.5, None));
+        room.set("climate.valve_b", valve(HvacMode::Heat, 23.3, 23.0, None));
+        let decision = room.decide(TWENTY, &mut Sent::default(), at(0));
+        assert!(
+            !told(&decision)
+                .iter()
+                .any(|line| line.contains("set_temperature")),
+            "{:?}",
+            told(&decision)
+        );
     }
 
     /// A target set while a window is open goes as soon as the window is closed, not after
