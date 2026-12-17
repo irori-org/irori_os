@@ -1753,42 +1753,45 @@ async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
     let (mut service, _answers) = Service::start(client, store).await.expect("starts");
 
     // The page asks; the request reaches the service as its loop would hand it over.
-    let mut ask = async |service: &mut Service, id: u64, caller: Caller| -> serde_json::Value {
-        to_engine
-            .send(ToExt::AppRequest {
-                id,
-                method: "home_assistant.bring_over".into(),
-                params: serde_json::json!({ "entity_id": "automation.hall_light" }),
-                caller: Some(caller.clone()),
-                from: None,
-            })
-            .expect("sent");
-        let request = incoming.recv().await.expect("the request");
-        assert!(service.incoming(request).await);
-        if caller.owner {
-            assert!(
-                service.finish_one_fetched().await,
-                "Home Assistant answered"
-            );
-        }
-        match answers.recv().await.expect("an answer") {
-            FromExt::AppAnswer {
-                id: answered,
-                value,
-                error,
-            } => {
-                assert_eq!(answered, id);
-                match error {
-                    Some(error) => serde_json::json!({ "error": error }),
-                    None => value.unwrap_or_default(),
-                }
+    let mut ask =
+        async |service: &mut Service, id: u64, caller: Caller, method: &str| -> serde_json::Value {
+            to_engine
+                .send(ToExt::AppRequest {
+                    id,
+                    method: method.into(),
+                    params: serde_json::json!({ "entity_id": "automation.hall_light" }),
+                    caller: Some(caller.clone()),
+                    from: None,
+                })
+                .expect("sent");
+            let request = incoming.recv().await.expect("the request");
+            assert!(service.incoming(request).await);
+            if caller.owner {
+                assert!(
+                    service.finish_one_fetched().await,
+                    "Home Assistant answered"
+                );
             }
-            other => panic!("answered with {other:?}"),
-        }
-    };
+            match answers.recv().await.expect("an answer") {
+                FromExt::AppAnswer {
+                    id: answered,
+                    value,
+                    error,
+                } => {
+                    assert_eq!(answered, id);
+                    match error {
+                        Some(error) => serde_json::json!({ "error": error }),
+                        None => value.unwrap_or_default(),
+                    }
+                }
+                other => panic!("answered with {other:?}"),
+            }
+        };
 
     // Someone who isn't the owner is turned away, and Home Assistant isn't asked.
-    let refused = ask(&mut service, 1, leo()).await;
+    const BRING: &str = "home_assistant.bring_over";
+    const CHECK: &str = "home_assistant.check";
+    let refused = ask(&mut service, 1, leo(), BRING).await;
     assert!(
         refused["error"].as_str().unwrap_or("").contains("owner"),
         "{refused}"
@@ -1798,8 +1801,43 @@ async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
         "nothing was asked of Home Assistant"
     );
 
-    let made = ask(&mut service, 2, Caller::owner()).await;
+    // A check reads it as bringing over would, and writes nothing.
+    let checked = ask(&mut service, 10, Caller::owner(), CHECK).await;
+    assert_eq!(
+        checked,
+        serde_json::json!({
+            "entity_id": "automation.hall_light",
+            "status": "ready",
+            "reasons": [],
+            "entities": [
+                { "home_assistant": "binary_sensor.hall_motion", "match": "matched", "entity": MOTION },
+                { "home_assistant": "light.hall_ceiling", "match": "matched", "entity": LIGHT },
+            ],
+        })
+    );
+    assert_eq!(asked.recv().await.as_deref(), Some("automations.list"));
+    assert_eq!(asked.recv().await.as_deref(), Some("automation.setup"));
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("flows"))
+            .expect("the flows")
+            .count(),
+        0,
+        "a check writes nothing"
+    );
+    let refused = ask(&mut service, 11, leo(), CHECK).await;
+    assert!(
+        refused["error"].as_str().unwrap_or("").contains("owner"),
+        "{refused}"
+    );
+
+    let made = ask(&mut service, 2, Caller::owner(), BRING).await;
     assert_eq!(made, serde_json::json!({ "flow": "hall_light" }));
+    assert_eq!(asked.recv().await.as_deref(), Some("automations.list"));
+    assert_eq!(asked.recv().await.as_deref(), Some("automation.setup"));
+    // Checked again, it says it was added.
+    let checked = ask(&mut service, 12, Caller::owner(), CHECK).await;
+    assert_eq!(checked["status"], "added", "{checked}");
+    assert_eq!(checked["flow"], "hall_light", "{checked}");
     assert_eq!(asked.recv().await.as_deref(), Some("automations.list"));
     assert_eq!(asked.recv().await.as_deref(), Some("automation.setup"));
     let flow = rpc::handle(
@@ -1818,7 +1856,7 @@ async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
     );
 
     // A second time makes nothing.
-    let again = ask(&mut service, 3, Caller::owner()).await;
+    let again = ask(&mut service, 3, Caller::owner(), BRING).await;
     assert_eq!(
         again,
         serde_json::json!({ "flow": "hall_light", "already": true })

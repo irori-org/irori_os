@@ -23,11 +23,16 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
+mod template;
+
 /// The extension that reads Home Assistant.
 const BRIDGE: &str = "homeassistant";
 /// The page's questions.
 pub const AUTOMATIONS: &str = "home_assistant.automations";
 pub const BRING_OVER: &str = "home_assistant.bring_over";
+/// Translates one as bringing it over would, and writes nothing: for the report of what would
+/// come over, what would not and why, and which entities match.
+pub const CHECK: &str = "home_assistant.check";
 /// Switch back on one of Home Assistant's automations Irori switched off, turning its flow off.
 pub const RESTORE: &str = "home_assistant.restore";
 /// Take one off the list of what Irori switched off, without touching Home Assistant.
@@ -35,7 +40,7 @@ pub const FORGET: &str = "home_assistant.forget";
 
 /// Whether the page's question is one of these.
 pub fn asks(method: &str) -> bool {
-    matches!(method, AUTOMATIONS | BRING_OVER | RESTORE | FORGET)
+    matches!(method, AUTOMATIONS | BRING_OVER | CHECK | RESTORE | FORGET)
 }
 
 /// What came back from Home Assistant, for the service's own loop to finish with: the reading
@@ -223,6 +228,10 @@ pub const WITHIN: Duration = Duration::from_secs(25);
 /// other questions before it gets to it, and the page waits 30 seconds.
 pub const SAVE_WITHIN: Duration = Duration::from_secs(28);
 
+/// Where the steps after triggers that could not be read are wired: never in a flow, since one
+/// is made only when every part could be read.
+const UNREAD: &str = "unread";
+
 /// Why one without an id can't come over.
 const NO_ID: &str = "it is defined in Home Assistant's YAML without an `id`, so Home Assistant \
  has no stored configuration to read";
@@ -359,6 +368,113 @@ pub enum NotTranslated {
     NeedsDevices(Vec<String>),
 }
 
+/// Work under way elsewhere in Irori that a part of an automation waits for. Such a part is not
+/// refused for good: it comes over once that work is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Waits {
+    /// A flow that calls another flow, and repeated steps (issue #151): Home Assistant's
+    /// scripts and `repeat`.
+    ReusableFlows,
+    /// A switch given the light kind (issue #153): Home Assistant's light commands to a wall
+    /// switch or plug that drives a lamp.
+    SwitchAsLight,
+}
+
+impl Waits {
+    /// The name the page is given.
+    pub fn key(self) -> &'static str {
+        match self {
+            Waits::ReusableFlows => "reusable_flows",
+            Waits::SwitchAsLight => "switch_as_light",
+        }
+    }
+}
+
+/// What one of Home Assistant's entities an automation names is in Irori.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Match {
+    /// This Irori entity.
+    Matched(String),
+    /// The Home Assistant extension brought it over, but its device is not added yet.
+    NeedsDevice,
+    /// The Home Assistant extension did not bring it over.
+    NotImported,
+    /// It is something Irori does not have yet (a script, say).
+    Waiting(Waits),
+}
+
+impl Match {
+    pub fn key(&self) -> &'static str {
+        match self {
+            Match::Matched(_) => "matched",
+            Match::NeedsDevice => "needs_device",
+            Match::NotImported => "not_imported",
+            Match::Waiting(_) => "waiting",
+        }
+    }
+}
+
+/// One reason an automation does not come over, and whether it only waits for work under way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reason {
+    pub why: String,
+    pub waits: Option<Waits>,
+    /// It only needs a device added.
+    pub device: bool,
+}
+
+/// What translating an automation found, whether or not a flow was made: the entities it names,
+/// each with what it matched, and every reason it does not come over.
+#[derive(Debug, Clone, Default)]
+pub struct Report {
+    pub entities: BTreeMap<String, Match>,
+    pub reasons: Vec<Reason>,
+}
+
+impl Report {
+    /// Whether every reason only waits for something: a device to be added, or work under way.
+    pub fn only_waiting(&self) -> bool {
+        !self.reasons.is_empty()
+            && self
+                .reasons
+                .iter()
+                .all(|reason| reason.device || reason.waits.is_some())
+    }
+
+    /// The entities as the page is given them.
+    pub fn entities_json(&self) -> Vec<Value> {
+        self.entities
+            .iter()
+            .map(|(ha, found)| {
+                let mut row = json!({ "home_assistant": ha, "match": found.key() });
+                match found {
+                    Match::Matched(id) => row["entity"] = json!(id),
+                    Match::Waiting(waits) => row["waiting"] = json!(waits.key()),
+                    _ => {}
+                }
+                row
+            })
+            .collect()
+    }
+
+    /// The reasons as the page is given them.
+    pub fn reasons_json(&self) -> Vec<Value> {
+        self.reasons
+            .iter()
+            .map(|reason| {
+                let mut row = json!({ "why": reason.why });
+                if let Some(waits) = reason.waits {
+                    row["waiting"] = json!(waits.key());
+                }
+                if reason.device {
+                    row["device"] = json!(true);
+                }
+                row
+            })
+            .collect()
+    }
+}
+
 /// Translates one automation's setup into a flow, switched off and remembering its twin. Every
 /// part that can't be translated is listed instead, and then no flow is made.
 pub fn translate(
@@ -367,14 +483,36 @@ pub fn translate(
     id: RuleId,
     home: &Home<'_>,
 ) -> Result<Flow, NotTranslated> {
+    translate_reporting(setup, automation, id, home).0
+}
+
+/// [`translate`], with what it found on the way.
+pub fn translate_reporting(
+    setup: &Value,
+    automation: &Listed,
+    id: RuleId,
+    home: &Home<'_>,
+) -> (Result<Flow, NotTranslated>, Report) {
+    let refused = |why: &str| {
+        let report = Report {
+            entities: BTreeMap::new(),
+            reasons: vec![Reason {
+                why: why.to_owned(),
+                waits: None,
+                device: false,
+            }],
+        };
+        (
+            Err(NotTranslated::Untranslatable(vec![why.to_owned()])),
+            report,
+        )
+    };
     let Some(twin_id) = automation.id.clone() else {
-        return Err(NotTranslated::Untranslatable(vec![NO_ID.to_owned()]));
+        return refused(NO_ID);
     };
     // Made from a blueprint: its triggers and actions are in the blueprint, not here.
     if setup.get("use_blueprint").is_some() {
-        return Err(NotTranslated::Untranslatable(vec![
-            "it uses a blueprint, which this import does not support yet".to_owned(),
-        ]));
+        return refused("it uses a blueprint, which this import does not support yet");
     }
     let mut build = Build {
         home,
@@ -383,8 +521,36 @@ pub fn translate(
         missing: Vec::new(),
         held: BTreeMap::new(),
         count: BTreeMap::new(),
+        parallel: 0,
+        templated_variables: std::collections::BTreeSet::new(),
+        fixed_variables: BTreeMap::new(),
+        entities: BTreeMap::new(),
+        waiting: BTreeMap::new(),
     };
+    let result = build_flow(&mut build, setup, automation, id, twin_id);
+    let said_for_held: std::collections::BTreeSet<&String> = build.held.values().collect();
+    let report = Report {
+        reasons: build
+            .missing
+            .iter()
+            .map(|why| Reason {
+                why: why.clone(),
+                waits: build.waiting.get(why).copied(),
+                device: said_for_held.contains(why),
+            })
+            .collect(),
+        entities: build.entities.clone(),
+    };
+    (result, report)
+}
 
+fn build_flow(
+    build: &mut Build<'_, '_>,
+    setup: &Value,
+    automation: &Listed,
+    id: RuleId,
+    twin_id: String,
+) -> Result<Flow, NotTranslated> {
     // Triggers: each one starts the chain.
     let mut tails: Vec<String> = Vec::new();
     for trigger in items(setup, &["triggers", "trigger"]) {
@@ -400,6 +566,15 @@ pub fn translate(
         build
             .missing
             .push("it has no trigger, so nothing would start it".to_owned());
+    }
+    // No trigger could be read, so no flow is made: the rest is still read, so that every
+    // reason and every entity it names is said.
+    if tails.is_empty() {
+        tails = vec![UNREAD.to_owned()];
+    }
+    // Its variables, worked out before its conditions are checked, as in Home Assistant.
+    if let Some(variables) = setup.get("variables").filter(|v| !v.is_null()) {
+        tails = build.variables(variables, tails, true);
     }
     // Conditions: gates, one after another.
     for condition in items(setup, &["conditions", "condition"]) {
@@ -419,16 +594,7 @@ pub fn translate(
             .missing
             .push("it has no actions, so it would do nothing".to_owned());
     }
-    for action in actions {
-        if disabled(action) {
-            continue;
-        }
-        if tails.is_empty() {
-            // After a stop: Home Assistant never gets here either.
-            break;
-        }
-        tails = build.action(action, tails);
-    }
+    build.sequence(actions, tails);
 
     let mode = build.mode(setup);
     if !build.missing.is_empty() {
@@ -439,10 +605,10 @@ pub fn translate(
         let said_for_held: std::collections::BTreeSet<&String> = build.held.values().collect();
         if build.missing.iter().all(|why| said_for_held.contains(why)) {
             return Err(NotTranslated::NeedsDevices(
-                build.held.into_keys().collect(),
+                build.held.keys().cloned().collect(),
             ));
         }
-        return Err(NotTranslated::Untranslatable(build.missing));
+        return Err(NotTranslated::Untranslatable(build.missing.clone()));
     }
     let name = setup["alias"]
         .as_str()
@@ -452,8 +618,8 @@ pub fn translate(
         "id": id,
         "name": clip(name, 80),
         "enabled": false,
-        "nodes": build.nodes,
-        "wires": build.wires,
+        "nodes": std::mem::take(&mut build.nodes),
+        "wires": std::mem::take(&mut build.wires),
         "home_assistant": { "entity_id": automation.entity_id, "id": twin_id },
     });
     if let Some(mode) = mode {
@@ -638,6 +804,16 @@ struct Build<'h, 'a> {
     /// Entities whose devices are held (their `unique_id`), each with what was said of it.
     held: BTreeMap<String, String>,
     count: BTreeMap<&'static str, usize>,
+    /// How many `parallel` steps the action being read is inside.
+    parallel: usize,
+    /// The variables set to a fixed value, which a template may read.
+    fixed_variables: BTreeMap<String, Value>,
+    /// The automation's variables worked out by a template, left out: one read later is said.
+    templated_variables: std::collections::BTreeSet<String>,
+    /// Every Home Assistant entity it names, with what it matched.
+    entities: BTreeMap<String, Match>,
+    /// The reasons that only wait for work under way, with what they wait for.
+    waiting: BTreeMap<String, Waits>,
 }
 
 impl Build<'_, '_> {
@@ -661,13 +837,28 @@ impl Build<'_, '_> {
         self.missing.push(what.into());
     }
 
+    /// A part that comes over once `on` is done.
+    fn wait(&mut self, on: Waits, what: impl Into<String>) {
+        let what = what.into();
+        self.waiting.insert(what.clone(), on);
+        self.missing.push(what);
+    }
+
     /// The Irori entity for `ha`, or why not (said once).
     fn entity(&mut self, ha: &str) -> Option<&Entity> {
         match self.home.entity(ha) {
-            Ok(entity) => Some(entity),
+            Ok(entity) => {
+                self.entities
+                    .entry(ha.to_owned())
+                    .or_insert_with(|| Match::Matched(entity.id.to_string()));
+                Some(entity)
+            }
             Err(why) => {
                 if let Some(unique) = self.home.held(ha) {
                     self.held.insert(unique.to_owned(), why.clone());
+                    self.entities.insert(ha.to_owned(), Match::NeedsDevice);
+                } else {
+                    self.entities.insert(ha.to_owned(), Match::NotImported);
                 }
                 self.miss(why);
                 None
@@ -742,6 +933,10 @@ impl Build<'_, '_> {
             ));
             return Vec::new();
         }
+        // A button or a doorbell: Home Assistant's event entity, whose state is when it last
+        // happened and whose `event_type` is what happened. In Irori its value is what
+        // happened, and each report is a new one.
+        let events = kind == "state" && on_event_entities(trigger);
         for key in [
             "variables",
             "attribute",
@@ -749,7 +944,14 @@ impl Build<'_, '_> {
             "not_to",
             "not_from",
         ] {
-            if trigger.get(key).is_some_and(|v| !v.is_null()) {
+            let allowed = events
+                && match key {
+                    "attribute" => trigger[key] == "event_type",
+                    // Irori's trigger fires only while the entity is available.
+                    "not_to" | "not_from" => only_unavailable(&trigger[key]),
+                    _ => false,
+                };
+            if !allowed && trigger.get(key).is_some_and(|v| !v.is_null()) {
                 self.miss(format!("its `{kind}` trigger's `{key}`"));
                 return Vec::new();
             }
@@ -775,7 +977,17 @@ impl Build<'_, '_> {
                     };
                     let entity = entity.clone();
                     let mut node = json!({ "type": "state", "entity": entity.id });
-                    if kind == "state" {
+                    if events && trigger.get("attribute").is_none_or(Value::is_null) {
+                        // Its state is a time: a `to` or `from` on it is never the same twice.
+                        for side in ["to", "from"] {
+                            if trigger.get(side).is_some_and(|v| !v.is_null()) {
+                                self.miss(format!(
+                                    "a trigger on `{ha}` changing {side} a time: use its `event_type`"
+                                ));
+                                return Vec::new();
+                            }
+                        }
+                    } else if kind == "state" {
                         let Some(to) = self.values(&entity, trigger.get("to")) else {
                             continue;
                         };
@@ -937,7 +1149,32 @@ impl Build<'_, '_> {
     }
 
     fn condition_of(&mut self, condition: &Value) -> Option<Value> {
-        if condition.is_string() || templated(condition) {
+        // A template condition, written out or as a text on its own.
+        let written = match condition {
+            Value::String(text) => Some(text.as_str()),
+            _ if condition["condition"] == "template" => condition["value_template"].as_str(),
+            // A condition step written as a template on its own.
+            _ => match condition["condition"].as_str() {
+                Some(text) if templated(&condition["condition"]) => Some(text),
+                _ => None,
+            },
+        };
+        if let Some(text) = written {
+            if condition.is_object()
+                && unknown_key(
+                    condition,
+                    &["condition", "value_template", "alias", "enabled"],
+                )
+                .is_some()
+            {
+                self.miss("a template condition with more than its template");
+                return None;
+            }
+            return self
+                .template(text)
+                .map(|expr| json!({ "type": "expr", "expr": expr }));
+        }
+        if templated(condition) {
             self.miss("a condition that is a template, which Irori does not run");
             return None;
         }
@@ -1104,9 +1341,245 @@ impl Build<'_, '_> {
         }
     }
 
+    /// Actions in order, after `tails`: answers where the next one goes. Parts switched off are
+    /// left out, and nothing after a stop is read.
+    fn sequence(&mut self, actions: Vec<&Value>, mut tails: Vec<String>) -> Vec<String> {
+        for action in actions {
+            if disabled(action) {
+                continue;
+            }
+            if tails.is_empty() {
+                // After a stop: Home Assistant never gets here either.
+                break;
+            }
+            tails = self.action(action, tails);
+        }
+        tails
+    }
+
+    /// Conditions that must all hold (a `choose` option's, an `if`'s), as one.
+    fn all_of(&mut self, conditions: Vec<&Value>) -> Option<Value> {
+        let mut all = Vec::new();
+        for condition in conditions {
+            if !disabled(condition) {
+                all.push(self.condition(condition)?);
+            }
+        }
+        if all.is_empty() {
+            self.miss("a choice with no conditions");
+            return None;
+        }
+        Some(one_or(all, "all"))
+    }
+
+    /// `choose`: a switch, each option a case, its `default` the `else`. The options' paths
+    /// meet again after it; one without a `default` goes straight on.
+    fn choose(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
+        let options: Vec<&Value> = items(action, &["choose"])
+            .into_iter()
+            .filter(|option| !disabled(option))
+            .collect();
+        if options.is_empty() || options.len() > 16 {
+            self.miss(format!(
+                "a `choose` with {} options: Irori supports 1 to 16",
+                options.len()
+            ));
+            return tails;
+        }
+        let mut cases = Vec::new();
+        for option in &options {
+            let Some(condition) = self.all_of(items(option, &["conditions"])) else {
+                return tails;
+            };
+            cases.push(condition);
+        }
+        let switch = self.add("choose", json!({ "type": "switch", "cases": cases }));
+        self.wire(&tails, &switch);
+        let mut out = Vec::new();
+        for (n, option) in options.iter().enumerate() {
+            let port = vec![format!("{switch}:case_{}", n + 1)];
+            out.extend(self.sequence(items(option, &["sequence"]), port));
+        }
+        let otherwise = vec![format!("{switch}:else")];
+        match action.get("default").filter(|v| !v.is_null()) {
+            Some(_) => out.extend(self.sequence(items(action, &["default"]), otherwise)),
+            None => out.extend(otherwise),
+        }
+        out
+    }
+
+    /// `if`/`then`/`else`: a gate, `then` after its yes and `else` after its no.
+    fn if_then(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
+        let Some(condition) = self.all_of(items(action, &["if"])) else {
+            return tails;
+        };
+        let gate = self.add("check", json!({ "type": "gate", "condition": condition }));
+        self.wire(&tails, &gate);
+        let mut out = self.sequence(items(action, &["then"]), vec![format!("{gate}:yes")]);
+        let no = vec![format!("{gate}:no")];
+        match action.get("else").filter(|v| !v.is_null()) {
+            Some(_) => out.extend(self.sequence(items(action, &["else"]), no)),
+            None => out.extend(no),
+        }
+        out
+    }
+
+    /// `parallel`: each branch starts at once, and the steps after it wait for all of them.
+    fn parallel(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
+        let branches: Vec<&Value> = items(action, &["parallel"])
+            .into_iter()
+            .filter(|branch| !disabled(branch))
+            .collect();
+        self.parallel += 1;
+        let mut ends = Vec::new();
+        for branch in branches {
+            let steps = match branch.get("sequence") {
+                Some(_) => items(branch, &["sequence"]),
+                None => vec![branch],
+            };
+            let end = self.sequence(steps, tails.clone());
+            // A branch whose paths split (a choice in it) meets itself again first, so the
+            // join below counts it once.
+            let end = if end.len() > 1 {
+                let merged = self.add("merge", json!({ "type": "join", "mode": "first" }));
+                self.wire(&end, &merged);
+                vec![merged]
+            } else {
+                end
+            };
+            ends.extend(end);
+        }
+        self.parallel -= 1;
+        if ends.len() < 2 {
+            return ends;
+        }
+        // Home Assistant waits for every branch, however long; a join waits at most 7 days.
+        let join = self.add(
+            "together",
+            json!({ "type": "join", "mode": "all", "timeout": "7d" }),
+        );
+        self.wire(&ends, &join);
+        vec![join.clone(), format!("{join}:timeout")]
+    }
+
+    /// Variables with fixed values, each a `set` step. One worked out by a template is refused
+    /// in an action; the automation's own (`top`) are left out, and said only when read.
+    fn variables(&mut self, variables: &Value, mut tails: Vec<String>, top: bool) -> Vec<String> {
+        let Some(variables) = variables.as_object() else {
+            self.miss(format!("variables written as {variables}"));
+            return tails;
+        };
+        for (name, value) in variables {
+            if templated(value) {
+                if top {
+                    self.templated_variables.insert(name.clone());
+                } else {
+                    self.miss(format!(
+                        "the variable `{name}` is worked out by a template, which Irori does not run"
+                    ));
+                }
+                continue;
+            }
+            if irori_types::ObjectId::try_from(name.as_str()).is_err() {
+                self.miss(format!(
+                    "the variable `{name}`: Irori supports only lowercase letters, digits and `_` in its name"
+                ));
+                continue;
+            }
+            let Some(expr) = literal(value) else {
+                self.miss(format!(
+                    "the variable `{name}` holds {value}: Irori supports a number, true or false, or text"
+                ));
+                continue;
+            };
+            self.fixed_variables.insert(name.clone(), value.clone());
+            let id = self.add("var", json!({ "type": "set", "name": name, "expr": expr }));
+            self.wire(&tails, &id);
+            tails = vec![id];
+        }
+        tails
+    }
+
+    /// `wait_template`: a wait for its template to hold, as Home Assistant's goes on at once when
+    /// it holds already. Without a `timeout` it waits 7 days, the most a wait can.
+    fn wait_template(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
+        let keys = [
+            "wait_template",
+            "timeout",
+            "continue_on_timeout",
+            "alias",
+            "enabled",
+        ];
+        if let Some(extra) = unknown_key(action, &keys) {
+            self.miss(format!("a `wait_template` with `{extra}`"));
+            return tails;
+        }
+        let Some(expr) = action["wait_template"]
+            .as_str()
+            .and_then(|text| self.template(text))
+        else {
+            if !action["wait_template"].is_string() {
+                self.miss("a `wait_template` Irori cannot read");
+            }
+            return tails;
+        };
+        let timeout = match duration(action.get("timeout").unwrap_or(&Value::Null)) {
+            Ok(Some(timeout)) if !timeout.starts_with('-') => timeout,
+            Ok(_) => "7d".to_owned(),
+            Err(why) => {
+                self.miss(format!("a `wait_template` that times out after {why}"));
+                return tails;
+            }
+        };
+        let id = self.add(
+            "until",
+            json!({ "type": "wait", "until": { "type": "expr", "expr": expr }, "timeout": timeout }),
+        );
+        self.wire(&tails, &id);
+        if action.get("continue_on_timeout") == Some(&Value::Bool(false)) {
+            // Home Assistant stops there.
+            vec![format!("{id}:matched")]
+        } else {
+            vec![format!("{id}:matched"), format!("{id}:timeout")]
+        }
+    }
+
     /// One action, after `tails`: answers where the next one goes.
     fn action(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
-        if templated(action) {
+        // A script waits for flows that call flows, whatever it is given.
+        if let Some((service, name)) = action
+            .get("action")
+            .or_else(|| action.get("service"))
+            .and_then(Value::as_str)
+            .and_then(|service| Some((service, service.strip_prefix("script.")?)))
+        {
+            self.script(action, service, name);
+            return tails;
+        }
+        // Steps that hold other steps: each part is read on its own.
+        if action.get("choose").is_some() {
+            return self.choose(action, tails);
+        }
+        if action.get("if").is_some() {
+            return self.if_then(action, tails);
+        }
+        if action.get("parallel").is_some() {
+            return self.parallel(action, tails);
+        }
+        if action.get("sequence").is_some() {
+            return self.sequence(items(action, &["sequence"]), tails);
+        }
+        if let Some(variables) = action.get("variables") {
+            return self.variables(variables, tails, false);
+        }
+        if action.get("wait_template").is_some() {
+            return self.wait_template(action, tails);
+        }
+        // A condition step and a `wait_template` read their templates themselves.
+        if templated(action)
+            && action.get("condition").is_none()
+            && action.get("wait_template").is_none()
+        {
             self.miss("an action that uses a template, which Irori does not run");
             return tails;
         }
@@ -1160,6 +1633,13 @@ impl Build<'_, '_> {
                 }
             };
         }
+        if self.parallel > 0 && (action.get("condition").is_some() || action.get("stop").is_some())
+        {
+            self.miss(
+                "a `condition` or `stop` step inside `parallel`, which this import does not support yet",
+            );
+            return tails;
+        }
         if action.get("condition").is_some() {
             let Some(condition) = self.condition(action) else {
                 return tails;
@@ -1184,18 +1664,52 @@ impl Build<'_, '_> {
                     .find(|key| !["alias", "enabled", "continue_on_error"].contains(&key.as_str()))
             })
             .map_or("an action", String::as_str);
+        if what == "repeat" {
+            self.wait(
+                Waits::ReusableFlows,
+                "a repeat: it can be imported once flows can repeat steps",
+            );
+            return tails;
+        }
         self.miss(match what {
-            "choose" | "if" => {
-                "a choice between actions (`choose`/`if`), which this import does not support yet"
-                    .to_owned()
-            }
-            "repeat" => "a repeat, which Irori flows do not have yet".to_owned(),
-            "wait_for_trigger" | "wait_template" => {
+            "wait_for_trigger" => {
                 format!("a `{what}`, which this import does not support yet")
             }
             other => format!("Home Assistant's `{other}` action, which Irori flows do not have"),
         });
         tails
+    }
+
+    /// A call to one of Home Assistant's scripts: `script.turn_on` on some, or `script.<name>`.
+    /// Scripts come over as flows that other flows call, which Irori does not have yet.
+    fn script(&mut self, action: &Value, service: &str, name: &str) {
+        let scripts = if ["turn_on", "turn_off", "toggle"].contains(&name) {
+            action
+                .get("target")
+                .and_then(|target| target.get("entity_id"))
+                .or_else(|| action.get("entity_id"))
+                .or_else(|| action.get("data").and_then(|data| data.get("entity_id")))
+                .and_then(texts)
+                .unwrap_or_default()
+        } else {
+            vec![service.to_owned()]
+        };
+        for script in &scripts {
+            self.entities
+                .insert(script.clone(), Match::Waiting(Waits::ReusableFlows));
+        }
+        let which: Vec<String> = scripts.iter().map(|s| format!("`{s}`")).collect();
+        self.wait(
+            Waits::ReusableFlows,
+            if which.is_empty() {
+                format!("`{service}`: scripts can be imported once a flow can call another flow")
+            } else {
+                format!(
+                    "it runs the script {}: scripts can be imported once a flow can call another flow",
+                    which.join(", ")
+                )
+            },
+        );
     }
 
     /// A service call on each entity it targets, one after another.
@@ -1263,6 +1777,17 @@ impl Build<'_, '_> {
             };
             let entity = entity.clone();
             let kind = entity.capabilities.kind();
+            if domain == "light" && kind.domain() == "switch" {
+                self.entities
+                    .insert(ha.clone(), Match::Waiting(Waits::SwitchAsLight));
+                self.wait(
+                    Waits::SwitchAsLight,
+                    format!(
+                        "`{service}` on `{ha}`, which Irori has as a switch: it can be imported once a switch can be shown as a light"
+                    ),
+                );
+                continue;
+            }
             if domain != "homeassistant" && domain != kind.domain() {
                 self.miss(format!(
                     "`{service}` on `{ha}`, which Irori has as a {}",
@@ -1324,6 +1849,34 @@ impl Build<'_, '_> {
                 None
             }
         }
+    }
+}
+
+/// Whether every entity `item` names is one of Home Assistant's event entities.
+fn on_event_entities(item: &Value) -> bool {
+    texts(item.get("entity_id").unwrap_or(&Value::Null))
+        .is_some_and(|ids| !ids.is_empty() && ids.iter().all(|id| id.starts_with("event.")))
+}
+
+/// Whether a `not_to` or `not_from` names only `unavailable` and `unknown`.
+fn only_unavailable(value: &Value) -> bool {
+    texts(value).is_some_and(|states| {
+        states
+            .iter()
+            .all(|state| state == "unavailable" || state == "unknown")
+    })
+}
+
+/// A fixed value as an expression: a number, true or false, or text.
+fn literal(value: &Value) -> Option<String> {
+    match value {
+        Value::Bool(on) => Some(on.to_string()),
+        Value::Number(n) => n.as_f64().filter(|n| n.is_finite()).map(|n| n.to_string()),
+        Value::String(text) => Some(format!(
+            "'{}'",
+            text.replace('\\', "\\\\").replace('\'', "\\'")
+        )),
+        _ => None,
     }
 }
 

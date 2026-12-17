@@ -27,6 +27,16 @@ fn registry() -> MapRegistry {
                 "name": "Hall lux",
                 "capabilities": { "kind": "sensor", "value_type": "number", "device_class": "illuminance", "unit": "lx" },
             })),
+            entity(json!({
+                "id": "switch.lamp_plug", "protocol": "homeassistant", "unique_id": "r-lamp-plug",
+                "name": "Lamp plug",
+                "capabilities": { "kind": "switch" },
+            })),
+            entity(json!({
+                "id": "event.hall_button", "protocol": "homeassistant", "unique_id": "r-hall-button",
+                "name": "Hall button",
+                "capabilities": { "kind": "event", "event_types": ["single", "double"], "device_class": "button" },
+            })),
             // The same kind of thing from elsewhere: never taken for Home Assistant's.
             entity(json!({
                 "id": "light.hall_native", "protocol": "esphome", "unique_id": "r-kitchen",
@@ -47,6 +57,8 @@ fn brought() -> BTreeMap<String, String> {
         ("binary_sensor.hall_motion", "r-hall-motion"),
         ("sensor.hall_lux", "r-hall-lux"),
         ("light.kitchen", "r-kitchen"),
+        ("event.hall_button", "r-hall-button"),
+        ("switch.lamp_plug", "r-lamp-plug"),
     ]
     .into_iter()
     .map(|(a, b)| (a.to_owned(), b.to_owned()))
@@ -273,7 +285,7 @@ fn what_cant_come_over_is_listed_and_nothing_is_made() {
         "`mqtt` trigger",
         "template",
         "`zone` condition",
-        "choice between actions",
+        "a `choose` with 0 options",
         "`light.kitchen` is not in this home yet",
         "on a whole area",
         "`notify.mobile_app` on no entity",
@@ -565,4 +577,507 @@ fn a_mode_max_is_said_as_written_and_each_reason_once() {
         .filter(|why| why.contains("binary_sensor.nowhere"))
         .count();
     assert_eq!(nowhere, 1, "{missing:?}");
+}
+
+/// What a check reports: each entity with what it matched, and each reason with whether it only
+/// waits for something.
+fn report(setup: Value) -> (Result<Flow, NotTranslated>, Report) {
+    let registry = registry();
+    let home = Home::new(&registry, brought());
+    translate_reporting(
+        &setup,
+        &automation(),
+        RuleId::try_from("hall_light_on_motion").expect("an id"),
+        &home,
+    )
+}
+
+#[test]
+fn a_check_names_each_entity_and_what_it_matched() {
+    let (result, report) = report(json!({
+        "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on" }],
+        "actions": [
+            { "action": "light.turn_on", "target": { "entity_id": ["light.hall_ceiling", "light.kitchen", "light.porch"] } },
+        ],
+    }));
+    assert!(result.is_err());
+    assert_eq!(
+        report.entities,
+        BTreeMap::from([
+            (
+                "binary_sensor.hall_motion".to_owned(),
+                Match::Matched("binary_sensor.hall_motion".to_owned())
+            ),
+            (
+                "light.hall_ceiling".to_owned(),
+                Match::Matched("light.hall".to_owned())
+            ),
+            ("light.kitchen".to_owned(), Match::NeedsDevice),
+            ("light.porch".to_owned(), Match::NotImported),
+        ])
+    );
+    // The held one only needs its device; the one never brought over is in the way.
+    assert!(!report.only_waiting(), "{:?}", report.reasons);
+    assert!(
+        report
+            .reasons
+            .iter()
+            .any(|reason| reason.device && reason.why.contains("light.kitchen"))
+    );
+}
+
+#[test]
+fn scripts_and_repeats_wait_for_flows_that_call_flows() {
+    let (result, report) = report(json!({
+        "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on" }],
+        "actions": [
+            { "action": "script.turn_on", "target": { "entity_id": "script.announce" } },
+            { "action": "script.feed", "data": { "portion": "{{ 2 }}" } },
+            { "repeat": { "count": 3, "sequence": [{ "action": "light.toggle", "target": { "entity_id": "light.hall_ceiling" } }] } },
+        ],
+    }));
+    let Err(NotTranslated::Untranslatable(said)) = result else {
+        panic!("refused");
+    };
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(report.only_waiting(), "{:?}", report.reasons);
+    assert!(
+        report
+            .reasons
+            .iter()
+            .all(|reason| reason.waits == Some(Waits::ReusableFlows))
+    );
+    assert_eq!(
+        report.entities.get("script.announce"),
+        Some(&Match::Waiting(Waits::ReusableFlows))
+    );
+    assert_eq!(
+        report.entities.get("script.feed"),
+        Some(&Match::Waiting(Waits::ReusableFlows))
+    );
+    // Something refused besides: no longer only waiting.
+    let (_, report) = self::report(json!({
+        "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on" }],
+        "actions": [
+            { "action": "script.announce" },
+            { "action": "light.turn_on", "target": { "area_id": "hall" } },
+        ],
+    }));
+    assert!(!report.only_waiting(), "{:?}", report.reasons);
+}
+
+/// The flow's nodes and wires, once the checker has found no error in it.
+fn graph(flow: &Flow) -> (Value, Value) {
+    let errors: Vec<_> = irori_flows::validate::check(flow, &registry())
+        .into_iter()
+        .filter(|problem| problem.is_error())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let value = serde_json::to_value(flow).expect("json");
+    (value["nodes"].clone(), value["wires"].clone())
+}
+
+const MOTION: &str =
+    r#"{ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on" }"#;
+
+fn on_motion(actions: Value) -> Value {
+    json!({
+        "triggers": [serde_json::from_str::<Value>(MOTION).expect("json")],
+        "actions": actions,
+    })
+}
+
+#[test]
+fn a_choose_is_a_switch_whose_paths_meet_again() {
+    let flow = bring(on_motion(json!([
+        { "choose": [
+            {
+                "conditions": [{ "condition": "numeric_state", "entity_id": "sensor.hall_lux", "below": 30 }],
+                "sequence": [{ "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } }],
+            },
+            {
+                "conditions": [
+                    { "condition": "state", "entity_id": "light.hall_ceiling", "state": "on" },
+                    { "condition": "time", "after": "22:00:00" },
+                ],
+                "sequence": [{ "action": "light.turn_off", "target": { "entity_id": "light.hall_ceiling" } }],
+            },
+        ],
+        "default": [{ "delay": "00:00:05" }] },
+        { "action": "light.toggle", "target": { "entity_id": "light.hall_ceiling" } },
+    ])))
+    .expect("a flow");
+    let (nodes, wires) = graph(&flow);
+    assert_eq!(
+        nodes["choose_1"],
+        json!({ "type": "switch", "cases": [
+            { "type": "expr", "expr": "num('sensor.hall_lux') < 30" },
+            { "type": "all", "conditions": [
+                { "type": "state", "entity": "light.hall", "is": true },
+                { "type": "time", "after": "22:00" },
+            ] },
+        ] })
+    );
+    assert_eq!(
+        wires,
+        json!([
+            ["when_1", "choose_1"],
+            ["choose_1:case_1", "do_1"],
+            ["choose_1:case_2", "do_2"],
+            ["choose_1:else", "wait_1"],
+            ["do_1", "do_3"],
+            ["do_2", "do_3"],
+            ["wait_1", "do_3"],
+        ])
+    );
+    // Without a default, nothing chosen goes straight on.
+    let flow = bring(on_motion(json!([
+        { "choose": [{
+            "conditions": { "condition": "state", "entity_id": "binary_sensor.hall_motion", "state": "on" },
+            "sequence": { "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } },
+        }] },
+        { "action": "light.turn_off", "target": { "entity_id": "light.hall_ceiling" } },
+    ])))
+    .expect("a flow");
+    let (_, wires) = graph(&flow);
+    assert_eq!(
+        wires,
+        json!([
+            ["when_1", "choose_1"],
+            ["choose_1:case_1", "do_1"],
+            ["do_1", "do_2"],
+            ["choose_1:else", "do_2"],
+        ])
+    );
+}
+
+#[test]
+fn an_if_is_a_gate_with_then_and_else() {
+    let flow = bring(on_motion(json!([
+        { "if": [{ "condition": "state", "entity_id": "light.hall_ceiling", "state": "off" }],
+          "then": [{ "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } }],
+          "else": [{ "stop": "already on" }] },
+        { "delay": { "seconds": 30 } },
+    ])))
+    .expect("a flow");
+    let (nodes, wires) = graph(&flow);
+    assert_eq!(
+        nodes["check_1"],
+        json!({ "type": "gate", "condition": { "type": "state", "entity": "light.hall", "is": false } })
+    );
+    assert_eq!(
+        wires,
+        json!([
+            ["when_1", "check_1"],
+            ["check_1:yes", "do_1"],
+            ["check_1:no", "end_1"],
+            ["do_1", "wait_1"],
+        ])
+    );
+    // Without an else, the no goes on to what follows.
+    let flow = bring(on_motion(json!([
+        { "if": { "condition": "state", "entity_id": "light.hall_ceiling", "state": "off" },
+          "then": { "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } } },
+        { "delay": { "seconds": 30 } },
+    ])))
+    .expect("a flow");
+    let (_, wires) = graph(&flow);
+    assert_eq!(
+        wires,
+        json!([
+            ["when_1", "check_1"],
+            ["check_1:yes", "do_1"],
+            ["do_1", "wait_1"],
+            ["check_1:no", "wait_1"],
+        ])
+    );
+}
+
+#[test]
+fn parallel_branches_meet_at_a_join() {
+    let flow = bring(on_motion(json!([
+        { "parallel": [
+            { "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } },
+            { "sequence": [
+                { "delay": { "seconds": 5 } },
+                { "if": [{ "condition": "numeric_state", "entity_id": "sensor.hall_lux", "below": 10 }],
+                  "then": [{ "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" }, "data": { "brightness_pct": 100 } }] },
+            ] },
+        ] },
+        { "action": "light.turn_off", "target": { "entity_id": "light.hall_ceiling" } },
+    ])))
+    .expect("a flow");
+    let (nodes, wires) = graph(&flow);
+    assert_eq!(
+        nodes["together_1"],
+        json!({ "type": "join", "mode": "all", "timeout": "7d" })
+    );
+    assert_eq!(nodes["merge_1"], json!({ "type": "join", "mode": "first" }));
+    assert_eq!(
+        wires,
+        json!([
+            ["when_1", "do_1"],
+            ["when_1", "wait_1"],
+            ["wait_1", "check_1"],
+            ["check_1:yes", "do_2"],
+            ["do_2", "merge_1"],
+            ["check_1:no", "merge_1"],
+            ["do_1", "together_1"],
+            ["merge_1", "together_1"],
+            ["together_1", "do_3"],
+            ["together_1:timeout", "do_3"],
+        ])
+    );
+    // A condition or a stop in a branch is refused: whether the others go on is not settled.
+    let said = bring(on_motion(json!([
+        { "parallel": [
+            { "condition": "state", "entity_id": "light.hall_ceiling", "state": "on" },
+            { "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } },
+        ] },
+    ])))
+    .expect_err("refused");
+    assert!(said[0].contains("inside `parallel`"), "{said:?}");
+}
+
+#[test]
+fn fixed_variables_are_set_and_templated_ones_are_said() {
+    let flow = bring(json!({
+        "triggers": [serde_json::from_str::<Value>(MOTION).expect("json")],
+        "variables": { "level": 40, "room": "hall's", "worked_out": "{{ 1 + 1 }}" },
+        "actions": [
+            { "variables": { "late": true } },
+            { "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } },
+        ],
+    }))
+    .expect("a flow");
+    let (nodes, wires) = graph(&flow);
+    assert_eq!(
+        nodes["var_1"],
+        json!({ "type": "set", "name": "level", "expr": "40" })
+    );
+    assert_eq!(
+        nodes["var_2"],
+        json!({ "type": "set", "name": "room", "expr": "'hall\\'s'" })
+    );
+    assert_eq!(
+        nodes["var_3"],
+        json!({ "type": "set", "name": "late", "expr": "true" })
+    );
+    assert_eq!(
+        wires,
+        json!([
+            ["when_1", "var_1"],
+            ["var_1", "var_2"],
+            ["var_2", "var_3"],
+            ["var_3", "do_1"],
+        ])
+    );
+    let said = bring(on_motion(json!([
+        { "variables": { "later": "{{ now() }}", "list": [1, 2] } },
+        { "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } },
+    ])))
+    .expect_err("refused");
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said[0].contains("`later` is worked out by a template"),
+        "{said:?}"
+    );
+    assert!(said[1].contains("`list` holds [1,2]"), "{said:?}");
+}
+
+#[test]
+fn a_button_press_is_a_trigger_on_its_event_entity() {
+    let flow = bring(json!({
+        "triggers": [
+            { "trigger": "state", "entity_id": "event.hall_button", "attribute": "event_type", "to": "double" },
+            { "trigger": "state", "entity_id": "event.hall_button", "not_from": ["unavailable", "unknown"] },
+        ],
+        "actions": [{ "action": "light.toggle", "target": { "entity_id": "light.hall_ceiling" } }],
+    }))
+    .expect("a flow");
+    let (nodes, _) = graph(&flow);
+    assert_eq!(
+        nodes["when_1"],
+        json!({ "type": "trigger", "trigger": { "type": "state", "entity": "event.hall_button", "to": "double" } })
+    );
+    assert_eq!(
+        nodes["when_2"],
+        json!({ "type": "trigger", "trigger": { "type": "state", "entity": "event.hall_button" } })
+    );
+    // An event type it doesn't have, or its state (a time), is said.
+    for trigger in [
+        json!({ "trigger": "state", "entity_id": "event.hall_button", "attribute": "event_type", "to": "triple" }),
+        json!({ "trigger": "state", "entity_id": "event.hall_button", "to": "2026-12-17T10:00:00+00:00" }),
+        json!({ "trigger": "state", "entity_id": "event.hall_button", "not_from": "single" }),
+        json!({ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "attribute": "event_type" }),
+    ] {
+        let said = bring(json!({
+            "triggers": [trigger],
+            "actions": [{ "action": "light.toggle", "target": { "entity_id": "light.hall_ceiling" } }],
+        }));
+        assert!(said.is_err(), "{trigger} came over");
+    }
+}
+
+/// The expression a template condition comes over as, checked by the flow checker.
+fn template_condition(template: &str) -> Result<String, Vec<String>> {
+    let flow = bring(json!({
+        "triggers": [serde_json::from_str::<Value>(MOTION).expect("json")],
+        "variables": { "limit": 30, "label": "dim" },
+        "conditions": [{ "condition": "template", "value_template": template }],
+        "actions": [{ "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } }],
+    }))?;
+    let (nodes, _) = graph(&flow);
+    Ok(nodes["check_1"]["condition"]["expr"]
+        .as_str()
+        .expect("an expression")
+        .to_owned())
+}
+
+#[test]
+fn a_simple_template_condition_comes_over_as_an_expression() {
+    for (template, expr) in [
+        (
+            "{{ states('sensor.hall_lux') | float < 30 and is_state('light.hall_ceiling', 'off') }}",
+            "(num('sensor.hall_lux') < 30) && (!on('light.hall'))",
+        ),
+        (
+            "{{ states('light.hall_ceiling') == 'on' or is_state('binary_sensor.hall_motion', 'off') }}",
+            "(on('light.hall')) || (!on('binary_sensor.hall_motion'))",
+        ),
+        ("{{ not (now().hour > 6) }}", "!(hour() > 6)"),
+        ("{{ now().hour >= 22 }}", "hour() >= 22"),
+        (
+            "{{ states('sensor.hall_lux')|float < limit - 5 }}",
+            "num('sensor.hall_lux') < (var('limit')) - (5)",
+        ),
+        (
+            "{{ is_state('event.hall_button', ['single', 'double']) }}",
+            "(text('event.hall_button') == 'single' || text('event.hall_button') == 'double')",
+        ),
+        ("{{ label != 'bright' }}", "var('label') != 'bright'"),
+    ] {
+        match template_condition(template) {
+            Ok(said) => assert_eq!(said, expr, "{template}"),
+            Err(why) => panic!("{template} refused: {why:?}"),
+        }
+    }
+}
+
+#[test]
+fn templates_outside_the_subset_are_refused_and_said() {
+    for (template, said) in [
+        (
+            "{{ states('sensor.hall_lux') | float(0) < 30 }}",
+            "default for an unavailable entity",
+        ),
+        ("{{ states('sensor.hall_lux') | int < 30 }}", "`int`"),
+        (
+            "{{ trigger.to_state.state == 'on' }}",
+            "`trigger.to_state.state`",
+        ),
+        ("{% if true %}yes{% endif %}", "`{% … %}`"),
+        ("{{ states('sensor.hall_lux') < 30 }}", "not numbers"),
+        (
+            "{{ states('sensor.hall_lux') | float }}",
+            "not true or false",
+        ),
+        (
+            "{{ is_state('light.porch', 'on') }}",
+            "`light.porch` is not imported",
+        ),
+        (
+            "{{ is_state('light.hall_ceiling', 'dim') }}",
+            "Irori cannot detect",
+        ),
+        (
+            "{{ states.light.hall_ceiling.state == 'on' }}",
+            "`states.light.hall_ceiling.state`",
+        ),
+        ("{{ 'on' in ['on'] }}", "`in`"),
+        (
+            "{{ not is_state('light.hall_ceiling', 'on') }}",
+            "while it is unavailable",
+        ),
+        (
+            "{{ states('light.hall_ceiling') != 'on' }}",
+            "while it is unavailable",
+        ),
+        (
+            "{{ states('sensor.hall_lux') | float != 3 }}",
+            "while it is unavailable",
+        ),
+    ] {
+        let why = template_condition(template).expect_err(template).join("\n");
+        assert!(
+            why.contains(said),
+            "{template}: {said} is not said in {why}"
+        );
+    }
+}
+
+#[test]
+fn a_wait_template_is_a_wait_on_its_expression() {
+    let flow = bring(on_motion(json!([
+        { "wait_template": "{{ is_state('binary_sensor.hall_motion', 'off') }}", "timeout": "00:10:00", "continue_on_timeout": false },
+        { "action": "light.turn_off", "target": { "entity_id": "light.hall_ceiling" } },
+        { "wait_template": "{{ is_state('binary_sensor.hall_motion', 'on') }}" },
+        { "condition": "{{ states('sensor.hall_lux') | float > 5 }}" },
+    ])))
+    .expect("a flow");
+    let (nodes, wires) = graph(&flow);
+    assert_eq!(
+        nodes["until_1"],
+        json!({ "type": "wait", "until": { "type": "expr", "expr": "!on('binary_sensor.hall_motion')" }, "timeout": "10m" })
+    );
+    assert_eq!(nodes["until_2"]["timeout"], "7d");
+    assert_eq!(
+        nodes["check_1"],
+        json!({ "type": "gate", "condition": { "type": "expr", "expr": "num('sensor.hall_lux') > 5" } })
+    );
+    assert_eq!(
+        wires,
+        json!([
+            ["when_1", "until_1"],
+            ["until_1:matched", "do_1"],
+            ["do_1", "until_2"],
+            ["until_2:matched", "check_1"],
+            ["until_2:timeout", "check_1"],
+        ])
+    );
+}
+
+#[test]
+fn steps_after_a_trigger_that_cant_be_read_are_still_reported() {
+    let (result, report) = report(json!({
+        "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.garden", "to": "on" }],
+        "actions": [
+            { "action": "light.turn_on", "target": { "entity_id": "light.kitchen" } },
+            { "action": "script.announce" },
+        ],
+    }));
+    assert!(result.is_err());
+    assert_eq!(
+        report.entities.keys().collect::<Vec<_>>(),
+        ["binary_sensor.garden", "light.kitchen", "script.announce"]
+    );
+}
+
+#[test]
+fn a_light_command_to_a_switch_waits_for_switches_shown_as_lights() {
+    let (result, report) = report(on_motion(json!([
+        { "action": "light.turn_on", "target": { "entity_id": "switch.lamp_plug" } },
+    ])));
+    assert!(result.is_err());
+    assert!(report.only_waiting(), "{:?}", report.reasons);
+    assert_eq!(report.reasons[0].waits, Some(Waits::SwitchAsLight));
+    assert_eq!(
+        report.entities.get("switch.lamp_plug"),
+        Some(&Match::Waiting(Waits::SwitchAsLight))
+    );
+    // A switch's own command still comes over.
+    bring(on_motion(json!([
+        { "action": "switch.turn_on", "target": { "entity_id": "switch.lamp_plug" } },
+    ])))
+    .expect("a flow");
 }
