@@ -640,7 +640,8 @@ read by the assistant in the `irori` binary, not by the shared loader in `irori-
 file that does not parse is logged and treated as absent.
 
 ```toml
-mode = "off"            # "off", "local", "cloud", or "subscription"
+mode = "off"            # the default connection: "off", "local", "cloud", or "subscription"
+connections = []        # the connections that are set up, such as ["local", "cloud"]
 instructions = ""       # what the assistant is told to keep to, in your words; left out when empty
 
 [local]
@@ -654,8 +655,29 @@ model = ""
 
 [subscription]
 model = ""              # a Claude Code alias such as "sonnet", or a full name; empty is its default
-effort = ""             # "low", "medium", "high", "xhigh", "max"; empty is its default
 ```
+
+You can set up one connection of each type: a model on this machine, a cloud model and Claude
+Code. `connections` lists them. `mode` names the default one. A file with no `connections` has
+one set-up connection, the one in `mode`. `mode = "off"` turns the assistant off and keeps the
+list.
+
+Each chat has a list to select the connection, when more than one is ready, and a list to select
+the effort, when the model has effort levels. The browser keeps the two selections. Everyone who
+can ask a question can use each set-up connection, which includes a cloud model that costs you
+money. With no effort selected, Irori sends no effort and the model uses its own default.
+Irori knows the effort levels of these models:
+
+| Connection | Effort levels |
+|---|---|
+| Claude Code | `low`, `medium`, `high`, `xhigh`, `max` |
+| `anthropic` | the levels that Anthropic reports for the model |
+| `grok` | `low`, `medium`, `high` for Grok 4.5 to 4.7; `low`, `medium` for Grok 4.3 |
+| Ollama | the levels that Ollama reports for the model; most small models have none |
+| `openai`, `compatible` | none |
+
+With an effort selected, an Anthropic answer can be up to 16000 tokens long, because thinking is
+part of that length.
 
 `local.tag` is a name Ollama already understands (`qwen3:1.7b`, any other tag from the
 Ollama library, or `hf.co/<user>/<repo>` for a GGUF on Hugging Face). The address of a model's
@@ -669,7 +691,7 @@ installed yourself is used as it is and never removed. Unpacking needs `tar`, an
 Linux. A tag that is larger than the free memory on the machine can be downloaded and still
 not be used.
 
-`mode = "subscription"` sends questions to Claude Code, the `claude` program, on the Irori
+The `subscription` connection sends questions to Claude Code, the `claude` program, on the Irori
 machine. Claude Code is signed in to your Claude plan. Irori starts the program and reads its
 output. Irori does not read, copy or keep the Claude sign-in. Irori does not connect to
 Anthropic. Irori turns off the tools of Claude Code. It describes its own tools in the prompt and

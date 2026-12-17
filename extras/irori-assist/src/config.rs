@@ -59,6 +59,51 @@ pub enum Mode {
     Subscription,
 }
 
+/// The effort levels a cloud model takes, where they are known from its name. Anthropic says
+/// them itself (see [`anthropic_efforts`]). For OpenAI and compatible endpoints Irori has no
+/// way to know, so it offers none.
+pub fn named_efforts(preset: CloudPreset, model: &str) -> Vec<String> {
+    let levels: &[&str] = match preset {
+        CloudPreset::Grok if model.starts_with("grok-4.3") => &["low", "medium"],
+        CloudPreset::Grok
+            if ["grok-4.5", "grok-4.6", "grok-4.7"]
+                .iter()
+                .any(|name| model.starts_with(name)) =>
+        {
+            &["low", "medium", "high"]
+        }
+        _ => &[],
+    };
+    levels.iter().map(|level| (*level).to_owned()).collect()
+}
+
+/// The effort levels in Anthropic's description of one model (`GET /v1/models/{id}`).
+pub fn anthropic_efforts(model: &serde_json::Value) -> Vec<String> {
+    let effort = &model["capabilities"]["effort"];
+    EFFORTS
+        .iter()
+        .filter(|level| {
+            let said = &effort[**level];
+            said.as_bool() == Some(true) || said["supported"].as_bool() == Some(true)
+        })
+        .map(|level| (*level).to_owned())
+        .collect()
+}
+
+/// The effort levels in Ollama's description of a model (`/api/show`). A model that only turns
+/// thinking on and off has none.
+pub fn ollama_efforts(model: &serde_json::Value) -> Vec<String> {
+    let Some(values) = model["thinking"]["values"].as_array() else {
+        return Vec::new();
+    };
+    values
+        .iter()
+        .filter_map(|value| value.as_str())
+        .filter(|level| EFFORTS.contains(level))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// A cloud preset. `Compatible` is any OpenAI-shaped endpoint the person names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,8 +135,12 @@ impl CloudPreset {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssistantFile {
+    /// The connection a chat starts on. `off` turns the whole assistant off.
     #[serde(default)]
     pub mode: Mode,
+    /// The connections that are set up. A chat can use any of them. The default is always one.
+    #[serde(default)]
+    pub connections: Vec<Mode>,
     /// What the person wants the assistant to keep to in every conversation, in their words.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub instructions: String,
@@ -103,15 +152,15 @@ pub struct AssistantFile {
     pub subscription: SubscriptionFile,
 }
 
-/// What Irori asks of Claude Code. Both are left empty to use Claude Code's own defaults.
+/// What Irori asks of Claude Code. An empty model is Claude Code's own default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SubscriptionFile {
     /// A model alias such as `sonnet` or `opus`, or a full model name.
     #[serde(default)]
     pub model: String,
-    /// One of [`EFFORTS`].
-    #[serde(default)]
+    /// Read so that a file from an early version still loads. Effort is now chosen in each chat.
+    #[serde(default, skip_serializing)]
     pub effort: String,
 }
 
@@ -170,6 +219,7 @@ impl Default for AssistantFile {
     fn default() -> Self {
         Self {
             mode: Mode::Off,
+            connections: Vec::new(),
             instructions: String::new(),
             local: LocalFile::default(),
             cloud: CloudFile::default(),
@@ -227,12 +277,29 @@ impl AssistantFile {
                 "a Claude model is a short name such as sonnet, or a full model name".to_owned(),
             );
         }
-        self.subscription.effort = self.subscription.effort.trim().to_lowercase();
-        let effort = &self.subscription.effort;
-        if !effort.is_empty() && !EFFORTS.contains(&effort.as_str()) {
-            return Err(format!("an effort is one of {}", EFFORTS.join(", ")));
+        // A file from before there was a list has only `mode`, so the default is set up.
+        let mut connections = Vec::new();
+        for connection in self.connections.iter().copied().chain([self.mode]) {
+            if connection != Mode::Off && !connections.contains(&connection) {
+                connections.push(connection);
+            }
         }
+        self.connections = connections;
         Ok(self)
+    }
+
+    /// Whether a chat may use `connection`: it is set up and the assistant is not off.
+    pub fn offers(&self, connection: Mode) -> bool {
+        self.mode != Mode::Off
+            && (self.mode == connection || self.connections.contains(&connection))
+    }
+
+    /// Takes a connection away. When it was the default, the next one takes its place.
+    pub fn remove(&mut self, connection: Mode) {
+        self.connections.retain(|kept| *kept != connection);
+        if self.mode == connection {
+            self.mode = self.connections.first().copied().unwrap_or_default();
+        }
     }
 
     pub fn to_toml(&self) -> Result<String, String> {
@@ -248,7 +315,7 @@ impl AssistantFile {
 
 /// A cloud model is configured when the endpoint, the model name, and a key are all present.
 pub fn cloud_ready(file: &AssistantFile, has_key: bool) -> bool {
-    file.mode == Mode::Cloud
+    file.offers(Mode::Cloud)
         && has_key
         && !file.cloud.model.is_empty()
         && !file.cloud.base_url.is_empty()
@@ -321,8 +388,8 @@ mod tests {
         .expect("a valid file");
         assert_eq!(file.mode, Mode::Subscription);
         assert_eq!(file.subscription.model, "sonnet");
-        assert_eq!(file.subscription.effort, "high");
-        assert!(AssistantFile::parse("[subscription]\neffort = \"extreme\"").is_err());
+        // The effort an early version wrote is read, and not written again.
+        assert!(!file.to_toml().expect("toml").contains("effort"));
         assert!(AssistantFile::parse("[subscription]\nmodel = \"a b; rm\"").is_err());
         assert!(AssistantFile::parse("[subscription]\nmodel = \"--verbose\"").is_err());
         assert!(
@@ -331,6 +398,39 @@ mod tests {
                 .expect("toml")
                 .contains("[subscription]")
         );
+    }
+
+    #[test]
+    fn the_default_is_always_set_up_and_removing_it_moves_it() {
+        let file = AssistantFile::parse("mode = \"cloud\"").expect("an older file");
+        assert_eq!(file.connections, [Mode::Cloud]);
+        let mut file = AssistantFile::parse(
+            "mode = \"local\"\nconnections = [\"subscription\", \"off\", \"subscription\"]",
+        )
+        .expect("a list");
+        assert_eq!(file.connections, [Mode::Subscription, Mode::Local]);
+        assert!(file.offers(Mode::Subscription) && !file.offers(Mode::Cloud));
+        file.remove(Mode::Local);
+        assert_eq!(file.mode, Mode::Subscription);
+        file.remove(Mode::Subscription);
+        assert_eq!(file.mode, Mode::Off);
+        assert!(file.connections.is_empty());
+    }
+
+    #[test]
+    fn effort_levels_are_only_those_a_model_says_or_is_known_to_take() {
+        let said = serde_json::json!({ "capabilities": { "effort": {
+            "supported": true, "low": { "supported": true }, "high": { "supported": true },
+            "xhigh": null, "max": { "supported": false } } } });
+        assert_eq!(anthropic_efforts(&said), ["low", "high"]);
+        assert!(anthropic_efforts(&serde_json::json!({})).is_empty());
+        let thinks = serde_json::json!({ "thinking": { "values": [false, true] } });
+        assert!(ollama_efforts(&thinks).is_empty());
+        let levels = serde_json::json!({ "thinking": { "values": ["low", "medium", "high"] } });
+        assert_eq!(ollama_efforts(&levels), ["low", "medium", "high"]);
+        assert_eq!(named_efforts(CloudPreset::Grok, "grok-4.7").len(), 3);
+        assert!(named_efforts(CloudPreset::Openai, "gpt-6.1-sol").is_empty());
+        assert!(named_efforts(CloudPreset::Compatible, "grok-4.7").is_empty());
     }
 
     #[test]

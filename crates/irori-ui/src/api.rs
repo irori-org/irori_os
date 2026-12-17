@@ -1920,7 +1920,7 @@ pub async fn entity_summary(
 }
 
 /// Whether a model can answer, and the fields the Settings card edits. The key itself is absent.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct AssistantStatus {
     pub ready: bool,
     pub mode: String,
@@ -1960,6 +1960,25 @@ pub struct AssistantStatus {
     /// The person's own Claude Code, as a way to answer.
     #[serde(default)]
     pub subscription: SubscriptionStatus,
+    /// The connections that are set up, which a chat chooses between.
+    #[serde(default)]
+    pub connections: Vec<Connection>,
+}
+
+/// One set-up way to answer: `local`, `cloud` or `subscription`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Connection {
+    pub id: String,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub cloud: bool,
+    #[serde(default)]
+    pub efforts: Vec<String>,
 }
 
 /// How Claude Code stands on the machine Irori runs on.
@@ -1977,11 +1996,7 @@ pub struct SubscriptionStatus {
     #[serde(default)]
     pub model: String,
     #[serde(default)]
-    pub effort: String,
-    #[serde(default)]
     pub models: Vec<String>,
-    #[serde(default)]
-    pub efforts: Vec<String>,
     #[serde(default)]
     pub login_command: String,
     #[serde(default)]
@@ -2195,9 +2210,17 @@ pub async fn assistant_ask(
     message: &str,
     plan: Option<&Floorplan>,
     attachment: Option<&Attachment>,
+    // The connection and effort the chat chose. `None` leaves each to Irori.
+    (connection, effort): (Option<String>, Option<String>),
     on: impl FnMut(Streamed),
 ) -> Result<(), String> {
     let mut body = serde_json::json!({ "scope": scope, "message": message });
+    if let Some(connection) = connection {
+        body["connection"] = connection.into();
+    }
+    if let Some(effort) = effort {
+        body["effort"] = effort.into();
+    }
     if let Some(plan) = plan {
         body["plan"] = serde_json::to_value(plan).map_err(|error| error.to_string())?;
     }
