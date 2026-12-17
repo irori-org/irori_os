@@ -3757,6 +3757,11 @@
                                 animation: pop var(--dur-layout) var(--ease-spring) backwards; }
     .assistant-models .needs { font: .75rem var(--mono); }
     .assistant-models .needs.tight { color: var(--warn); }
+    /* The connections a chat can use: one row each, the default marked. */
+    .assistant-connections { padding-top: .9rem; border-top: 1px solid var(--line); }
+    .assistant-connections .label { color: var(--muted); font: .7rem var(--mono);
+                                    letter-spacing: .08em; text-transform: uppercase; }
+    .assistant-models li .quiet-button { flex: none; }
     .assistant-memory { display: grid; gap: .3rem; font: .75rem var(--mono); color: var(--muted); }
     .assistant-memory .bar { height: .3rem; overflow: hidden; background: var(--sunk);
                              border-radius: 999px; }
