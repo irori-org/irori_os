@@ -14,8 +14,8 @@ use irori_flow_types::trace::{
     TestKind,
 };
 use irori_flow_types::{
-    CallData, Condition, Flow, JoinMode, LimitedMode, Mode, NamedMode, Node, NodeId, Port,
-    RuleService, Trigger, TypedValue, Values, WaitUntil, Wire,
+    CallData, Condition, Flow, Given, JoinMode, LimitedMode, MAX_CALL_DEPTH, Mode, NamedMode, Node,
+    NodeId, Port, ROUND, RuleService, Trigger, TypedValue, Values, WaitUntil, Wire,
 };
 use irori_rules::clock::{self, Place};
 use irori_rules::cron::CronSpec;
@@ -29,6 +29,10 @@ pub use resume::{LATE_AT_MOST, SETTLE_AT_MOST, SavedRun};
 
 /// The most steps one run may take: fan-out can't loop, but it can multiply.
 pub const MAX_STEPS: u32 = 256;
+
+/// The most steps a run and every run it calls may take together: flows that run flows, each
+/// repeated, multiply too (`docs/specs/flows.md` §9).
+pub const MAX_TREE_STEPS: u32 = 2048;
 
 /// Where run ids come from. The extension mints ULIDs from the clock and randomness; a dry run
 /// or a backtest counts, so the same input gives the same output.
@@ -105,6 +109,8 @@ struct Firing {
     by: Option<UserId>,
     note: String,
     reads: Vec<Read>,
+    /// For a `called` trigger fired by hand: the inputs, defaults filled in.
+    inputs: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug)]
@@ -139,6 +145,18 @@ enum Doing {
         call_id: u64,
     },
     Joined,
+    /// A `run` step waiting for the run it called (of round `round`) to end.
+    Called {
+        run: ContextId,
+        round: u32,
+    },
+}
+
+/// Where a called run's outcome goes: the caller's run, and its path waiting at the `run` step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Parent {
+    run: ContextId,
+    token: u32,
 }
 
 #[derive(Debug)]
@@ -173,6 +191,21 @@ struct Run {
     settle: Option<resume::Settle>,
     /// Paths taken back after a restart: their step keeps saying so as its note changes.
     resumed: BTreeSet<u32>,
+    /// For a run a `run` step started: whose it is. Its record goes into that step when it ends.
+    parent: Option<Parent>,
+    /// How many runs deep it is: 0 for one a trigger started.
+    depth: usize,
+    /// For a run a trigger started: the steps it and every run it called have taken.
+    tree_steps: u32,
+}
+
+impl Run {
+    /// Nothing left to go on: no path, or every path parked at a join.
+    fn idle(&self) -> bool {
+        self.tokens
+            .values()
+            .all(|token| token.doing == Doing::Joined)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -485,6 +518,8 @@ impl Engine {
         for id in armed_now {
             self.flow_armed(&id, now);
         }
+        // A called run aborted with its flow sends its caller on, by `error`.
+        self.drive(now);
     }
 
     /// Whether no run is under way.
@@ -546,6 +581,7 @@ impl Engine {
                     by: None,
                     note: "Irori started".into(),
                     reads: Vec::new(),
+                    inputs: BTreeMap::new(),
                 },
                 now,
             );
@@ -639,8 +675,21 @@ impl Engine {
         by: Option<UserId>,
         now: Timestamp,
     ) -> Result<Option<ContextId>, String> {
+        self.fire_with(flow, trigger, test, by, BTreeMap::new(), now)
+    }
+
+    /// As [`Engine::fire_by`], with the inputs for a callable flow's `called` trigger.
+    pub fn fire_with(
+        &mut self,
+        flow: &RuleId,
+        trigger: &NodeId,
+        test: Option<TestKind>,
+        by: Option<UserId>,
+        inputs: BTreeMap<String, serde_json::Value>,
+        now: Timestamp,
+    ) -> Result<Option<ContextId>, String> {
         self.by_hand = by;
-        let started = self.fire(flow, trigger, test, now);
+        let started = self.fire_inputs(flow, trigger, test, inputs, now);
         self.by_hand = None;
         started
     }
@@ -654,13 +703,38 @@ impl Engine {
         test: Option<TestKind>,
         now: Timestamp,
     ) -> Result<Option<ContextId>, String> {
+        self.fire_inputs(flow, trigger, test, BTreeMap::new(), now)
+    }
+
+    fn fire_inputs(
+        &mut self,
+        flow: &RuleId,
+        trigger: &NodeId,
+        test: Option<TestKind>,
+        given: BTreeMap<String, serde_json::Value>,
+        now: Timestamp,
+    ) -> Result<Option<ContextId>, String> {
         let loaded = self
             .flows
             .get(flow)
             .ok_or_else(|| format!("there is no flow `{flow}`"))?;
-        if !matches!(loaded.flow.nodes.get(trigger), Some(Node::Trigger { .. })) {
-            return Err(format!("`{trigger}` is not a trigger of `{flow}`"));
-        }
+        let inputs = match loaded.flow.nodes.get(trigger) {
+            Some(Node::Trigger {
+                trigger: Trigger::Called {},
+            }) => loaded
+                .flow
+                .callable
+                .as_ref()
+                .ok_or_else(|| format!("`{flow}` is not callable"))?
+                .fill(given)?,
+            Some(Node::Trigger { .. }) if given.is_empty() => BTreeMap::new(),
+            Some(Node::Trigger { .. }) => {
+                return Err(format!(
+                    "`{trigger}` takes no inputs: only a `called` trigger does"
+                ));
+            }
+            _ => return Err(format!("`{trigger}` is not a trigger of `{flow}`")),
+        };
         match &loaded.armed {
             Armed::Armed => {}
             Armed::Disabled => return Err(format!("`{flow}` is turned off")),
@@ -675,6 +749,7 @@ impl Engine {
                 by: self.by_hand.clone().filter(|_| test.is_some()),
                 note: "fired by hand".into(),
                 reads: Vec::new(),
+                inputs,
             },
             now,
         );
@@ -684,7 +759,11 @@ impl Engine {
 
     /// Cuts a run short. `false` if there's no such run going.
     pub fn cancel(&mut self, run: &ContextId, now: Timestamp) -> bool {
-        let found = self.runs.contains_key(run);
+        // A run another flow called is cancelled with the run that called it.
+        let found = self.runs.get(run).is_some_and(|run| run.parent.is_none());
+        if !found {
+            return false;
+        }
         self.finish(
             run,
             Some(Outcome::Aborted {
@@ -698,7 +777,34 @@ impl Engine {
 
     /// The records of the runs in progress, as far as each has got.
     pub fn in_progress(&self) -> Vec<RunRecord> {
-        self.runs.values().map(|run| run.record.clone()).collect()
+        self.runs
+            .values()
+            .filter(|run| run.parent.is_none())
+            .map(|run| self.record_of(run))
+            .collect()
+    }
+
+    /// A run's record so far, with the runs its `run` steps are waiting for inside those steps.
+    fn record_of(&self, run: &Run) -> RunRecord {
+        let mut record = run.record.clone();
+        for token in run.tokens.values() {
+            if let Doing::Called { run: child, .. } = &token.doing
+                && let Some(child) = self.runs.get(child)
+                && let Some(step) = token.step.and_then(|i| record.steps.get_mut(i))
+            {
+                step.called.push(self.record_of(child));
+            }
+        }
+        record
+    }
+
+    /// The run a trigger started that `run` is part of: itself, or the caller of its caller…
+    pub fn root_of(&self, run: &ContextId) -> ContextId {
+        let mut at = run.clone();
+        while let Some(parent) = self.runs.get(&at).and_then(|run| run.parent.as_ref()) {
+            at = parent.run.clone();
+        }
+        at
     }
 
     /// The engine is going away. A run that is only waiting (a delay, a wait, a join) stays,
@@ -719,6 +825,8 @@ impl Engine {
                 (!tokens.is_empty()).then(|| (id.clone(), tokens))
             })
             .collect();
+        // A run and the runs it called stop together: one of them calling ends them all.
+        let mut roots = BTreeSet::new();
         for (run, tokens) in calling {
             for token in tokens {
                 self.with_step(&run, token, |step| {
@@ -728,8 +836,11 @@ impl Engine {
                     ));
                 });
             }
+            roots.insert(self.root_of(&run));
+        }
+        for root in roots {
             self.finish(
-                &run,
+                &root,
                 Some(Outcome::Aborted {
                     reason: AbortReason::Shutdown,
                 }),
@@ -846,9 +957,10 @@ impl Engine {
     pub fn active(&self, flow: Option<&RuleId>) -> Vec<ActiveRun> {
         self.runs
             .values()
+            .filter(|run| run.parent.is_none())
             .filter(|run| flow.is_none_or(|flow| &run.record.flow_id == flow))
             .map(|run| ActiveRun {
-                record: run.record.clone(),
+                record: self.record_of(run),
                 at: run
                     .tokens
                     .values()
@@ -863,6 +975,7 @@ impl Engine {
                                 ..
                             } => ("waiting", Some(*since), Some(*timeout), *holding_since),
                             Doing::Call { .. } => ("calling", None, None, None),
+                            Doing::Called { .. } => ("running", None, None, None),
                             Doing::Joined => (
                                 "joining",
                                 None,
@@ -901,7 +1014,7 @@ impl Engine {
     pub fn running(&self, flow: &RuleId) -> usize {
         self.runs
             .values()
-            .filter(|run| &run.record.flow_id == flow)
+            .filter(|run| run.parent.is_none() && &run.record.flow_id == flow)
             .count()
     }
 
@@ -1072,6 +1185,7 @@ impl Engine {
                             by: None,
                             note,
                             reads: vec![read],
+                            inputs: BTreeMap::new(),
                         },
                         now,
                     );
@@ -1138,10 +1252,11 @@ impl Engine {
     fn fire_now(&mut self, flow: &RuleId, firing: Firing, now: Timestamp) -> Option<ContextId> {
         let loaded = self.flows.get(flow)?;
         let mode = loaded.flow.mode.clone();
+        // Runs other flows called are theirs: a flow's mode is about its own triggers.
         let running: Vec<ContextId> = self
             .runs
             .iter()
-            .filter(|(_, run)| &run.record.flow_id == flow)
+            .filter(|(_, run)| run.parent.is_none() && &run.record.flow_id == flow)
             .map(|(id, _)| id.clone())
             .collect();
         let refuse = |why: &str| {
@@ -1212,6 +1327,17 @@ impl Engine {
             return run_id;
         };
         let flow = Arc::clone(&loaded.flow);
+        // A callable flow fired by hand at its `called` trigger starts as a called run would.
+        let called = matches!(
+            flow.nodes.get(&firing.trigger),
+            Some(Node::Trigger {
+                trigger: Trigger::Called {}
+            })
+        );
+        let mut vars = firing.inputs.clone();
+        if called {
+            vars.insert(ROUND.to_owned(), serde_json::Value::from(1));
+        }
         let record = RunRecord {
             run_id: run_id.clone(),
             flow_id: flow_id.clone(),
@@ -1224,19 +1350,15 @@ impl Engine {
             finished_at: None,
             outcome: None,
             ended_at: Vec::new(),
-            steps: vec![Step {
-                seq: 0,
-                node: firing.trigger.clone(),
-                token: 0,
-                via: None,
-                at: now,
-                finished_at: Some(now),
-                port: Some(Port::Out),
-                reads: firing.reads,
-                note: Some(firing.note),
-                call: None,
-            }],
+            steps: vec![trigger_step(
+                &firing.trigger,
+                firing.reads,
+                firing.note,
+                now,
+            )],
             assumptions: Vec::new(),
+            inputs: firing.inputs,
+            round: None,
         };
         self.runs.insert(
             run_id.clone(),
@@ -1245,16 +1367,228 @@ impl Engine {
                 record,
                 tokens: BTreeMap::new(),
                 next_token: 1,
-                vars: BTreeMap::new(),
+                vars,
                 joins: BTreeMap::new(),
                 error: None,
                 stopped: None,
                 settle: None,
                 resumed: BTreeSet::new(),
+                parent: None,
+                depth: 0,
+                tree_steps: 1,
             },
         );
         self.leave(&run_id, &firing.trigger, Port::Out);
         run_id
+    }
+
+    /// Starts round `round` of the flow a `run` step names, for the path `token_id` of `run_id`
+    /// waiting there. Why not, if it can't run.
+    fn start_round(
+        &mut self,
+        run_id: &ContextId,
+        token_id: u32,
+        round: u32,
+        now: Timestamp,
+    ) -> Result<(), String> {
+        let run = self.runs.get(run_id).ok_or("the run is gone")?;
+        let token = run.tokens.get(&token_id).ok_or("the path is gone")?;
+        let Some(Node::Run {
+            flow: target,
+            inputs: given,
+        }) = run.flow.nodes.get(&token.node).cloned()
+        else {
+            return Err("this is not a run step".into());
+        };
+        let repeats = false;
+        let depth = run.depth + 1;
+        let (cause, test, by) = (
+            run.record.cause.clone(),
+            run.record.test,
+            run.record.started_by.clone(),
+        );
+        let caller = run.record.flow_id.clone();
+        if depth > MAX_CALL_DEPTH {
+            return Err(format!(
+                "{MAX_CALL_DEPTH} flows are already running one inside another here, so \
+                 `{target}` can't run inside them"
+            ));
+        }
+        let loaded = self
+            .flows
+            .get(&target)
+            .ok_or_else(|| format!("there is no flow `{target}`"))?;
+        match &loaded.armed {
+            Armed::Armed => {}
+            Armed::Disabled => return Err(format!("`{target}` is turned off")),
+            Armed::Unarmed { reason } => return Err(format!("`{target}` can't run: {reason}")),
+        }
+        let callable = loaded
+            .flow
+            .callable
+            .clone()
+            .ok_or_else(|| format!("`{target}` isn't callable"))?;
+        let trigger = loaded
+            .flow
+            .called_trigger()
+            .cloned()
+            .ok_or_else(|| format!("`{target}` has no `called` trigger"))?;
+        let (flow, version) = (Arc::clone(&loaded.flow), loaded.version.clone());
+        let root = self.root_of(run_id);
+        let spent = self.runs.get(&root).map_or(0, |run| run.tree_steps);
+        if spent >= MAX_TREE_STEPS {
+            return Err(too_many_steps());
+        }
+
+        // The inputs, worked out in the caller from the home as it is now.
+        let snapshot = self.snapshot(run_id, now);
+        let mut read = Vec::new();
+        let mut values = BTreeMap::new();
+        let mut failed = None;
+        for (name, given) in &given {
+            let value = match given {
+                Given::Fixed(value) => value.clone(),
+                Given::Worked(worked) => {
+                    let outcome = self.eval.value(worked.expr.as_str(), &snapshot);
+                    read.extend(outcome.reads);
+                    match outcome.result {
+                        Ok(value) => value,
+                        Err(error) => {
+                            failed = Some(format!("could not work out {name}: {error}"));
+                            break;
+                        }
+                    }
+                }
+            };
+            values.insert(name.as_str().to_owned(), value);
+        }
+        self.with_step(run_id, token_id, |step| {
+            for read in reads(read) {
+                if !step.reads.contains(&read) {
+                    step.reads.push(read);
+                }
+            }
+        });
+        if let Some(failed) = failed {
+            return Err(failed);
+        }
+        let inputs = callable.fill(values)?;
+
+        let child = self.ids.run_id(now);
+        let mut vars = inputs.clone();
+        vars.insert(ROUND.to_owned(), serde_json::Value::from(round));
+        let note = if repeats {
+            format!("run by {caller}, round {round}")
+        } else {
+            format!("run by {caller}")
+        };
+        let record = RunRecord {
+            run_id: child.clone(),
+            flow_id: target.clone(),
+            version,
+            trigger: trigger.clone(),
+            cause,
+            started_by: by,
+            test,
+            started_at: now,
+            finished_at: None,
+            outcome: None,
+            ended_at: Vec::new(),
+            steps: vec![trigger_step(&trigger, Vec::new(), note, now)],
+            assumptions: Vec::new(),
+            inputs: inputs.clone(),
+            round: repeats.then_some(round),
+        };
+        self.runs.insert(
+            child.clone(),
+            Run {
+                flow,
+                record,
+                tokens: BTreeMap::new(),
+                next_token: 1,
+                vars,
+                joins: BTreeMap::new(),
+                error: None,
+                stopped: None,
+                settle: None,
+                resumed: BTreeSet::new(),
+                parent: Some(Parent {
+                    run: run_id.clone(),
+                    token: token_id,
+                }),
+                depth,
+                tree_steps: 0,
+            },
+        );
+        if let Some(run) = self.runs.get_mut(&root) {
+            run.tree_steps += 1;
+        }
+        if let Some(token) = self
+            .runs
+            .get_mut(run_id)
+            .and_then(|run| run.tokens.get_mut(&token_id))
+        {
+            token.doing = Doing::Called {
+                run: child.clone(),
+                round,
+            };
+        }
+        let given: Vec<String> = inputs
+            .iter()
+            .map(|(name, value)| format!("{name} {}", words(value)))
+            .collect();
+        self.with_step(run_id, token_id, |step| {
+            step.note = Some(if given.is_empty() {
+                format!("running {target}")
+            } else {
+                format!("running {target} ({})", given.join(", "))
+            });
+        });
+        self.leave(&child, &trigger, Port::Out);
+        Ok(())
+    }
+
+    /// A run a `run` step started has ended. Its record goes into that step; with `answer`,
+    /// the path waiting there goes on, by `out` or `error`. Without, the caller is ending too.
+    fn called_ended(&mut self, parent: Parent, record: RunRecord, answer: bool, now: Timestamp) {
+        let Parent { run, token } = parent;
+        let waiting = self
+            .runs
+            .get(&run)
+            .and_then(|r| r.tokens.get(&token))
+            .is_some_and(
+                |t| matches!(&t.doing, Doing::Called { run: child, .. } if *child == record.run_id),
+            );
+        if !waiting {
+            return;
+        }
+        let flow = record.flow_id.clone();
+        let result = match &record.outcome {
+            Some(Outcome::Completed | Outcome::Stopped { .. }) => Ok(()),
+            Some(Outcome::Error { node, message }) => {
+                Err(format!("`{flow}` ended in an error at {node}: {message}"))
+            }
+            Some(Outcome::Superseded) => Err(format!("`{flow}` was started over")),
+            Some(Outcome::Aborted { reason }) => {
+                Err(format!("`{flow}` {}", aborted_words(*reason)))
+            }
+            None => Err(format!("`{flow}` did not finish")),
+        };
+        let ended = match &record.outcome {
+            Some(Outcome::Stopped { node, .. }) => format!("{flow} stopped at {node}"),
+            _ => format!("{flow} completed"),
+        };
+        self.with_step(&run, token, |step| step.called.push(record));
+        if !answer {
+            return;
+        }
+        if result.is_ok() {
+            self.with_step(&run, token, |step| step.note = Some(ended));
+        } else if let Err(error) = &result {
+            let error = error.clone();
+            self.with_step(&run, token, |step| step.note = Some(error));
+        }
+        self.leave_by(&run, token, result, now);
     }
 
     // --- Running ---------------------------------------------------------------------------
@@ -1296,14 +1630,11 @@ impl Engine {
         let idle: Vec<ContextId> = self
             .runs
             .iter()
-            .filter(|(_, run)| {
-                run.tokens
-                    .values()
-                    .all(|token| token.doing == Doing::Joined)
-            })
+            .filter(|(_, run)| run.idle())
             .map(|(id, _)| id.clone())
             .collect();
-        for run_id in idle {
+        for run_id in &idle {
+            let run_id = run_id.clone();
             let parked = self
                 .runs
                 .get(&run_id)
@@ -1322,7 +1653,13 @@ impl Engine {
                 self.finish(&run_id, None, now);
             }
         }
-        if !self.ready.is_empty() {
+        // A called run that ended may have sent its caller on, or ended its last path: a run
+        // that wasn't idle a moment ago and is now is looked at again.
+        let newly_idle = self
+            .runs
+            .iter()
+            .any(|(id, run)| run.idle() && !idle.contains(id));
+        if !self.ready.is_empty() || newly_idle {
             self.drive(now);
         }
     }
@@ -1355,6 +1692,7 @@ impl Engine {
             reads: Vec::new(),
             note: None,
             call: None,
+            called: Vec::new(),
         });
         let index = run.record.steps.len() - 1;
         token.step = Some(index);
@@ -1431,8 +1769,34 @@ impl Engine {
             }
             return;
         }
+        // Every step of a run and of the runs it called counts against one budget.
+        let root = self.root_of(run_id);
+        let spent = self.runs.get_mut(&root).map(|run| {
+            run.tree_steps += 1;
+            run.tree_steps
+        });
+        if spent.is_some_and(|spent| spent > MAX_TREE_STEPS) {
+            if let Some(run) = self.runs.get_mut(run_id) {
+                run.error = Some((node_id, too_many_steps()));
+            }
+            let tokens: Vec<u32> = self
+                .runs
+                .get(run_id)
+                .map(|run| run.tokens.keys().copied().collect())
+                .unwrap_or_default();
+            for token in tokens {
+                self.end_token(run_id, token, now);
+            }
+            return;
+        }
         self.open_step(run_id, token_id, now);
         match node {
+            Node::Run { .. } => {
+                if let Err(error) = self.start_round(run_id, token_id, 1, now) {
+                    self.with_step(run_id, token_id, |step| step.note = Some(error.clone()));
+                    self.leave_by(run_id, token_id, Err(error), now);
+                }
+            }
             Node::Trigger { .. } => self.pass(run_id, token_id, Port::Out, now),
             Node::Gate { condition } => {
                 let snapshot = self.snapshot(run_id, now);
@@ -1744,6 +2108,18 @@ impl Engine {
                 call.result = Some(result.clone());
             }
         });
+        self.leave_by(run_id, token_id, result, now);
+    }
+
+    /// A call or a run step is done: `out`, or on a failure `error` if that's wired, else the
+    /// path ends there and the run ends with the error.
+    fn leave_by(
+        &mut self,
+        run_id: &ContextId,
+        token_id: u32,
+        result: Result<(), String>,
+        now: Timestamp,
+    ) {
         match result {
             Ok(()) => self.pass(run_id, token_id, Port::Out, now),
             Err(error) => {
@@ -2084,6 +2460,7 @@ impl Engine {
                         by: None,
                         note: clock_note(&place, &trigger, now),
                         reads: Vec::new(),
+                        inputs: BTreeMap::new(),
                     },
                     now,
                 );
@@ -2147,6 +2524,7 @@ impl Engine {
                         by: None,
                         note: format!("{entity} held {} for {hold}", words(&read.value)),
                         reads: vec![read],
+                        inputs: BTreeMap::new(),
                     },
                     now,
                 );
@@ -2218,6 +2596,35 @@ impl Engine {
 
     /// Ends a run: its outcome is `outcome` if given, else what its paths came to.
     fn finish(&mut self, run_id: &ContextId, outcome: Option<Outcome>, now: Timestamp) {
+        self.end_run(run_id, outcome, true, now);
+    }
+
+    /// As [`Engine::finish`]. A run another flow called answers its caller only with `answer`:
+    /// not when the caller is ending too.
+    fn end_run(
+        &mut self,
+        run_id: &ContextId,
+        outcome: Option<Outcome>,
+        answer: bool,
+        now: Timestamp,
+    ) {
+        // The runs it called end with it, cut short, and their records go into its steps.
+        let called: Vec<ContextId> = self
+            .runs
+            .iter()
+            .filter(|(_, run)| run.parent.as_ref().is_some_and(|p| &p.run == run_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let with_it = match &outcome {
+            Some(Outcome::Superseded) => Outcome::Superseded,
+            Some(Outcome::Aborted { reason }) => Outcome::Aborted { reason: *reason },
+            _ => Outcome::Aborted {
+                reason: AbortReason::Cancelled,
+            },
+        };
+        for child in called {
+            self.end_run(&child, Some(with_it.clone()), false, now);
+        }
         let Some(mut run) = self.runs.remove(run_id) else {
             return;
         };
@@ -2247,6 +2654,10 @@ impl Engine {
         run.record.finished_at = Some(now);
         run.record.outcome = Some(outcome);
         self.ready.retain(|(id, _)| id != run_id);
+        if let Some(parent) = run.parent.take() {
+            self.called_ended(parent, run.record, answer, now);
+            return;
+        }
         let flow = run.record.flow_id.clone();
         let outcome_now = run.record.outcome.clone();
         self.effects.push(Effect::Finished(Box::new(run.record)));
@@ -2322,6 +2733,43 @@ fn to_read(read: eval::Read) -> Read {
         availability: read.availability,
         field: read.field,
         value: read.value,
+    }
+}
+
+/// A trigger's step: the first of a run.
+fn trigger_step(node: &NodeId, reads: Vec<Read>, note: String, now: Timestamp) -> Step {
+    Step {
+        seq: 0,
+        node: node.clone(),
+        token: 0,
+        via: None,
+        at: now,
+        finished_at: Some(now),
+        port: Some(Port::Out),
+        reads,
+        note: Some(note),
+        call: None,
+        called: Vec::new(),
+    }
+}
+
+fn too_many_steps() -> String {
+    format!(
+        "this run and the flows it ran took more than {MAX_TREE_STEPS} steps together; flows \
+         that run flows, or repeat, multiply too much"
+    )
+}
+
+/// Why a called run ended early, after its flow's name: "was turned off while it ran".
+fn aborted_words(reason: AbortReason) -> &'static str {
+    match reason {
+        AbortReason::Disabled => "was turned off while it ran",
+        AbortReason::Changed => "was changed while it ran",
+        AbortReason::Removed => "was deleted while it ran",
+        AbortReason::Cancelled => "was cancelled",
+        AbortReason::Shutdown => "was stopped as Irori stopped",
+        AbortReason::Interrupted => "was interrupted",
+        AbortReason::Overdue => "was overdue",
     }
 }
 

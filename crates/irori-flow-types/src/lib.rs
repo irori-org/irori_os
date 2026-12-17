@@ -27,6 +27,14 @@ pub const MAX_NODES: usize = 128;
 pub const MAX_WIRES: usize = 512;
 /// Most cases in a switch.
 pub const MAX_CASES: usize = 16;
+/// Most inputs a callable flow declares.
+pub const MAX_INPUTS: usize = 16;
+/// How deep flows may call one another: a run started by a trigger may call a flow, which may
+/// call another, and so on, at most this many flows below it (`docs/specs/flows.md` §9).
+pub const MAX_CALL_DEPTH: usize = 5;
+/// The variable every called run has: which round of a repeat it is, from 1 (1 without a
+/// repeat). No input or `set` may take its name.
+pub const ROUND: &str = "round";
 
 /// A node's name inside its flow, e.g. `motion`. Stable: traces point at it.
 pub type NodeId = ObjectId;
@@ -66,6 +74,168 @@ pub struct Flow {
     /// Irori. Not part of the version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_assistant: Option<HomeAssistantTwin>,
+    /// Other flows may run this one from a `run` step, giving it these inputs. It then has one
+    /// `called` trigger, where such a run starts. Part of the version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callable: Option<Callable>,
+}
+
+/// What a flow that other flows may run takes from them (`docs/specs/flows.md` §2.1).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Callable {
+    /// By name: each read in the called flow with `var('name')`, as a `set` value is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(extend("maxProperties" = 16))]
+    pub inputs: BTreeMap<ObjectId, Input>,
+}
+
+/// What kind of value an input is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InputKind {
+    Text,
+    Number,
+    Bool,
+}
+
+impl InputKind {
+    /// Whether `value` is one of these.
+    pub fn fits(self, value: &serde_json::Value) -> bool {
+        match self {
+            Self::Text => value.is_string(),
+            Self::Number => value.as_f64().is_some_and(f64::is_finite),
+            Self::Bool => value.is_boolean(),
+        }
+    }
+
+    /// In words: "text", "a number", "true or false".
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Number => "a number",
+            Self::Bool => "true or false",
+        }
+    }
+}
+
+/// One input: its kind alone (`"text"`), which every caller has to give, or its kind with a
+/// value used when a caller leaves it out (`{ "type": "number", "default": 3 }`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Input {
+    Kind(InputKind),
+    Full(InputSpec),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InputSpec {
+    #[serde(rename = "type")]
+    pub kind: InputKind,
+    /// Used when a caller leaves the input out. Without it, every caller has to give it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<serde_json::Value>,
+}
+
+impl Input {
+    pub fn kind(&self) -> InputKind {
+        match self {
+            Self::Kind(kind) => *kind,
+            Self::Full(spec) => spec.kind,
+        }
+    }
+
+    pub fn default(&self) -> Option<&serde_json::Value> {
+        match self {
+            Self::Kind(_) => None,
+            Self::Full(spec) => spec.default.as_ref(),
+        }
+    }
+}
+
+impl Callable {
+    fn validate(&self) -> Result<(), InvariantError> {
+        if self.inputs.len() > MAX_INPUTS {
+            return Err(inv(format!("a flow takes at most {MAX_INPUTS} inputs")));
+        }
+        for (name, input) in &self.inputs {
+            if name.as_str() == ROUND {
+                return Err(inv(format!(
+                    "inputs/{ROUND}: `{ROUND}` is the number of the round a called run is, and can't be an input"
+                )));
+            }
+            if let Some(default) = input.default()
+                && !input.kind().fits(default)
+            {
+                return Err(inv(format!(
+                    "inputs/{name}: its default has to be {}",
+                    input.kind().words()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The inputs a run starts with: each `given` one, checked against its kind, and the
+    /// default of each left out. Why not, if one is missing, unknown or of the wrong kind.
+    pub fn fill(
+        &self,
+        given: BTreeMap<String, serde_json::Value>,
+    ) -> Result<BTreeMap<String, serde_json::Value>, String> {
+        if let Some(unknown) = given
+            .keys()
+            .find(|name| !self.inputs.keys().any(|input| input.as_str() == *name))
+        {
+            return Err(format!("there is no input called {unknown}"));
+        }
+        let mut filled = BTreeMap::new();
+        for (name, input) in &self.inputs {
+            let value = match given.get(name.as_str()) {
+                Some(value) => value.clone(),
+                None => input
+                    .default()
+                    .cloned()
+                    .ok_or_else(|| format!("the input {name} has no value"))?,
+            };
+            if !input.kind().fits(&value) {
+                return Err(format!(
+                    "the input {name} has to be {}, not {value}",
+                    input.kind().words()
+                ));
+            }
+            filled.insert(name.as_str().to_owned(), value);
+        }
+        Ok(filled)
+    }
+}
+
+/// An input a `run` step gives: written down (text, a number, or true/false), or worked out
+/// from an expression when the step runs (`{ "expr": "var('room')" }`).
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Given {
+    Worked(Worked),
+    Fixed(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for Given {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("expr").is_some() {
+            return serde_json::from_value(value)
+                .map(Self::Worked)
+                .map_err(serde::de::Error::custom);
+        }
+        match value {
+            serde_json::Value::String(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Bool(_) => Ok(Self::Fixed(value)),
+            other => Err(serde::de::Error::custom(format!(
+                "an input is text, a number, true/false or {{\"expr\": …}}, not {other}"
+            ))),
+        }
+    }
 }
 
 /// Which Home Assistant automation a flow was brought over from.
@@ -118,6 +288,8 @@ struct RawFlow {
     groups: BTreeMap<NodeId, Name>,
     #[serde(default)]
     home_assistant: Option<HomeAssistantTwin>,
+    #[serde(default)]
+    callable: Option<Callable>,
 }
 
 impl<'de> Deserialize<'de> for Flow {
@@ -135,6 +307,7 @@ impl<'de> Deserialize<'de> for Flow {
             layout: raw.layout,
             groups: raw.groups,
             home_assistant: raw.home_assistant,
+            callable: raw.callable,
         };
         flow.validate().map_err(serde::de::Error::custom)?;
         Ok(flow)
@@ -159,6 +332,11 @@ impl Flow {
             return Err(inv(format!("a flow has at most {MAX_WIRES} wires")));
         }
         self.mode.validate()?;
+        if let Some(callable) = &self.callable {
+            callable
+                .validate()
+                .map_err(|e| inv(format!("callable/{e}")))?;
+        }
         for (id, node) in &self.nodes {
             node.validate()
                 .map_err(|e| inv(format!("nodes/{id}: {e}")))?;
@@ -208,6 +386,27 @@ impl Flow {
         self.wires
             .iter()
             .filter(move |wire| &wire.from.node == node && &wire.from.port == port)
+    }
+
+    /// The `called` trigger, where a run started from another flow begins.
+    pub fn called_trigger(&self) -> Option<&NodeId> {
+        self.nodes.iter().find_map(|(id, node)| {
+            matches!(
+                node,
+                Node::Trigger {
+                    trigger: Trigger::Called {}
+                }
+            )
+            .then_some(id)
+        })
+    }
+
+    /// The flows its `run` steps call, by node.
+    pub fn runs(&self) -> impl Iterator<Item = (&NodeId, &RuleId)> + '_ {
+        self.nodes.iter().filter_map(|(id, node)| match node {
+            Node::Run { flow, .. } => Some((id, flow)),
+            _ => None,
+        })
     }
 
     /// The wires arriving at `node`.
@@ -289,6 +488,15 @@ pub enum Node {
     Stop {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<StopReason>,
+    },
+    /// Runs another flow, one marked callable, and waits for it: `out` when it ends, or
+    /// `error` if it ended in an error or couldn't run.
+    Run {
+        flow: RuleId,
+        /// The called flow's inputs, by name. One left out takes its default.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[schemars(extend("maxProperties" = 16))]
+        inputs: BTreeMap<ObjectId, Given>,
     },
 }
 
@@ -588,6 +796,20 @@ impl Node {
                 Ok(())
             }
             Self::Stop { reason } => reason.as_ref().map_or(Ok(()), StopReason::validate),
+            Self::Run { inputs, .. } => {
+                if inputs.len() > MAX_INPUTS {
+                    return Err(inv(format!("a run gives at most {MAX_INPUTS} inputs")));
+                }
+                for (name, given) in inputs {
+                    if let Given::Worked(worked) = given {
+                        worked
+                            .expr
+                            .validate()
+                            .map_err(|e| inv(format!("inputs/{name}: {e}")))?;
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
@@ -601,7 +823,7 @@ impl Node {
                 .map(Port::Case)
                 .chain([Port::Else])
                 .collect(),
-            Self::Call { .. } => vec![Port::Out, Port::Error],
+            Self::Call { .. } | Self::Run { .. } => vec![Port::Out, Port::Error],
             Self::Wait { .. } => vec![Port::Matched, Port::Timeout],
             Self::Join { mode, .. } => match mode {
                 JoinMode::All => vec![Port::Out, Port::Timeout],
@@ -633,6 +855,7 @@ impl Node {
             Self::Wait { .. } => "wait",
             Self::Join { .. } => "join",
             Self::Stop { .. } => "stop",
+            Self::Run { .. } => "run",
         }
     }
 }

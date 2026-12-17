@@ -712,7 +712,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
             }
             let Window { id, from, to } = params(raw)?;
             let flow = service.flow_or_draft(&id, None)?;
-            let mut changes: Vec<_> = history(service, &flow, from)
+            let mut changes: Vec<_> = history(service, &flow, &[], from)
                 .await?
                 .into_values()
                 .flatten()
@@ -749,22 +749,29 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
                 let states = service
                     .view(flow.owner.as_ref())?
                     .states(service.engine.states());
-                answer(sim::dry_run(
+                // The flows it runs run dry with it.
+                let callees = service.callees_of(&flow);
+                answer(sim::dry_run_with(
                     &flow,
                     &request.trigger,
                     states,
                     &request.overrides,
                     service.engine.place().cloned(),
                     at,
+                    sim::With {
+                        callees: &callees,
+                        inputs: request.inputs,
+                    },
                 )?)
             } else {
                 let run_id = service
                     .engine
-                    .fire_by(
+                    .fire_with(
                         &request.id,
                         &request.trigger,
                         Some(TestKind::Live),
                         who.by(),
+                        request.inputs,
                         at,
                     )?
                     .ok_or("the flow's mode did not start a run: a run is already active")?;
@@ -790,7 +797,8 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
             };
             let to = now();
             let window = a_day_before(to);
-            let history = history(service, &flow, window).await?;
+            let callees = service.callees_of(&flow);
+            let history = history(service, &flow, &callees, window).await?;
             let states = service
                 .view(flow.owner.as_ref())?
                 .states(service.engine.states());
@@ -813,12 +821,13 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
                 .flatten()
                 .max()
                 .unwrap_or(window);
-            let (would, changes) = sim::backtest(
+            let (would, changes) = sim::backtest_with(
                 &flow,
                 &history,
                 &states,
                 service.engine.place().cloned(),
                 to,
+                &callees,
             );
             answer(Backtest {
                 from,
@@ -1159,6 +1168,7 @@ fn list(service: &Service, who: &Who) -> Vec<FlowSummary> {
                     .home_assistant
                     .as_ref()
                     .map(|twin| twin.entity_id.clone()),
+                callable: flow.callable.clone(),
             }
         })
         .collect()

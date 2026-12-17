@@ -3,8 +3,45 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use irori_flow_types::api::{Problem, Severity};
-use irori_flow_types::{Condition, Flow, Node, NodeId, Port, Trigger, WaitUntil, Wire};
+use irori_flow_types::{
+    Condition, Flow, Given, InputKind, MAX_CALL_DEPTH, Node, NodeId, Port, ROUND, Trigger,
+    WaitUntil, Wire,
+};
 use irori_rules::{ExprString, RegistryView, VarKind};
+use irori_types::RuleId;
+
+/// The other flows, as a flow's `run` steps see them (`docs/specs/flows.md` §4).
+pub trait Flows {
+    /// The flow `id`, if the flow being checked may run it. `None` both for a flow that isn't
+    /// there and for one it may not run (another person's), so the two read the same.
+    fn flow(&self, id: &RuleId) -> Option<&Flow>;
+    /// Why `id` can't run, if it can't: its first error, as its owner has the home.
+    fn broken(&self, id: &RuleId) -> Option<String>;
+}
+
+/// No other flows: every `run` step names a flow that isn't there.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoFlows;
+
+impl Flows for NoFlows {
+    fn flow(&self, _: &RuleId) -> Option<&Flow> {
+        None
+    }
+    fn broken(&self, _: &RuleId) -> Option<String> {
+        None
+    }
+}
+
+/// These flows, all of them callable by the flow being checked and none of them broken: for
+/// tests and simulations.
+impl Flows for BTreeMap<RuleId, Flow> {
+    fn flow(&self, id: &RuleId) -> Option<&Flow> {
+        self.get(id)
+    }
+    fn broken(&self, _: &RuleId) -> Option<String> {
+        None
+    }
+}
 
 /// Everything wrong with `flow`, errors first. Errors unarm it; warnings don't.
 ///
@@ -21,7 +58,18 @@ pub fn check(flow: &Flow, registry: &impl RegistryView) -> Vec<Problem> {
 /// role: a regular user's flow may not send a command only an owner may send, nor wait for an
 /// event that is not an entity's.
 pub fn check_for(flow: &Flow, registry: &impl RegistryView, runs_the_home: bool) -> Vec<Problem> {
+    check_with(flow, registry, runs_the_home, &NoFlows)
+}
+
+/// As [`check_for`], with the flows its `run` steps may call.
+pub fn check_with(
+    flow: &Flow,
+    registry: &impl RegistryView,
+    runs_the_home: bool,
+    flows: &impl Flows,
+) -> Vec<Problem> {
     let mut problems = Vec::new();
+    check_called(flow, &mut problems);
     let wires_ok = check_wires(flow, &mut problems);
     if !flow.nodes.values().any(Node::is_trigger) {
         problems.push(error(
@@ -38,6 +86,7 @@ pub fn check_for(flow: &Flow, registry: &impl RegistryView, runs_the_home: bool)
             check_merges(flow, &mut problems);
             let vars = check_vars(flow, &order, registry, &mut problems);
             check_home(flow, registry, &vars, runs_the_home, &mut problems);
+            check_runs(flow, registry, &vars, flows, &mut problems);
         } else {
             problems.push(error(
                 None,
@@ -65,6 +114,244 @@ fn warning(node: Option<&NodeId>, wire: Option<usize>, message: impl Into<String
         severity: Severity::Warning,
         ..error(node, wire, message)
     }
+}
+
+/// A callable flow has one `called` trigger, and only a callable flow has one.
+fn check_called(flow: &Flow, problems: &mut Vec<Problem>) {
+    let called: Vec<&NodeId> = flow
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            matches!(
+                node,
+                Node::Trigger {
+                    trigger: Trigger::Called {}
+                }
+            )
+        })
+        .map(|(id, _)| id)
+        .collect();
+    match (&flow.callable, called.as_slice()) {
+        (None, ids) => {
+            for id in ids {
+                problems.push(error(
+                    Some(id),
+                    None,
+                    "only a callable flow can be run by another flow; make this flow callable or \
+                     remove this trigger",
+                ));
+            }
+        }
+        (Some(_), []) => problems.push(error(
+            None,
+            None,
+            "a callable flow needs a `called` trigger: where a run from another flow starts",
+        )),
+        (Some(_), [_, more @ ..]) => {
+            for id in more {
+                problems.push(error(
+                    Some(id),
+                    None,
+                    "a callable flow has one `called` trigger, and this is a second",
+                ));
+            }
+        }
+    }
+}
+
+/// What a run started at the `called` trigger has set before its first step: the inputs, and
+/// `round`. Empty for a flow that isn't callable.
+fn called_vars(flow: &Flow) -> BTreeMap<String, VarKind> {
+    let Some(callable) = &flow.callable else {
+        return BTreeMap::new();
+    };
+    callable
+        .inputs
+        .iter()
+        .map(|(name, input)| (name.as_str().to_owned(), var_kind(input.kind())))
+        .chain([(ROUND.to_owned(), VarKind::Number)])
+        .collect()
+}
+
+fn var_kind(kind: InputKind) -> VarKind {
+    match kind {
+        InputKind::Text => VarKind::String,
+        InputKind::Number => VarKind::Number,
+        InputKind::Bool => VarKind::Bool,
+    }
+}
+
+/// Each `run` step against the flow it runs: that flow is there and callable, gets every input
+/// it needs and each of the right kind, can run, and doesn't lead back here or too deep.
+fn check_runs(
+    flow: &Flow,
+    registry: &impl RegistryView,
+    vars: &BTreeMap<String, VarKind>,
+    flows: &impl Flows,
+    problems: &mut Vec<Problem>,
+) {
+    // This flow as it's being checked, not as it was saved: a draft may change what it calls.
+    let get = |id: &RuleId| {
+        if *id == flow.id {
+            Some(flow)
+        } else {
+            flows.flow(id)
+        }
+    };
+    for (id, node) in &flow.nodes {
+        let Node::Run {
+            flow: target,
+            inputs,
+        } = node
+        else {
+            continue;
+        };
+        let at = |field: Option<String>, message: String| Problem {
+            severity: Severity::Error,
+            node: Some(id.clone()),
+            wire: None,
+            field,
+            message,
+        };
+        let Some(callee) = get(target) else {
+            problems.push(at(
+                Some("flow".into()),
+                format!("there is no flow `{target}` to run"),
+            ));
+            continue;
+        };
+        let Some(callable) = &callee.callable else {
+            problems.push(at(
+                Some("flow".into()),
+                format!("`{target}` can't be run from another flow: it isn't callable"),
+            ));
+            continue;
+        };
+        for (name, given) in inputs {
+            let field = Some(format!("inputs/{name}"));
+            let Some(input) = callable.inputs.get(name) else {
+                problems.push(at(field, format!("`{target}` has no input called {name}")));
+                continue;
+            };
+            let kind = input.kind();
+            match given {
+                Given::Fixed(value) if !kind.fits(value) => problems.push(at(
+                    field,
+                    format!("{name} has to be {}, not {value}", kind.words()),
+                )),
+                Given::Fixed(_) => {}
+                Given::Worked(worked) => match irori_rules::inspect(&worked.expr, registry, vars) {
+                    Ok(inspected)
+                        if inspected.kind == VarKind::Scalar
+                            || inspected.kind == var_kind(kind) => {}
+                    Ok(inspected) => problems.push(at(
+                        field,
+                        format!(
+                            "{name} has to be {}, but this gives {}",
+                            kind.words(),
+                            kind_word(inspected.kind)
+                        ),
+                    )),
+                    // Variables are checked with the paths; don't say it twice.
+                    Err(reason) if reason.starts_with("var(") => {}
+                    Err(reason) => problems.push(at(field, reason)),
+                },
+            }
+        }
+        for (name, input) in &callable.inputs {
+            if input.default().is_none() && !inputs.contains_key(name) {
+                problems.push(at(
+                    Some(format!("inputs/{name}")),
+                    format!(
+                        "`{target}` needs {name} ({}), and it has no default",
+                        input.kind().words()
+                    ),
+                ));
+            }
+        }
+        // Where its calls lead: back here, round some other circle, or too deep.
+        let mut path = vec![flow.id.clone()];
+        match below(target, &get, &mut path) {
+            Err(ring) => {
+                let ring: Vec<String> = ring.iter().map(ToString::to_string).collect();
+                problems.push(at(
+                    Some("flow".into()),
+                    format!("these flows run each other in a ring: {}", ring.join(" → ")),
+                ));
+                continue;
+            }
+            Ok(depth) if depth > MAX_CALL_DEPTH => problems.push(at(
+                Some("flow".into()),
+                format!(
+                    "this runs flows {depth} deep; at most {MAX_CALL_DEPTH} flows can run one \
+                     inside another"
+                ),
+            )),
+            Ok(_) => {}
+        }
+        if *target != flow.id
+            && let Some(why) = flows.broken(target)
+        {
+            problems.push(at(
+                Some("flow".into()),
+                format!("`{target}` can't run: {why}"),
+            ));
+        }
+        if !callee.enabled {
+            problems.push(Problem {
+                severity: Severity::Warning,
+                ..at(
+                    Some("flow".into()),
+                    format!("`{target}` is turned off, so this step fails until it is turned on"),
+                )
+            });
+        }
+    }
+}
+
+/// How many flows deep the calls go from `id`, itself counted, or the ring they go round. `path`
+/// is the flows that led here. Stops looking once it's deeper than any flow may go.
+fn below<'a>(
+    id: &RuleId,
+    get: &impl Fn(&RuleId) -> Option<&'a Flow>,
+    path: &mut Vec<RuleId>,
+) -> Result<usize, Vec<RuleId>> {
+    if let Some(at) = path.iter().position(|seen| seen == id) {
+        let mut ring = path[at..].to_vec();
+        ring.push(id.clone());
+        return Err(ring);
+    }
+    if path.len() > MAX_CALL_DEPTH + 1 {
+        return Ok(1);
+    }
+    let Some(flow) = get(id) else {
+        return Ok(1);
+    };
+    path.push(id.clone());
+    let mut deepest = 0;
+    for (_, next) in flow.runs() {
+        deepest = deepest.max(below(next, get, path)?);
+    }
+    path.pop();
+    Ok(deepest + 1)
+}
+
+/// Every flow `flow`'s `run` steps may reach, near or far, `flow` itself left out: what a dry
+/// run or a backtest of it needs beside it.
+pub fn called_flows(flow: &Flow, flows: &impl Flows) -> Vec<Flow> {
+    let mut seen = BTreeSet::from([flow.id.clone()]);
+    let mut found = Vec::new();
+    let mut queue: VecDeque<RuleId> = flow.runs().map(|(_, id)| id.clone()).collect();
+    while let Some(id) = queue.pop_front() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        if let Some(callee) = flows.flow(&id) {
+            queue.extend(callee.runs().map(|(_, id)| id.clone()));
+            found.push(callee.clone());
+        }
+    }
+    found
 }
 
 /// Every wire joins real nodes by real ports, once. `false` if any doesn't.
@@ -276,6 +563,10 @@ fn node_exprs(node: &Node) -> Vec<&ExprString> {
         Node::Call {
             data: Some(data), ..
         } => out.extend(data.exprs().into_iter().map(|(_, expr)| expr)),
+        Node::Run { inputs, .. } => out.extend(inputs.values().filter_map(|given| match given {
+            Given::Worked(worked) => Some(&worked.expr),
+            Given::Fixed(_) => None,
+        })),
         _ => {}
     }
     out
@@ -290,8 +581,22 @@ fn check_vars(
     problems: &mut Vec<Problem>,
 ) -> BTreeMap<String, VarKind> {
     // Types, in an order where each set's own expression can use the variables set before it.
-    let mut kinds: BTreeMap<String, VarKind> = BTreeMap::new();
+    // A called run starts with its inputs and `round` already set.
+    let called = called_vars(flow);
+    let mut kinds: BTreeMap<String, VarKind> = called.clone();
     for id in order {
+        if let Some(Node::Set { name, .. }) = flow.nodes.get(id)
+            && name.as_str() == ROUND
+            && flow.callable.is_some()
+        {
+            problems.push(error(
+                Some(id),
+                None,
+                format!(
+                    "`{ROUND}` is the number of the round a called run is; give this another name"
+                ),
+            ));
+        }
         if let Some(Node::Set { name, expr }) = flow.nodes.get(id)
             && let Ok(inspected) = irori_rules::inspect(expr, registry, &kinds)
         {
@@ -322,8 +627,14 @@ fn check_vars(
     for id in order {
         let mut incoming = flow.wires_into(id).map(|wire| {
             let mut set = set_before.get(&wire.from.node).cloned().unwrap_or_default();
-            if let Some(Node::Set { name, .. }) = flow.nodes.get(&wire.from.node) {
-                set.insert(name.as_str().to_owned());
+            match flow.nodes.get(&wire.from.node) {
+                Some(Node::Set { name, .. }) => {
+                    set.insert(name.as_str().to_owned());
+                }
+                Some(Node::Trigger {
+                    trigger: Trigger::Called {},
+                }) => set.extend(called.keys().cloned()),
+                _ => {}
             }
             set
         });
@@ -474,7 +785,10 @@ fn check_home(
                 }],
             },
             Node::Wait { until, .. } => irori_rules::check_wait("until", until, registry, vars),
-            Node::Delay { .. } | Node::Join { .. } | Node::Stop { .. } => Vec::new(),
+            // A run's inputs are checked against the flow it runs, with the other flows.
+            Node::Delay { .. } | Node::Join { .. } | Node::Stop { .. } | Node::Run { .. } => {
+                Vec::new()
+            }
         };
         for problem in found {
             // Variables are checked above, with the paths; don't say it twice.
@@ -682,5 +996,6 @@ fn every_var(flow: &Flow) -> BTreeMap<String, VarKind> {
             Node::Set { name, .. } => Some((name.as_str().to_owned(), VarKind::Scalar)),
             _ => None,
         })
+        .chain(called_vars(flow))
         .collect()
 }

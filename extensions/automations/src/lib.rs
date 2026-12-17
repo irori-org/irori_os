@@ -12,6 +12,7 @@ pub mod rpc;
 pub mod store;
 pub mod twin;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -139,6 +140,18 @@ impl Service {
     /// wherever it compares a number with a sensor Irori converts to °C. Checked as its owner:
     /// against the rooms they have and what they may send (`docs/specs/access.md` §4).
     pub fn problems(&self, flow: &irori_flow_types::Flow) -> Vec<irori_flow_types::api::Problem> {
+        let seen = RefCell::new(BTreeSet::from([flow.id.clone()]));
+        self.problems_seen(flow, Some(flow), &seen)
+    }
+
+    /// As [`Service::problems`]. `draft` stands in for the saved flow of its id wherever a flow
+    /// runs it; `seen` are the flows being checked further up, where a ring stops.
+    fn problems_seen(
+        &self,
+        flow: &irori_flow_types::Flow,
+        draft: Option<&Flow>,
+        seen: &RefCell<BTreeSet<RuleId>>,
+    ) -> Vec<irori_flow_types::api::Problem> {
         let view = match self.view(flow.owner.as_ref()) {
             Ok(view) => view,
             Err(why) => {
@@ -165,7 +178,13 @@ impl Service {
                 Some((state.entity_id, unit))
             })
             .collect();
-        let mut problems = validate::check_for(flow, view.registry, view.owner);
+        let callees = Callees {
+            service: self,
+            owner: flow.owner.as_ref(),
+            draft,
+            seen,
+        };
+        let mut problems = validate::check_with(flow, view.registry, view.owner, &callees);
         problems.extend(validate::converted(flow, view.registry, &native));
         if flow.owner.is_some() {
             // A person's flow is checked against their rooms, and says so: what is outside them
@@ -180,6 +199,66 @@ impl Service {
             }
         }
         problems
+    }
+}
+
+/// The flows a flow of `owner`'s may run (`docs/specs/flows.md` §4): a person's flow runs only
+/// their own, so another person's or the home's reads as no flow at all; the home's flow runs
+/// any. Each is checked as its own owner has the home, so a called flow never reaches more
+/// than the flow that runs it.
+#[derive(Debug)]
+pub struct Callees<'a> {
+    pub service: &'a Service,
+    pub owner: Option<&'a UserId>,
+    /// The flow being checked, in place of the saved one of its id.
+    pub draft: Option<&'a Flow>,
+    pub seen: &'a RefCell<BTreeSet<RuleId>>,
+}
+
+impl validate::Flows for Callees<'_> {
+    fn flow(&self, id: &RuleId) -> Option<&Flow> {
+        let flow = match self.draft {
+            Some(draft) if &draft.id == id => draft,
+            _ => self.service.store.flow(id)?,
+        };
+        match self.owner {
+            Some(user) if flow.owner.as_ref() != Some(user) => None,
+            _ => Some(flow),
+        }
+    }
+
+    fn broken(&self, id: &RuleId) -> Option<String> {
+        let flow = self.flow(id)?;
+        // A flow further up: a ring, which is said where it's found.
+        if !self.seen.borrow_mut().insert(id.clone()) {
+            return None;
+        }
+        let problems = self.service.problems_seen(flow, self.draft, self.seen);
+        self.seen.borrow_mut().remove(id);
+        problems
+            .into_iter()
+            .find(irori_flow_types::api::Problem::is_error)
+            .map(|problem| match problem.node {
+                Some(node) => format!("{node}: {}", problem.message),
+                None => problem.message,
+            })
+    }
+}
+
+impl Service {
+    /// The flows a dry run or a backtest of `flow` needs beside it: those its `run` steps reach,
+    /// as its owner may run them.
+    pub fn callees_of(&self, flow: &Flow) -> Vec<Flow> {
+        let seen = RefCell::new(BTreeSet::new());
+        validate::called_flows(
+            flow,
+            &Callees {
+                service: self,
+                owner: flow.owner.as_ref(),
+                draft: Some(flow),
+                seen: &seen,
+            },
+        )
     }
 }
 
@@ -470,7 +549,14 @@ impl Service {
                     .into_iter()
                     .find(|problem| problem.is_error())?
                     .message;
-                let wrong_anyway = validate::check_for(flow, &self.registry, true)
+                let seen = RefCell::new(BTreeSet::from([flow.id.clone()]));
+                let callees = Callees {
+                    service: self,
+                    owner: None,
+                    draft: None,
+                    seen: &seen,
+                };
+                let wrong_anyway = validate::check_with(flow, &self.registry, true, &callees)
                     .iter()
                     .any(irori_flow_types::api::Problem::is_error);
                 (!wrong_anyway).then(|| (flow.clone(), reason))
@@ -526,18 +612,26 @@ impl Service {
             let saved = self.engine.saved();
             // Synced only when it protects something: a run that is waiting (the power going
             // mustn't lose it), or one that waited and is now calling (an older copy would make
-            // the call again). A home whose flows never wait never syncs.
-            let ids: BTreeSet<&ContextId> = saved.iter().map(|run| &run.record.run_id).collect();
-            self.kept_waiting.retain(|id| ids.contains(id));
-            let sync = saved
+            // the call again). A home whose flows never wait never syncs. A run and the runs it
+            // called count as one, by the run a trigger started: a restart takes them back
+            // together.
+            let roots: BTreeSet<ContextId> = saved
                 .iter()
-                .any(|run| run.waiting() || self.kept_waiting.contains(&run.record.run_id));
-            self.kept_waiting.extend(
-                saved
-                    .iter()
-                    .filter(|run| run.waiting())
-                    .map(|run| run.record.run_id.clone()),
-            );
+                .map(|run| self.engine.root_of(&run.record.run_id))
+                .collect();
+            self.kept_waiting.retain(|id| roots.contains(id));
+            let sync = saved.iter().any(|run| {
+                run.waiting()
+                    || self
+                        .kept_waiting
+                        .contains(&self.engine.root_of(&run.record.run_id))
+            });
+            let waiting: Vec<ContextId> = saved
+                .iter()
+                .filter(|run| run.waiting())
+                .map(|run| self.engine.root_of(&run.record.run_id))
+                .collect();
+            self.kept_waiting.extend(waiting);
             if self.store.keep_running(&saved, sync) {
                 self.kept = Some(progress);
             } else {
@@ -546,7 +640,7 @@ impl Service {
                 // instead, and the write is tried again at the next step.
                 let (stale, sent): (Vec<_>, Vec<_>) = calls
                     .into_iter()
-                    .partition(|call| self.kept_waiting.contains(&call.1));
+                    .partition(|call| self.kept_waiting.contains(&self.engine.root_of(&call.1)));
                 held = stale;
                 calls = sent;
             }
@@ -927,12 +1021,16 @@ pub fn a_day_before(now: Timestamp) -> Timestamp {
 pub(crate) async fn history(
     service: &Service,
     flow: &Flow,
+    callees: &[Flow],
     since: Timestamp,
 ) -> Result<BTreeMap<irori_types::EntityId, Vec<irori_types::EntityState>>, String> {
     // What a person's flow reads is what they have: the history of anything else is not theirs
-    // to ask for, whatever a draft says.
+    // to ask for, whatever a draft says. The flows it runs read with it.
     let view = service.view(flow.owner.as_ref())?;
-    let entities: Vec<_> = validate::watched(flow, view.registry)
+    let entities: Vec<_> = std::iter::once(flow)
+        .chain(callees)
+        .flat_map(|flow| validate::watched(flow, view.registry))
+        .collect::<BTreeSet<_>>()
         .into_iter()
         .filter(|entity| view.sees(entity))
         .collect();

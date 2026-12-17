@@ -132,7 +132,7 @@ pub fn family(node: &Node) -> &'static str {
     match node {
         Node::Trigger { .. } => "var(--k-trigger)",
         Node::Gate { .. } | Node::Switch { .. } | Node::Set { .. } => "var(--k-logic)",
-        Node::Call { .. } => "var(--k-act)",
+        Node::Call { .. } | Node::Run { .. } => "var(--k-act)",
         Node::Delay { .. } | Node::Wait { .. } => "var(--k-time)",
         Node::Join { .. } | Node::Stop { .. } => "var(--k-flow)",
     }
@@ -145,6 +145,7 @@ pub fn label(node: &Node) -> &'static str {
         Node::Gate { .. } => "Condition",
         Node::Switch { .. } => "Case switch",
         Node::Call { .. } => "Do",
+        Node::Run { .. } => "Run a flow",
         Node::Set { .. } => "Calculate",
         Node::Delay { .. } => "Delay",
         Node::Wait { .. } => "Wait until",
@@ -158,6 +159,8 @@ pub fn port_label(node: &Node, port: Port) -> String {
     match (node, port) {
         (Node::Call { .. }, Port::Out) => "done".into(),
         (Node::Call { .. }, Port::Error) => "failed".into(),
+        (Node::Run { .. }, Port::Out) => "done".into(),
+        (Node::Run { .. }, Port::Error) => "failed".into(),
         (Node::Join { .. }, Port::Timeout) => "gave up".into(),
         (Node::Wait { .. }, Port::Timeout) => "gave up".into(),
         (Node::Switch { .. }, Port::Case(n)) => format!("case {n}"),
@@ -391,6 +394,7 @@ pub fn sentence(node: &Node, home: &Home) -> String {
                 text
             }
             Trigger::Startup {} => "Irori starts up".into(),
+            Trigger::Called {} => "another flow runs this".into(),
             Trigger::Time { at, cron, weekday } => match (at, cron) {
                 (Some(at), _) => {
                     let days = weekday.as_ref().map(|days| days_written(days));
@@ -530,6 +534,7 @@ pub fn sentence(node: &Node, home: &Home) -> String {
             .as_ref()
             .map(|r| r.as_str().to_owned())
             .unwrap_or_else(|| "end the whole run".into()),
+        Node::Run { flow, inputs } => crate::calls::sentence(flow, inputs),
     }
 }
 
@@ -921,6 +926,12 @@ pub const TEMPLATES: &[Template] = &[
             };
             serde_json::json!({ "type": "call", "service": service, "entity": entity })
         },
+    },
+    Template {
+        group: "Do",
+        label: "Run another flow",
+        base: "run",
+        make: |_| serde_json::json!({ "type": "run", "flow": "choose_a_flow" }),
     },
     Template {
         group: "Do",

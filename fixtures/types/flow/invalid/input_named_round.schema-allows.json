@@ -1,0 +1,8 @@
+{
+  "id": "blink",
+  "name": "Blink",
+  "callable": { "inputs": { "round": "number" } },
+  "nodes": {
+    "called": { "type": "trigger", "trigger": { "type": "called" } }
+  }
+}

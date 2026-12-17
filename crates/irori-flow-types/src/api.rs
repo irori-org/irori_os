@@ -81,6 +81,10 @@ pub struct FlowSummary {
     /// which Home Assistant goes on running. Absent for a flow made in Irori.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_assistant: Option<String>,
+    /// What it takes when another flow runs it; absent for a flow that isn't callable. The
+    /// editor offers these to a `run` step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callable: Option<crate::Callable>,
 }
 
 /// A run in a list: enough to pick it.
@@ -185,6 +189,10 @@ pub struct TestRequest {
     /// Values to pretend, for a dry run: `{ "sensor.lux": 20 }`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub overrides: std::collections::BTreeMap<EntityId, serde_json::Value>,
+    /// For a callable flow's `called` trigger: its inputs, by name. One left out takes its
+    /// default.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub inputs: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// What `backtest` answers.

@@ -14,6 +14,10 @@
 //!    ran is never run again, so the run isn't resumed.
 //! 3. Nothing it waits for fell due more than [`LATE_AT_MOST`] before it came back. A run that
 //!    would act that late is `aborted` as `overdue`, saying what was due and when.
+//!
+//! A run a `run` step started is kept beside the run that called it, and the two go on or end
+//! together: if any run of the tree can't go on, none does, and each record says why.
+//!
 //! 4. The rest are resumed. A `for` on a wait counts again from now: whether it held while
 //!    Irori was stopped can't be known. What fell due while Irori was stopped waits for the
 //!    entities the flow uses to come back, at most [`SETTLE_AT_MOST`]: Irori brings the home
@@ -31,7 +35,7 @@ use irori_types::RuleId;
 use irori_types::{Availability, ContextId, EntityId, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use super::{Armed, Doing, Engine, JoinState, Run, Timer, Token, millis, plus};
+use super::{Armed, Doing, Engine, JoinState, Parent, Run, Timer, Token, millis, plus};
 
 /// How late a resumed run may still act: one hour after what it waited for fell due. Longer
 /// than an update or a reboot, so "heater on, wait 2 h, heater off" still turns it off; short
@@ -68,11 +72,32 @@ impl SavedRun {
         self.resume.is_some()
     }
 
-    /// Whether a path of it is waiting: what a restart would resume.
+    /// Whether a path of it is waiting at a delay, a wait or a join: what a restart would
+    /// resume. A path waiting for a run it called isn't: that run is kept beside it.
     pub fn waiting(&self) -> bool {
         self.resume
             .as_ref()
-            .is_some_and(|p| p.tokens.iter().any(|t| t.doing.can_resume()))
+            .is_some_and(|p| p.tokens.iter().any(|t| t.doing.waits()))
+    }
+
+    /// For a run a `run` step started: the run that called it.
+    pub fn parent(&self) -> Option<&ContextId> {
+        self.resume
+            .as_ref()
+            .and_then(|p| p.parent.as_ref())
+            .map(|parent| &parent.run)
+    }
+
+    /// The runs its paths wait for, each with the step it's waiting at.
+    fn calls(&self) -> Vec<(ContextId, Option<usize>)> {
+        self.resume
+            .iter()
+            .flat_map(|p| &p.tokens)
+            .filter_map(|t| match &t.doing {
+                Doing::Called { run, .. } => Some((run.clone(), t.step)),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -91,6 +116,48 @@ struct Progress {
     /// The paths that were taken back after a restart before.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     resumed: BTreeSet<u32>,
+    /// For a run a `run` step started: whose it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<Parent>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    depth: usize,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    tree_steps: u32,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if signature"
+)]
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if signature"
+)]
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+/// A kept run's caller, and the runs it called with the step each was called from.
+type Links = (Option<ContextId>, Vec<(ContextId, Option<usize>)>);
+
+/// A kept run that can go on, ready to be taken back (rule 4).
+struct Judged {
+    run: Run,
+    timers: Vec<(Timestamp, Timer)>,
+    unavailable: BTreeSet<EntityId>,
+    unarmed: bool,
+}
+
+/// A kept run that can't go on: why, and on which step.
+struct Refused {
+    record: RunRecord,
+    reason: AbortReason,
+    step: Option<usize>,
+    why: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,8 +208,14 @@ impl Settle {
 }
 
 impl Doing {
-    /// Whether a path doing this can carry on after a restart: only one that is waiting.
+    /// Whether a path doing this can carry on after a restart: only one that is waiting, for
+    /// time, the home, other paths or a run it called.
     pub(super) fn can_resume(&self) -> bool {
+        self.waits() || matches!(self, Doing::Called { .. })
+    }
+
+    /// Whether it waits at a delay, a wait or a join.
+    pub(super) fn waits(&self) -> bool {
         matches!(
             self,
             Doing::Delay { .. } | Doing::Wait { .. } | Doing::Joined
@@ -265,6 +338,9 @@ impl Engine {
                     error: run.error.clone(),
                     stopped: run.stopped.clone(),
                     resumed: run.resumed.clone(),
+                    parent: run.parent.clone(),
+                    depth: run.depth,
+                    tree_steps: run.tree_steps,
                 }),
             })
             .collect()
@@ -296,6 +372,11 @@ impl Engine {
                         call_id.hash(&mut hash);
                     }
                     Doing::Joined => 4u8.hash(&mut hash),
+                    Doing::Called { run, round } => {
+                        5u8.hash(&mut hash);
+                        run.hash(&mut hash);
+                        round.hash(&mut hash);
+                    }
                 }
             }
             for (node, join) in &run.joins {
@@ -313,215 +394,343 @@ impl Engine {
     /// [`Engine::set_flows`], so the flows are there to check against, and before
     /// [`Engine::start`], so a `single` flow's `startup` trigger sees a run that's going on.
     pub fn resume(&mut self, saved: Vec<SavedRun>, now: Timestamp) {
-        for SavedRun { record, resume } in saved {
-            if self.runs.contains_key(&record.run_id) {
+        // Runs another flow called, by their caller: each goes on or ends with it.
+        let mut called: BTreeMap<ContextId, Vec<SavedRun>> = BTreeMap::new();
+        let mut roots = Vec::new();
+        for kept in saved {
+            if self.runs.contains_key(&kept.record.run_id) {
                 continue;
             }
-            let Some(progress) = resume else {
-                self.not_resumed(
-                    record,
-                    AbortReason::Interrupted,
-                    None,
-                    "Irori stopped while this run was in progress.",
-                    now,
-                );
-                continue;
-            };
-            let loaded = self.flows.get(&record.flow_id);
-            let refused = match loaded.map(|loaded| (&loaded.armed, &loaded.version)) {
-                None => Some((
-                    AbortReason::Removed,
-                    "the flow was deleted while Irori was stopped".to_owned(),
-                )),
-                Some((Armed::Disabled, _)) => Some((
-                    AbortReason::Disabled,
-                    "the flow was disabled while Irori was stopped".to_owned(),
-                )),
-                Some((_, version)) if *version != record.version => Some((
-                    AbortReason::Changed,
-                    "the flow was edited while Irori was stopped".to_owned(),
-                )),
-                // Not final: it may arm in a moment. The run waits for it in settle.
-                Some((Armed::Unarmed { .. } | Armed::Armed, _)) => None,
-            };
-            let unarmed = loaded.is_some_and(|loaded| loaded.armed != Armed::Armed);
-            if let Some((reason, why)) = refused {
-                self.not_resumed(record, reason, None, &format!("Not resumed: {why}."), now);
-                continue;
-            }
-            let Some(flow) = loaded.map(|loaded| Arc::clone(&loaded.flow)) else {
-                continue;
-            };
-            // Rule 2: a call under way, or anything else that isn't waiting.
-            if let Some(token) = progress.tokens.iter().find(|t| !t.doing.can_resume()) {
-                self.not_resumed(
-                    record,
-                    AbortReason::Interrupted,
-                    token.step,
-                    "Not resumed: Irori stopped while this step was in progress. Steps are not \
-                     repeated.",
-                    now,
-                );
-                continue;
-            }
-            // Rule 3: what fell due, the earliest first.
-            let mut due: Vec<(Timestamp, Option<usize>, String)> = Vec::new();
-            for token in &progress.tokens {
-                match &token.doing {
-                    Doing::Delay { until } => {
-                        due.push((*until, token.step, "the delay ended".into()));
-                    }
-                    Doing::Wait { timeout, .. } => {
-                        due.push((*timeout, token.step, "the wait timed out".into()));
-                    }
-                    _ => {}
-                }
-            }
-            for join in &progress.joins {
-                if let (false, Some(deadline)) = (join.passed, join.deadline) {
-                    let step = join
-                        .arrived
-                        .last()
-                        .and_then(|(_, id)| progress.tokens.iter().find(|t| t.id == *id))
-                        .and_then(|t| t.step);
-                    due.push((deadline, step, "the join timed out".into()));
-                }
-            }
-            due.sort_by_key(|(at, _, _)| *at);
-            let late_by = |at: Timestamp| now.as_jiff().duration_since(at.as_jiff());
-            if let Some((at, step, what)) =
-                due.first().filter(|(at, _, _)| late_by(*at) > LATE_AT_MOST)
-            {
-                let when = self.when(*at);
-                let note = format!(
-                    "Not resumed: {what} {when}, while Irori was stopped, {} before it \
-                     restarted. The limit for a late run is {}.",
-                    span(late_by(*at)),
-                    span(LATE_AT_MOST)
-                );
-                self.not_resumed(record, AbortReason::Overdue, *step, &note, now);
-                continue;
-            }
-
-            // Rule 4: resumed.
-            let mut run = Run {
-                flow: Arc::clone(&flow),
-                record,
-                tokens: BTreeMap::new(),
-                next_token: progress.next_token,
-                vars: progress.vars,
-                joins: progress
-                    .joins
-                    .into_iter()
-                    .map(|join| {
-                        (
-                            join.node,
-                            JoinState {
-                                arrived: join.arrived.into_iter().collect(),
-                                passed: join.passed,
-                                deadline: join.deadline,
-                            },
-                        )
-                    })
-                    .collect(),
-                error: progress.error,
-                stopped: progress.stopped,
-                settle: None,
-                resumed: progress.resumed,
-            };
-            let mut timers: Vec<(Timestamp, Timer)> = Vec::new();
-            for token in progress.tokens {
-                let doing = match token.doing {
-                    // Whether it held while Irori was stopped can't be known: it counts again.
-                    Doing::Wait {
-                        since,
-                        timeout,
-                        watch,
-                        ..
-                    } => Doing::Wait {
-                        since,
-                        timeout,
-                        holding_since: None,
-                        watch,
-                    },
-                    doing => doing,
-                };
-                match &doing {
-                    Doing::Delay { until } => timers.push((
-                        *until,
-                        Timer::Token {
-                            run: run.record.run_id.clone(),
-                            token: token.id,
-                        },
-                    )),
-                    Doing::Wait { timeout, .. } => timers.push((
-                        *timeout,
-                        Timer::Token {
-                            run: run.record.run_id.clone(),
-                            token: token.id,
-                        },
-                    )),
-                    _ => {}
-                }
-                if run.resumed.insert(token.id)
-                    && let Some(step) = token.step.and_then(|i| run.record.steps.get_mut(i))
-                {
-                    step.note = Some(with_note(step.note.as_deref(), RESUMED));
-                }
-                run.tokens.insert(
-                    token.id,
-                    Token {
-                        node: token.node,
-                        via: token.via,
-                        step: token.step,
-                        doing,
-                    },
-                );
-            }
-            for (node, join) in &run.joins {
-                if let (false, Some(deadline)) = (join.passed, join.deadline) {
-                    timers.push((
-                        deadline,
-                        Timer::Join {
-                            run: run.record.run_id.clone(),
-                            node: node.clone(),
-                        },
-                    ));
-                }
-            }
-            let unavailable: BTreeSet<EntityId> = entities_of(&flow)
-                .into_iter()
-                .filter(|entity| {
-                    self.states
-                        .get(entity)
-                        .is_none_or(|state| state.availability != Availability::Available)
-                })
-                .collect();
-            let run_id = run.record.run_id.clone();
-            run.settle = Some(Settle {
-                unavailable,
-                unarmed,
-                timers,
-            });
-            self.runs.insert(run_id.clone(), run);
-            let settled = self
-                .runs
-                .get(&run_id)
-                .and_then(|run| run.settle.as_ref())
-                .is_some_and(Settle::done);
-            if settled {
-                self.release(&run_id, now);
-            } else {
-                let until = plus(
-                    now,
-                    SETTLE_AT_MOST.as_millis().try_into().unwrap_or(i64::MAX),
-                );
-                self.schedule(until, Timer::Settle { run: run_id });
+            match kept.parent().cloned() {
+                Some(parent) => called.entry(parent).or_default().push(kept),
+                None => roots.push(kept),
             }
         }
+        for root in roots {
+            self.resume_tree(root, &mut called, now);
+        }
+        // A called run whose caller wasn't kept has nowhere to go: its caller ended before the
+        // file was last written, and so did it.
         // What fell due while Irori was stopped, of the runs that are done settling.
         self.advance(now);
         self.drive(now);
+    }
+
+    /// Takes back `root` and the runs it called, all of them, or none.
+    fn resume_tree(
+        &mut self,
+        root: SavedRun,
+        called: &mut BTreeMap<ContextId, Vec<SavedRun>>,
+        now: Timestamp,
+    ) {
+        // Callers before the runs they called.
+        let mut tree = vec![root];
+        let mut i = 0;
+        while i < tree.len() {
+            if let Some(mut more) = called.remove(&tree[i].record.run_id) {
+                tree.append(&mut more);
+            }
+            i += 1;
+        }
+        let links: Vec<Links> = tree
+            .iter()
+            .map(|kept| (kept.parent().cloned(), kept.calls()))
+            .collect();
+        let judged: Vec<Result<Judged, Box<Refused>>> =
+            tree.into_iter().map(|kept| self.judge(kept, now)).collect();
+        let refusal = judged.iter().find_map(|judged| match judged {
+            Err(refused) => Some((refused.reason, refused.record.flow_id.clone())),
+            Ok(_) => None,
+        });
+        let Some((reason, flow)) = refusal else {
+            for judged in judged.into_iter().flatten() {
+                self.take_back(judged, now);
+            }
+            return;
+        };
+        // Not resumed, as a whole: each record ends, the called ones inside their callers' steps.
+        let mut records: Vec<RunRecord> = judged
+            .into_iter()
+            .map(|judged| match judged {
+                Err(refused) => {
+                    let Refused {
+                        record,
+                        reason,
+                        step,
+                        why,
+                    } = *refused;
+                    ended(record, reason, step, &why, now)
+                }
+                Ok(Judged { run, .. }) => {
+                    let why = format!(
+                        "Not resumed: the run of {flow} that this run is part of could not go on."
+                    );
+                    ended(run.record, reason, None, &why, now)
+                }
+            })
+            .collect();
+        for i in (1..records.len()).rev() {
+            let Some(parent) = links[i].0.as_ref() else {
+                continue;
+            };
+            let Some(at) = records[..i]
+                .iter()
+                .position(|record| &record.run_id == parent)
+            else {
+                continue;
+            };
+            let child = records.remove(i);
+            let step = links[at]
+                .1
+                .iter()
+                .find(|(run, _)| *run == child.run_id)
+                .and_then(|(_, step)| *step);
+            if let Some(step) = step.and_then(|step| records[at].steps.get_mut(step)) {
+                step.called.push(child);
+            }
+        }
+        for record in records {
+            self.effects.push(super::Effect::Finished(Box::new(record)));
+        }
+    }
+
+    /// Whether a kept run can go on (rules 1 to 3), and if so, the run to take back.
+    fn judge(&self, kept: SavedRun, now: Timestamp) -> Result<Judged, Box<Refused>> {
+        let SavedRun { record, resume } = kept;
+        let refuse = |record: RunRecord, reason, step, why: String| {
+            Box::new(Refused {
+                record,
+                reason,
+                step,
+                why,
+            })
+        };
+        let Some(progress) = resume else {
+            return Err(refuse(
+                record,
+                AbortReason::Interrupted,
+                None,
+                "Irori stopped while this run was in progress.".into(),
+            ));
+        };
+        let loaded = self.flows.get(&record.flow_id);
+        let refused = match loaded.map(|loaded| (&loaded.armed, &loaded.version)) {
+            None => Some((
+                AbortReason::Removed,
+                "the flow was deleted while Irori was stopped".to_owned(),
+            )),
+            Some((Armed::Disabled, _)) => Some((
+                AbortReason::Disabled,
+                "the flow was disabled while Irori was stopped".to_owned(),
+            )),
+            Some((_, version)) if *version != record.version => Some((
+                AbortReason::Changed,
+                "the flow was edited while Irori was stopped".to_owned(),
+            )),
+            // Not final: it may arm in a moment. The run waits for it in settle.
+            Some((Armed::Unarmed { .. } | Armed::Armed, _)) => None,
+        };
+        let unarmed = loaded.is_some_and(|loaded| loaded.armed != Armed::Armed);
+        if let Some((reason, why)) = refused {
+            return Err(refuse(record, reason, None, format!("Not resumed: {why}.")));
+        }
+        let Some(flow) = loaded.map(|loaded| Arc::clone(&loaded.flow)) else {
+            return Err(refuse(
+                record,
+                AbortReason::Removed,
+                None,
+                "Not resumed: the flow was deleted while Irori was stopped.".into(),
+            ));
+        };
+        // Rule 2: a call under way, or anything else that isn't waiting.
+        if let Some(token) = progress.tokens.iter().find(|t| !t.doing.can_resume()) {
+            return Err(refuse(
+                record,
+                AbortReason::Interrupted,
+                token.step,
+                "Not resumed: Irori stopped while this step was in progress. Steps are not \
+                 repeated."
+                    .into(),
+            ));
+        }
+        // Rule 3: what fell due, the earliest first.
+        let mut due: Vec<(Timestamp, Option<usize>, String)> = Vec::new();
+        for token in &progress.tokens {
+            match &token.doing {
+                Doing::Delay { until } => {
+                    due.push((*until, token.step, "the delay ended".into()));
+                }
+                Doing::Wait { timeout, .. } => {
+                    due.push((*timeout, token.step, "the wait timed out".into()));
+                }
+                _ => {}
+            }
+        }
+        for join in &progress.joins {
+            if let (false, Some(deadline)) = (join.passed, join.deadline) {
+                let step = join
+                    .arrived
+                    .last()
+                    .and_then(|(_, id)| progress.tokens.iter().find(|t| t.id == *id))
+                    .and_then(|t| t.step);
+                due.push((deadline, step, "the join timed out".into()));
+            }
+        }
+        due.sort_by_key(|(at, _, _)| *at);
+        let late_by = |at: Timestamp| now.as_jiff().duration_since(at.as_jiff());
+        if let Some((at, step, what)) = due.first().filter(|(at, _, _)| late_by(*at) > LATE_AT_MOST)
+        {
+            let when = self.when(*at);
+            let note = format!(
+                "Not resumed: {what} {when}, while Irori was stopped, {} before it \
+                 restarted. The limit for a late run is {}.",
+                span(late_by(*at)),
+                span(LATE_AT_MOST)
+            );
+            return Err(refuse(record, AbortReason::Overdue, *step, note));
+        }
+
+        // Rule 4: it can go on.
+        let mut run = Run {
+            flow: Arc::clone(&flow),
+            record,
+            tokens: BTreeMap::new(),
+            next_token: progress.next_token,
+            vars: progress.vars,
+            joins: progress
+                .joins
+                .into_iter()
+                .map(|join| {
+                    (
+                        join.node,
+                        JoinState {
+                            arrived: join.arrived.into_iter().collect(),
+                            passed: join.passed,
+                            deadline: join.deadline,
+                        },
+                    )
+                })
+                .collect(),
+            error: progress.error,
+            stopped: progress.stopped,
+            settle: None,
+            resumed: progress.resumed,
+            parent: progress.parent,
+            depth: progress.depth,
+            tree_steps: progress.tree_steps,
+        };
+        let mut timers: Vec<(Timestamp, Timer)> = Vec::new();
+        for token in progress.tokens {
+            let doing = match token.doing {
+                // Whether it held while Irori was stopped can't be known: it counts again.
+                Doing::Wait {
+                    since,
+                    timeout,
+                    watch,
+                    ..
+                } => Doing::Wait {
+                    since,
+                    timeout,
+                    holding_since: None,
+                    watch,
+                },
+                doing => doing,
+            };
+            match &doing {
+                Doing::Delay { until } => timers.push((
+                    *until,
+                    Timer::Token {
+                        run: run.record.run_id.clone(),
+                        token: token.id,
+                    },
+                )),
+                Doing::Wait { timeout, .. } => timers.push((
+                    *timeout,
+                    Timer::Token {
+                        run: run.record.run_id.clone(),
+                        token: token.id,
+                    },
+                )),
+                _ => {}
+            }
+            run.tokens.insert(
+                token.id,
+                Token {
+                    node: token.node,
+                    via: token.via,
+                    step: token.step,
+                    doing,
+                },
+            );
+        }
+        for (node, join) in &run.joins {
+            if let (false, Some(deadline)) = (join.passed, join.deadline) {
+                timers.push((
+                    deadline,
+                    Timer::Join {
+                        run: run.record.run_id.clone(),
+                        node: node.clone(),
+                    },
+                ));
+            }
+        }
+        let unavailable: BTreeSet<EntityId> = entities_of(&flow)
+            .into_iter()
+            .filter(|entity| {
+                self.states
+                    .get(entity)
+                    .is_none_or(|state| state.availability != Availability::Available)
+            })
+            .collect();
+        Ok(Judged {
+            run,
+            timers,
+            unavailable,
+            unarmed,
+        })
+    }
+
+    /// Puts a kept run back: each path's step says it was resumed, and it settles (rule 4).
+    fn take_back(&mut self, judged: Judged, now: Timestamp) {
+        let Judged {
+            mut run,
+            timers,
+            unavailable,
+            unarmed,
+        } = judged;
+        let ids: Vec<(u32, Option<usize>)> = run
+            .tokens
+            .iter()
+            .map(|(id, token)| (*id, token.step))
+            .collect();
+        for (id, step) in ids {
+            if run.resumed.insert(id)
+                && let Some(step) = step.and_then(|i| run.record.steps.get_mut(i))
+            {
+                step.note = Some(with_note(step.note.as_deref(), RESUMED));
+            }
+        }
+        let run_id = run.record.run_id.clone();
+        run.settle = Some(Settle {
+            unavailable,
+            unarmed,
+            timers,
+        });
+        self.runs.insert(run_id.clone(), run);
+        let settled = self
+            .runs
+            .get(&run_id)
+            .and_then(|run| run.settle.as_ref())
+            .is_some_and(Settle::done);
+        if settled {
+            self.release(&run_id, now);
+        } else {
+            let until = plus(
+                now,
+                SETTLE_AT_MOST.as_millis().try_into().unwrap_or(i64::MAX),
+            );
+            self.schedule(until, Timer::Settle { run: run_id });
+        }
     }
 
     /// A resumed run is done settling: what it waits for counts again, and what fell due goes
@@ -636,9 +845,9 @@ impl Engine {
     /// Whether a resumed run of `flow` is in progress: a firing that only the restart caused
     /// doesn't start another (option B, `docs/specs/flows.md` §6.1).
     pub(super) fn has_resumed_run(&self, flow: &RuleId) -> bool {
-        self.runs
-            .values()
-            .any(|run| &run.record.flow_id == flow && !run.resumed.is_empty())
+        self.runs.values().any(|run| {
+            run.parent.is_none() && &run.record.flow_id == flow && !run.resumed.is_empty()
+        })
     }
 
     /// A step of a resumed run falls due at `now` for what was due `at`. If that's later than
@@ -698,32 +907,31 @@ impl Engine {
             None => format!("at {at}"),
         }
     }
+}
 
-    /// A kept run that doesn't go on: its record ends here, saying why on `step` (or the last
-    /// open one).
-    fn not_resumed(
-        &mut self,
-        mut record: RunRecord,
-        reason: AbortReason,
-        step: Option<usize>,
-        why: &str,
-        now: Timestamp,
-    ) {
-        let step = step
-            .filter(|i| *i < record.steps.len())
-            .or_else(|| record.steps.iter().rposition(|s| s.finished_at.is_none()))
-            .unwrap_or(record.steps.len().saturating_sub(1));
-        for (i, s) in record.steps.iter_mut().enumerate() {
-            if i == step {
-                s.note = Some(with_note(s.note.as_deref(), why));
-                s.finished_at.get_or_insert(now);
-            } else if s.finished_at.is_none() {
-                s.finished_at = Some(now);
-                s.note = Some(with_note(s.note.as_deref(), "cut short"));
-            }
+/// A kept run that doesn't go on: its record ends here, saying why on `step` (or the last open
+/// one).
+fn ended(
+    mut record: RunRecord,
+    reason: AbortReason,
+    step: Option<usize>,
+    why: &str,
+    now: Timestamp,
+) -> RunRecord {
+    let step = step
+        .filter(|i| *i < record.steps.len())
+        .or_else(|| record.steps.iter().rposition(|s| s.finished_at.is_none()))
+        .unwrap_or(record.steps.len().saturating_sub(1));
+    for (i, s) in record.steps.iter_mut().enumerate() {
+        if i == step {
+            s.note = Some(with_note(s.note.as_deref(), why));
+            s.finished_at.get_or_insert(now);
+        } else if s.finished_at.is_none() {
+            s.finished_at = Some(now);
+            s.note = Some(with_note(s.note.as_deref(), "cut short"));
         }
-        record.finished_at = Some(now);
-        record.outcome = Some(Outcome::Aborted { reason });
-        self.effects.push(super::Effect::Finished(Box::new(record)));
     }
+    record.finished_at = Some(now);
+    record.outcome = Some(Outcome::Aborted { reason });
+    record
 }
