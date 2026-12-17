@@ -150,7 +150,7 @@ pub const GUIDE: &[Guide] = &[
     Guide {
         table: "room_thermostats",
         what: "One thermostat for a room's radiator valves, steered by a sensor in the room: climate.<id>, off or heat, with one target. Each valve's target is moved by how much warmer it reads than the room; the valves turn off while a window is open; a heater switch is on while a valve asks for heat. Writes to a valve are limited to save its battery. Without the room's reading the valves get the plain target. Home Assistant's Better Thermostat.",
-        settings: "valves (climate entity ids), room_temperature (a sensor in °C), windows (optional binary_sensor ids, on while open), heater (optional switch id), min_interval (optional, seconds between target changes sent to one valve; default 600)",
+        settings: "valves (climate entity ids), room_temperature (a sensor in °C), windows (optional binary_sensor ids, on while open), heater (optional switch id), min_interval (optional, seconds between target changes sent to one valve; default 600), window_delay (optional, seconds a window must stay open before the heating goes off; default 0)",
         example: r#"{"name": "Living room heating", "valves": ["climate.living_room_valve"], "room_temperature": "sensor.living_room_temperature", "windows": ["binary_sensor.living_room_window"], "heater": "switch.boiler"}"#,
     },
 ];

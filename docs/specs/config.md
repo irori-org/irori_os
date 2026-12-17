@@ -421,19 +421,22 @@ no template helper.
 | `[statistics.<id>]` | `sensor.<id>` | `source`, `field`, `of` (`mean`, `min`, `max`, `median`, `change`), `over` | Over the last `over` seconds; the mean counts each reading for as long as it held, the median is the middle reading, and the change is the last reading less the one the window started from |
 | `[history.<id>]` | `sensor.<id>` | `source`, `is` (`true`, `false` or a text), `measure` (`time` in hours, `count`, `ratio` in %), `over` | Since midnight at home, or over the last `over` seconds |
 | `[mould_risk.<id>]` | `sensor.<id>` | `indoor_temperature`, `indoor_humidity`, `outdoor_temperature`, `calibration_factor` (1 or more) | The relative humidity, in %, at the coldest spot of an outside wall: the room's air cooled to it without losing water (the Magnus formula). The spot is `outdoor + (indoor − outdoor) / calibration_factor`, the factor measured once on a cold day. From about 70 % mould can grow. Home Assistant's mould indicator |
-| `[room_thermostats.<id>]` | `climate.<id>` | `valves` (climate entities), `room_temperature` (a sensor in °C), `windows` (binary sensors, on while open), `heater` (a switch), `min_interval` (seconds; 600 if left out) | One thermostat for a room's radiator valves, off or heat with one target (5 to 30 °C, kept through restarts). It acts on its own, unlike the others: see below. Home Assistant's Better Thermostat |
+| `[room_thermostats.<id>]` | `climate.<id>` | `valves` (climate entities), `room_temperature` (a sensor in °C), `windows` (binary sensors, on while open), `heater` (a switch), `min_interval` (seconds; 600 if left out), `window_delay` (seconds; 0 if left out) | One thermostat for a room's radiator valves, off or heat with one target (5 to 30 °C, kept through restarts). It acts on its own, unlike the others: see below. Home Assistant's Better Thermostat |
 
 **A room thermostat steers its valves itself.** A radiator valve measures the air right beside
 the radiator, which is warmer than the room. The room thermostat sets each valve to the target
 plus how much warmer the valve reads than the room sensor, rounded to the valve's step and kept
 within its range. So the room, not the radiator, reaches the target.
 
-- **Batteries.** A valve's target is sent only when it changes by half a step or more, and at most
-  once per `min_interval` per valve. The same write is not sent again within a minute, while the
-  valve has not reported it yet.
+- **Batteries.** A valve's target is sent only when it changes by half a step or more, and a
+  correction (the room's reading moving) at most once per `min_interval` per valve. A target a
+  person sets goes at once. The same write is not sent again within a minute, while the valve has
+  not reported it yet.
 - **Windows.** While any window is open, the valves are turned off at once and the heater with
   them, and the thermostat's `problem` names the window. When all are closed, the valves heat
-  again.
+  again. With `window_delay`, a window counts only once it has been open that long (acted on
+  within a minute), so a door walked through doesn't wake the valves. A target set while a
+  window is open goes when it closes.
 - **Heater.** The heater switch is on while the thermostat heats and a valve asks for heat: its
   `hvac_action` says heating, or, for a valve that doesn't say, the room is 0.3 °C or more below
   the target. It is switched at most once a minute.

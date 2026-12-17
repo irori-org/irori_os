@@ -1595,6 +1595,59 @@ mod tests {
         assert_eq!((kind.table, of, main), ("mould_risk", "wall", true));
     }
 
+    /// The core refuses an entity of a kind the manifest doesn't list, and the helpers with
+    /// it: every kind a helper can be is listed.
+    #[test]
+    fn every_kind_a_helper_can_be_is_in_the_manifest() {
+        let manifest: toml::Value = toml::from_str(Helpers::MANIFEST).expect("the manifest");
+        let listed: Vec<&str> = manifest["contributes"]["protocol"][0]["entity_kinds"]
+            .as_array()
+            .expect("entity_kinds")
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        let made = all(&settings(
+            r#"
+            [switch_as.a]
+            name = "A"
+            switch = "switch.a"
+            as = "light"
+            [switch_as.b]
+            name = "B"
+            switch = "switch.b"
+            as = "fan"
+            [switch_as.c]
+            name = "C"
+            switch = "switch.c"
+            as = "cover"
+            [switch_as.d]
+            name = "D"
+            switch = "switch.d"
+            as = "valve"
+            [switch_as.e]
+            name = "E"
+            switch = "switch.e"
+            as = "lock"
+            [switch_as.f]
+            name = "F"
+            switch = "switch.f"
+            as = "siren"
+            [room_thermostats.g]
+            name = "G"
+            valves = ["climate.valve"]
+            room_temperature = "sensor.room"
+            "#,
+        ))
+        .expect("all of them");
+        for one in &made {
+            let kind = one.description.kind();
+            assert!(
+                listed.contains(&kind.domain()),
+                "{kind} is not in entity_kinds"
+            );
+        }
+    }
+
     #[test]
     fn a_range_that_makes_no_sense_names_its_helper() {
         let error = all(&settings(

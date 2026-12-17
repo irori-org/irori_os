@@ -59,6 +59,11 @@ pub struct RoomThermostat {
     /// unless said. Turning a valve off for an open window is not held back by it.
     #[serde(default = "ten_minutes")]
     pub min_interval: f64,
+    /// How long, in seconds, a window has to stay open before the heating goes off: a door
+    /// that is only walked through then costs the valves nothing. None unless said; it is
+    /// acted on within a minute of running out.
+    #[serde(default)]
+    pub window_delay: f64,
 }
 
 impl RoomThermostat {
@@ -96,6 +101,9 @@ impl RoomThermostat {
         }
         if !(self.min_interval.is_finite() && (0.0..=86_400.0).contains(&self.min_interval)) {
             return Err("`min_interval` is 0 to 86400 seconds".to_owned());
+        }
+        if !(self.window_delay.is_finite() && (0.0..=3_600.0).contains(&self.window_delay)) {
+            return Err("`window_delay` is 0 to 3600 seconds".to_owned());
         }
         Ok(())
     }
@@ -204,6 +212,9 @@ pub(crate) struct Sent {
     pub modes: BTreeMap<EntityId, (Timestamp, HvacMode)>,
     pub targets: BTreeMap<EntityId, (Timestamp, f64)>,
     pub heater: Option<(Timestamp, bool)>,
+    /// The target a person had set when the valves were last steered: a new one is sent at
+    /// once, not held back like a correction.
+    pub asked: Option<f64>,
 }
 
 /// What it comes to now: its own state, a problem to show beside it, and what to send.
@@ -248,9 +259,10 @@ pub(crate) fn decide(
         .windows
         .iter()
         .filter(|window| {
-            available(window).is_some_and(
-                |state| matches!(state.state, Some(State::BinarySensor(sensor)) if sensor.on),
-            )
+            available(window).is_some_and(|state| {
+                matches!(state.state, Some(State::BinarySensor(sensor)) if sensor.on)
+                    && maths::seconds(state.last_changed, now) >= spec.window_delay
+            })
         })
         .collect();
     let valves: Vec<Valve> = spec
@@ -275,6 +287,10 @@ pub(crate) fn decide(
         })
         .collect();
     let heating = setting.heating && open.is_empty();
+    let newly_asked = sent.asked.is_some_and(|asked| asked != setting.target);
+    // Whether a valve's write had to wait: then the new target still counts as new next time.
+    // While nothing heats (off, a window open), no target is sent, so it waits too.
+    let mut held = !heating;
     let wanted_mode = if heating {
         HvacMode::Heat
     } else {
@@ -316,11 +332,20 @@ pub(crate) fn decide(
             .state
             .target_temperature
             .is_none_or(|now| (now - target).abs() >= valve.step / 2.0);
+        // A correction waits `min_interval`; a target a person just set only waits for the
+        // last write to have been reported.
+        let hold = if newly_asked {
+            SETTLE_SECONDS
+        } else {
+            spec.min_interval.max(SETTLE_SECONDS)
+        };
         let recently = sent.targets.get(valve.id).is_some_and(|(at, last)| {
-            since(*at) < spec.min_interval.max(SETTLE_SECONDS)
+            since(*at) < hold
                 || ((*last - target).abs() < valve.step / 2.0 && since(*at) < SETTLE_SECONDS)
         });
-        if differs && !recently {
+        if differs && recently {
+            held = true;
+        } else if differs {
             commands.push(Command {
                 entity: valve.id.clone(),
                 action: "set_temperature",
@@ -328,6 +353,9 @@ pub(crate) fn decide(
             });
             sent.targets.insert(valve.id.clone(), (now, target));
         }
+    }
+    if !held {
+        sent.asked = Some(setting.target);
     }
 
     // The heater: on while a valve asks for heat. A valve that says what it's doing is
@@ -453,6 +481,7 @@ mod tests {
             windows: vec![id("binary_sensor.window")],
             heater: Some(id("switch.boiler")),
             min_interval: 600.0,
+            window_delay: 0.0,
         }
     }
 
@@ -620,7 +649,26 @@ mod tests {
                 r#"climate.valve_b set_temperature {"temperature":23.0}"#,
             ]
         );
-        // A change smaller than half a step is no change.
+        // A person setting a new target is not kept waiting: it goes once the last write has
+        // had a minute to be reported.
+        let warmer = Setting {
+            heating: true,
+            target: 22.0,
+        };
+        assert!(room.decide(warmer, &mut sent, at(630)).commands.is_empty());
+        assert_eq!(
+            told(&room.decide(warmer, &mut sent, at(670))),
+            [
+                r#"climate.valve_a set_temperature {"temperature":26.0}"#,
+                r#"climate.valve_b set_temperature {"temperature":25.0}"#,
+            ]
+        );
+        // Back at 20, and the valves report what was sent first: a change smaller than half a
+        // step is no change.
+        sent = Sent::default();
+        sent.asked = Some(20.0);
+        sent.targets.insert(id("climate.valve_a"), (at(601), 24.0));
+        sent.targets.insert(id("climate.valve_b"), (at(601), 23.0));
         room.set("climate.valve_a", valve(HvacMode::Heat, 23.1, 24.0, None));
         room.set("climate.valve_b", valve(HvacMode::Heat, 22.0, 23.0, None));
         assert!(room.decide(TWENTY, &mut sent, at(1300)).commands.is_empty());
@@ -672,6 +720,75 @@ mod tests {
                 r#"climate.valve_b set_hvac_mode {"hvac_mode":"heat"}"#,
                 r#"switch.boiler turn_on {}"#,
             ]
+        );
+    }
+
+    /// A target set while a window is open goes as soon as the window is closed, not after
+    /// `min_interval`.
+    #[test]
+    fn a_target_set_while_a_window_is_open_goes_once_it_closes() {
+        let mut room = Room::new(Some(18.0), false, true);
+        let mut sent = Sent::default();
+        room.decide(TWENTY, &mut sent, at(0));
+        room.set("climate.valve_a", valve(HvacMode::Heat, 23.0, 25.0, None));
+        room.set("climate.valve_b", valve(HvacMode::Heat, 22.0, 24.0, None));
+        room.set(
+            "binary_sensor.window",
+            State::BinarySensor(BinarySensorState { on: true }),
+        );
+        let warmer = Setting {
+            heating: true,
+            target: 21.0,
+        };
+        room.decide(warmer, &mut sent, at(100));
+        room.set(
+            "binary_sensor.window",
+            State::BinarySensor(BinarySensorState { on: false }),
+        );
+        room.set("climate.valve_a", valve(HvacMode::Off, 23.0, 25.0, None));
+        room.set("climate.valve_b", valve(HvacMode::Off, 22.0, 24.0, None));
+        let told = told(&room.decide(warmer, &mut sent, at(120)));
+        assert!(
+            told.contains(&r#"climate.valve_a set_temperature {"temperature":26.0}"#.to_owned()),
+            "{told:?}"
+        );
+    }
+
+    /// With `window_delay`, a window only counts once it has been open that long.
+    #[test]
+    fn a_window_counts_once_open_for_its_delay() {
+        let mut room = Room::new(Some(18.0), true, true);
+        room.states
+            .get_mut(&id("binary_sensor.window"))
+            .expect("there")
+            .last_changed = at(100);
+        let states = |entity: &EntityId| room.states.get(entity).cloned();
+        let caps = |_: &EntityId| match capabilities() {
+            Capabilities::Climate(caps) => Some(caps),
+            _ => None,
+        };
+        let mut delayed = spec();
+        delayed.window_delay = 30.0;
+        let decision = decide(
+            &delayed,
+            TWENTY,
+            &states,
+            &caps,
+            &mut Sent::default(),
+            at(110),
+        );
+        assert_eq!(decision.problem, None, "open for 10 seconds: not yet");
+        let decision = decide(
+            &delayed,
+            TWENTY,
+            &states,
+            &caps,
+            &mut Sent::default(),
+            at(131),
+        );
+        assert_eq!(
+            decision.problem.as_deref(),
+            Some("off while binary_sensor.window is open")
         );
     }
 
