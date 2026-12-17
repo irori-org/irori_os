@@ -91,6 +91,7 @@ pub fn CheckReport(checks: Checks) -> impl IntoView {
                 .map(|(why, (count, waiting))| (why, count, waiting))
                 .collect();
             reasons.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let entities = entity_groups(all);
             let more = reasons.len().saturating_sub(10);
             reasons.truncate(10);
             let chips = STATUSES
@@ -131,6 +132,37 @@ pub fn CheckReport(checks: Checks) -> impl IntoView {
                             })}
                         </details>
                     })}
+                    {(!entities.is_empty()).then(|| view! {
+                        <details>
+                            <summary>"Entities used by these automations"</summary>
+                            {entities.into_iter().map(|(found, rows)| {
+                                let (label, means) = match_label(found);
+                                view! {
+                                    <p class="ha-entities-head" title=means>
+                                        <strong>{label}</strong>" "<span class="muted">{rows.len()}</span>
+                                    </p>
+                                    <ul class="ha-reasons">
+                                        {rows.into_iter().map(|row| view! {
+                                            <li>
+                                                <span class="mono">{row.home_assistant}</span>
+                                                {row.entity.map(|entity| view! {
+                                                    " → "<span class="mono">{entity}</span>
+                                                })}
+                                                {row.waiting.map(|key| view! {
+                                                    " "<span class="chip warn">{waiting_for(&key)}</span>
+                                                })}
+                                                <span class="meta">{format!(
+                                                    " used by {} automation{}",
+                                                    row.used_by,
+                                                    if row.used_by == 1 { "" } else { "s" },
+                                                )}</span>
+                                            </li>
+                                        }).collect_view()}
+                                    </ul>
+                                }
+                            }).collect_view()}
+                        </details>
+                    })}
                 </div>
             })
         })
@@ -165,4 +197,67 @@ pub fn CheckedRow(checked: Result<api::Checked, String>) -> impl IntoView {
             .into_any()
         }
     }
+}
+
+/// One of Home Assistant's entities, across every automation checked.
+struct EntityRow {
+    home_assistant: String,
+    entity: Option<String>,
+    waiting: Option<String>,
+    used_by: usize,
+}
+
+/// How a `match` is shown: a heading, and what it means.
+fn match_label(found: &str) -> (&'static str, &'static str) {
+    match found {
+        "not_imported" => (
+            "Not imported from Home Assistant",
+            "The Home Assistant extension did not import these. Check its settings for the \
+             entities it imports.",
+        ),
+        "needs_device" => (
+            "Waiting for their device to be added",
+            "Imported, but their device is not added to Irori yet. Add asks about them.",
+        ),
+        "waiting" => (
+            "Waiting for planned support",
+            "Things Irori does not have yet, such as scripts.",
+        ),
+        "matched" => ("Matched", "Each is the Irori entity shown after the arrow."),
+        _ => ("Other", ""),
+    }
+}
+
+/// The entities every checked automation names, grouped by what they matched (those needing
+/// attention first), each with how many automations use it.
+fn entity_groups(
+    all: &BTreeMap<String, Result<api::Checked, String>>,
+) -> Vec<(&'static str, Vec<EntityRow>)> {
+    let mut rows: BTreeMap<&str, EntityRow> = BTreeMap::new();
+    let mut found: BTreeMap<&str, &str> = BTreeMap::new();
+    for checked in all.values().flatten() {
+        for entity in &checked.entities {
+            let row = rows
+                .entry(entity.home_assistant.as_str())
+                .or_insert_with(|| EntityRow {
+                    home_assistant: entity.home_assistant.clone(),
+                    entity: entity.entity.clone(),
+                    waiting: entity.waiting.clone(),
+                    used_by: 0,
+                });
+            row.used_by += 1;
+            found.insert(entity.home_assistant.as_str(), entity.found.as_str());
+        }
+    }
+    ["not_imported", "needs_device", "waiting", "matched"]
+        .into_iter()
+        .filter_map(|group| {
+            let in_group: Vec<EntityRow> = found
+                .iter()
+                .filter(|(_, found)| **found == group)
+                .filter_map(|(ha, _)| rows.remove(ha))
+                .collect();
+            (!in_group.is_empty()).then_some((group, in_group))
+        })
+        .collect()
 }
