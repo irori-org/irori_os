@@ -251,6 +251,7 @@ fn named_read(rest: &str) -> bool {
             | "extensions"
             | "catalog"
             | "apps"
+            | "dashboards"
             | "system"
             | "system/usage"
             | "serial-ports"
@@ -334,6 +335,7 @@ pub(super) fn token_access(method: &Method, path: &str) -> TokenAccess {
                 | "/api/extensions"
                 | "/api/helpers"
                 | "/api/apps"
+                | "/api/dashboards"
         )
     {
         Some(SCOPE_REGISTRY)
@@ -1185,6 +1187,20 @@ mod tests {
             (Method::GET, "/", Nothing),
             (Method::GET, "/settings", Nothing),
             (Method::GET, "/pages/automations/app.js", Nothing),
+            // A dashboard's page and irori.js load in a sandboxed frame that sends no cookie.
+            (Method::GET, "/boards/0123abcd/index.html", Nothing),
+            (Method::GET, "/irori/v1/irori.js", Nothing),
+            (Method::GET, "/api/dashboards", Use),
+            (Method::POST, "/api/dashboards", Run),
+            (Method::GET, "/api/dashboards/hall", Run),
+            (Method::GET, "/api/dashboards/hall/versions", Run),
+            (Method::GET, "/drafts/0123abcd/index.html", Nothing),
+            (Method::GET, "/api/dashboards/hall/draft", Run),
+            (Method::DELETE, "/api/dashboards/hall/draft", Run),
+            (Method::PUT, "/api/dashboards/hall", Run),
+            (Method::PATCH, "/api/dashboards/hall", Run),
+            (Method::DELETE, "/api/dashboards/hall", Run),
+            (Method::POST, "/api/dashboards/hall/versions/2/restore", Run),
             (Method::GET, "/api/health", Nothing),
             (Method::POST, "/api/session", Nothing),
             (Method::POST, "/api/setup", Nothing),

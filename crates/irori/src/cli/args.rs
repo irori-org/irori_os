@@ -145,6 +145,9 @@ pub enum Command {
     /// Flows. The extension has to be installed. Also spelled `rules`.
     #[command(alias = "rules")]
     Automations(AutomationsArgs),
+    /// Dashboards: web pages that show and control part of the home
+    /// (docs/specs/dashboards.md).
+    Dashboards(DashboardsArgs),
     /// The assistant, when this build includes it.
     #[cfg(feature = "assist")]
     Assistant(AssistantArgs),
@@ -819,6 +822,38 @@ pub enum RecorderCmd {
         #[arg(long)]
         summary_days: Option<u32>,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct DashboardsArgs {
+    #[command(flatten)]
+    pub remote: Remote,
+    #[command(subcommand)]
+    pub cmd: DashboardsCmd,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DashboardsCmd {
+    /// The dashboards you may open.
+    List,
+    /// Save a folder holding dashboard.toml and the page as a dashboard. Each push that
+    /// changes something is kept as a version.
+    Push {
+        dir: PathBuf,
+        /// The dashboard's id. Default: the folder's name.
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Write a dashboard's dashboard.toml and files into a folder.
+    Pull { id: String, dir: PathBuf },
+    /// The kept versions of a dashboard, newest first.
+    Versions { id: String },
+    /// Save an earlier version again as the newest.
+    Restore { id: String, version: u32 },
+    /// Delete a dashboard and its versions.
+    Remove { id: String },
+    /// Print the guide for whoever writes a dashboard, a person or an AI model.
+    Guide,
 }
 
 #[derive(Debug, Args)]

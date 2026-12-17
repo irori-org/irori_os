@@ -22,6 +22,9 @@ pub enum Piece {
         prompt: Option<u64>,
         output: Option<u64>,
     },
+    /// The answer stopped because it reached the length it was allowed, not because the model
+    /// had finished: what came last may be cut off halfway.
+    CutOff,
     Done,
 }
 
@@ -82,6 +85,9 @@ impl OpenAiParser {
             let Some(choice) = value["choices"].get(0) else {
                 continue;
             };
+            if choice["finish_reason"] == "length" {
+                pieces.push(Piece::CutOff);
+            }
             if let Some(text) = choice["delta"]["content"].as_str()
                 && !text.is_empty()
             {
@@ -146,6 +152,9 @@ impl OllamaParser {
                 }
             }
             if value["done"].as_bool() == Some(true) {
+                if value["done_reason"] == "length" {
+                    pieces.push(Piece::CutOff);
+                }
                 let prompt = value["prompt_eval_count"].as_u64();
                 let output = value["eval_count"].as_u64();
                 if prompt.is_some() || output.is_some() {
@@ -225,6 +234,9 @@ impl AnthropicParser {
                     }
                 }
                 "message_delta" => {
+                    if value["delta"]["stop_reason"] == "max_tokens" {
+                        pieces.push(Piece::CutOff);
+                    }
                     if let Some(output) = value["usage"]["output_tokens"].as_u64() {
                         pieces.push(Piece::Usage {
                             prompt: None,
@@ -324,6 +336,35 @@ mod tests {
                 "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":700}}}\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":55}}\n"
             ),
             vec![usage(Some(710), None), usage(None, Some(55))]
+        );
+    }
+
+    #[test]
+    fn an_answer_cut_off_at_its_length_says_so() {
+        let mut anthropic = AnthropicParser::default();
+        assert!(
+            anthropic
+                .push("data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n")
+                .contains(&Piece::CutOff)
+        );
+        assert!(
+            !anthropic
+                .push(
+                    "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n"
+                )
+                .contains(&Piece::CutOff)
+        );
+        let mut openai = OpenAiParser::default();
+        assert!(
+            openai
+                .push("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n")
+                .contains(&Piece::CutOff)
+        );
+        let mut ollama = OllamaParser::default();
+        assert!(
+            ollama
+                .push("{\"done\":true,\"done_reason\":\"length\"}\n")
+                .contains(&Piece::CutOff)
         );
     }
 

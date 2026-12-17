@@ -96,6 +96,7 @@ refuses unless `--yes` is set. `--yes` does not skip the full-access sentence.
 | `logs` | What this Irori has said since it started. |
 | `restart` | Start this Irori again. It stays where it runs. |
 | `automations` | Flows. Also `rules`. The extension has to be installed. |
+| `dashboards` | `list`, `push <dir> [--id]`, `pull <id> <dir>`, `versions <id>`, `restore <id> <version>`, `remove <id>`, `guide` ([dashboards.md](dashboards.md) §8). Pushing needs an owner's sign-in (`irori login`) |
 | `assistant` | Only in a build with the assistant. |
 
 `entities call <id> <command>` posts `/api/command`. `on`, `off`, and `toggle` call

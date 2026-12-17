@@ -14,8 +14,8 @@ use irori_assist::{
     AnthropicParser, AssistantFile, AutomationLine, BriefLine, CloudPreset, DEFAULT_TAG,
     ExtensionLine, HOME_CAP, Lines, Mode, OllamaParser, OpenAiParser, Piece, Place, Role,
     SettingsPicture, Shape, ToolCall, Turn as Remembered, anthropic_tools, assemble,
-    automations_brief, cloud_ready, context_scale, device_brief, execute_round, home_brief,
-    library_page, local_context, model_tag, openai_tools, settings_brief,
+    automations_brief, cloud_ready, device_brief, execute_round, home_brief, library_page,
+    local_context, model_tag, openai_tools, settings_brief,
 };
 use irori_core::Core;
 use irori_types::{
@@ -44,30 +44,15 @@ const WENT_QUIET: &str = "the model stopped answering";
 /// How long Ollama keeps a model loaded after it was last used: until it is told to let go.
 /// Loaded is what "ready" means for a local model, so it must not lapse on its own.
 const KEEP_LOADED: i64 = -1;
-/// How much earlier conversation a local model is sent at the usual context
-/// ([`irori_assist::LOCAL_CONTEXT`] tokens), where the picture of the home takes about half.
-/// Everything a local model is handed is sized for that context, and grows with a larger one
-/// ([`roomy`]).
-const LOCAL_HISTORY_BYTES: usize = 3_000;
-/// The same, for the conversations whose picture is the larger part: an automation's logic and
-/// last run, or everything Settings holds.
-const LOCAL_HISTORY_BYTES_TIGHT: usize = 1_500;
-/// How long the picture of an automation, or of Settings, may be in characters: what a cloud
-/// model is sent, and what fits in front of a model on this machine with room left to answer.
+/// How long the picture of an automation, or of Settings, may be in characters.
 const AUTOMATION_BRIEF: usize = 12_000;
 const SETTINGS_BRIEF: usize = 8_000;
 /// One floor of the plan, in the prompt of the chat on the Floorplan page.
 const PLAN_BRIEF: usize = 8_000;
-const LOCAL_BRIEF: usize = 4_500;
 /// What the chat about the whole home is handed besides the home: Irori's settings in short,
-/// and a line for each automation. A cloud model reads the rest with tools.
+/// and a line for each automation. The model reads the rest with tools.
 const GENERAL_SETTINGS: usize = 2_500;
 const GENERAL_AUTOMATIONS: usize = 3_000;
-/// The same three for a model on this machine, which has no tools and little room: together
-/// they are what the home alone is given in front of a cloud model.
-const LOCAL_HOME: usize = 3_500;
-const LOCAL_GENERAL_SETTINGS: usize = 1_500;
-const LOCAL_GENERAL_AUTOMATIONS: usize = 1_000;
 /// The longest a tool's answer gets.
 const TOOL_ANSWER: usize = 4_000;
 
@@ -75,8 +60,78 @@ const TOOL_ANSWER: usize = 4_000;
 /// starts from what the person says.
 const NEW_AUTOMATION: &str = "new-automation";
 
-/// How a cloud model writes a flow. A model on this machine is not offered the tools, so it
-/// is not handed this: it would not fit, and it could not call them.
+/// The chat about a dashboard that has not been saved yet.
+const NEW_DASHBOARD: &str = "new-dashboard";
+
+/// What the model is told in a chat about a dashboard (`docs/specs/dashboards.md`): the
+/// authors' guide and the home's entities, `home`, from which it writes drafts.
+fn dashboard_brief(scope: &str, fresh: bool, home: &str, now: Option<&str>) -> String {
+    let own = scope.strip_prefix("dashboard:").unwrap_or_default();
+    let mut brief = if scope == NEW_DASHBOARD || fresh {
+        let id = if own.is_empty() {
+            "an id of your choosing".to_owned()
+        } else {
+            format!("the id `{own}`")
+        };
+        format!(
+            "The person is making a new dashboard: a web page that shows and controls part of \
+             the home. It is empty. Ask which screen it is for and what it should show and \
+             control only if you cannot tell. Pick the entities from the list below, then call \
+             `propose_dashboard` with {id} and the whole dashboard. Give it a short `name` of \
+             its own from what the person asked for (never \"Dashboard\"), a one-sentence \
+             `description` of which screen it is for and what it shows, and an `icon` for \
+             Irori's sidebar. Use only entities in the list. There is nothing to read \
+             first: make the draft now, in this answer.\n"
+        )
+    } else {
+        format!(
+            "The person is looking at one of their dashboards: a web page that shows and \
+             controls part of the home. It is below, as it is on their screen now. To change it, \
+             write the whole dashboard again and call `propose_dashboard` with the id `{own}`. \
+             Keep its name and icon unless the person asks for others. Use only entities in the \
+             list below.\n"
+        )
+    };
+    brief.push_str(
+        "Nothing is saved until the person presses Save, so say in a sentence what you \
+         made or changed. If `propose_dashboard` refuses it, put right what it says and \
+         call it again; when it says the files are kept, call it without writing them again. Follow this guide exactly; above all, no inline scripts and no \
+         files from the internet.\n\
+         How to write it: first say in one short sentence what you are making. Then write \
+         each of the page's files in your answer, every one in full, between a line \
+         ```file:<path> and a line ```, like\n```file:index.html\n<!doctype html>\n…\n```\n\
+         The person watches the page appear on their screen as you write it, and the files \
+         are not shown in the chat. So write `index.html` first, with its <style> block at \
+         the top and then every card, button and label in the page itself, with their words \
+         and glyphs; then the script, only to fill in values and handle presses. Then call \
+         `propose_dashboard` with the id and `dashboard`, and leave out `files`: the files \
+         in your answer go with it. Every change, however small, is the whole page written \
+         again this way: nothing changes on the page without it, so never say a change is \
+         made unless you wrote the files and propose_dashboard showed the draft. Your \
+         earlier answers in this chat show only your words, without the files you wrote \
+         then: write them in full again anyway. Always include one button with the \
+         attribute `data-irori-ask`, drawn in the page's own style, to ask you for \
+         changes.\n\n",
+    );
+    if let Some(now) = now {
+        brief.push_str(now);
+        brief.push('\n');
+    }
+    brief.push_str(home);
+    brief.push('\n');
+    brief.push_str(crate::server::DASHBOARD_GUIDE);
+    brief
+}
+
+/// Marks the `propose_dashboard` call Irori makes for files written with no call after them.
+const IRORI_MADE: &str = "irori_made";
+/// Marks a `propose_dashboard` call of an answer that reached its length limit.
+const CUT_OFF: &str = "cut_off";
+/// Said in a dashboard's chat when the model in use cannot call tools.
+const NO_TOOLS_FOR_DASHBOARD: &str = "This model cannot call tools, so it cannot draft a \
+    dashboard. Choose a model that supports tool calling in Settings, under Assistant.";
+
+/// How the model writes a flow.
 const FLOW_GRAMMAR: &str = "\
 To change it, call `read_flow`, then `propose_flow` with the whole flow as JSON. Keep this \
 flow's id. Leave out layout, groups and enabled: the canvas keeps those. Never put a `code` \
@@ -213,6 +268,12 @@ pub enum ChatEvent {
     /// The model has suggested a new version of the automation open in the editor. The page
     /// shows it on the canvas. Nothing has been saved.
     Flow(Value),
+    /// The model has written a draft of a dashboard: `{id, n}`, `n` counting the drafts of this
+    /// answer, so the page shows each new one. Nothing has been saved.
+    Dashboard(Value),
+    /// The dashboard as the model is writing it, before its call has ended: `{files: [[path,
+    /// text, open]], bytes}`, for the page to show taking shape. Unchecked and never kept.
+    Building(Value),
     Error(String),
     Done,
 }
@@ -693,6 +754,22 @@ pub fn transcript(db: &Path, key: &str) -> Result<(Vec<Remembered>, Option<Usage
     Ok((turns, used))
 }
 
+/// Clears one conversation for everybody who had it: a new dashboard that takes the id of
+/// one that was discarded starts with an empty chat.
+pub fn clear_for_all(db: &Path, scope: &str) -> Result<(), String> {
+    check_scope(scope)?;
+    let conn = open_db(db)?;
+    let mine = format!("{scope}#");
+    for table in ["assistant_message", "assistant_usage"] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE scope = ?1 OR substr(scope, 1, length(?2)) = ?2"),
+            [scope, mine.as_str()],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn clear(db: &Path, key: &str) -> Result<(), String> {
     check_scope(scope_of(key))?;
     let conn = open_db(db)?;
@@ -869,23 +946,6 @@ pub async fn wake(config: &Config, data_dir: &Path) {
     {
         tracing::warn!(tag = %file.local.tag, %error, "the local model was not loaded");
     }
-}
-
-/// The tail of `turns` that fits in `bytes`, whole turns only and never starting on an answer.
-fn recent(turns: &[Remembered], bytes: usize) -> &[Remembered] {
-    let mut start = turns.len();
-    let mut total = 0usize;
-    while start > 0 && total + turns[start - 1].body.len() <= bytes {
-        start -= 1;
-        total += turns[start].body.len();
-    }
-    if turns
-        .get(start)
-        .is_some_and(|turn| turn.role == Role::Assistant)
-    {
-        start += 1;
-    }
-    &turns[start.min(turns.len())..]
 }
 
 /// Loads a downloaded model into memory ahead of the first question, with room for `context`
@@ -1092,22 +1152,14 @@ async fn answer(
             return;
         }
     };
-    let system = match system_prompt(
-        &env,
-        &scope,
-        &provider,
-        &picture,
-        drawing.as_ref(),
-        unsound.as_deref(),
-    )
-    .await
-    {
-        Ok(system) => system,
-        Err(error) => {
-            let _ = tx.send(ChatEvent::Error(error)).await;
-            return;
-        }
-    };
+    let system =
+        match system_prompt(&env, &scope, &picture, drawing.as_ref(), unsound.as_deref()).await {
+            Ok(system) => system,
+            Err(error) => {
+                let _ = tx.send(ChatEvent::Error(error)).await;
+                return;
+            }
+        };
     let memory = env.memory(&scope);
     if !env.owner
         && let Some(user) = &env.user
@@ -1123,26 +1175,8 @@ async fn answer(
             return;
         }
     };
-    let earlier = if let Some(context) = provider.context() {
-        let wide = scope == "general" || scope.starts_with("device:");
-        recent(
-            &turns,
-            roomy(
-                if wide {
-                    LOCAL_HISTORY_BYTES
-                } else {
-                    LOCAL_HISTORY_BYTES_TIGHT
-                },
-                context,
-                irori_assist::LIMIT_BYTES,
-            ),
-        )
-    } else {
-        &turns[..]
-    };
-    // A small model on this machine is not offered the tools. It asks for the list it was
-    // just given, then again, and never gets to the answer. The picture of the home is
-    // already in front of it, and leaving the tools out is fewer words for it to read.
+    let earlier = &turns[..];
+    // Ollama takes pictures but not a PDF.
     if provider.local() && attachment.as_ref().is_some_and(Attachment::is_pdf) {
         let _ = tx
             .send(ChatEvent::Error(
@@ -1163,14 +1197,6 @@ async fn answer(
              their corner exactly, and put doors and windows where it shows them. Where it \
              shows rooms the home does not have yet, make them first with `edit_home`, then \
              trace each by the id you are given back.\n"
-        )
-    } else {
-        system
-    };
-    let system = if provider.local() {
-        format!(
-            "{system}Answer only from what is written above. When the answer is not there, say \
-             you cannot see it.\n"
         )
     } else {
         system
@@ -1203,28 +1229,59 @@ async fn answer(
     let mut rounds = 0u8;
     // How many floors and rooms this one question has had added, across every go at it.
     let mut added = 0usize;
-    let mut tools_work = !provider.local();
+    // Every model is offered the tools; one that turns them down is asked again without them.
+    let mut tools_work = true;
+    // Writing a dashboard, a reasoning model is asked to think less: at its usual effort Grok
+    // thinks for many minutes before it writes the first line, and the page is written as
+    // well with less. A model that refuses the setting is asked again without it.
+    let mut think_less = writes_dashboard(&scope);
     // Everything the page was sent, so what is remembered is what was read.
     let mut text = String::new();
     // How much of its context the model had used by the end of its last round.
     let mut used = None;
+    // The files of the last dashboard the model wrote, so a call that only puts its
+    // dashboard.toml right needs not write the whole page again.
+    let mut last_files: Option<Value> = None;
+    // Whether this answer drafted the dashboard, and if not, why its last try was refused: an
+    // answer that ends with neither says so, rather than ending as if it had.
+    let mut drafted_once = false;
+    let mut refused: Option<String> = None;
+    // A model that gives up after a refusal is told once, firmly, to write the page.
+    let mut pressed = false;
     loop {
         if tx.is_closed() {
             return;
         }
-        // Drawing a floor, filling in a helper, or rewriting a flow takes more goes than
+        // Drawing a floor, filling in a helper, or writing a flow or a dashboard takes more goes than
         // looking something up: a batch that was refused is worth another try.
-        let authoring = floor_of(&scope).is_some() || scope == "helpers" || writes_flow(&scope);
+        let authoring = floor_of(&scope).is_some()
+            || scope == "helpers"
+            || writes_flow(&scope)
+            || writes_dashboard(&scope);
         let with_tools = tools_work
             && if authoring {
-                rounds < PLAN_ROUNDS
+                rounds
+                    < if writes_dashboard(&scope) {
+                        BOARD_ROUNDS
+                    } else {
+                        PLAN_ROUNDS
+                    }
             } else {
                 execute_round(rounds)
             };
+        // In a dashboard's chat, a round after a tool's answer starts with the model thinking
+        // again, not still at the tool: the next round there can take minutes.
+        if rounds > 0
+            && writes_dashboard(&scope)
+            && tx.send(ChatEvent::Step("thinking".into())).await.is_err()
+        {
+            return;
+        }
         match complete(
             &provider,
             &conversation,
             with_tools.then_some((scope.as_str(), drawing.is_some(), env.owner)),
+            think_less,
             &tx,
         )
         .await
@@ -1234,6 +1291,44 @@ async fn answer(
         }) {
             Ok(Outcome::Text(said)) => {
                 text.push_str(&said);
+                // It stopped after a refusal, with rounds to spare: once, it is told to go on.
+                if refused.is_some()
+                    && !drafted_once
+                    && !pressed
+                    && with_tools
+                    && rounds + 1 < BOARD_ROUNDS
+                {
+                    pressed = true;
+                    if !said.trim().is_empty() {
+                        text.push_str("\n\n");
+                        if tx.send(ChatEvent::Delta("\n\n".into())).await.is_err() {
+                            return;
+                        }
+                        conversation.items.push(Item::Assistant(said));
+                    }
+                    conversation.items.push(Item::User(
+                        "(From Irori, not the person.) The change is not on the page: your last \
+                         propose_dashboard was refused and nothing was drafted. Do not answer \
+                         with words only. Write every file of the page now, in full, each \
+                         between a line ```file:<path> and a line ```, then call \
+                         propose_dashboard."
+                            .to_owned(),
+                    ));
+                    rounds += 1;
+                    continue;
+                }
+                if let Some(why) = refused.filter(|_| !drafted_once) {
+                    let note = format!(
+                        "\n\nThe dashboard was not drafted. The last try was refused: {}. Ask \
+                         again to have the assistant try once more.",
+                        why.trim_start_matches("The draft was not shown: ")
+                            .trim_end_matches('.')
+                    );
+                    if tx.send(ChatEvent::Delta(note.clone())).await.is_err() {
+                        return;
+                    }
+                    text.push_str(&note);
+                }
                 break;
             }
             Ok(Outcome::Tools { said, calls }) => {
@@ -1247,14 +1342,30 @@ async fn answer(
                     }
                     conversation.items.push(Item::Assistant(said));
                 }
-                for call in calls {
+                for mut call in calls {
                     if tx.send(ChatEvent::Step(call.name.clone())).await.is_err() {
                         return;
+                    }
+                    if call.name == "propose_dashboard"
+                        && let Ok(mut args) = serde_json::from_str::<Value>(&call.arguments)
+                        && args.is_object()
+                    {
+                        // Files from an answer that was cut off are not whole: they are
+                        // not kept for a call that puts only the dashboard.toml right.
+                        if args.get(CUT_OFF) == Some(&Value::Bool(true)) {
+                            last_files = None;
+                        } else if has_files(&args) {
+                            last_files = args.get("files").cloned();
+                        } else if let Some(files) = &last_files {
+                            args["files"] = files.clone();
+                            call.arguments = args.to_string();
+                        }
                     }
                     let before = drawing.clone();
                     let mut removals = Vec::new();
                     let mut proposed = None;
                     let mut suggested = None;
+                    let mut drafted = None;
                     let result = run_tool(
                         &env,
                         &scope,
@@ -1266,6 +1377,7 @@ async fn answer(
                             added: &mut added,
                             proposed: &mut proposed,
                             flow: &mut suggested,
+                            dashboard: &mut drafted,
                         },
                     )
                     .await;
@@ -1276,6 +1388,35 @@ async fn answer(
                     }
                     if let Some(flow) = suggested
                         && tx.send(ChatEvent::Flow(flow)).await.is_err()
+                    {
+                        return;
+                    }
+                    if call.name == "propose_dashboard" {
+                        if drafted.is_some() {
+                            drafted_once = true;
+                            refused = None;
+                        } else {
+                            // What it was sent, besides the files, so a refusal can be
+                            // understood from the log.
+                            let sent: Value =
+                                serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+                            let files: Vec<&str> = sent["files"]
+                                .as_object()
+                                .map(|files| files.keys().map(String::as_str).collect())
+                                .unwrap_or_default();
+                            let dashboard: String =
+                                sent["dashboard"].to_string().chars().take(400).collect();
+                            let made_by_irori = sent[IRORI_MADE] == true;
+                            let cut_off = sent[CUT_OFF] == true;
+                            tracing::info!(
+                                %scope, %result, id = %sent["id"], %dashboard, ?files,
+                                made_by_irori, cut_off, "a dashboard proposal was refused"
+                            );
+                            refused = Some(result.clone());
+                        }
+                    }
+                    if let Some(draft) = drafted
+                        && tx.send(ChatEvent::Dashboard(draft)).await.is_err()
                     {
                         return;
                     }
@@ -1299,8 +1440,20 @@ async fn answer(
             Err(error) if error == CLIENT_LEFT => return,
             // A small local model may not take tools at all. It still has the picture of the
             // home in its prompt, so it is asked again without them.
+            // A dashboard is drafted only through its tool: without tools the page would be
+            // written into the chat as code, and nothing drafted.
             Err(error) if with_tools && error.contains("does not support tools") => {
+                if writes_dashboard(&scope) {
+                    tracing::info!(%scope, "the model takes no tools, so it cannot draft");
+                    let _ = tx
+                        .send(ChatEvent::Error(NO_TOOLS_FOR_DASHBOARD.to_owned()))
+                        .await;
+                    return;
+                }
                 tools_work = false;
+            }
+            Err(error) if think_less && error.to_ascii_lowercase().contains("reasoning") => {
+                think_less = false;
             }
             Err(error) => {
                 // In Irori's own log too, so the reason outlives the chat it was shown in.
@@ -1381,7 +1534,7 @@ pub async fn check(config: &Config) -> Result<(), String> {
     let (tx, mut rx) = mpsc::channel(64);
     // Whatever it says is listened to and let go: that it said anything is the answer.
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    let asked = complete(&provider, &conversation, None, &tx);
+    let asked = complete(&provider, &conversation, None, false, &tx);
     match tokio::time::timeout(Duration::from_secs(30), asked).await {
         Ok(Ok(_)) => Ok(()),
         Ok(Err(error)) => Err(explained(&scrub(&error, &key))),
@@ -1561,18 +1714,6 @@ impl Provider {
     }
 }
 
-/// `chars` of something a local model is handed at the usual context, grown for the context
-/// it really has, and never past `most`.
-fn roomy(chars: usize, context: u64, most: usize) -> usize {
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss
-    )]
-    let grown = (chars as f64 * context_scale(context)) as usize;
-    grown.min(most.max(chars))
-}
-
 /// `context` is what the model in use is loaded with, for a model on this machine.
 fn provider_for(file: &AssistantFile, key: &str, context: u64) -> Result<Provider, String> {
     match file.mode {
@@ -1634,7 +1775,7 @@ impl Conversation {
         self.items.push(Item::Result {
             id: call.id.clone(),
             name: call.name.clone(),
-            body: result.chars().take(TOOL_ANSWER).collect(),
+            body: fitted(result, most_answer(&call.name)),
         });
     }
 
@@ -1676,6 +1817,8 @@ async fn complete(
     // The conversation whose tools are offered, when any are, whether the person asking sent
     // a plan to draw on, and whether they are an owner.
     tools_for: Option<(&str, bool, bool)>,
+    // Whether to ask a reasoning model to think less, where the provider is known to take it.
+    think_less: bool,
     tx: &mpsc::Sender<ChatEvent>,
 ) -> Result<(Outcome, u64), String> {
     let client = client();
@@ -1694,13 +1837,22 @@ async fn complete(
             if let Some((scope, drawing, owner)) = tools_for {
                 body["tools"] = openai_tools(scope, drawing, owner);
             }
+            if think_less && url.starts_with("https://api.x.ai/") {
+                body["reasoning_effort"] = json!("low");
+            }
             (client.post(url).bearer_auth(key).json(&body), key.as_str())
         }
         Provider::Anthropic { url, key, model } => {
             let mut body = json!({
                 "model": model,
                 // A whole floor is a long list of walls: drawing gets room to finish one.
-                "max_tokens": if tools_for.is_some_and(|(_, drawing, _)| drawing) { 4096 } else { 1024 },
+                // A whole dashboard, a page with its script, longer still.
+                "max_tokens": match tools_for {
+                    // A page of 30 KB, full of icons, came to more than 16,000 and was cut off.
+                    Some((scope, _, _)) if writes_dashboard(scope) => 32_000,
+                    Some((_, true, _)) => 4096,
+                    _ => 1024,
+                },
                 "stream": true,
                 "system": conversation.system,
                 "messages": anthropic_messages(conversation),
@@ -1754,10 +1906,22 @@ async fn complete(
     let mut stream = response.bytes_stream();
     let mut text = String::new();
     let mut parts = Vec::new();
+    // Whether the answer stopped at its length limit rather than because it was done.
+    let mut cut_off = false;
     let mut counted = (None, None);
     let mut openai = OpenAiParser::default();
     let mut ollama = OllamaParser::default();
     let mut anthropic = AnthropicParser::default();
+    // A dashboard being written: its call's index, its arguments so far, and when what it held
+    // was last sent, so the page sees it take shape without being sent it on every piece.
+    let mut board: Option<(usize, String, Option<Instant>)> = None;
+    // A dashboard's files written in the answer's words (`irori_assist::FileBlocks`): they go
+    // to the page as they arrive, not into the chat, and into the call that names them.
+    let mut blocks = tools_for
+        .filter(|(scope, _, _)| writes_dashboard(scope))
+        .map(|_| irori_assist::FileBlocks::default());
+    let mut written: Vec<(String, String)> = Vec::new();
+    let mut shown_at: Option<Instant> = None;
     while let Some(chunk) = waited(tx, quiet, stream.next()).await? {
         let chunk = chunk.map_err(|error| error.to_string())?;
         let pieces: Vec<Piece> = match provider {
@@ -1768,8 +1932,11 @@ async fn complete(
         for piece in pieces {
             match piece {
                 Piece::Text(delta) => {
-                    text.push_str(&delta);
-                    if tx.send(ChatEvent::Delta(delta)).await.is_err() {
+                    let pieces = match blocks.as_mut() {
+                        Some(blocks) => blocks.push(&delta),
+                        None => vec![irori_assist::Block::Said(delta)],
+                    };
+                    if !take_blocks(pieces, &mut text, &mut written, &mut shown_at, tx).await {
                         return Err(CLIENT_LEFT.to_owned());
                     }
                 }
@@ -1778,20 +1945,124 @@ async fn complete(
                     id,
                     name,
                     arguments,
-                } => parts.push((index, id, name, arguments)),
+                } => {
+                    if name.as_deref() == Some("propose_dashboard") {
+                        board = Some((index, String::new(), None));
+                        if tx
+                            .send(ChatEvent::Step("propose_dashboard".into()))
+                            .await
+                            .is_err()
+                        {
+                            return Err(CLIENT_LEFT.to_owned());
+                        }
+                    }
+                    if let Some((at, so_far, sent)) = board.as_mut()
+                        && *at == index
+                    {
+                        so_far.push_str(&arguments);
+                        if sent.is_none_or(|sent| sent.elapsed() >= BUILDING_EVERY) {
+                            *sent = Some(Instant::now());
+                            let files: Vec<Value> = irori_assist::partial_files(so_far)
+                                .into_iter()
+                                .map(|(path, text, open)| json!([path, text, open]))
+                                .collect();
+                            let building = json!({ "files": files, "bytes": so_far.len() });
+                            // Files written in the words were shown already; a call that
+                            // carries none has nothing to add.
+                            if !files.is_empty()
+                                && tx.send(ChatEvent::Building(building)).await.is_err()
+                            {
+                                return Err(CLIENT_LEFT.to_owned());
+                            }
+                        }
+                    }
+                    parts.push((index, id, name, arguments));
+                }
                 Piece::Usage { prompt, output } => {
                     counted = (prompt.or(counted.0), output.or(counted.1));
                 }
+                Piece::CutOff => cut_off = true,
                 Piece::Done => {}
             }
         }
     }
+    if let Some(blocks) = blocks.as_mut() {
+        let rest = blocks.finish();
+        if !take_blocks(rest, &mut text, &mut written, &mut shown_at, tx).await {
+            return Err(CLIENT_LEFT.to_owned());
+        }
+        // The page as it ended, whenever the last piece was shown.
+        if !written.is_empty()
+            && tx
+                .send(ChatEvent::Building(building_of(&written)))
+                .await
+                .is_err()
+        {
+            return Err(CLIENT_LEFT.to_owned());
+        }
+    }
+    if cut_off {
+        tracing::warn!(
+            scope = tools_for.map(|(scope, _, _)| scope),
+            "an answer was cut off at its length limit"
+        );
+    }
     // Tools asked for on the round that wasn't offered any are ignored: the words stand.
-    let calls = if tools_for.is_some() {
+    let mut calls = if tools_for.is_some() {
         assemble(&parts)
     } else {
         Vec::new()
     };
+    // Files written in the words with no call after them still make a draft: the call is
+    // made for the model, and a dashboard.toml it left out is taken from what is there.
+    if !written.is_empty()
+        && !calls.iter().any(|call| call.name == "propose_dashboard")
+        && let Some(id) = tools_for.and_then(|(scope, _, _)| scope.strip_prefix("dashboard:"))
+    {
+        calls.push(ToolCall {
+            id: format!("irori_files_{}", calls.len()),
+            name: "propose_dashboard".to_owned(),
+            // Marked as Irori's own, so a refusal can say that no call came, and the log too,
+            // and whether the answer was cut off before the call could come.
+            arguments: json!({ "id": id, IRORI_MADE: true, CUT_OFF: cut_off }).to_string(),
+        });
+    }
+    // A dashboard's files written in the words go with the call that names the dashboard,
+    // unless the call carries files of its own.
+    if !written.is_empty() {
+        for call in calls
+            .iter_mut()
+            .filter(|call| call.name == "propose_dashboard")
+        {
+            let mut args: Value = serde_json::from_str(&call.arguments).unwrap_or(json!({}));
+            if !has_files(&args) && args.is_object() {
+                // A dashboard.toml written as a file is the dashboard's description, not part
+                // of its page: it stands for `dashboard` when the call has none.
+                let mut files = serde_json::Map::new();
+                for (path, text) in &written {
+                    if path == irori_types::dashboard::DESCRIPTION {
+                        if args.get("dashboard").is_none_or(Value::is_null) {
+                            // One that cannot be read is told to the model, rather than the
+                            // dashboard's old description standing in for it unsaid.
+                            match toml::from_str::<Value>(text) {
+                                Ok(dashboard) => args["dashboard"] = dashboard,
+                                Err(error) => {
+                                    args["dashboard_error"] = error.message().to_owned().into();
+                                }
+                            }
+                        }
+                    } else {
+                        files.insert(path.clone(), Value::String(text.clone()));
+                    }
+                }
+                args["files"] = files.into();
+                call.arguments = args.to_string();
+            }
+        }
+    }
+    if cut_off {
+        mark_cut_off(&mut calls);
+    }
     // What the provider counted, and where it didn't, about what the words come to. A count
     // of what it was sent that is under half of that is a provider counting only what it had
     // not already read, so the estimate stands in for it.
@@ -1807,6 +2078,117 @@ async fn complete(
         Ok((Outcome::Tools { said: text, calls }, used))
     }
 }
+
+/// A call's `dashboard`: a JSON object, or the text of one, or dashboard.toml's own text, as
+/// models send it all three ways. Null when there is none.
+fn dashboard_sent(sent: Option<&Value>) -> Result<Value, String> {
+    match sent {
+        None | Some(Value::Null) => Ok(Value::Null),
+        Some(Value::String(text)) if text.trim().is_empty() => Ok(Value::Null),
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text)
+            .or_else(|json| {
+                toml::from_str::<Value>(text)
+                    .map_err(|_| format!("it is neither JSON nor TOML: {json}"))
+            })
+            .and_then(|value| match value {
+                Value::Object(_) => Ok(value),
+                _ => Err("it is not an object of dashboard.toml's fields".to_owned()),
+            }),
+        Some(value @ Value::Object(_)) => Ok(value.clone()),
+        Some(_) => Err("it is not an object of dashboard.toml's fields".to_owned()),
+    }
+}
+
+/// Marks every `propose_dashboard` call of an answer that reached its length limit, the
+/// model's own as well as the one Irori makes, so none drafts files that are not whole. A call
+/// cut off in the middle of its arguments is marked too, as an object of that alone.
+fn mark_cut_off(calls: &mut [ToolCall]) {
+    for call in calls
+        .iter_mut()
+        .filter(|call| call.name == "propose_dashboard")
+    {
+        let mut args: Value = serde_json::from_str(&call.arguments).unwrap_or(json!({}));
+        if !args.is_object() {
+            args = json!({});
+        }
+        args[CUT_OFF] = true.into();
+        call.arguments = args.to_string();
+    }
+}
+
+/// Whether a `propose_dashboard` call carries files of its own.
+fn has_files(args: &Value) -> bool {
+    args.get("files").is_some_and(|files| match files {
+        Value::Object(files) => !files.is_empty(),
+        Value::String(files) => !files.trim().is_empty(),
+        _ => false,
+    })
+}
+
+/// Takes what a piece of an answer turned out to be: words go to the page and into `text`,
+/// files into `written`, and every so often the files so far to the page. False when the page
+/// has gone.
+async fn take_blocks(
+    blocks: Vec<irori_assist::Block>,
+    text: &mut String,
+    written: &mut Vec<(String, String)>,
+    shown_at: &mut Option<Instant>,
+    tx: &mpsc::Sender<ChatEvent>,
+) -> bool {
+    let mut grew = false;
+    for block in blocks {
+        match block {
+            irori_assist::Block::Said(said) => {
+                text.push_str(&said);
+                if tx.send(ChatEvent::Delta(said)).await.is_err() {
+                    return false;
+                }
+            }
+            // Written again in the same answer, as a model correcting itself does: the new one
+            // stands, rather than both one after the other.
+            irori_assist::Block::Opened(path) => {
+                written.retain(|(known, _)| *known != path);
+            }
+            irori_assist::Block::File { path, text: more } => {
+                match written.iter_mut().find(|(known, _)| *known == path) {
+                    Some((_, whole)) => whole.push_str(&more),
+                    None => written.push((path, more)),
+                }
+                grew = true;
+            }
+        }
+    }
+    if grew && shown_at.is_none_or(|at| at.elapsed() >= BUILDING_EVERY) {
+        *shown_at = Some(Instant::now());
+        if tx
+            .send(ChatEvent::Step("propose_dashboard".into()))
+            .await
+            .is_err()
+            || tx
+                .send(ChatEvent::Building(building_of(written)))
+                .await
+                .is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// The files written so far, as the page is sent them: the last one is still being written.
+fn building_of(written: &[(String, String)]) -> Value {
+    let last = written.len().saturating_sub(1);
+    let files: Vec<Value> = written
+        .iter()
+        .enumerate()
+        .map(|(n, (path, text))| json!([path, text, n == last]))
+        .collect();
+    let bytes: usize = written.iter().map(|(_, text)| text.len()).sum();
+    json!({ "files": files, "bytes": bytes })
+}
+
+/// How often the page is sent a dashboard as the model writes it.
+const BUILDING_EVERY: Duration = Duration::from_millis(250);
 
 /// Waits for `work`, but not past the page leaving or the far end going quiet.
 async fn waited<T>(
@@ -1927,6 +2309,8 @@ struct Asked<'a> {
     proposed: &'a mut Option<Value>,
     /// The flow the model suggested for the canvas, when it did. Nothing is saved.
     flow: &'a mut Option<Value>,
+    /// The dashboard draft the model wrote, when it did. Nothing is saved.
+    dashboard: &'a mut Option<Value>,
 }
 
 async fn run_tool(
@@ -1943,6 +2327,7 @@ async fn run_tool(
         added,
         proposed,
         flow: suggested,
+        dashboard: drafted,
     } = asked;
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(json!({}));
     // A model may ask for a tool it wasn't offered. It gets what it was offered, no more.
@@ -1970,10 +2355,7 @@ async fn run_tool(
             let Some(id) = args.get("id").and_then(|id| id.as_str()) else {
                 return "get_device needs an id.".to_owned();
             };
-            let Ok(id) = id.parse::<DeviceId>() else {
-                return format!("there is no device `{id}`");
-            };
-            match env.devices().into_iter().find(|device| device.id == id) {
+            match find_device(env, id) {
                 Some(device) => {
                     let area = device
                         .area_id
@@ -1983,7 +2365,10 @@ async fn run_tool(
                         .unwrap_or_default();
                     device_brief(device.name.as_ref(), &area, &lines(env, Some(&device.id)))
                 }
-                None => format!("there is no device `{id}`"),
+                None => format!(
+                    "there is no device `{id}`. Give a device's name as `list_devices` has it, \
+                     or one of its entity ids."
+                ),
             }
         }
         "recent_states" => {
@@ -2052,6 +2437,29 @@ async fn run_tool(
             };
         }
         "propose_flow" => return propose_flow(env, scope, &args, suggested).await,
+        "read_dashboard" => {
+            let Some(id) = scope
+                .strip_prefix("dashboard:")
+                .and_then(|id| irori_types::DashboardId::try_from(id.to_owned()).ok())
+            else {
+                return "read_dashboard is only for one dashboard.".to_owned();
+            };
+            // The draft on the person's screen, when there is one: a change is to that.
+            let data = env.db.parent().unwrap_or(env.db);
+            if let Some(draft) = crate::server::dashboards::draft_of(data, &id) {
+                return format!(
+                    "The draft on the person's screen, not saved yet: {}",
+                    serde_json::to_string(&draft).unwrap_or_default()
+                );
+            }
+            let config = env.config.dir().await;
+            return match crate::server::dashboards::one(&config, &id) {
+                Some(saved) => serde_json::to_string(&saved).unwrap_or_default(),
+                None => "Nothing is in this dashboard yet: write it from what the person asks."
+                    .to_owned(),
+            };
+        }
+        "propose_dashboard" => return propose_dashboard(env, scope, &args, drafted).await,
         "edit_home" => return arrange(env, scope, &args, removals, added).await,
         "read_logs" => {
             let source = args
@@ -2100,6 +2508,9 @@ const MOST_ADDED: usize = 12;
 
 /// How many times the model may reach for a tool in the Floorplan's chat.
 const PLAN_ROUNDS: u8 = 4;
+/// A dashboard's chat has a few more: a model may call `propose_dashboard` before it has
+/// written the page, and each refusal costs a round.
+const BOARD_ROUNDS: u8 = 6;
 
 /// One change to how the home is arranged, asked for from the Floorplan's chat.
 #[derive(Debug, serde::Deserialize)]
@@ -2304,57 +2715,7 @@ fn entities_brief(env: &Env<'_>) -> String {
     let mut lines: Vec<String> = env
         .entities()
         .iter()
-        .map(|entity| {
-            let caps = &entity.capabilities;
-            let shape = match caps.primary_shape() {
-                Some(irori_types::ValueShape::Bool) => "on/off".to_owned(),
-                Some(irori_types::ValueShape::Number) => match caps {
-                    irori_types::Capabilities::Sensor(sensor) => {
-                        format!(
-                            "number{}",
-                            sensor
-                                .unit
-                                .as_deref()
-                                .map(|u| format!(" in {u}"))
-                                .unwrap_or_default()
-                        )
-                    }
-                    irori_types::Capabilities::Number(number) => {
-                        format!(
-                            "number{}",
-                            number
-                                .unit
-                                .as_deref()
-                                .map(|u| format!(" in {u}"))
-                                .unwrap_or_default()
-                        )
-                    }
-                    _ => "number".to_owned(),
-                },
-                Some(irori_types::ValueShape::Text) => match caps.text_options() {
-                    Some(options) => format!("text: one of {}", options.join(", ")),
-                    None => "text".to_owned(),
-                },
-                None => "no value".to_owned(),
-            };
-            let fields: Vec<&str> = caps.fields().iter().map(|field| field.name).collect();
-            let now = states
-                .get(&entity.id)
-                .and_then(|state| state.state.as_ref())
-                .map(|state| state.primary().to_json().to_string())
-                .unwrap_or_else(|| "unknown".to_owned());
-            format!(
-                "{} \"{}\" ({}, {shape}{}) now {now}",
-                entity.id,
-                entity.name,
-                entity.id.kind(),
-                if fields.is_empty() {
-                    String::new()
-                } else {
-                    format!("; also {}", fields.join(", "))
-                }
-            )
-        })
+        .map(|entity| entity_line(entity, &states))
         .collect();
     lines.sort();
     if lines.is_empty() {
@@ -2362,6 +2723,203 @@ fn entities_brief(env: &Env<'_>) -> String {
     } else {
         lines.join("\n")
     }
+}
+
+/// One entity on a line: id, name, kind, the shape of its value, its other values by name,
+/// and what it reports now.
+fn entity_line(
+    entity: &irori_types::Entity,
+    states: &std::collections::BTreeMap<EntityId, irori_types::EntityState>,
+) -> String {
+    let caps = &entity.capabilities;
+    let shape = match caps.primary_shape() {
+        Some(irori_types::ValueShape::Bool) => "on/off".to_owned(),
+        Some(irori_types::ValueShape::Number) => match caps {
+            irori_types::Capabilities::Sensor(sensor) => {
+                format!(
+                    "number{}",
+                    sensor
+                        .unit
+                        .as_deref()
+                        .map(|u| format!(" in {u}"))
+                        .unwrap_or_default()
+                )
+            }
+            irori_types::Capabilities::Number(number) => {
+                format!(
+                    "number{}",
+                    number
+                        .unit
+                        .as_deref()
+                        .map(|u| format!(" in {u}"))
+                        .unwrap_or_default()
+                )
+            }
+            _ => "number".to_owned(),
+        },
+        Some(irori_types::ValueShape::Text) => match caps.text_options() {
+            Some(options) => format!("text: one of {}", options.join(", ")),
+            None => "text".to_owned(),
+        },
+        None => "no value".to_owned(),
+    };
+    let fields: Vec<&str> = caps.fields().iter().map(|field| field.name).collect();
+    let now = states
+        .get(&entity.id)
+        .and_then(|state| state.state.as_ref())
+        .map(|state| state.primary().to_json().to_string())
+        .unwrap_or_else(|| "unknown".to_owned());
+    format!(
+        "{} \"{}\" ({}, {shape}{}) now {now}",
+        entity.id,
+        entity.name,
+        entity.id.kind(),
+        if fields.is_empty() {
+            String::new()
+        } else {
+            format!("; also {}", fields.join(", "))
+        }
+    )
+}
+
+/// The device a model means by `asked`: its id, its name as the person sees it, or one of its
+/// entities' ids. The lists a model reads name devices and entities, not device ids.
+fn find_device(env: &Env<'_>, asked: &str) -> Option<irori_types::Device> {
+    let asked = asked.trim();
+    let devices = env.devices();
+    if let Ok(id) = asked.parse::<DeviceId>()
+        && let Some(device) = devices.iter().find(|device| device.id == id)
+    {
+        return Some(device.clone());
+    }
+    if let Some(device) = devices
+        .iter()
+        .find(|device| device.name.as_ref().eq_ignore_ascii_case(asked))
+    {
+        return Some(device.clone());
+    }
+    let entity: EntityId = asked.parse().ok()?;
+    let owner = env
+        .entities()
+        .into_iter()
+        .find(|known| known.id == entity)?
+        .device_id?;
+    devices.into_iter().find(|device| device.id == owner)
+}
+
+/// How large a dashboard's files may be, in all, to be put in its chat's prompt as they are.
+/// A larger one is read with `read_dashboard`.
+const DASHBOARD_SHOWN: usize = 60_000;
+/// The most of a dashboard `read_dashboard` hands a model: what is too large for the prompt, in
+/// one answer, up to about 50,000 tokens.
+const DASHBOARD_READ: usize = 200_000;
+
+/// The most of a tool's answer a conversation keeps. A dashboard is read whole, as it is
+/// written whole; every other answer is a short list or a sentence.
+fn most_answer(tool: &str) -> usize {
+    if tool == "read_dashboard" {
+        DASHBOARD_READ
+    } else {
+        TOOL_ANSWER
+    }
+}
+
+/// The dashboard a chat is about as it is now, written as the model is asked to write it.
+fn dashboard_now(
+    id: &irori_types::DashboardId,
+    state: &str,
+    saved: &crate::server::dashboards::Saved,
+) -> String {
+    let mut out = format!(
+        "The dashboard `{id}` as it is on the person's screen now ({state}). Its dashboard.toml: \
+         {}\n",
+        serde_json::to_string(&saved.dashboard).unwrap_or_default()
+    );
+    let size: usize = saved.files.values().map(String::len).sum();
+    if size > DASHBOARD_SHOWN {
+        out.push_str(&format!(
+            "Its {} files are too large to show here: call read_dashboard to see them.\n",
+            saved.files.len()
+        ));
+        return out;
+    }
+    for (path, text) in &saved.files {
+        out.push_str(&format!("```file:{path}\n{text}"));
+        if !text.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("```\n");
+    }
+    out
+}
+
+/// How much of a dashboard chat's prompt the home's entities may take.
+const DASHBOARD_HOME: usize = 24_000;
+
+/// The home's entities by room, for a model writing a dashboard, so it needn't look them up:
+/// every entity a person would show or press, a line each as [`entity_line`] has it. Those a
+/// device keeps for diagnosis or setup are left out.
+fn dashboard_home(env: &Env<'_>, cap: usize) -> String {
+    let states: std::collections::BTreeMap<_, _> = env
+        .states()
+        .into_iter()
+        .map(|state| (state.entity_id.clone(), state))
+        .collect();
+    let areas = env.areas();
+    let devices = env.devices();
+    let mut rooms: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for entity in env.entities() {
+        if entity.entity_category.is_some() {
+            continue;
+        }
+        let area = entity.area_id.as_ref().or_else(|| {
+            let device = entity.device_id.as_ref()?;
+            devices
+                .iter()
+                .find(|known| &known.id == device)?
+                .area_id
+                .as_ref()
+        });
+        let room = area
+            .and_then(|id| areas.iter().find(|known| &known.id == id))
+            .map_or_else(|| "No room".to_owned(), |area| area.name.to_string());
+        rooms
+            .entry(room)
+            .or_default()
+            .push(entity_line(&entity, &states));
+    }
+    let mut out = String::from(
+        "The home's entities, by room: id, name, kind, the shape of its value, its other values, \
+         and what it reports now. Use these ids exactly; there is no need to look them up.\n",
+    );
+    let total: usize = rooms.values().map(Vec::len).sum();
+    let mut written = 0usize;
+    'rooms: for (room, mut lines) in rooms {
+        lines.sort();
+        let head = format!("{room}:\n");
+        if out.len() + head.len() > cap {
+            break;
+        }
+        out.push_str(&head);
+        for line in lines {
+            if out.len() + line.len() + 3 > cap {
+                break 'rooms;
+            }
+            out.push_str("- ");
+            out.push_str(&line);
+            out.push('\n');
+            written += 1;
+        }
+    }
+    if total == 0 {
+        out.push_str("The home has no entities yet.\n");
+    } else if written < total {
+        out.push_str(&format!(
+            "And {} more, not listed here: `get_device` has a device's entities by its name.\n",
+            total - written
+        ));
+    }
+    out
 }
 
 /// The helpers there are, from the file that defines them.
@@ -2509,6 +3067,189 @@ fn suggested_flow(answer: &Value) -> Result<(Value, Vec<String>), String> {
         return Err("Automations did not hand back a flow.".to_owned());
     };
     Ok((flow, warnings))
+}
+
+/// Writes a draft of the dashboard this chat is about, for the person to look at and save. The
+/// dashboard itself is not written.
+async fn propose_dashboard(
+    env: &Env<'_>,
+    scope: &str,
+    args: &Value,
+    drafted: &mut Option<Value>,
+) -> String {
+    // Whatever else the call holds, files from an answer that was cut off are not whole: they
+    // are never drafted, over a dashboard that is there or not.
+    if args.get(CUT_OFF) == Some(&Value::Bool(true)) {
+        return "The draft was not shown: your answer reached its length limit and was cut off, \
+                so the last file is not whole. Write the files again, shorter: a page that does \
+                the same with less CSS, fewer comments and simpler icons. Then call \
+                propose_dashboard."
+            .to_owned();
+    }
+    // Some models send an object, some the text of one.
+    let object = |name: &str| match args.get(name) {
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text).unwrap_or(Value::Null),
+        Some(other) => other.clone(),
+        None => Value::Null,
+    };
+    let id = args.get("id").and_then(Value::as_str).unwrap_or_default();
+    // A dashboard's own chat drafts that dashboard, whatever id the model gives.
+    let id = scope.strip_prefix("dashboard:").unwrap_or(id);
+    let Ok(id) = irori_types::DashboardId::try_from(id.to_owned()) else {
+        return "propose_dashboard needs an id: lowercase letters, digits and _, like \
+                living_room."
+            .to_owned();
+    };
+    if let Some(error) = args.get("dashboard_error").and_then(Value::as_str) {
+        return format!(
+            "The draft was not shown: the dashboard.toml you wrote cannot be read ({error}). The \
+             files you wrote are kept, so do not write them again: call propose_dashboard with \
+             the id and `dashboard` as a JSON object only."
+        );
+    }
+    // A new dashboard must not land on one that is saved: Save would replace it.
+    if scope == NEW_DASHBOARD
+        && crate::server::dashboards::one(&env.config.dir().await, &id).is_some()
+    {
+        return format!("There is already a dashboard `{id}`. Choose another id for the new one.");
+    }
+    // The dashboard of this chat was deleted while the answer ran: it is not brought back.
+    if scope.starts_with("dashboard:") {
+        let config = env.config.dir().await;
+        let data = env.db.parent().unwrap_or(env.db);
+        if crate::server::dashboards::one(&config, &id).is_none()
+            && crate::server::dashboards::draft_of(data, &id).is_none()
+            && !crate::server::dashboards::is_blank(&config, data, &id)
+        {
+            return format!(
+                "The dashboard `{id}` was deleted, so no draft was made. Say so, and that a new \
+                 dashboard is started from the assistant's page."
+            );
+        }
+    }
+    if object("files").is_null() {
+        return "The draft was not shown: it has no files. Write each file in full in your \
+                answer, between a line ```file:<path> and a line ```, then call \
+                propose_dashboard again."
+            .to_owned();
+    }
+    let data = env.db.parent().unwrap_or(env.db);
+    let config = env.config.dir().await;
+    let mut dashboard = match dashboard_sent(args.get("dashboard")) {
+        Ok(dashboard) => dashboard,
+        // Sent, but not readable: said as it is, rather than as missing, which has a model
+        // write the whole page again for nothing.
+        Err(why) => {
+            return format!(
+                "The draft was not shown: `dashboard` could not be read ({why}). The files you \
+                 wrote are kept, so do not write them again: call propose_dashboard with the \
+                 id and `dashboard` as a JSON object only."
+            );
+        }
+    };
+    if dashboard.is_null() {
+        // Files with no dashboard.toml: a change keeps the one there is.
+        let now = crate::server::dashboards::draft_of(data, &id)
+            .or_else(|| crate::server::dashboards::one(&config, &id));
+        match now {
+            Some(now) => dashboard = serde_json::to_value(&now.dashboard).unwrap_or_default(),
+            None => {
+                let what = if args.get(IRORI_MADE) == Some(&Value::Bool(true)) {
+                    "your answer wrote the files but did not call propose_dashboard"
+                } else {
+                    "the call has no `dashboard`"
+                };
+                return format!(
+                    "The draft was not shown: {what}. The files you wrote are kept, so do not \
+                     write them again: call propose_dashboard with the id and `dashboard` \
+                     only."
+                );
+            }
+        }
+    }
+    let saved = serde_json::from_value::<crate::server::dashboards::Saved>(json!({
+        "dashboard": dashboard,
+        "files": object("files"),
+    }));
+    let saved = match saved {
+        Ok(saved) => saved,
+        Err(error) => {
+            return format!(
+                "That is not a dashboard ({error}). Give dashboard as dashboard.toml's fields \
+                 and files as an object from path to text."
+            );
+        }
+    };
+    if let Some(why) = unfit(
+        &saved,
+        scope == NEW_DASHBOARD || crate::server::dashboards::is_blank(&config, data, &id),
+    ) {
+        return format!(
+            "The draft was not shown: {why} Put it right and call propose_dashboard again. \
+             When only `dashboard` changes, leave `files` out: the files you wrote last are \
+             kept."
+        );
+    }
+    match crate::server::dashboards::save_draft(data, &id, &saved) {
+        Ok(n) => {
+            *drafted = Some(json!({ "id": id, "n": n }));
+            let ids: Vec<String> = env
+                .entities()
+                .into_iter()
+                .map(|e| e.id.to_string())
+                .collect();
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            let unmatched = saved.dashboard.unmatched(&ids);
+            let warnings = if unmatched.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " These patterns match no entity in the home: {}.",
+                    unmatched.join(", ")
+                )
+            };
+            format!(
+                "The page is showing the draft. Nothing is saved until the person presses Save.\
+                 {warnings} You have said what you made, so add nothing more unless something \
+                 here needs their attention."
+            )
+        }
+        Err(why) => format!("The draft was not shown: {why}. Put it right and propose again."),
+    }
+}
+
+/// What the assistant's dashboards must have that a hand-written one need not, in a sentence,
+/// when one is missing: a name of its own, a glyph for the sidebar, and a button to ask for
+/// changes. `first` is whether this is the dashboard's first draft.
+fn unfit(saved: &crate::server::dashboards::Saved, first: bool) -> Option<String> {
+    let name = saved.dashboard.name.trim();
+    if first && name.eq_ignore_ascii_case(crate::server::dashboards::UNNAMED) {
+        return Some(
+            "Give the dashboard a name of its own, from what the person asked for, not \
+             \"Dashboard\"."
+                .to_owned(),
+        );
+    }
+    if saved.dashboard.icon.trim().is_empty() {
+        return Some(
+            "Give the dashboard an `icon`: SVG path data for a line glyph in a 24 by 24 box \
+             that says what it is for."
+                .to_owned(),
+        );
+    }
+    let asks = saved
+        .files
+        .values()
+        .any(|text| text.contains("data-irori-ask") || text.contains("irori.ask("));
+    if !asks {
+        return Some(
+            "The page has no button to ask for changes. Add a button with the attribute \
+             `data-irori-ask`, drawn in the page's own style; irori.js shows it to those who \
+             may change the dashboard and opens the chat when it is pressed."
+                .to_owned(),
+        );
+    }
+    None
 }
 
 /// Fills the canvas in with a new version of the automation this chat is about. The file is
@@ -2730,6 +3471,17 @@ fn plan_brief(env: &Env<'_>, plan: &Floorplan, floor: &FloorId) -> String {
 
 fn automations_extension() -> ExtensionId {
     ExtensionId::try_from("automations").expect("automations is an extension id")
+}
+
+/// Whether only an owner may hold the conversation: Settings and the helper builder are how the
+/// home is set up, and dashboards are drafted by an owner, from what every dashboard holds.
+pub fn owners_only(scope: &str) -> bool {
+    matches!(scope, "settings" | "helpers") || writes_dashboard(scope)
+}
+
+/// Whether a conversation may draft a dashboard: one being made, or one that is saved.
+fn writes_dashboard(scope: &str) -> bool {
+    scope == NEW_DASHBOARD || scope.starts_with("dashboard:")
 }
 
 /// Whether the conversation may suggest a flow for the canvas: a saved automation's, or a new one's.
@@ -3124,12 +3876,11 @@ fn lasted(seconds: u64) -> String {
 }
 
 /// What the model reads before the conversation: who it is, what the person asked it to keep
-/// to, and the picture of what `scope` is about. A model on this machine is handed a shorter
-/// picture, since it has to fit, with the conversation and its own answer, in its context.
+/// to, and the picture of what `scope` is about. Every model, on this machine or in the cloud,
+/// is handed the same.
 async fn system_prompt(
     env: &Env<'_>,
     scope: &str,
-    provider: &Provider,
     status: &Status,
     // The plan the person is editing, when the conversation is the Floorplan page's and they
     // are.
@@ -3137,25 +3888,12 @@ async fn system_prompt(
     // Why the plan they are editing can't be drawn on as it stands, when it can't.
     unsound: Option<&str>,
 ) -> Result<String, String> {
-    let local = provider.context();
-    // What something is cut to: `tight` for a model on this machine, grown with its context,
-    // and `full` for a cloud model.
-    // The person's instructions come out of the same room, so a model on this machine is
-    // handed that much less of the picture, down to a quarter of it.
     // The standing instructions are the owner's, who may name things a person with rooms has no
     // room for: they go to the owner's questions and nobody else's.
     let instructions = if env.owner {
         status.instructions.as_str()
     } else {
         ""
-    };
-    let spent = instructions.chars().count();
-    let within = |tight: usize, full: usize| match local {
-        Some(context) => {
-            let room = roomy(tight, context, full);
-            room.saturating_sub(spent / 2).max(room / 4)
-        }
-        None => full,
     };
     let mut prompt = String::from(
         "You are Irori's assistant. Talk about this home in plain words. \
@@ -3177,16 +3915,15 @@ async fn system_prompt(
              can answer about those. That is all of the home they have: if they ask about \
              anything else, say you cannot see it. Never guess at what is not written here.\n",
         );
-        if local.is_none() {
-            prompt.push_str(
-                "Tools read more than is pasted here: `list_automations` and `get_automation` \
-                 for an automation's logic, its last run, and what is wrong with it.\n",
-            );
-        }
-        prompt.push_str(&home_brief(&lines(env, None), within(LOCAL_HOME, HOME_CAP)));
+        prompt.push_str(
+            "Tools read more than is pasted here: `list_automations` and `get_automation` \
+             for an automation's logic, its last run, and what is wrong with it.\n",
+        );
+
+        prompt.push_str(&home_brief(&lines(env, None), HOME_CAP));
         prompt.push_str(&automations_brief(
             automations(env).await.as_deref().map_err(String::as_str),
-            within(LOCAL_GENERAL_AUTOMATIONS, GENERAL_AUTOMATIONS),
+            GENERAL_AUTOMATIONS,
         ));
         return Ok(prompt);
     }
@@ -3195,27 +3932,26 @@ async fn system_prompt(
             "Below the home are Irori itself (the machine, its settings, extensions and log) \
              and the home's automations, so you can answer about those too.\n",
         );
-        if local.is_none() {
-            prompt.push_str(
-                "Tools read more than is pasted here: `read_settings` and `read_logs` for \
-                 Irori itself, `list_automations` and `get_automation` for an automation's \
-                 logic, its last run, and what is wrong with it.\n",
-            );
-        }
-        prompt.push_str(&home_brief(&lines(env, None), within(LOCAL_HOME, HOME_CAP)));
+        prompt.push_str(
+            "Tools read more than is pasted here: `read_settings` and `read_logs` for \
+             Irori itself, `list_automations` and `get_automation` for an automation's \
+             logic, its last run, and what is wrong with it.\n",
+        );
+
+        prompt.push_str(&home_brief(&lines(env, None), HOME_CAP));
         prompt.push_str(&settings_brief(
             &settings_picture(env, status).await,
-            within(LOCAL_GENERAL_SETTINGS, GENERAL_SETTINGS),
+            GENERAL_SETTINGS,
             false,
         ));
         prompt.push_str(&automations_brief(
             automations(env).await.as_deref().map_err(String::as_str),
-            within(LOCAL_GENERAL_AUTOMATIONS, GENERAL_AUTOMATIONS),
+            GENERAL_AUTOMATIONS,
         ));
         return Ok(prompt);
     }
-    // Helpers and Settings are how the home is set up: an owner's.
-    if matches!(scope, "helpers" | "settings") && !env.owner {
+    // Helpers, Settings and dashboards are an owner's.
+    if owners_only(scope) && !env.owner {
         return Err("the conversation does not exist".into());
     }
     if scope == "helpers" {
@@ -3229,11 +3965,6 @@ async fn system_prompt(
              what they ask for needs something a helper cannot do, say so, and suggest the \
              nearest one, or an automation.\n",
         );
-        if local.is_some() {
-            prompt.push_str("The kinds of helper:\n");
-            prompt.push_str(&irori_helpers::guide());
-            prompt.push('\n');
-        }
         return Ok(prompt);
     }
     if scope == "settings" {
@@ -3242,15 +3973,14 @@ async fn system_prompt(
              in plain words, quoting the line that shows it. Where a setting should change, say \
              which row of Settings it is under.\n",
         );
-        if local.is_none() {
-            prompt.push_str(
-                "The tool `read_logs` reads more of a log than is pasted here, and an \
-                 extension's own output.\n",
-            );
-        }
+        prompt.push_str(
+            "The tool `read_logs` reads more of a log than is pasted here, and an \
+             extension's own output.\n",
+        );
+
         prompt.push_str(&settings_brief(
             &settings_picture(env, status).await,
-            within(LOCAL_BRIEF, SETTINGS_BRIEF),
+            SETTINGS_BRIEF,
             true,
         ));
         return Ok(prompt);
@@ -3277,6 +4007,50 @@ async fn system_prompt(
         ));
         return Ok(prompt);
     }
+    if scope == NEW_DASHBOARD || scope.starts_with("dashboard:") {
+        let home = dashboard_home(env, DASHBOARD_HOME);
+        let fresh = match scope
+            .strip_prefix("dashboard:")
+            .and_then(|id| irori_types::DashboardId::try_from(id.to_owned()).ok())
+        {
+            Some(id) => crate::server::dashboards::is_blank(
+                &env.config.dir().await,
+                env.db.parent().unwrap_or(env.db),
+                &id,
+            ),
+            None => false,
+        };
+        let now = match scope
+            .strip_prefix("dashboard:")
+            .and_then(|id| irori_types::DashboardId::try_from(id.to_owned()).ok())
+        {
+            Some(id) if !fresh => {
+                let data = env.db.parent().unwrap_or(env.db);
+                let draft = crate::server::dashboards::draft_of(data, &id);
+                let shown = match draft {
+                    Some(draft) => Some(("not saved yet", draft)),
+                    None => crate::server::dashboards::one(&env.config.dir().await, &id)
+                        .map(|saved| ("saved", saved)),
+                };
+                shown.map(|(state, saved)| dashboard_now(&id, state, &saved))
+            }
+            // A new one is told the names already taken, so its own is not one of them.
+            _ => {
+                let taken: Vec<String> = crate::server::dashboards::all(&env.config.dir().await)
+                    .into_iter()
+                    .map(|(_, dashboard)| dashboard.name)
+                    .collect();
+                (!taken.is_empty()).then(|| {
+                    format!(
+                        "Names other dashboards already have, so not to use: {}.\n",
+                        taken.join(", ")
+                    )
+                })
+            }
+        };
+        prompt.push_str(&dashboard_brief(scope, fresh, &home, now.as_deref()));
+        return Ok(prompt);
+    }
     if scope == NEW_AUTOMATION {
         prompt.push_str(
             "The person is making a new automation in the editor and has not saved anything. \
@@ -3285,13 +4059,12 @@ async fn system_prompt(
              choosing is fine, the editor names it from its title when they save. Use only \
              entities the home has.\n",
         );
-        if local.is_none() {
-            prompt.push_str(FLOW_GRAMMAR);
-        }
+        prompt.push_str(FLOW_GRAMMAR);
+
         return Ok(prompt);
     }
     if let Some(id) = scope.strip_prefix("automation:") {
-        let brief = automation_brief(env, id, within(LOCAL_BRIEF, AUTOMATION_BRIEF)).await;
+        let brief = automation_brief(env, id, AUTOMATION_BRIEF).await;
         prompt.push_str(
             "The person is asking about one automation. Below are its logic, the current value \
              of every entity it reads or acts on, its last run, and what is wrong with it. \
@@ -3304,11 +4077,8 @@ async fn system_prompt(
              in the automation's editor to fix it. If nothing here answers the question, say \
              so.\n",
         );
-        // A model on this machine has no tools and a small context. It explains; it does not
-        // rewrite the flow.
-        if local.is_none() {
-            prompt.push_str(FLOW_GRAMMAR);
-        }
+        prompt.push_str(FLOW_GRAMMAR);
+
         prompt.push_str(&brief);
         return Ok(prompt);
     }
@@ -3319,14 +4089,14 @@ async fn system_prompt(
              so you can answer about the rooms, what is in them, and what acts on them. A room \
              4 m by 3 m is 400 by 300; up the page is smaller y.\n",
         );
-        match (drawing.is_some(), local.is_some()) {
+        match drawing.is_some() {
             _ if unsound.is_some() => prompt.push_str(&format!(
                 "The person is editing the plan, but you cannot draw on it as it stands: {}. \
                  If you are asked to draw, say that needs putting right first, and what it \
                  is. What is described below is the plan as it was last saved.\n",
                 unsound.unwrap_or_default()
             )),
-            (true, false) => prompt.push_str(
+            true => prompt.push_str(
                 "Here you may draw on the plan with `edit_floorplan`, whether or not the \
                  person has pressed Edit — drawing opens the plan for editing if it was not: walls, doors, windows, and the outlines of rooms the home \
                  already has. Put everything a request needs into one call. Draw a room as \
@@ -3343,30 +4113,25 @@ async fn system_prompt(
                  the page, and nothing is removed until they do, so say that it is waiting on \
                  them. Only an owner of the home can do either.\n",
             ),
-            (true, true) => prompt.push_str(
-                "You cannot draw on the plan: drawing needs a cloud model, which is chosen in \
-                 Settings under Assistant. Say so if you are asked to draw.\n",
-            ),
-            (false, _) => prompt.push_str(
+            false => prompt.push_str(
                 "You cannot draw on the plan now. If you are asked to, say the person needs to \
                  press Edit on this page first.\n",
             ),
         }
-        if local.is_none() {
-            prompt.push_str(
-                "Tools read more than is pasted here: `read_floorplan` for this floor again or \
-                 another one, `list_automations` and `get_automation` for an automation's \
-                 logic.\n",
-            );
-        }
+        prompt.push_str(
+            "Tools read more than is pasted here: `read_floorplan` for this floor again or \
+             another one, `list_automations` and `get_automation` for an automation's \
+             logic.\n",
+        );
+
         let plan = drawing.cloned().unwrap_or_else(|| env.floorplan());
         let brief = plan_brief(env, &plan, &floor);
-        prompt.extend(brief.chars().take(within(LOCAL_BRIEF, PLAN_BRIEF)));
+        prompt.extend(brief.chars().take(PLAN_BRIEF));
         prompt.push('\n');
-        prompt.push_str(&home_brief(&lines(env, None), within(LOCAL_HOME, HOME_CAP)));
+        prompt.push_str(&home_brief(&lines(env, None), HOME_CAP));
         prompt.push_str(&automations_brief(
             automations(env).await.as_deref().map_err(String::as_str),
-            within(LOCAL_GENERAL_AUTOMATIONS, GENERAL_AUTOMATIONS),
+            GENERAL_AUTOMATIONS,
         ));
         return Ok(prompt);
     }
@@ -3618,16 +4383,20 @@ async fn set_key(config: &Config, core: &Core, key: &str) -> Result<(), String> 
 }
 
 pub fn check_scope(scope: &str) -> Result<(), String> {
-    if matches!(scope, "general" | "settings" | "helpers") || scope == NEW_AUTOMATION {
+    if matches!(scope, "general" | "settings" | "helpers")
+        || scope == NEW_AUTOMATION
+        || scope == NEW_DASHBOARD
+    {
         return Ok(());
     }
     let Some((kind, id)) = scope.split_once(':') else {
         return Err(
-            "a conversation is general, settings, a device, an automation, or a floor's plan"
+            "a conversation is general, settings, a device, an automation, a floor's plan, or a \
+             dashboard"
                 .into(),
         );
     };
-    let ok = matches!(kind, "device" | "automation" | "floorplan")
+    let ok = matches!(kind, "device" | "automation" | "floorplan" | "dashboard")
         && !id.is_empty()
         && id.len() <= 128
         && id
@@ -3972,6 +4741,10 @@ pub struct Progress {
     pub helper: Option<Value>,
     /// The flow as the model last suggested it, when it has. Nothing has been saved.
     pub flow: Option<Value>,
+    /// The dashboard draft the model last wrote, `{id, n}`, when it has. Nothing has been saved.
+    pub dashboard: Option<Value>,
+    /// The dashboard as the model is writing it, when it is.
+    pub building: Option<Value>,
     pub ended: Option<Ended>,
 }
 
@@ -4026,6 +4799,8 @@ impl Pending {
             let mut drawn = None;
             let mut proposed = None;
             let mut suggested = None;
+            let mut drafted = None;
+            let mut built = None;
             let mut asked = 0usize;
             loop {
                 let now = progress.borrow_and_update().clone();
@@ -4061,6 +4836,22 @@ impl Pending {
                     suggested = now.flow.clone();
                     if let Some(flow) = now.flow
                         && tx.send(ChatEvent::Flow(flow)).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                if now.building != built {
+                    built = now.building.clone();
+                    if let Some(building) = now.building
+                        && tx.send(ChatEvent::Building(building)).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                if now.dashboard != drafted {
+                    drafted = now.dashboard.clone();
+                    if let Some(draft) = now.dashboard
+                        && tx.send(ChatEvent::Dashboard(draft)).await.is_err()
                     {
                         return;
                     }
@@ -4203,6 +4994,17 @@ impl Turns {
                             .progress
                             .send_modify(|progress| progress.flow = Some(flow));
                     }
+                    ChatEvent::Dashboard(draft) => {
+                        pending.progress.send_modify(|progress| {
+                            progress.dashboard = Some(draft);
+                            progress.building = None;
+                        });
+                    }
+                    ChatEvent::Building(building) => {
+                        pending
+                            .progress
+                            .send_modify(|progress| progress.building = Some(building));
+                    }
                     ChatEvent::Error(why) => return Ended::Failed(why),
                     ChatEvent::Done => return Ended::Done,
                 }
@@ -4227,6 +5029,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_dashboard_draft_needs_a_name_an_icon_and_the_ask_button() {
+        let page = |html: &str| crate::server::dashboards::Saved {
+            dashboard: irori_types::dashboard::Dashboard {
+                name: "Hall".to_owned(),
+                description: String::new(),
+                icon: "M4 4h16v16H4z".to_owned(),
+                bridge: irori_types::dashboard::BRIDGE,
+                theme: irori_types::dashboard::Theme::Dark,
+                entities: vec!["light.*".to_owned()],
+                control: Vec::new(),
+                people: Vec::new(),
+            },
+            files: std::collections::BTreeMap::from([("index.html".to_owned(), html.to_owned())]),
+        };
+        let good = page("<button data-irori-ask>Change</button>");
+        assert_eq!(unfit(&good, true), None);
+        assert_eq!(unfit(&page("<script>irori.ask()</script>"), true), None);
+
+        let mut unnamed = good.clone();
+        unnamed.dashboard.name = "dashboard".to_owned();
+        assert!(unfit(&unnamed, true).is_some_and(|why| why.contains("name")));
+        // A later change may keep a name the person chose, whatever it is.
+        assert_eq!(unfit(&unnamed, false), None);
+
+        let mut no_icon = good.clone();
+        no_icon.dashboard.icon = " ".to_owned();
+        assert!(unfit(&no_icon, false).is_some_and(|why| why.contains("icon")));
+
+        assert!(
+            unfit(&page("<button>Change</button>"), false)
+                .is_some_and(|why| why.contains("data-irori-ask"))
+        );
+    }
+
+    #[test]
+    fn a_dashboard_is_shown_to_the_model_as_it_writes_one() {
+        let saved = crate::server::dashboards::Saved {
+            dashboard: irori_types::dashboard::Dashboard {
+                name: "Hall".to_owned(),
+                description: String::new(),
+                icon: String::new(),
+                bridge: irori_types::dashboard::BRIDGE,
+                theme: irori_types::dashboard::Theme::Dark,
+                entities: Vec::new(),
+                control: Vec::new(),
+                people: Vec::new(),
+            },
+            files: std::collections::BTreeMap::from([
+                ("app.js".to_owned(), "go()\n".to_owned()),
+                ("index.html".to_owned(), "<p>hi</p>".to_owned()),
+            ]),
+        };
+        let id = irori_types::DashboardId::try_from("hall".to_owned()).expect("an id");
+        let text = dashboard_now(&id, "saved", &saved);
+        let mut blocks = irori_assist::FileBlocks::default();
+        let mut files = Vec::new();
+        for block in blocks.push(&text).into_iter().chain(blocks.finish()) {
+            if let irori_assist::Block::File { path, text } = block {
+                files.push((path, text));
+            }
+        }
+        assert_eq!(
+            files,
+            [
+                ("app.js".to_owned(), "go()\n".to_owned()),
+                ("index.html".to_owned(), "<p>hi</p>\n".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
     fn a_providers_list_of_models_is_read_for_its_ids() {
         let openai = br#"{"object":"list","data":[
             {"id":"gpt-4o-mini","object":"model","owned_by":"system"},
@@ -4249,26 +5122,6 @@ mod tests {
         for nothing in [&b"not json"[..], b"{}", b"[]", br#"{"data":{}}"#, b""] {
             assert!(model_names(nothing, true).is_empty());
         }
-    }
-
-    #[test]
-    fn a_local_model_is_sent_only_the_end_of_a_long_conversation() {
-        let said = |role, body: &str| Remembered {
-            role,
-            body: body.to_owned(),
-        };
-        let turns = [
-            said(Role::User, &"a".repeat(40)),
-            said(Role::Assistant, &"b".repeat(40)),
-            said(Role::User, "second"),
-            said(Role::Assistant, "answer"),
-        ];
-        assert_eq!(recent(&turns, 1_000).len(), 4);
-        // The first answer would fit, but not its question, so neither is sent.
-        let kept = recent(&turns, 60);
-        assert_eq!(kept.len(), 2);
-        assert_eq!(kept[0].body, "second");
-        assert!(recent(&turns, 3).is_empty());
     }
 
     #[test]
@@ -4392,6 +5245,9 @@ mod tests {
         assert!(check_scope("device:lamp").is_ok());
         assert!(check_scope("floorplan:ground").is_ok());
         assert!(check_scope("floorplan:").is_err());
+        assert!(check_scope("new-dashboard").is_ok());
+        assert!(check_scope("dashboard:hall_tablet").is_ok());
+        assert!(check_scope("dashboard:").is_err());
         assert_eq!(
             floor_of("floorplan:ground").map(|floor| floor.to_string()),
             Some("ground".to_owned())
@@ -4468,6 +5324,78 @@ mod tests {
         let long = fitted(&"wall\n".repeat(100), 120);
         assert_eq!(long.chars().count(), 120);
         assert!(long.ends_with("cut short here.)"), "{long}");
+    }
+
+    #[test]
+    fn every_dashboard_call_of_a_cut_off_answer_is_marked() {
+        let call = |name: &str, arguments: &str| ToolCall {
+            id: "c".to_owned(),
+            name: name.to_owned(),
+            arguments: arguments.to_owned(),
+        };
+        let mut calls = vec![
+            call(
+                "propose_dashboard",
+                r#"{"id":"hall","files":{"index.html":"<p"}}"#,
+            ),
+            // Cut off in the middle of its own arguments.
+            call("propose_dashboard", r#"{"id":"hall","files":{"index.ht"#),
+            call("read_entities", "{}"),
+        ];
+        mark_cut_off(&mut calls);
+        let args =
+            |n: usize| serde_json::from_str::<Value>(&calls[n].arguments).unwrap_or_default();
+        assert_eq!(args(0)[CUT_OFF], true);
+        assert_eq!(args(0)["id"], "hall");
+        assert_eq!(args(1)[CUT_OFF], true);
+        assert_eq!(calls[2].arguments, "{}");
+    }
+
+    #[test]
+    fn a_dashboard_is_read_as_json_its_text_or_toml() {
+        let object = json!({ "name": "Hall", "bridge": 1 });
+        assert_eq!(dashboard_sent(Some(&object)), Ok(object.clone()));
+        assert_eq!(
+            dashboard_sent(Some(&json!("{\"name\":\"Hall\",\"bridge\":1}"))),
+            Ok(object.clone())
+        );
+        assert_eq!(
+            dashboard_sent(Some(&json!("name = \"Hall\"\nbridge = 1\n"))),
+            Ok(object)
+        );
+        assert_eq!(dashboard_sent(None), Ok(Value::Null));
+        assert_eq!(dashboard_sent(Some(&json!(""))), Ok(Value::Null));
+        let broken = dashboard_sent(Some(&json!("{\"name\": \"Hall\"")));
+        assert!(
+            broken
+                .as_ref()
+                .is_err_and(|why| why.contains("neither JSON nor TOML")),
+            "{broken:?}"
+        );
+        assert!(dashboard_sent(Some(&json!("[1, 2]"))).is_err());
+    }
+
+    #[test]
+    fn a_dashboard_too_large_for_the_prompt_is_read_whole() {
+        let mut conversation = Conversation::from_turns("system", &[], "Change it");
+        let call = |name: &str| ToolCall {
+            id: "1".into(),
+            name: name.into(),
+            arguments: "{}".into(),
+        };
+        let large = "x".repeat(DASHBOARD_SHOWN + 1);
+        conversation.tool(&call("read_dashboard"), &large);
+        conversation.tool(&call("list_entities"), &large);
+        let bodies: Vec<&String> = conversation
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Result { body, .. } => Some(body),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bodies[0], &large);
+        assert_eq!(bodies[1].chars().count(), TOOL_ANSWER);
     }
 
     #[test]

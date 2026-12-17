@@ -46,6 +46,10 @@ struct Thread {
     /// Whether this is the chat about an automation that is not saved yet, so the page can
     /// tell its suggestion from another flow's.
     for_new_flow: bool,
+    /// The Dashboards pages, while one is open: they open a draft the model wrote.
+    dashboard_page: StoredValue<Option<Callback<serde_json::Value>>>,
+    /// The dashboard as the model is writing it, while it is (`Streamed::Building`).
+    building: RwSignal<Option<serde_json::Value>>,
     /// The picture or PDF that will go with the next question.
     attached: RwSignal<Option<api::Attachment>>,
     /// Floors and rooms the assistant asked to have removed, waiting on a yes or a no.
@@ -82,6 +86,7 @@ pub struct Chats {
     builder: StoredValue<Option<Callback<serde_json::Value>>>,
     filled: StoredValue<Option<serde_json::Value>>,
     flow_page: StoredValue<Option<Callback<serde_json::Value>>>,
+    dashboard_page: StoredValue<Option<Callback<serde_json::Value>>>,
 }
 
 /// Where the helper builder takes what the model filled in, while it is open.
@@ -98,6 +103,26 @@ impl BuilderDesk {
     pub fn lay(self, builder: Option<Callback<serde_json::Value>>) {
         self.filled.set_value(None);
         self.builder.set_value(builder);
+    }
+}
+
+/// A dashboard's chat, as its page sees it.
+#[derive(Debug, Clone, Copy)]
+pub struct BoardChat {
+    messages: RwSignal<Vec<api::AssistantMessage>>,
+    asking: RwSignal<bool>,
+    pub building: RwSignal<Option<serde_json::Value>>,
+}
+
+impl BoardChat {
+    /// Whether anything has been asked in it, or is being.
+    pub fn started(&self) -> bool {
+        self.asking.get() || self.messages.with(|turns| !turns.is_empty())
+    }
+
+    /// Whether an answer is being written in it now.
+    pub fn answering(&self) -> bool {
+        self.asking.get()
     }
 }
 
@@ -124,6 +149,7 @@ impl Chats {
             builder: StoredValue::new(None),
             filled: StoredValue::new(None),
             flow_page: StoredValue::new(None),
+            dashboard_page: StoredValue::new(None),
         }
     }
 
@@ -145,6 +171,24 @@ impl Chats {
     pub fn flow_desk(&self) -> FlowDesk {
         FlowDesk {
             send: self.flow_page,
+        }
+    }
+
+    /// Where the Dashboards pages lay themselves down while one is open.
+    pub fn dashboard_desk(&self) -> FlowDesk {
+        FlowDesk {
+            send: self.dashboard_page,
+        }
+    }
+
+    /// What a dashboard's page shows of its chat: whether anything has been asked in it yet,
+    /// and the dashboard as the model is writing it.
+    pub fn board_chat(&self, scope: &str) -> BoardChat {
+        let thread = self.thread(scope);
+        BoardChat {
+            messages: thread.messages,
+            asking: thread.asking,
+            building: thread.building,
         }
     }
 
@@ -174,6 +218,8 @@ impl Chats {
             answered: StoredValue::new(Vec::new()),
             flow_page: self.flow_page,
             for_new_flow: scope == "new-automation",
+            dashboard_page: self.dashboard_page,
+            building: RwSignal::new(None),
         });
         self.threads.update_value(|threads| {
             threads.insert(scope.to_owned(), thread);
@@ -248,6 +294,14 @@ impl Thread {
                     send.run(serde_json::json!({ "new": self.for_new_flow, "flow": flow }));
                 }
             }
+            // A Dashboards page, which opens the draft.
+            Streamed::Dashboard(draft) => {
+                self.building.set(None);
+                if let Some(send) = self.dashboard_page.get_value() {
+                    send.run(draft);
+                }
+            }
+            Streamed::Building(building) => self.building.set(Some(building)),
             Streamed::Failed(_) | Streamed::Done => {}
         }
     }
@@ -271,6 +325,7 @@ impl Thread {
             self.unanswered.set(Some(question));
         }
         self.writing.set(String::new());
+        self.building.set(None);
         self.asking.set(false);
     }
 
@@ -504,20 +559,28 @@ pub fn ask(
 /// would be sent to a page they can't use. A person with only some rooms is answered from
 /// those rooms (`docs/specs/access.md` §2).
 #[component]
-pub fn Ask(scope: String, title: String) -> impl IntoView {
+pub fn Ask(
+    scope: String,
+    title: String,
+    /// The button's words, where "Ask" alone would not say what it starts.
+    #[prop(optional, into)]
+    label: Option<String>,
+) -> impl IntoView {
     let crate::Session(session) = expect_context::<crate::Session>();
     let assistant = expect_context::<Assistant>();
     let owner = move || session.with(|s| s.as_ref().is_none_or(|s| s.owner));
     let ready = move || assistant.0.get().is_some_and(|status| status.ready);
     move || {
         (ready() || owner()).then(|| {
-            view! { <AskButton scope=scope.clone() title=title.clone() /> }
+            view! { <AskButton scope=scope.clone() title=title.clone() label=label.clone() /> }
         })
     }
 }
 
 #[component]
-fn AskButton(scope: String, title: String) -> impl IntoView {
+fn AskButton(scope: String, title: String, label: Option<String>) -> impl IntoView {
+    let label = label.unwrap_or_else(|| "Ask".to_owned());
+    let hint = label.clone();
     let assistant = expect_context::<Assistant>();
     let asking = expect_context::<Asking>();
     let navigate = use_navigate();
@@ -537,7 +600,7 @@ fn AskButton(scope: String, title: String) -> impl IntoView {
             class:ask-quiet=quiet
             class:on=open.clone()
             aria-expanded=move || open().to_string()
-            title="Ask"
+            title=hint
             on:click=move |event: ev::MouseEvent| {
                 let Some(button) = event
                     .current_target()
@@ -558,7 +621,7 @@ fn AskButton(scope: String, title: String) -> impl IntoView {
             }
         >
             <Spark />
-            "Ask"
+            {label}
         </button>
     }
 }
@@ -619,6 +682,9 @@ pub fn Page() -> impl IntoView {
     view! {
         <div class="page-head">
             <h1>"Assistant"</h1>
+            {move || owner().then(|| view! {
+                <div class="page-actions"><crate::dashboards::CreateDashboard /></div>
+            })}
         </div>
         {move || {
             assistant.0.get().filter(|status| !status.ready).map(|status| view! {
@@ -652,6 +718,7 @@ impl Phase {
             Self::Thinking => "Thinking",
             Self::Looking(tool) => match tool.as_str() {
                 "queued" => "Waiting for the model to finish another answer",
+                "thinking" => "Thinking",
                 "list_devices" => "Reading the home",
                 "get_device" => "Checking a device",
                 "recent_states" => "Reading recent values",
@@ -668,6 +735,8 @@ impl Phase {
                 "propose_helper" => "Filling in the helper",
                 "read_flow" => "Reading the automation",
                 "propose_flow" => "Suggesting a change",
+                "read_dashboard" => "Reading the dashboard",
+                "propose_dashboard" => "Writing",
                 _ => "Searching",
             },
             Self::Writing => "Writing",
@@ -681,6 +750,9 @@ pub fn Chat(
     scope: String,
     title: String,
     #[prop(optional)] on_close: Option<Callback<()>>,
+    /// Questions to start from, offered while nothing has been asked: pressing one asks it.
+    #[prop(default = None)]
+    examples: Option<&'static [&'static str]>,
 ) -> impl IntoView {
     let thread = expect_context::<Chats>().thread(&scope);
     let Thread {
@@ -696,6 +768,7 @@ pub fn Chat(
         attached,
         asked,
         answered,
+        building: being_written,
         ..
     } = thread;
     let live = expect_context::<crate::Live>();
@@ -775,6 +848,8 @@ pub fn Chat(
     let building = scope.with_value(|scope| scope == "helpers");
     let on_flow = scope.with_value(|scope| scope.starts_with("automation:"));
     let on_new_flow = scope.with_value(|scope| scope == "new-automation");
+    let on_new_board = scope.with_value(|scope| scope == "new-dashboard");
+    let on_board = scope.with_value(|scope| scope.starts_with("dashboard:"));
     let local = move || {
         assistant
             .0
@@ -922,22 +997,10 @@ pub fn Chat(
                         <p class="chat-empty">
                             "Ask about " {about.clone()} ": its rooms, their contents and the \
                              automations that use them. "
-                            {if local() {
-                                "Drawing on the plan requires a cloud model. The model on this \
-                                 machine can only answer questions."
-                            } else {
-                                "It can also draw walls, doors, windows and rooms, from a \
-                                 description or from an attached image or PDF of a plan. Each \
-                                 drawing is one step that can be undone. Nothing is saved until \
-                                 you select Save."
-                            }}
-                        </p>
-                    }.into_any()
-                } else if building && local() {
-                    view! {
-                        <p class="chat-empty">
-                            "Ask which kind of helper to use and how to configure it. Filling in \
-                             the form automatically requires a cloud model."
+                            "It can also draw walls, doors, windows and rooms, from a \
+                             description or from an attached image or PDF of a plan. Each \
+                             drawing is one step that can be undone. Nothing is saved until \
+                             you select Save."
                         </p>
                     }.into_any()
                 } else if building {
@@ -949,11 +1012,42 @@ pub fn Chat(
                              Nothing is created until you select Create."
                         </p>
                     }.into_any()
-                } else if on_new_flow && local() {
+                } else if on_new_board {
                     view! {
                         <p class="chat-empty">
-                            "Creating an automation from a description requires a cloud model. \
-                             Choose one in Settings, or build the automation on the canvas."
+                            "Describe the screen: what it is for, and what it shows and controls.                              For example \"a wall tablet by the front door with a clock, the door                              lock and the hall lights\". The draft opens here. Nothing is saved                              until you select Save."
+                        </p>
+                    }.into_any()
+                } else if let Some(examples) = examples {
+                    view! {
+                        <div class="chat-start">
+                            <p class="chat-empty">
+                                "Describe the screen you want: what it is for, and what it shows \
+                                 and controls. The assistant picks the devices, names the \
+                                 dashboard and draws it here as you watch. Nothing is saved \
+                                 until you select Save."
+                            </p>
+                            <ul class="chat-examples">
+                                {examples.iter().map(|example| view! {
+                                    <li>
+                                        <button type="button" on:click=move |_| {
+                                            draft.set((*example).to_owned());
+                                            send.run(());
+                                        }>
+                                            <Spark />
+                                            {*example}
+                                        </button>
+                                    </li>
+                                }).collect_view()}
+                            </ul>
+                        </div>
+                    }.into_any()
+                } else if on_board {
+                    view! {
+                        <p class="chat-empty">
+                            "Describe a change to this dashboard. The draft replaces it on \
+                             screen. Nothing is saved until you select Save. Discard keeps the \
+                             saved version."
                         </p>
                     }.into_any()
                 } else if on_new_flow {
@@ -963,13 +1057,6 @@ pub fn Chat(
                              on at sunset\". The result is drawn on the canvas with dashed \
                              lines. Nothing is saved until you select Save. Discard clears the \
                              canvas."
-                        </p>
-                    }.into_any()
-                } else if on_flow && local() {
-                    view! {
-                        <p class="chat-empty">
-                            "Ask why it ran or did not run. Suggesting changes on the canvas \
-                             requires a cloud model."
                         </p>
                     }.into_any()
                 } else if on_flow {
@@ -1013,6 +1100,21 @@ pub fn Chat(
                         <p class="chat-phase" aria-live="polite">
                             <span class="dots"><i></i><i></i><i></i></span>
                             {move || phase.get().words()}
+                            // A dashboard on its way: which file, and how much of it.
+                            {move || being_written.with(|building| {
+                                if phase.get() == Phase::Thinking {
+                                    return None;
+                                }
+                                let building = building.as_ref()?;
+                                let bytes = building["bytes"].as_u64().unwrap_or(0);
+                                let file = building["files"]
+                                    .as_array()
+                                    .and_then(|files| files.last())
+                                    .and_then(|file| file[0].as_str())
+                                    .map(|file| format!(" {file}"))
+                                    .unwrap_or_default();
+                                Some(format!("{file} · {} KB", bytes.div_ceil(1024)))
+                            })}
                             {move || {
                                 let seconds = waited.get();
                                 (seconds >= 5).then(|| view! {
@@ -1021,11 +1123,25 @@ pub fn Chat(
                             }}
                         </p>
                         {move || {
-                            (waited.get() >= 20 && phase.get() == Phase::Thinking).then(|| view! {
-                                <p class="chat-slow">
-                                    "A local model processes the whole question before it \
-                                     answers. On a small machine this can take several minutes."
-                                </p>
+                            (waited.get() >= 20 && phase.get() == Phase::Thinking).then(|| {
+                                if local() {
+                                    view! {
+                                        <p class="chat-slow">
+                                            "A local model processes the whole question before \
+                                             it answers. On a small machine this can take \
+                                             several minutes."
+                                        </p>
+                                    }
+                                    .into_any()
+                                } else {
+                                    view! {
+                                        <p class="chat-slow">
+                                            "The model is working out its answer. Some models \
+                                             think for a few minutes before they write."
+                                        </p>
+                                    }
+                                    .into_any()
+                                }
                             })
                         }}
                     </div>

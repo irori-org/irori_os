@@ -663,8 +663,9 @@ not be used.
 `local.context` is how many tokens the model holds at once: the picture of the home it is
 handed, the conversation so far, and its answer. It is between 2048 and 262144, and a model is
 never loaded with more than it says it was made for. The memory a model takes once loaded
-grows with it, and so does how much of the home and of the conversation a model on this
-machine is handed, which is cut to fit 4096 tokens otherwise. Changing it while the model is
+grows with it. A model on this machine is handed the same as a cloud model: the same picture
+of the home, the same tools, and the same conversation. What does not fit in its context is
+dropped from the start by Ollama, so a small context suits only short questions. Changing it while the model is
 in memory loads the model again, and is refused, with nothing written, if it would no longer
 fit. After each answer Irori keeps how many tokens that answer took (the provider's own
 count, or about four characters a token where it gives none), and a chat shows it: as a share

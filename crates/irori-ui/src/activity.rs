@@ -94,6 +94,12 @@ pub fn what(entry: &AuditEntry) -> String {
         "backup_downloaded" => named("downloaded the backup"),
         "backup_fetched" => "fetched a backup".to_owned(),
         "backup_removed" => named("removed the backup"),
+        "dashboard_saved" => named("saved the dashboard"),
+        "dashboard_renamed" => named("renamed the dashboard or changed its icon"),
+        "dashboard_deleted" => named("deleted the dashboard"),
+        "dashboard_restored" => named("restored an earlier version of the dashboard"),
+        "dashboard_started" => named("started a new dashboard"),
+        "dashboard_draft_discarded" => named("discarded the assistant's draft of the dashboard"),
         "flow_saved" => named("saved the automation"),
         "flow_turned_on" => named("turned on the automation"),
         // Said by a person it is just that; said by Irori, because the home changed under the
