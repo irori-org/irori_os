@@ -373,7 +373,7 @@ pub struct EntityDescription {
     pub table: Option<crate::TableCell>,
     /// For an entity with no device: another entity whose room it is in, and keeps following.
     /// A helper that shows a switch as a light is in the switch's room
-    /// (`docs/specs/protocols.md` §4.2).
+    /// (`docs/specs/protocols.md` §6.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_of: Option<crate::EntityId>,
 }

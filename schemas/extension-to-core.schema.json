@@ -2483,7 +2483,7 @@
           ]
         },
         "room_of": {
-          "description": "For an entity with no device: another entity whose room it is in, and keeps following.\nA helper that shows a switch as a light is in the switch's room\n(`docs/specs/protocols.md` §4.2).",
+          "description": "For an entity with no device: another entity whose room it is in, and keeps following.\nA helper that shows a switch as a light is in the switch's room\n(`docs/specs/protocols.md` §6.2).",
           "anyOf": [
             {
               "$ref": "#/$defs/EntityId"
