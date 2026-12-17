@@ -511,6 +511,8 @@ pub fn translate_reporting(
         missing: Vec::new(),
         held: BTreeMap::new(),
         count: BTreeMap::new(),
+        parallel: 0,
+        templated_variables: std::collections::BTreeSet::new(),
         entities: BTreeMap::new(),
         waiting: BTreeMap::new(),
     };
@@ -554,6 +556,10 @@ fn build_flow(
             .missing
             .push("it has no trigger, so nothing would start it".to_owned());
     }
+    // Its variables, worked out before its conditions are checked, as in Home Assistant.
+    if let Some(variables) = setup.get("variables").filter(|v| !v.is_null()) {
+        tails = build.variables(variables, tails, true);
+    }
     // Conditions: gates, one after another.
     for condition in items(setup, &["conditions", "condition"]) {
         if disabled(condition) {
@@ -572,16 +578,7 @@ fn build_flow(
             .missing
             .push("it has no actions, so it would do nothing".to_owned());
     }
-    for action in actions {
-        if disabled(action) {
-            continue;
-        }
-        if tails.is_empty() {
-            // After a stop: Home Assistant never gets here either.
-            break;
-        }
-        tails = build.action(action, tails);
-    }
+    build.sequence(actions, tails);
 
     let mode = build.mode(setup);
     if !build.missing.is_empty() {
@@ -791,6 +788,10 @@ struct Build<'h, 'a> {
     /// Entities whose devices are held (their `unique_id`), each with what was said of it.
     held: BTreeMap<String, String>,
     count: BTreeMap<&'static str, usize>,
+    /// How many `parallel` steps the action being read is inside.
+    parallel: usize,
+    /// The automation's variables worked out by a template, left out: one read later is said.
+    templated_variables: std::collections::BTreeSet<String>,
     /// Every Home Assistant entity it names, with what it matched.
     entities: BTreeMap<String, Match>,
     /// The reasons that only wait for work under way, with what they wait for.
@@ -914,6 +915,10 @@ impl Build<'_, '_> {
             ));
             return Vec::new();
         }
+        // A button or a doorbell: Home Assistant's event entity, whose state is when it last
+        // happened and whose `event_type` is what happened. In Irori its value is what
+        // happened, and each report is a new one.
+        let events = kind == "state" && on_event_entities(trigger);
         for key in [
             "variables",
             "attribute",
@@ -921,7 +926,14 @@ impl Build<'_, '_> {
             "not_to",
             "not_from",
         ] {
-            if trigger.get(key).is_some_and(|v| !v.is_null()) {
+            let allowed = events
+                && match key {
+                    "attribute" => trigger[key] == "event_type",
+                    // Irori's trigger fires only while the entity is available.
+                    "not_to" | "not_from" => only_unavailable(&trigger[key]),
+                    _ => false,
+                };
+            if !allowed && trigger.get(key).is_some_and(|v| !v.is_null()) {
                 self.miss(format!("its `{kind}` trigger's `{key}`"));
                 return Vec::new();
             }
@@ -947,7 +959,17 @@ impl Build<'_, '_> {
                     };
                     let entity = entity.clone();
                     let mut node = json!({ "type": "state", "entity": entity.id });
-                    if kind == "state" {
+                    if events && trigger.get("attribute").is_none_or(Value::is_null) {
+                        // Its state is a time: a `to` or `from` on it is never the same twice.
+                        for side in ["to", "from"] {
+                            if trigger.get(side).is_some_and(|v| !v.is_null()) {
+                                self.miss(format!(
+                                    "a trigger on `{ha}` changing {side} a time: use its `event_type`"
+                                ));
+                                return Vec::new();
+                            }
+                        }
+                    } else if kind == "state" {
                         let Some(to) = self.values(&entity, trigger.get("to")) else {
                             continue;
                         };
@@ -1276,6 +1298,164 @@ impl Build<'_, '_> {
         }
     }
 
+    /// Actions in order, after `tails`: answers where the next one goes. Parts switched off are
+    /// left out, and nothing after a stop is read.
+    fn sequence(&mut self, actions: Vec<&Value>, mut tails: Vec<String>) -> Vec<String> {
+        for action in actions {
+            if disabled(action) {
+                continue;
+            }
+            if tails.is_empty() {
+                // After a stop: Home Assistant never gets here either.
+                break;
+            }
+            tails = self.action(action, tails);
+        }
+        tails
+    }
+
+    /// Conditions that must all hold (a `choose` option's, an `if`'s), as one.
+    fn all_of(&mut self, conditions: Vec<&Value>) -> Option<Value> {
+        let mut all = Vec::new();
+        for condition in conditions {
+            if !disabled(condition) {
+                all.push(self.condition(condition)?);
+            }
+        }
+        if all.is_empty() {
+            self.miss("a choice with no conditions");
+            return None;
+        }
+        Some(one_or(all, "all"))
+    }
+
+    /// `choose`: a switch, each option a case, its `default` the `else`. The options' paths
+    /// meet again after it; one without a `default` goes straight on.
+    fn choose(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
+        let options: Vec<&Value> = items(action, &["choose"])
+            .into_iter()
+            .filter(|option| !disabled(option))
+            .collect();
+        if options.is_empty() || options.len() > 16 {
+            self.miss(format!(
+                "a `choose` with {} options: Irori supports 1 to 16",
+                options.len()
+            ));
+            return tails;
+        }
+        let mut cases = Vec::new();
+        for option in &options {
+            let Some(condition) = self.all_of(items(option, &["conditions"])) else {
+                return tails;
+            };
+            cases.push(condition);
+        }
+        let switch = self.add("choose", json!({ "type": "switch", "cases": cases }));
+        self.wire(&tails, &switch);
+        let mut out = Vec::new();
+        for (n, option) in options.iter().enumerate() {
+            let port = vec![format!("{switch}:case_{}", n + 1)];
+            out.extend(self.sequence(items(option, &["sequence"]), port));
+        }
+        let otherwise = vec![format!("{switch}:else")];
+        match action.get("default").filter(|v| !v.is_null()) {
+            Some(_) => out.extend(self.sequence(items(action, &["default"]), otherwise)),
+            None => out.extend(otherwise),
+        }
+        out
+    }
+
+    /// `if`/`then`/`else`: a gate, `then` after its yes and `else` after its no.
+    fn if_then(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
+        let Some(condition) = self.all_of(items(action, &["if"])) else {
+            return tails;
+        };
+        let gate = self.add("check", json!({ "type": "gate", "condition": condition }));
+        self.wire(&tails, &gate);
+        let mut out = self.sequence(items(action, &["then"]), vec![format!("{gate}:yes")]);
+        let no = vec![format!("{gate}:no")];
+        match action.get("else").filter(|v| !v.is_null()) {
+            Some(_) => out.extend(self.sequence(items(action, &["else"]), no)),
+            None => out.extend(no),
+        }
+        out
+    }
+
+    /// `parallel`: each branch starts at once, and the steps after it wait for all of them.
+    fn parallel(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
+        let branches: Vec<&Value> = items(action, &["parallel"])
+            .into_iter()
+            .filter(|branch| !disabled(branch))
+            .collect();
+        self.parallel += 1;
+        let mut ends = Vec::new();
+        for branch in branches {
+            let steps = match branch.get("sequence") {
+                Some(_) => items(branch, &["sequence"]),
+                None => vec![branch],
+            };
+            let end = self.sequence(steps, tails.clone());
+            // A branch whose paths split (a choice in it) meets itself again first, so the
+            // join below counts it once.
+            let end = if end.len() > 1 {
+                let merged = self.add("merge", json!({ "type": "join", "mode": "first" }));
+                self.wire(&end, &merged);
+                vec![merged]
+            } else {
+                end
+            };
+            ends.extend(end);
+        }
+        self.parallel -= 1;
+        if ends.len() < 2 {
+            return ends;
+        }
+        // Home Assistant waits for every branch, however long; a join waits at most 7 days.
+        let join = self.add(
+            "together",
+            json!({ "type": "join", "mode": "all", "timeout": "7d" }),
+        );
+        self.wire(&ends, &join);
+        vec![join.clone(), format!("{join}:timeout")]
+    }
+
+    /// Variables with fixed values, each a `set` step. One worked out by a template is refused
+    /// in an action; the automation's own (`top`) are left out, and said only when read.
+    fn variables(&mut self, variables: &Value, mut tails: Vec<String>, top: bool) -> Vec<String> {
+        let Some(variables) = variables.as_object() else {
+            self.miss(format!("variables written as {variables}"));
+            return tails;
+        };
+        for (name, value) in variables {
+            if templated(value) {
+                if top {
+                    self.templated_variables.insert(name.clone());
+                } else {
+                    self.miss(format!(
+                        "the variable `{name}` is worked out by a template, which Irori does not run"
+                    ));
+                }
+                continue;
+            }
+            if irori_types::ObjectId::try_from(name.as_str()).is_err() {
+                self.miss(format!(
+                    "the variable `{name}`: Irori supports only lowercase letters, digits and `_` in its name"
+                ));
+                continue;
+            }
+            let Some(expr) = literal(value) else {
+                self.miss(format!(
+                    "the variable `{name}` holds {value}: Irori supports a number, true or false, or text"
+                ));
+                continue;
+            };
+            let id = self.add("var", json!({ "type": "set", "name": name, "expr": expr }));
+            self.wire(&tails, &id);
+            tails = vec![id];
+        }
+        tails
+    }
+
     /// One action, after `tails`: answers where the next one goes.
     fn action(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
         // A script waits for flows that call flows, whatever it is given.
@@ -1287,6 +1467,22 @@ impl Build<'_, '_> {
         {
             self.script(action, service, name);
             return tails;
+        }
+        // Steps that hold other steps: each part is read on its own.
+        if action.get("choose").is_some() {
+            return self.choose(action, tails);
+        }
+        if action.get("if").is_some() {
+            return self.if_then(action, tails);
+        }
+        if action.get("parallel").is_some() {
+            return self.parallel(action, tails);
+        }
+        if action.get("sequence").is_some() {
+            return self.sequence(items(action, &["sequence"]), tails);
+        }
+        if let Some(variables) = action.get("variables") {
+            return self.variables(variables, tails, false);
         }
         if templated(action) {
             self.miss("an action that uses a template, which Irori does not run");
@@ -1342,6 +1538,13 @@ impl Build<'_, '_> {
                 }
             };
         }
+        if self.parallel > 0 && (action.get("condition").is_some() || action.get("stop").is_some())
+        {
+            self.miss(
+                "a `condition` or `stop` step inside `parallel`, which this import does not support yet",
+            );
+            return tails;
+        }
         if action.get("condition").is_some() {
             let Some(condition) = self.condition(action) else {
                 return tails;
@@ -1374,10 +1577,6 @@ impl Build<'_, '_> {
             return tails;
         }
         self.miss(match what {
-            "choose" | "if" => {
-                "a choice between actions (`choose`/`if`), which this import does not support yet"
-                    .to_owned()
-            }
             "wait_for_trigger" | "wait_template" => {
                 format!("a `{what}`, which this import does not support yet")
             }
@@ -1544,6 +1743,34 @@ impl Build<'_, '_> {
                 None
             }
         }
+    }
+}
+
+/// Whether every entity `item` names is one of Home Assistant's event entities.
+fn on_event_entities(item: &Value) -> bool {
+    texts(item.get("entity_id").unwrap_or(&Value::Null))
+        .is_some_and(|ids| !ids.is_empty() && ids.iter().all(|id| id.starts_with("event.")))
+}
+
+/// Whether a `not_to` or `not_from` names only `unavailable` and `unknown`.
+fn only_unavailable(value: &Value) -> bool {
+    texts(value).is_some_and(|states| {
+        states
+            .iter()
+            .all(|state| state == "unavailable" || state == "unknown")
+    })
+}
+
+/// A fixed value as an expression: a number, true or false, or text.
+fn literal(value: &Value) -> Option<String> {
+    match value {
+        Value::Bool(on) => Some(on.to_string()),
+        Value::Number(n) => n.as_f64().filter(|n| n.is_finite()).map(|n| n.to_string()),
+        Value::String(text) => Some(format!(
+            "'{}'",
+            text.replace('\\', "\\\\").replace('\'', "\\'")
+        )),
+        _ => None,
     }
 }
 

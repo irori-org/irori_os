@@ -437,7 +437,11 @@ would run differently from the whole one Home Assistant keeps running. What tran
   cron), Home Assistant starting (`startup`), and device triggers that say an entity turned on or
   off. A binary sensor's types are read from Home Assistant's own pairs, not guessed from their
   names: a lock sensor is on when *unlocked*, so `locked` is its turned-off type. A type not in
-  them is refused.
+  them is refused. A button or doorbell (Home Assistant's `event` entity): a `state` trigger on
+  its `event_type` attribute becomes a trigger with that `to`, and one on any change (with
+  `not_from`/`not_to` naming only `unavailable` and `unknown`, if any) a trigger on every press;
+  a trigger on its state itself, which is a time, is refused. A condition on it is refused, as a
+  flow's is.
 - **Conditions**, gates one after another: `state`, `numeric_state` (as `num()` expressions),
   `time`, `sun`, `and`/`or`/`not`, and device conditions `is_on`/`is_off`. A `sun` condition with
   both `after` and `before` becomes both, as in Home Assistant (`after: sunset, before: sunrise`
@@ -445,7 +449,17 @@ would run differently from the whole one Home Assistant keeps running. What tran
 - **Actions**, in order: a service call on named entities (`homeassistant.turn_on` and the like
   take the entity's own kind), each entity its own call, with its settings checked as a flow's
   are; `continue_on_error` wires a call's `error` port on too; device actions `turn_on`,
-  `turn_off` and `toggle`; `scene`; `delay`; a `condition` step; `stop`. A setting the import
+  `turn_off` and `toggle`; `scene`; `delay`; a `condition` step; `stop`.
+  `choose` becomes a `switch` (each option a case, its conditions all of them; `default` after
+  `else`, or `else` straight on without one), `if` a `gate` (`then` after `yes`, `else` after
+  `no`, or `no` straight on), and the paths meet again at the step after (F4). `parallel`
+  starts every branch at once and waits for all of them at a `join` (`all`, with a 7-day
+  timeout, after which it goes on anyway; a branch that splits meets itself at a `join` `first`
+  before it); a `condition` or `stop` inside a branch is refused, as whether the other
+  branches go on differs. `sequence` reads its steps in place. Variables with a fixed value
+  (a number, true or false, text), the automation's own and a `variables` step's, become `set`
+  steps, the automation's right after its triggers. One worked out by a template is refused
+  in a step and left out of the automation's own. A setting the import
   doesn't know beside an action (a device action's brightness, say) refuses the automation rather
   than being left out; `data` and the older `data_template` are merged as Home Assistant does,
   and one setting given in both is refused.
@@ -459,9 +473,11 @@ would run differently from the whole one Home Assistant keeps running. What tran
   is said as such. One whose device isn't added yet is said as such when something else is in the
   way too; when it's all that is, the answer is `needs_devices` (above).
 
-Not yet: automations made from a blueprint, templates, `choose`/`if`, `repeat`, `wait_for_trigger`, `wait_template`, `parallel`,
-`variables`, events, calls on a whole area or device, triggers and conditions on attributes, and a
-state condition's `for`. Parts switched off in Home Assistant are left out, as they do nothing
+Not yet: automations made from a blueprint, templates, `wait_for_trigger`, `wait_template`,
+events on Home Assistant's event bus (`event` triggers), calls on a whole area or device, triggers and conditions on attributes (but a button's
+`event_type`), and a
+state condition's `for`. Scripts and `repeat` wait for flows that call flows (#151): a check
+says `waiting`, not `refused`. Parts switched off in Home Assistant are left out, as they do nothing
 there either.
 
 ---
