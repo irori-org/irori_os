@@ -437,8 +437,8 @@ pub(crate) const HELPER_KINDS: [HelperKind; 22] = [
         table: "meters",
         word: "Meter",
         prefix: "meter",
-        about: "The increase of a counter, such as an energy total, in the current hour, day, \
-         week, month or year.",
+        about: "The increase of a counter, such as an energy total, in the current quarter hour, \
+         hour, day, week, month, quarter or year.",
         example: "Energy today",
         shelf: Shelf::Worked,
         start: r#"{"every": "day"}"#,
@@ -448,10 +448,12 @@ pub(crate) const HELPER_KINDS: [HelperKind; 22] = [
                 "every",
                 "Starts again every",
                 Widget::Pick(&[
+                    ("quarter_hour", "15 minutes"),
                     ("hour", "Hour"),
                     ("day", "Day"),
                     ("week", "Week"),
                     ("month", "Month"),
+                    ("quarter", "Quarter"),
                     ("year", "Year"),
                 ]),
             ),
@@ -486,7 +488,7 @@ pub(crate) const HELPER_KINDS: [HelperKind; 22] = [
         table: "statistics",
         word: "Statistic",
         prefix: "statistics",
-        about: "A reading's average, least or most over the last while.",
+        about: "A reading's average, least, most, median or change over the last while.",
         example: "Average outside temperature",
         shelf: Shelf::Worked,
         start: r#"{"of": "mean", "over": 3600}"#,
@@ -496,7 +498,13 @@ pub(crate) const HELPER_KINDS: [HelperKind; 22] = [
             field(
                 "of",
                 "Its",
-                Widget::Pick(&[("mean", "Average"), ("min", "Least"), ("max", "Most")]),
+                Widget::Pick(&[
+                    ("mean", "Average"),
+                    ("min", "Least"),
+                    ("max", "Most"),
+                    ("median", "Median"),
+                    ("change", "Change"),
+                ]),
             ),
             field("over", "Over the last", Widget::Seconds),
         ],
@@ -1519,13 +1527,21 @@ const SETTLE_MS: u64 = 350;
 /// Making a helper: the kind, what it needs, what it will be, and the assistant to ask. Outside
 /// the list, so what's being typed survives the list redrawing (ROADMAP D33).
 #[component]
-pub(crate) fn HelperBuilder(#[prop(into)] on_added: Callback<()>) -> impl IntoView {
+pub(crate) fn HelperBuilder(
+    #[prop(into)] on_added: Callback<()>,
+    /// Filled in to begin with, as the assistant fills it: `{"kind", "name", "settings"}`.
+    #[prop(optional)]
+    start: Option<Value>,
+) -> impl IntoView {
     let live = expect_context::<crate::Live>();
     let assistant = expect_context::<crate::Assistant>();
     let draft = Draft {
         kind: RwSignal::new(None),
         value: RwSignal::new(Map::new()),
     };
+    if let Some(start) = &start {
+        draft.take(start);
+    }
     let mode = RwSignal::new(Mode::Form);
     // What's typed as JSON and not yet set out again: while there is some, the box shows it as
     // typed rather than redrawing it under the caret.
