@@ -35,8 +35,6 @@ pub(crate) const DEMAND_BELOW: f64 = 0.3;
 pub(crate) const SETTLE_SECONDS: f64 = 60.0;
 /// The least time between two switches of the heater, so a boiler is not cycled on and off.
 pub(crate) const HEATER_SECONDS: f64 = 60.0;
-/// How long after starting a correction is taken as provisional: see [`Sent::started`].
-const STARTUP_SECONDS: f64 = 300.0;
 
 fn half_a_minute() -> f64 {
     30.0
@@ -216,14 +214,16 @@ pub(crate) struct Command {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Sent {
     pub modes: BTreeMap<EntityId, (Timestamp, HvacMode)>,
-    pub targets: BTreeMap<EntityId, (Timestamp, f64)>,
+    /// When, what, and whether it was provisional: worked out from a reading not reported
+    /// since steering started.
+    pub targets: BTreeMap<EntityId, (Timestamp, f64, bool)>,
     pub heater: Option<(Timestamp, bool)>,
     /// The target a person had set when the valves were last steered: a new one is sent at
     /// once, not held back like a correction.
     pub asked: Option<f64>,
-    /// When steering started (the helpers started, or the thermostat was made). Until the
-    /// readings it starts from have all been reported again, they may be of different ages, so
-    /// a correction sent in the first `STARTUP_SECONDS` is only held back a minute.
+    /// When steering started (the helpers started, or the thermostat was made). A reading
+    /// from before then may be older than the others, so a correction worked out from one is
+    /// only held back a minute: a fresh reading can soon put it right.
     pub started: Option<Timestamp>,
 }
 
@@ -239,6 +239,7 @@ pub(crate) struct Decision {
 struct Valve<'a> {
     id: &'a EntityId,
     state: ClimateState,
+    reported: Timestamp,
     min: f64,
     max: f64,
     step: f64,
@@ -260,11 +261,15 @@ pub(crate) fn decide(
     };
     let room = available(&spec.room_temperature).and_then(|state| match state.state? {
         State::Sensor(sensor) => match sensor.value {
-            irori_protocol::types::SensorValue::Number(n) if n.is_finite() => Some(n),
+            irori_protocol::types::SensorValue::Number(n) if n.is_finite() => {
+                Some((n, state.last_reported))
+            }
             _ => None,
         },
         _ => None,
     });
+    let room_reported = room.map(|(_, at)| at);
+    let room = room.map(|(n, _)| n);
     let open: Vec<&EntityId> = spec
         .windows
         .iter()
@@ -279,13 +284,15 @@ pub(crate) fn decide(
         .valves
         .iter()
         .filter_map(|id| {
-            let Some(State::Climate(state)) = available(id)?.state else {
+            let read = available(id)?;
+            let Some(State::Climate(state)) = read.state else {
                 return None;
             };
             let caps = caps(id)?;
             Some(Valve {
                 id,
                 state,
+                reported: read.last_reported,
                 min: caps.min_temp,
                 max: caps.max_temp,
                 step: if caps.temp_step > 0.0 {
@@ -346,15 +353,20 @@ pub(crate) fn decide(
         });
         // A correction waits `min_interval`; a target a person just set, or a correction made
         // just after starting, only waits for the last write to have been reported.
-        let recently = sent.targets.get(valve.id).is_some_and(|(at, last)| {
-            let hold = if newly_asked || maths::seconds(started, *at) < STARTUP_SECONDS {
-                SETTLE_SECONDS
-            } else {
-                spec.min_interval.max(SETTLE_SECONDS)
-            };
-            since(*at) < hold
-                || ((*last - target).abs() < valve.step / 2.0 && since(*at) < SETTLE_SECONDS)
-        });
+        let provisional = room_reported.is_some_and(|room| room < started)
+            || (room.is_some() && valve.reported < started);
+        let recently = sent
+            .targets
+            .get(valve.id)
+            .is_some_and(|(at, last, provisional)| {
+                let hold = if newly_asked || *provisional {
+                    SETTLE_SECONDS
+                } else {
+                    spec.min_interval.max(SETTLE_SECONDS)
+                };
+                since(*at) < hold
+                    || ((*last - target).abs() < valve.step / 2.0 && since(*at) < SETTLE_SECONDS)
+            });
         if differs && recently {
             held = true;
         } else if differs {
@@ -363,7 +375,8 @@ pub(crate) fn decide(
                 action: "set_temperature",
                 data: data(serde_json::json!({"temperature": target})),
             });
-            sent.targets.insert(valve.id.clone(), (now, target));
+            sent.targets
+                .insert(valve.id.clone(), (now, target, provisional));
         }
     }
     if !held {
@@ -561,6 +574,13 @@ mod tests {
             Self { states }
         }
 
+        fn reported(&mut self, entity: &str, when: Timestamp) {
+            self.states
+                .get_mut(&id(entity))
+                .expect("in the room")
+                .last_reported = when;
+        }
+
         fn set(&mut self, entity: &str, state: State) {
             self.states.get_mut(&id(entity)).expect("in the room").state = Some(state);
         }
@@ -686,8 +706,10 @@ mod tests {
             asked: Some(20.0),
             ..Sent::default()
         };
-        sent.targets.insert(id("climate.valve_a"), (at(601), 24.0));
-        sent.targets.insert(id("climate.valve_b"), (at(601), 23.0));
+        sent.targets
+            .insert(id("climate.valve_a"), (at(601), 24.0, false));
+        sent.targets
+            .insert(id("climate.valve_b"), (at(601), 23.0, false));
         room.set("climate.valve_a", valve(HvacMode::Heat, 23.1, 24.0, None));
         room.set("climate.valve_b", valve(HvacMode::Heat, 22.0, 23.0, None));
         assert!(room.decide(TWENTY, &mut sent, at(1300)).commands.is_empty());
@@ -743,12 +765,20 @@ mod tests {
     }
 
     /// Just after starting, the room's reading may be older than the valve's: a correction
-    /// from them is held back only a minute, so a fresh reading can put it right.
+    /// from a reading not reported since is held back only a minute, so a fresh reading can
+    /// put it right. One from fresh readings waits `min_interval`.
     #[test]
-    fn a_correction_just_after_starting_is_put_right_soon() {
+    fn a_correction_from_an_old_reading_is_put_right_soon() {
         let mut room = Room::new(Some(18.0), false, true);
+        room.reported("sensor.room", at(-100));
+        let targets = |decision: &Decision| {
+            told(decision)
+                .into_iter()
+                .filter(|line| line.contains("set_temperature"))
+                .collect::<Vec<_>>()
+        };
         let mut sent = Sent::default();
-        assert_eq!(room.decide(TWENTY, &mut sent, at(0)).commands.len(), 2);
+        assert_eq!(targets(&room.decide(TWENTY, &mut sent, at(0))).len(), 2);
         room.set("climate.valve_a", valve(HvacMode::Heat, 23.0, 25.0, None));
         room.set("climate.valve_b", valve(HvacMode::Heat, 22.0, 24.0, None));
         room.set(
@@ -757,12 +787,7 @@ mod tests {
                 value: SensorValue::Number(21.0),
             }),
         );
-        let targets = |decision: &Decision| {
-            told(decision)
-                .into_iter()
-                .filter(|line| line.contains("set_temperature"))
-                .collect::<Vec<_>>()
-        };
+        room.reported("sensor.room", at(50));
         assert!(targets(&room.decide(TWENTY, &mut sent, at(30))).is_empty());
         assert_eq!(
             targets(&room.decide(TWENTY, &mut sent, at(61))),
@@ -771,7 +796,7 @@ mod tests {
                 r#"climate.valve_b set_temperature {"temperature":21.0}"#,
             ]
         );
-        // Once a write is made past the start, the next correction waits `min_interval`.
+        // From fresh readings: the next correction waits `min_interval`.
         room.set("climate.valve_a", valve(HvacMode::Heat, 23.0, 22.0, None));
         room.set("climate.valve_b", valve(HvacMode::Heat, 22.0, 21.0, None));
         room.set(
@@ -780,17 +805,8 @@ mod tests {
                 value: SensorValue::Number(19.0),
             }),
         );
-        assert_eq!(targets(&room.decide(TWENTY, &mut sent, at(400))).len(), 2);
-        room.set("climate.valve_a", valve(HvacMode::Heat, 23.0, 24.0, None));
-        room.set("climate.valve_b", valve(HvacMode::Heat, 22.0, 23.0, None));
-        room.set(
-            "sensor.room",
-            State::Sensor(SensorState {
-                value: SensorValue::Number(18.0),
-            }),
-        );
-        assert!(targets(&room.decide(TWENTY, &mut sent, at(700))).is_empty());
-        assert_eq!(targets(&room.decide(TWENTY, &mut sent, at(1001))).len(), 2);
+        assert!(targets(&room.decide(TWENTY, &mut sent, at(400))).is_empty());
+        assert_eq!(targets(&room.decide(TWENTY, &mut sent, at(661))).len(), 2);
     }
 
     /// Readings that jitter around a rounding edge don't move the valve back and forth.

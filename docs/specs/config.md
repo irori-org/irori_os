@@ -431,8 +431,9 @@ within its range. So the room, not the radiator, reaches the target.
 - **Batteries.** A valve's target is sent only when the wanted target is three quarters of a step
   or more from the valve's (so readings on a rounding edge don't move it back and forth), and a
   correction (the room's reading moving) at most once per `min_interval` per valve. A target a
-  person sets goes at once. The same write is not sent again within a minute, while the valve has
-  not reported it yet.
+  person sets goes at once, and so does a correction that replaces one worked out from a reading
+  not reported since Irori started (it may have been older than the others). The same write is
+  not sent again within a minute, while the valve has not reported it yet.
 - **Windows.** While any window is open, the valves are turned off at once and the heater with
   them, and the thermostat's `problem` names the window. When all are closed, the valves heat
   again. A window counts only once it has been open `window_delay` (30 seconds unless
