@@ -701,7 +701,9 @@ list.
 Each chat has a list to select the connection, when more than one is ready, and a list to select
 the effort, when the model has effort levels. The browser keeps the two selections. Everyone who
 can ask a question can use each set-up connection, which includes a cloud model that costs you
-money. With no effort selected, Irori sends no effort and the model uses its own default.
+money. When the selected connection is not ready, the question fails with the reason. Irori never
+sends it to a different connection, so a question meant for this machine does not leave the
+house. With no effort selected, Irori sends no effort and the model uses its own default.
 Irori knows the effort levels of these models:
 
 | Connection | Effort levels |

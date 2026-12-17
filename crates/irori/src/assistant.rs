@@ -263,13 +263,11 @@ impl SubscriptionStatus {
 }
 
 impl Status {
-    /// The connection a question with no choice goes to: the default when it is ready, and
-    /// otherwise the first that is.
+    /// The connection a question with no choice goes to: the default, ready or not. Another
+    /// one is never used in its place: that could send a question out of the house that the
+    /// person meant to keep on this machine.
     fn answering(&self) -> Option<&Connection> {
-        self.connections
-            .iter()
-            .find(|one| one.id == self.mode && one.ready)
-            .or_else(|| self.connections.iter().find(|one| one.ready))
+        self.connections.iter().find(|one| one.id == self.mode)
     }
 
     /// What somebody who isn't an owner is told: whether they can ask, and whether what they
@@ -1943,6 +1941,18 @@ enum Provider {
 }
 
 impl Provider {
+    /// The effort asked for, when one was.
+    fn effort(&self) -> Option<&str> {
+        match self {
+            Self::OpenAi { effort, .. }
+            | Self::Anthropic { effort, .. }
+            | Self::Ollama { effort, .. } => effort.as_deref(),
+            Self::Claude(settings) => {
+                Some(settings.effort.as_str()).filter(|effort| !effort.is_empty())
+            }
+        }
+    }
+
     fn local(&self) -> bool {
         matches!(self, Self::Ollama { .. })
     }
@@ -1999,7 +2009,13 @@ fn provider_for(
     }
 }
 
-/// The effort levels the cloud model takes. Anthropic is asked, once in a while.
+/// What Anthropic said of the cloud model's effort levels: when, for which address, and the
+/// levels. Cleared when the key changes.
+type Said = (Instant, String, Vec<String>);
+static ANTHROPIC_LEVELS: Mutex<Option<Said>> = Mutex::new(None);
+
+/// The effort levels the cloud model takes. Anthropic is asked in the background, once in a
+/// while, so that reading the status never waits for it: until it answers, there are none.
 async fn cloud_efforts(file: &AssistantFile, config: &Config, ready: bool) -> Vec<String> {
     if !file.cloud.preset.is_anthropic() {
         return irori_assist::named_efforts(file.cloud.preset, &file.cloud.model);
@@ -2007,27 +2023,42 @@ async fn cloud_efforts(file: &AssistantFile, config: &Config, ready: bool) -> Ve
     if !ready {
         return Vec::new();
     }
-    type Said = (Instant, String, Vec<String>);
-    static SAID: Mutex<Option<Said>> = Mutex::new(None);
-    let url = format!("{}/v1/models/{}", file.cloud.base_url, file.cloud.model);
-    let kept = SAID
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .filter(|(at, asked, levels)| {
-            // No answer is tried again soon. An answer stands for an hour.
+    let Some(url) = model_address(&file.cloud.base_url, &file.cloud.model) else {
+        return Vec::new();
+    };
+    {
+        let mut said = ANTHROPIC_LEVELS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, asked, levels)) = said.as_ref() {
+            // No answer is asked again after 5 minutes. An answer stands for an hour.
             let fresh = if levels.is_empty() { 300 } else { 3600 };
-            *asked == url && at.elapsed() < Duration::from_secs(fresh)
-        })
-        .map(|(_, _, levels)| levels.clone());
-    if let Some(levels) = kept {
-        return levels;
+            if *asked == url && at.elapsed() < Duration::from_secs(fresh) {
+                return levels.clone();
+            }
+        }
+        // Marked as asked now, so that only one question is on its way.
+        *said = Some((Instant::now(), url.clone(), Vec::new()));
     }
     let key = config.assistant_key().await.unwrap_or_default();
-    let levels = described_by_anthropic(&url, &key).await.unwrap_or_default();
-    *SAID.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some((Instant::now(), url, levels.clone()));
-    levels
+    tokio::spawn(async move {
+        let levels = described_by_anthropic(&url, &key).await.unwrap_or_default();
+        let mut said = ANTHROPIC_LEVELS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Unless the key changed meanwhile, which cleared it.
+        if said.as_ref().is_some_and(|(_, asked, _)| *asked == url) {
+            *said = Some((Instant::now(), url, levels));
+        }
+    });
+    Vec::new()
+}
+
+/// `{base}/v1/models/{model}`, with the model name encoded as one part of the path.
+fn model_address(base: &str, model: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(&format!("{base}/v1/models")).ok()?;
+    url.path_segments_mut().ok()?.push(model);
+    Some(url.to_string())
 }
 
 async fn described_by_anthropic(url: &str, key: &str) -> Option<Vec<String>> {
@@ -2237,8 +2268,15 @@ async fn complete(
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
+        let hint = match provider.effort() {
+            Some(effort) => format!(
+                " The model may not accept the effort \"{effort}\". Select a lower effort, or \
+                 Effort: default, and ask again."
+            ),
+            None => String::new(),
+        };
         return Err(format!(
-            "the model refused ({status}): {}",
+            "the model refused ({status}): {}{hint}",
             scrub(&body, key)
         ));
     }
@@ -4851,6 +4889,10 @@ fn write_file(dir: &Path, file: &AssistantFile) -> Result<(), String> {
 }
 
 async fn set_key(config: &Config, core: &Core, key: &str) -> Result<(), String> {
+    // What the old key was told no longer counts.
+    *ANTHROPIC_LEVELS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
     let id = ExtensionId::try_from(ASSISTANT).map_err(|error| error.to_string())?;
     config
         .edit_secrets(core, |secrets| {
@@ -5692,6 +5734,19 @@ mod tests {
     #[test]
     fn a_model_that_went_quiet_is_explained() {
         assert!(explained(WENT_QUIET).contains("too long"));
+    }
+
+    #[test]
+    fn a_model_name_is_one_part_of_the_address() {
+        assert_eq!(
+            model_address("https://api.anthropic.com", "claude-opus-5-5").as_deref(),
+            Some("https://api.anthropic.com/v1/models/claude-opus-5-5")
+        );
+        assert_eq!(
+            model_address("https://api.anthropic.com", "../x?y#z").as_deref(),
+            Some("https://api.anthropic.com/v1/models/..%2Fx%3Fy%23z")
+        );
+        assert_eq!(model_address("not a url", "m"), None);
     }
 
     #[test]
