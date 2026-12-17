@@ -33,6 +33,9 @@ pub fn Modal(
     /// Wider than a form needs, for what's read across: a log.
     #[prop(optional)]
     wide: bool,
+    /// Only the × button closes it: a stray click must not end what runs inside.
+    #[prop(optional)]
+    stays: bool,
     children: Children,
 ) -> impl IntoView {
     let label = title.clone();
@@ -82,7 +85,7 @@ pub fn Modal(
     });
 
     view! {
-        <div class="modal-backdrop" on:click=move |_| on_close.run(())>
+        <div class="modal-backdrop" on:click=move |_| if !stays { on_close.run(()) }>
             // Clicks inside the window stop here, so only the backdrop around it closes: typing
             // in the form, or dragging to select text in it, mustn't throw the form away.
             <div

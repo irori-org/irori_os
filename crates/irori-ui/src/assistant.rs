@@ -8,6 +8,8 @@ use std::collections::HashMap;
 
 use leptos::ev;
 use leptos::prelude::*;
+
+use crate::terminal::TerminalButton;
 use leptos::task::spawn_local;
 use leptos_router::NavigateOptions;
 use leptos_router::hooks::{use_location, use_navigate};
@@ -82,6 +84,8 @@ pub struct Chats {
     builder: StoredValue<Option<Callback<serde_json::Value>>>,
     filled: StoredValue<Option<serde_json::Value>>,
     flow_page: StoredValue<Option<Callback<serde_json::Value>>>,
+    /// What the chats on this browser are set to answer with.
+    pick: RwSignal<Pick>,
 }
 
 /// Where the helper builder takes what the model filled in, while it is open.
@@ -114,6 +118,78 @@ impl FlowDesk {
     }
 }
 
+/// The connection chosen in a chat, and the effort chosen for each connection. Kept in the
+/// browser, so it is each person's own and every chat on the page agrees.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Pick {
+    connection: String,
+    efforts: HashMap<String, String>,
+}
+
+const PICK_KEY: &str = "irori.assistant.";
+
+impl Pick {
+    fn read() -> Self {
+        let Ok(Some(storage)) = window().local_storage() else {
+            return Self::default();
+        };
+        let get = |name: &str| {
+            storage
+                .get_item(&format!("{PICK_KEY}{name}"))
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        };
+        Self {
+            connection: get("connection"),
+            efforts: ["local", "cloud", "subscription"]
+                .into_iter()
+                .map(|id| (id.to_owned(), get(&format!("effort.{id}"))))
+                .collect(),
+        }
+    }
+
+    fn write(&self) {
+        let Ok(Some(storage)) = window().local_storage() else {
+            return;
+        };
+        let _ = storage.set_item(&format!("{PICK_KEY}connection"), &self.connection);
+        for (id, effort) in &self.efforts {
+            let _ = storage.set_item(&format!("{PICK_KEY}effort.{id}"), effort);
+        }
+    }
+
+    /// The connection a question goes to: the one chosen while it is set up, ready or not,
+    /// and otherwise the default. A connection that is not ready is never swapped for one
+    /// that is: the question could then leave the house when it was meant to stay here.
+    fn connection<'a>(&self, status: &'a AssistantStatus) -> Option<&'a api::Connection> {
+        let set_up = |id: &str| status.connections.iter().find(|one| one.id == id);
+        set_up(&self.connection).or_else(|| set_up(&status.mode))
+    }
+
+    /// The effort chosen for `connection`, while its model still has it.
+    fn effort(&self, connection: &api::Connection) -> Option<String> {
+        self.efforts
+            .get(&connection.id)
+            .filter(|effort| connection.efforts.contains(effort))
+            .cloned()
+    }
+}
+
+/// A connection's name, as the chat lists it.
+fn connection_name(connection: &api::Connection) -> String {
+    let name = match connection.id.as_str() {
+        "local" => "On this machine",
+        "cloud" => "Cloud model",
+        _ => "Claude subscription",
+    };
+    if connection.model.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}: {}", connection.model)
+    }
+}
+
 impl Chats {
     /// Call from the shell, whose lifetime the conversations take.
     pub fn new() -> Self {
@@ -124,6 +200,7 @@ impl Chats {
             builder: StoredValue::new(None),
             filled: StoredValue::new(None),
             flow_page: StoredValue::new(None),
+            pick: RwSignal::new(Pick::read()),
         }
     }
 
@@ -322,7 +399,7 @@ impl Thread {
     }
 
     /// Asks what is in the box.
-    fn ask(self, scope: String) {
+    fn ask(self, scope: String, choice: (Option<String>, Option<String>)) {
         if self.asking.get_untracked() {
             return;
         }
@@ -361,6 +438,7 @@ impl Thread {
                 &text,
                 plan.as_ref(),
                 attachment.as_ref(),
+                choice,
                 self.hear(&scope),
             )
             .await;
@@ -682,7 +760,9 @@ pub fn Chat(
     title: String,
     #[prop(optional)] on_close: Option<Callback<()>>,
 ) -> impl IntoView {
-    let thread = expect_context::<Chats>().thread(&scope);
+    let chats = expect_context::<Chats>();
+    let thread = chats.thread(&scope);
+    let pick = chats.pick;
     let Thread {
         messages,
         draft,
@@ -729,11 +809,15 @@ pub fn Chat(
     let assistant = expect_context::<Assistant>();
     let model_log = expect_context::<ModelLog>();
     // Ollama's own log, when the model is on this machine and Irori runs its Ollama.
-    let has_log = move || {
+    let chosen = Memo::new(move |_| {
         assistant
             .0
             .get()
-            .is_some_and(|status| status.mode == "local" && status.managed)
+            .and_then(|status| pick.with(|pick| pick.connection(&status).cloned()))
+    });
+    let has_log = move || {
+        assistant.0.get().is_some_and(|status| status.managed)
+            && chosen.get().is_some_and(|one| one.id == "local")
     };
 
     thread.load(scope.get_value());
@@ -750,7 +834,13 @@ pub fn Chat(
         });
     });
 
-    let send = Callback::new(move |_: ()| thread.ask(scope.get_value()));
+    let send = Callback::new(move |_: ()| {
+        let choice = chosen.get_untracked().map_or((None, None), |one| {
+            let effort = pick.with_untracked(|pick| pick.effort(&one));
+            (Some(one.id), effort)
+        });
+        thread.ask(scope.get_value(), choice)
+    });
 
     let clear = move |_| {
         let scope = scope.get_value();
@@ -775,12 +865,7 @@ pub fn Chat(
     let building = scope.with_value(|scope| scope == "helpers");
     let on_flow = scope.with_value(|scope| scope.starts_with("automation:"));
     let on_new_flow = scope.with_value(|scope| scope == "new-automation");
-    let local = move || {
-        assistant
-            .0
-            .get()
-            .is_some_and(|status| status.mode == "local")
-    };
+    let local = move || chosen.get().is_some_and(|one| one.id == "local");
 
     // Takes a file to go with the next question, however it arrived: chosen, or dropped.
     let attach = move |file: web_sys::File| {
@@ -1101,6 +1186,55 @@ pub fn Chat(
                     </button>
                 </p>
             })}
+            // Which connection answers and how hard it thinks, where there is a choice.
+            {move || {
+                let status = assistant.0.get()?;
+                let chosen = chosen.get()?;
+                let all = status.connections.clone();
+                let effort = pick.with(|pick| pick.effort(&chosen)).unwrap_or_default();
+                let id = chosen.id.clone();
+                (all.len() > 1 || !chosen.efforts.is_empty()).then(|| view! {
+                    <div class="chat-picks">
+                        {(all.len() > 1).then(|| view! {
+                            <select aria-label="Connection"
+                                title=if chosen.cloud {
+                                    "Your question and data about the home go out of the house."
+                                } else {
+                                    "The answer comes from a model on this machine."
+                                }
+                                on:change=move |event| pick.update(|pick| {
+                                    pick.connection = event_target_value(&event);
+                                    pick.write();
+                                })>
+                                {all.iter().map(|one| view! {
+                                    <option value=one.id.clone() selected=one.id == chosen.id>
+                                        {if one.ready {
+                                            connection_name(one)
+                                        } else {
+                                            format!("{} (not ready)", connection_name(one))
+                                        }}
+                                    </option>
+                                }).collect_view()}
+                            </select>
+                        })}
+                        {(!chosen.efforts.is_empty()).then(|| view! {
+                            <select aria-label="Effort"
+                                title="How hard the model thinks. More effort gives slower answers."
+                                on:change=move |event| pick.update(|pick| {
+                                    pick.efforts.insert(id.clone(), event_target_value(&event));
+                                    pick.write();
+                                })>
+                                <option value="" selected=effort.is_empty()>"Effort: default"</option>
+                                {chosen.efforts.iter().map(|level| view! {
+                                    <option value=level.clone() selected=*level == effort>
+                                        {format!("Effort: {level}")}
+                                    </option>
+                                }).collect_view()}
+                            </select>
+                        })}
+                    </div>
+                })
+            }}
             <form
                 class="composer"
                 on:submit=move |event: ev::SubmitEvent| {
@@ -1191,6 +1325,7 @@ pub fn Chat(
 pub enum Side {
     Local,
     Cloud,
+    Subscription,
 }
 
 /// Which side of the Settings card is showing. `None` until the first status says which model
@@ -1201,10 +1336,36 @@ pub struct ModelSide(pub RwSignal<Option<Side>>);
 
 /// The side the card opens on: the one whose model is in use, and this machine when none is.
 fn first_side(mode: &str) -> Side {
-    if mode == "cloud" {
-        Side::Cloud
-    } else {
-        Side::Local
+    match mode {
+        "cloud" => Side::Cloud,
+        "subscription" => Side::Subscription,
+        _ => Side::Local,
+    }
+}
+
+/// Whether the connection `id` is set up.
+fn set_up(status: Option<AssistantStatus>, id: &str) -> bool {
+    status.is_some_and(|status| status.connections.iter().any(|one| one.id == id))
+}
+
+/// What Settings says of Claude Code, in a few words.
+fn claude_words(sub: &api::SubscriptionStatus) -> String {
+    let version = sub.version.clone().unwrap_or_default();
+    match sub.state.as_str() {
+        "not_found" => "Claude Code is not installed".to_owned(),
+        "too_old" => format!(
+            "Claude Code {version} is too old. Irori needs version {} or later. Run `claude \
+             update` in a terminal.",
+            sub.min_version
+        ),
+        "installed" => format!(
+            "Irori found Claude Code {version}. Irori did not check the sign-in. Click Check \
+             again."
+        ),
+        "not_signed_in" => "Claude Code is not signed in".to_owned(),
+        "ready" => format!("Ready (Claude Code {version})"),
+        "broken" => sub.problem.clone(),
+        _ => "Irori checks Claude Code…".to_owned(),
     }
 }
 
@@ -1218,6 +1379,10 @@ pub fn Section() -> impl IntoView {
     let preset = RwSignal::new("openai".to_owned());
     let base_url = RwSignal::new(String::new());
     let model = RwSignal::new(String::new());
+    let claude_model = RwSignal::new(String::new());
+    // The line the installer printed last, and whether its steps are being asked about.
+    let claude_line = RwSignal::new(String::new());
+    let confirming = RwSignal::new(false);
     let api_key = RwSignal::new(String::new());
     // As typed: a number of tokens, checked when it is applied.
     let context = RwSignal::new(String::new());
@@ -1238,6 +1403,7 @@ pub fn Section() -> impl IntoView {
         preset.set(status.preset.clone());
         base_url.set(status.base_url.clone());
         model.set(status.cloud_model.clone());
+        claude_model.set(status.subscription.model.clone());
     };
 
     // The fields follow the first status to arrive, and after that only what this card saved:
@@ -1371,9 +1537,7 @@ pub fn Section() -> impl IntoView {
     // the key is a row of dots, and Save has gone, so there is no wondering whether it took.
     // `changing` is somebody having asked to type in them again.
     let changing = RwSignal::new(false);
-    let settled = move || {
-        has_key() && status().is_some_and(|status| status.mode == "cloud") && !changing.get()
-    };
+    let settled = move || has_key() && set_up(status(), "cloud") && !changing.get();
     // Whether the model that was saved answers: being asked, and what came of it.
     let checking = RwSignal::new(false);
     let answered = RwSignal::new(None::<Result<(), String>>);
@@ -1406,7 +1570,10 @@ pub fn Section() -> impl IntoView {
                 Ok(status) => {
                     apply(&status);
                     api_key.set(String::new());
-                    let ready = status.ready && status.mode == "cloud";
+                    let ready = status
+                        .connections
+                        .iter()
+                        .any(|one| one.id == "cloud" && one.ready);
                     assistant.0.set(Some(status));
                     changing.set(true);
                     if ready {
@@ -1418,7 +1585,73 @@ pub fn Section() -> impl IntoView {
             busy.set(false);
         });
     };
+    // Why a set-up connection does not work, under its own fields.
+    let connection_state = move |id: &'static str| {
+        move || {
+            let status = status()?;
+            let Some(one) = status.connections.iter().find(|one| one.id == id).cloned() else {
+                // A model already in memory has no Load button to set it up with.
+                let loaded = status
+                    .pulled
+                    .iter()
+                    .any(|model| model.active && model.loaded);
+                return (id == "local" && loaded).then(|| {
+                    view! {
+                        <div class="assistant-actions end">
+                            <button type="button" class="primary" disabled=move || busy.get()
+                                on:click=move |_| save(serde_json::json!({ "mode": "local" }))>
+                                "Use this model"
+                            </button>
+                        </div>
+                    }
+                    .into_any()
+                });
+            };
+            // A connection that works says nothing here: the Connections list shows it.
+            (!one.ready).then(|| view! { <p class="assistant-detail">{one.detail}</p> }.into_any())
+        }
+    };
     let ollama_up = move || status().is_some_and(|status| status.ollama == "up");
+    let claude_state = move || {
+        status()
+            .map(|status| status.subscription.state)
+            .unwrap_or_default()
+    };
+    // Looking at Claude Code again: its version and whether it is signed in.
+    let claude_check = move || {
+        change(
+            Box::pin(async { api::assistant_claude_check().await }),
+            false,
+        );
+    };
+    // For the terminal, when it closes. Made here, and not in the part of the card that holds the
+    // button, because that part is drawn again with each status.
+    let after_terminal = Callback::new(move |()| claude_check());
+    // Only after the person confirmed the steps shown.
+    let claude_install = move || {
+        confirming.set(false);
+        claude_line.set("Starting".to_owned());
+        change(
+            Box::pin(async move {
+                let installed =
+                    api::assistant_claude_install(move |line| claude_line.set(line)).await;
+                // Or the last line would stand by every later spinner.
+                claude_line.try_set(String::new());
+                installed?;
+                api::assistant_claude_check().await
+            }),
+            false,
+        );
+    };
+    // Opening the Claude side looks at the install, so what it says is current.
+    Effect::new(move |previous: Option<Option<Side>>| {
+        // Nothing until the first status is in, so that the first look is not skipped.
+        let now = loaded.get().then(|| side.get());
+        if now == Some(Side::Subscription) && previous != Some(now) {
+            claude_check();
+        }
+        now
+    });
     // The models the provider says its key can use, suggested in the model box. Irori asks,
     // with the key typed or the one it keeps; an answer for fields since changed is dropped.
     let suggested = RwSignal::new(Vec::<String>::new());
@@ -1448,18 +1681,30 @@ pub fn Section() -> impl IntoView {
     view! {
         <div class="assistant-card">
             <p class="muted small">
-                "Answers questions about the home, using a model on this machine or a cloud API. \
-                 It cannot control devices. Until a model is ready, Ask opens this section."
+                "The assistant answers questions about the home. It uses a local model, a cloud API \
+                 or your Claude subscription. It cannot control devices. Until a model is ready, \
+                 Ask opens this section."
             </p>
             {move || trouble.get().map(|why| view! { <p class="banner">{why}</p> })}
+            // Each tab sets up one source of answers. What follows the box is for all of them.
+            <div class="assistant-setup">
+            <span class="label">"SET UP A CONNECTION"</span>
             <div
                 class="modes"
                 role="radiogroup"
                 aria-label="Where the model runs"
-                style=move || format!("--at: {}", if side.get() == Side::Cloud { 1 } else { 0 })
+                style=move || format!("--n: 3; --at: {}", match side.get() {
+                    Side::Local => 0,
+                    Side::Cloud => 1,
+                    Side::Subscription => 2,
+                })
             >
                 <span class="modes-thumb"></span>
-                {[(Side::Local, "local", "On this machine"), (Side::Cloud, "cloud", "Cloud model")]
+                {[
+                    (Side::Local, "local", "On this machine"),
+                    (Side::Cloud, "cloud", "Cloud model"),
+                    (Side::Subscription, "subscription", "Claude subscription"),
+                ]
                     .into_iter()
                     .map(|(which, mode, words)| view! {
                         <button
@@ -1470,8 +1715,13 @@ pub fn Section() -> impl IntoView {
                             on:click=move |_| shown.set(Some(which))
                         >
                             {words}
-                            {move || status().is_some_and(|status| status.mode == mode).then(|| {
-                                view! { <span class="in-use" title="In use"></span> }
+                            {move || set_up(status(), mode).then(|| {
+                                let title = if status().is_some_and(|status| status.mode == mode) {
+                                    "Set up. The default."
+                                } else {
+                                    "Set up"
+                                };
+                                view! { <span class="in-use" title=title></span> }
                             })}
                         </button>
                     })
@@ -1659,7 +1909,7 @@ pub fn Section() -> impl IntoView {
                                             .filter(|other| other.loaded && other.name != pulled.name)
                                             .map(|other| other.needs)
                                             .sum();
-                                        let live = pulled.active && status.mode == "local";
+                                        let live = pulled.active && set_up(Some(status.clone()), "local");
                                         let deleting = pulled.name.clone();
                                         let held = pulled.name.clone();
                                         let label = pulled.name.clone();
@@ -1742,9 +1992,7 @@ pub fn Section() -> impl IntoView {
                                 })}
                             }
                         })}
-                        {move || status().filter(|status| status.mode == "local").map(|status| {
-                            view! { <p class="assistant-detail" class:ok=status.ready>{status.detail}</p> }
-                        })}
+                        {connection_state("local")}
                     </div>
                 }
                 .into_any(),
@@ -1752,13 +2000,16 @@ pub fn Section() -> impl IntoView {
                     <form class="mode-body about-form" on:submit=move |event: ev::SubmitEvent| {
                         event.prevent_default();
                         let mut body = serde_json::json!({
-                            "mode": "cloud",
                             "preset": preset.get_untracked(),
                             "base_url": base_url.get_untracked(),
                             "model": model.get_untracked(),
                         });
                         if !api_key.get_untracked().is_empty() {
                             body["api_key"] = serde_json::Value::String(api_key.get_untracked());
+                        }
+                        // A new connection becomes the default. Saving one again leaves it.
+                        if !set_up(status(), "cloud") {
+                            body["mode"] = "cloud".into();
                         }
                         save_cloud(body);
                     }>
@@ -1854,9 +2105,7 @@ pub fn Section() -> impl IntoView {
                              log lines. The key is stored on this machine and is not shown \
                              again."
                         </p>
-                        {move || status().filter(|status| status.mode == "cloud").map(|status| {
-                            view! { <p class="assistant-detail" class:ok=status.ready>{status.detail}</p> }
-                        })}
+                        {connection_state("cloud")}
                         // What came of asking the model: on its way, there, or why not.
                         {move || if checking.get() {
                             view! {
@@ -1896,12 +2145,12 @@ pub fn Section() -> impl IntoView {
                                 <button type="button" class="quiet-button danger"
                                     disabled=move || busy.get() || checking.get()
                                     on:click=move |_| {
-                                        // The key going takes the cloud model with it. A local
-                                        // model that is in use stays in use.
-                                        let mut body = serde_json::json!({ "api_key": "" });
-                                        if status().is_some_and(|status| status.mode == "cloud") {
-                                            body["mode"] = "off".into();
-                                        }
+                                        // The key going takes the cloud model with it. The
+                                        // other connections stay.
+                                        let body = serde_json::json!({
+                                            "api_key": "",
+                                            "remove": "cloud",
+                                        });
                                         answered.set(None);
                                         changing.set(false);
                                         save(body);
@@ -1930,7 +2179,7 @@ pub fn Section() -> impl IntoView {
                                     // Backing out of a change puts the fields back as Irori
                                     // has them.
                                     {move || (changing.get() && has_key()
-                                        && status().is_some_and(|status| status.mode == "cloud"))
+                                        && set_up(status(), "cloud"))
                                         .then(|| view! {
                                             <button type="button" class="quiet-button"
                                                 disabled=move || busy.get() || checking.get()
@@ -1961,6 +2210,254 @@ pub fn Section() -> impl IntoView {
                     </form>
                 }
                 .into_any(),
+                Side::Subscription => view! {
+                    <form class="mode-body about-form" on:submit=move |event: ev::SubmitEvent| {
+                        event.prevent_default();
+                        let mut body = serde_json::json!({
+                            "subscription_model": claude_model.get_untracked(),
+                        });
+                        if !set_up(status(), "subscription") {
+                            body["mode"] = "subscription".into();
+                        }
+                        save(body);
+                    }>
+                        <p class="muted small">
+                            "Irori runs the Claude Code program on this machine and sends your questions to it. \
+                             Claude Code keeps your Claude sign-in. Irori does not read, copy or keep \
+                             the sign-in. Irori does not connect to Anthropic. Use this only for \
+                             yourself, on your own machine. The Anthropic terms for your plan apply. \
+                             Each answer counts against the usage limits of your plan."
+                        </p>
+                        <div class="field">
+                            <span>"CLAUDE CODE"</span>
+                            <p class="assistant-ollama-state"
+                                class:ok=move || claude_state() == "ready">
+                                {move || status()
+                                    .map(|status| claude_words(&status.subscription))
+                                    .unwrap_or_default()}
+                            </p>
+                        </div>
+                        // Not there, or too old: Irori offers to install it, and shows what
+                        // that does before it does anything.
+                        {move || {
+                            let sub = status().map(|status| status.subscription)?;
+                            if !matches!(sub.state.as_str(), "not_found" | "too_old") {
+                                return None;
+                            }
+                            if !sub.can_install {
+                                return Some(view! {
+                                    <p class="muted small">
+                                        "Irori can install Claude Code only on macOS and Linux. Obey the instructions \
+                                         at "
+                                        <a href="https://code.claude.com/docs/en/setup"
+                                            target="_blank" rel="noopener">
+                                            "code.claude.com/docs/en/setup"
+                                        </a>
+                                        "."
+                                    </p>
+                                }.into_any());
+                            }
+                            if !confirming.get() {
+                                return Some(view! {
+                                    <div class="assistant-actions">
+                                        <button type="button" class="quiet-button"
+                                            disabled=move || busy.get()
+                                            on:click=move |_| confirming.set(true)>
+                                            "Install Claude Code…"
+                                        </button>
+                                        <button type="button" class="quiet-button"
+                                            disabled=move || busy.get()
+                                            on:click=move |_| claude_check()>
+                                            "Check again"
+                                        </button>
+                                    </div>
+                                }.into_any());
+                            }
+                            Some(view! {
+                                <div class="assistant-ollama">
+                                    <p class="muted small">"The installation does only these two steps:"</p>
+                                    <ol class="muted small">
+                                        {sub.install_steps.into_iter()
+                                            .map(|step| view! { <li>{step}</li> })
+                                            .collect_view()}
+                                    </ol>
+                                    <p class="muted small">
+                                        "Irori does not sign you in. After the installation, run `claude auth login` \
+                                         in a terminal."
+                                    </p>
+                                    <div class="assistant-actions">
+                                        <button type="button" class="primary"
+                                            disabled=move || busy.get()
+                                            on:click=move |_| claude_install()>
+                                            "Install"
+                                        </button>
+                                        <button type="button" class="quiet-button"
+                                            on:click=move |_| confirming.set(false)>
+                                            "Cancel"
+                                        </button>
+                                    </div>
+                                </div>
+                            }.into_any())
+                        }}
+                        {move || (busy.get() && !claude_line.get().is_empty()).then(|| view! {
+                            <p class="model-check asking" aria-live="polite">
+                                <span class="dots"><i></i><i></i><i></i></span>
+                                {claude_line.get()}
+                            </p>
+                        })}
+                        // Installed but not signed in: signing in is the person's to do.
+                        {move || (claude_state() == "not_signed_in").then(|| {
+                            let command = status()
+                                .map(|status| status.subscription.login_command)
+                                .unwrap_or_default();
+                            view! {
+                                <div class="assistant-ollama">
+                                    <p class="muted small">
+                                        "Sign in one time with this command. You can run it in Irori's \
+                                         terminal, or in a terminal on the Irori machine with the Irori \
+                                         user account."
+                                    </p>
+                                    <p><code>{command.clone()}</code></p>
+                                    <div class="assistant-actions">
+                                        <TerminalButton
+                                            label="Open terminal"
+                                            command=command
+                                            on_close=after_terminal />
+                                        <button type="button" class="quiet-button"
+                                            disabled=move || busy.get()
+                                            on:click=move |_| claude_check()>
+                                            "Check again"
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                        })}
+                        {move || (matches!(claude_state().as_str(), "broken" | "installed") || claude_state() == "too_old"
+                            && !status().is_some_and(|status| status.subscription.can_install))
+                            .then(|| view! {
+                                <div class="assistant-actions">
+                                    <button type="button" class="quiet-button"
+                                        disabled=move || busy.get()
+                                        on:click=move |_| claude_check()>
+                                        "Check again"
+                                    </button>
+                                </div>
+                            })}
+                        // Which model, when Claude Code is there to use.
+                        {move || (claude_state() == "ready").then(|| {
+                            let sub = status().map(|status| status.subscription).unwrap_or_default();
+                            view! {
+                                <label>
+                                    <span>"MODEL"</span>
+                                    <input type="text" list="claude-models" autocomplete="off"
+                                        placeholder="Claude Code default"
+                                        prop:value=move || claude_model.get()
+                                        on:input=move |event| claude_model.set(event_target_value(&event)) />
+                                    <datalist id="claude-models">
+                                        {sub.models.into_iter()
+                                            .map(|name| view! { <option value=name></option> })
+                                            .collect_view()}
+                                    </datalist>
+                                </label>
+                                <p class="muted small">
+                                    "Each question goes to Claude through your subscription. Device names and \
+                                     states, automations, the floorplan, Irori settings and log lines go \
+                                     with it. You cannot draw a floor from a picture or a PDF with this \
+                                     option, because Irori sends only text."
+                                </p>
+                                <div class="assistant-actions end">
+                                    <button type="button" class="quiet-button"
+                                        disabled=move || busy.get()
+                                        on:click=move |_| claude_check()>
+                                        "Check again"
+                                    </button>
+                                    <button type="submit" class="primary" disabled=move || busy.get()>
+                                        {move || if set_up(status(), "subscription") {
+                                            "Save"
+                                        } else {
+                                            "Use my Claude subscription"
+                                        }}
+                                    </button>
+                                </div>
+                            }
+                        })}
+                        {connection_state("subscription")}
+                    </form>
+                }
+                .into_any(),
+            }}
+            </div>
+            // Which of the set-up connections a chat can use, and which answers first.
+            {move || {
+                let status = status().filter(|status| {
+                    status.mode != "off" && !status.connections.is_empty()
+                })?;
+                let mode = status.mode.clone();
+                let has_local = status.connections.iter().any(|one| one.id == "local");
+                Some(view! {
+                    <div class="assistant-connections about-form">
+                        <span class="label">"CONNECTIONS"</span>
+                        <ul class="assistant-models">
+                            {status.connections.into_iter().map(|one| {
+                                let id = one.id.clone();
+                                let default = one.id == mode;
+                                let name = match (one.id.as_str(), one.model.is_empty()) {
+                                    ("local", false) => format!("On this machine: {}", one.model),
+                                    ("local", true) => "On this machine".to_owned(),
+                                    ("cloud", false) => format!("Cloud model: {}", one.model),
+                                    ("cloud", true) => "Cloud model".to_owned(),
+                                    (_, false) => format!("Claude subscription: {}", one.model),
+                                    _ => "Claude subscription".to_owned(),
+                                };
+                                let (make, take) = (id.clone(), id);
+                                view! {
+                                    <li class:live=default>
+                                        <span class="name">{name}</span>
+                                        {default.then(|| view! {
+                                            <span class="loaded">"default"</span>
+                                        })}
+                                        <span class="needs" class:tight=!one.ready
+                                            title=one.detail.clone()>
+                                            {if one.ready { "ready" } else { "not ready" }}
+                                        </span>
+                                        {(!default).then(|| view! {
+                                            <button type="button" class="quiet-button"
+                                                disabled=move || busy.get()
+                                                on:click=move |_| save(
+                                                    serde_json::json!({ "mode": make.clone() }))>
+                                                "Make default"
+                                            </button>
+                                        })}
+                                        <button type="button" class="quiet-button"
+                                            disabled=move || busy.get()
+                                            on:click=move |_| save(
+                                                serde_json::json!({ "remove": take.clone() }))>
+                                            "Remove"
+                                        </button>
+                                    </li>
+                                }
+                            }).collect_view()}
+                        </ul>
+                        <p class="muted small">
+                            "A chat can use any of the connections set up above. The default answers first. Anybody who \
+                             can ask a question can select any of them, including a cloud model \
+                             that costs you money."
+                        </p>
+                        {has_local.then(|| view! {
+                            <p class="muted small">
+                                "The local model stays loaded, also when chats use a different \
+                                 connection. Remove it here to free its memory."
+                            </p>
+                        })}
+                        <div class="assistant-actions end">
+                            <button type="button" class="quiet-button danger"
+                                disabled=move || busy.get()
+                                on:click=move |_| save(serde_json::json!({ "mode": "off" }))>
+                                "Turn the assistant off"
+                            </button>
+                        </div>
+                    </div>
+                })
             }}
             // Whichever model answers, and before one does: what it is told to keep to.
             <form class="assistant-instructions about-form" on:submit=move |event: ev::SubmitEvent| {
@@ -1978,7 +2475,8 @@ pub fn Section() -> impl IntoView {
                     ></textarea>
                 </label>
                 <p class="muted small">
-                    "Instructions the assistant reads before every question, in every chat: \
+                    "Instructions the assistant reads before every question, in every chat and \
+                     with every connection: \
                      answer style, names to use and priorities. They do not give it control of \
                      devices. For a local model, they use part of the context."
                 </p>
@@ -1995,14 +2493,6 @@ pub fn Section() -> impl IntoView {
                     </button>
                 </div>
             </form>
-            {move || status().is_some_and(|status| status.mode != "off").then(|| view! {
-                <p class="assistant-off">
-                    <button type="button" class="quiet-button" disabled=move || busy.get()
-                        on:click=move |_| save(serde_json::json!({ "mode": "off" }))>
-                        "Turn the assistant off"
-                    </button>
-                </p>
-            })}
         </div>
     }
 }
@@ -2013,12 +2503,36 @@ pub fn state() -> AnyView {
     let assistant = expect_context::<Assistant>();
     (move || {
         assistant.0.get().map(|status| {
-            let (words, set) = match (status.mode.as_str(), status.ready, status.model) {
-                ("off", _, _) => ("not set".to_owned(), false),
-                (_, true, Some(model)) => (model, true),
-                _ => ("not ready".to_owned(), false),
-            };
-            view! { <span class:set=set>{words}</span> }
+            if status.mode == "off" || status.connections.is_empty() {
+                return view! { <span>"not set"</span> }.into_any();
+            }
+            // Every set-up connection, the default first. Those that work are orange.
+            let mut shown = status.connections.clone();
+            shown.sort_by_key(|one| one.id != status.mode);
+            let last = shown.len() - 1;
+            shown
+                .into_iter()
+                .enumerate()
+                .map(|(at, one)| {
+                    let name = match (one.id.as_str(), one.model.is_empty()) {
+                        (_, false) if one.id == "subscription" => format!("Claude {}", one.model),
+                        (_, false) => one.model.clone(),
+                        ("subscription", true) => "Claude".to_owned(),
+                        ("local", true) => "local model".to_owned(),
+                        _ => "cloud model".to_owned(),
+                    };
+                    let words = if one.ready {
+                        name
+                    } else {
+                        format!("{name} (not ready)")
+                    };
+                    view! {
+                        <span class:set=one.ready>{words}</span>
+                        {(at < last).then_some(", ")}
+                    }
+                })
+                .collect_view()
+                .into_any()
         })
     })
     .into_any()
@@ -2187,6 +2701,37 @@ mod tests {
         };
         assert_eq!(context_words(cloud), ("12k tokens".to_owned(), None));
         assert_eq!(thousands(812), "812");
+    }
+
+    #[test]
+    fn a_chat_falls_back_when_what_it_chose_is_gone() {
+        let one = |id: &str, ready: bool| api::Connection {
+            id: id.to_owned(),
+            ready,
+            efforts: vec!["low".to_owned()],
+            ..api::Connection::default()
+        };
+        let status = AssistantStatus {
+            mode: "cloud".to_owned(),
+            connections: vec![
+                one("local", false),
+                one("subscription", true),
+                one("cloud", true),
+            ],
+            ..AssistantStatus::default()
+        };
+        let mut pick = Pick {
+            connection: "subscription".to_owned(),
+            efforts: HashMap::from([("subscription".to_owned(), "max".to_owned())]),
+        };
+        let chosen = pick.connection(&status).expect("one is set up");
+        assert_eq!(chosen.id, "subscription");
+        assert_eq!(pick.effort(chosen), None, "an effort the model lost");
+        // Not ready is kept, so the question fails here and does not go to the cloud.
+        pick.connection = "local".to_owned();
+        assert_eq!(pick.connection(&status).expect("still set up").id, "local");
+        pick.connection = "gone".to_owned();
+        assert_eq!(pick.connection(&status).expect("the default").id, "cloud");
     }
 
     #[test]

@@ -475,6 +475,21 @@ pub struct ServerSettings {
     /// there is none).
     pub tls: Option<bool>,
     pub log_level: Option<LogLevel>,
+    /// Who can open the terminal. Missing is [`TerminalAccess::Local`].
+    pub terminal: Option<TerminalAccess>,
+}
+
+/// From where an owner can open the terminal in Irori's page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalAccess {
+    /// Only from this machine, or over HTTPS.
+    #[default]
+    Local,
+    /// Also over plain HTTP from the network.
+    Any,
+    /// Nobody.
+    Off,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

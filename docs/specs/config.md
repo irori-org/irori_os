@@ -280,6 +280,7 @@ bind = "0.0.0.0:8480"
 bind_fallback = "127.0.0.1:8481"  # optional: where to listen if bind is already taken
 allow_unauthenticated_lan = true
 tls = true                    # serve over https; see below
+terminal = "local"            # "local" (default), "any", or "off"; see below
 log_level = "info"            # error, warn, info, debug, trace
 data = "/var/lib/irori"       # relative paths are relative to this directory
 
@@ -303,6 +304,13 @@ A command-line flag, or its environment variable, wins over the file, and the fi
 default. `[server]` is read at startup; changing it while Irori runs logs that a restart is
 needed. `[extensions] disabled` applies while Irori runs: naming an extension stops it, removing
 it starts it again.
+
+`terminal` says from where an owner can open the terminal in the page: a shell that runs as
+Irori's user account (`root` in the container images). `"local"`, the default, permits it only
+from the Irori machine or over HTTPS. `"any"` also permits it over plain HTTP, where anyone on
+the network can read the keys that you type, including your password. `"off"` removes it. A
+reverse proxy on the Irori machine makes every visitor look local. If you use one without HTTPS,
+set `"off"`. The terminal works on macOS and Linux only.
 
 `[updates] check` is whether Irori looks for a newer release of itself on its own: once after
 it starts and twice a day, one request to GitHub that says nothing about the home. It is the
@@ -635,7 +643,8 @@ read by the assistant in the `irori` binary, not by the shared loader in `irori-
 file that does not parse is logged and treated as absent.
 
 ```toml
-mode = "off"            # "off", "local", or "cloud"
+mode = "off"            # the default connection: "off", "local", "cloud", or "subscription"
+connections = []        # the connections that are set up, such as ["local", "cloud"]
 instructions = ""       # what the assistant is told to keep to, in your words; left out when empty
 
 [local]
@@ -646,7 +655,34 @@ context = 4096          # tokens of conversation the model is loaded with room f
 preset = "openai"       # "openai", "anthropic", "grok", or "compatible"
 base_url = "https://api.openai.com/v1"
 model = ""
+
+[subscription]
+model = ""              # a Claude Code alias such as "sonnet", or a full name; empty is its default
 ```
+
+You can set up one connection of each type: a model on this machine, a cloud model and Claude
+Code. `connections` lists them. `mode` names the default one. A file with no `connections` has
+one set-up connection, the one in `mode`. `mode = "off"` turns the assistant off and keeps the
+list.
+
+Each chat has a list to select the connection, when more than one is ready, and a list to select
+the effort, when the model has effort levels. The browser keeps the two selections. Everyone who
+can ask a question can use each set-up connection, which includes a cloud model that costs you
+money. When the selected connection is not ready, the question fails with the reason. Irori never
+sends it to a different connection, so a question meant for this machine does not leave the
+house. With no effort selected, Irori sends no effort and the model uses its own default.
+Irori knows the effort levels of these models:
+
+| Connection | Effort levels |
+|---|---|
+| Claude Code | `low`, `medium`, `high`, `xhigh`, `max` |
+| `anthropic` | the levels that Anthropic reports for the model |
+| `grok` | `low`, `medium`, `high` for Grok 4.5 to 4.7; `low`, `medium` for Grok 4.3 |
+| Ollama | the levels that Ollama reports for the model; most small models have none |
+| `openai`, `compatible` | none |
+
+With an effort selected, an Anthropic answer can be up to 16000 tokens long, because thinking is
+part of that length.
 
 `local.tag` is a name Ollama already understands (`qwen3:1.7b`, any other tag from the
 Ollama library, or `hf.co/<user>/<repo>` for a GGUF on Hugging Face). The address of a model's
@@ -659,6 +695,31 @@ Settings shows as the model log. Uninstalling removes that directory. An Ollama 
 installed yourself is used as it is and never removed. Unpacking needs `tar`, and `zstd` on
 Linux. A tag that is larger than the free memory on the machine can be downloaded and still
 not be used.
+
+The `subscription` connection sends questions to Claude Code, the `claude` program, on the Irori
+machine. Claude Code is signed in to your Claude plan. Irori starts the program and reads its
+output. Irori does not read, copy or keep the Claude sign-in. Irori does not connect to
+Anthropic. Irori turns off the tools of Claude Code. It describes its own tools in the prompt and
+runs them itself, with the same permission checks as for other models. Each round starts one
+`claude -p` process. The process saves no session and starts in the empty `claude/` folder of the
+data directory. Irori removes `ANTHROPIC_API_KEY` and similar variables from its environment, so
+that your plan pays and not an API key. The question goes to standard input.
+
+Irori looks for `claude` in `IRORI_CLAUDE_PATH` if that variable is set, and then nowhere else. If
+it is not set, Irori looks in the search path, then in `~/.local/bin` and `~/.claude/local`. You
+need version 2.1.248 or later. You sign in yourself with `claude auth login`, in Irori's terminal
+or in another terminal. Settings shows one of these states: not found, too old, not signed in, or
+ready. If Irori does not find Claude Code, Settings can install it. Settings first shows the
+steps. After you confirm, Irori downloads `https://claude.ai/install.sh` and runs it with `bash`.
+The installer puts Claude Code in `.local/bin` of the Irori user account. This works on macOS and
+Linux only.
+
+These limits apply. You cannot draw a floor from a picture or a PDF, because Irori sends only
+text. Claude Code must be on the Irori machine. You cannot set sampling parameters. In Docker,
+Claude Code must be in the image or in a volume. You must sign in as the Irori user account. The
+sign-in is lost if you replace the container, unless you keep the home folder of that account.
+Use this mode only for yourself. The Anthropic terms for your plan apply, and so do its usage
+limits.
 
 `local.context` is how many tokens the model holds at once: the picture of the home it is
 handed, the conversation so far, and its answer. It is between 2048 and 262144, and a model is

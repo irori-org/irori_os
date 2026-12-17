@@ -26,7 +26,7 @@ use irori_types::{
 
 pub use files::{
     AuditSection, DevicesSection, ExtensionsSection, File, IroriSettings, LogLevel,
-    RecorderSection, ServerSettings,
+    RecorderSection, ServerSettings, TerminalAccess,
 };
 
 /// Something wrong with one file, to be logged and shown. Never fatal: the file keeps whatever it

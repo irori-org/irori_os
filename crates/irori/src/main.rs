@@ -6,6 +6,8 @@ mod audit;
 mod backup;
 mod banner;
 mod build_info;
+#[cfg(feature = "assist")]
+mod claude;
 mod cli;
 mod config;
 mod db;
@@ -241,6 +243,7 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
                 None
             };
             server::serve_cookies_over_tls(tls);
+            server::allow_terminal(store.irori().server.terminal.unwrap_or_default());
             banner::print(address, tls);
             if !address.ip().is_loopback() {
                 tracing::warn!(
@@ -701,6 +704,7 @@ mod tests {
             data: Some(PathBuf::from("state")),
             allow_unauthenticated_lan: Some(true),
             tls: Some(true),
+            terminal: None,
             log_level: Some(irori_config::LogLevel::Debug),
         };
         let config = std::path::Path::new("/etc/irori");
