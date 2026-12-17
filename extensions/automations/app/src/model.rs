@@ -534,7 +534,11 @@ pub fn sentence(node: &Node, home: &Home) -> String {
             .as_ref()
             .map(|r| r.as_str().to_owned())
             .unwrap_or_else(|| "end the whole run".into()),
-        Node::Run { flow, inputs } => crate::calls::sentence(flow, inputs),
+        Node::Run {
+            flow,
+            inputs,
+            repeat,
+        } => crate::calls::sentence(flow, inputs, repeat.as_ref(), home),
     }
 }
 

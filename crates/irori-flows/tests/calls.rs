@@ -846,3 +846,297 @@ fn a_called_flow_edited_while_irori_was_stopped_ends_its_caller() {
     assert_eq!(done[0].steps[1].called.len(), 1);
     assert!(engine.idle());
 }
+
+// --- Repeat ---------------------------------------------------------------------------------
+
+/// Callable: turns the hall light on at `level`, and that's all.
+fn blink() -> Flow {
+    flow(json!({
+        "id": "blink", "name": "Blink",
+        "callable": { "inputs": { "level": "number" } },
+        "nodes": {
+            "called": { "type": "trigger", "trigger": { "type": "called" } },
+            "on": { "type": "call", "service": "light.turn_on", "entity": LIGHT,
+                    "data": { "brightness_pct": { "expr": "var('level')" } } }
+        },
+        "wires": [["called", "on"]]
+    }))
+}
+
+/// Motion runs `target` with `repeat`, giving `level` 10 × the round; `error` turns the
+/// guests switch off.
+fn repeating(target: &str, repeat: serde_json::Value) -> Flow {
+    flow(json!({
+        "id": "repeating", "name": "Repeating",
+        "nodes": {
+            "motion": { "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } },
+            "again": { "type": "run", "flow": target,
+                       "inputs": { "level": { "expr": "var('round') * 10" } }, "repeat": repeat },
+            "done": { "type": "call", "service": "switch.turn_on", "entity": GUESTS },
+            "oops": { "type": "call", "service": "switch.turn_off", "entity": GUESTS }
+        },
+        "wires": [["motion", "again"], ["again", "done"], ["again:error", "oops"]]
+    }))
+}
+
+fn levels(calls: &[(String, Option<serde_json::Value>)]) -> Vec<serde_json::Value> {
+    calls
+        .iter()
+        .filter(|(s, _)| s == "light.turn_on")
+        .map(|(_, data)| data.clone().unwrap_or_default()["brightness_pct"].clone())
+        .collect()
+}
+
+#[test]
+fn a_repeat_is_checked() {
+    let parse = |repeat: serde_json::Value| {
+        serde_json::from_value::<Flow>(
+            serde_json::to_value(repeating("blink", repeat)).expect("json"),
+        )
+    };
+    let refused = |repeat: serde_json::Value| {
+        let mut value =
+            serde_json::to_value(repeating("blink", json!({ "times": 2 }))).expect("json");
+        value["nodes"]["again"]["repeat"] = repeat;
+        serde_json::from_value::<Flow>(value)
+            .expect_err("refused")
+            .to_string()
+    };
+    assert!(parse(json!({ "times": 3 })).is_ok());
+    assert!(refused(json!({ "times": 0 })).contains("a repeat runs 1 to 100 rounds, not 0"));
+    assert!(refused(json!({ "times": 101 })).contains("not 101"));
+    assert!(
+        refused(json!({ "until": { "type": "expr", "expr": "true" } }))
+            .contains("a repeat with `until` needs `at_most`")
+    );
+    assert!(
+        refused(json!({ "times": 2, "until": { "type": "expr", "expr": "true" }, "at_most": 3 }))
+            .contains("a repeat is {\"times\": n} or {\"until\": …, \"at_most\": n}")
+    );
+
+    // `round` is the step's round, in its inputs and `until`; without a repeat there is none.
+    let fine = repeating(
+        "blink",
+        json!({ "until": { "type": "expr", "expr": "var('round') >= 2" }, "at_most": 5 }),
+    );
+    assert!(
+        errors(&check(&fine, &[blink()])).is_empty(),
+        "{:?}",
+        check(&fine, &[blink()])
+    );
+    let mut once = serde_json::to_value(repeating("blink", json!({ "times": 2 }))).expect("json");
+    once["nodes"]["again"]
+        .as_object_mut()
+        .expect("a node")
+        .remove("repeat");
+    let once: Flow = serde_json::from_value(once).expect("a flow");
+    assert_eq!(
+        errors_of(&once, &[blink()]),
+        ["var('round') is never set in this flow"]
+    );
+    // An `until` is checked against the home like a condition.
+    let unknown = repeating(
+        "blink",
+        json!({ "until": { "type": "state", "entity": "switch.not_here", "is": true }, "at_most": 5 }),
+    );
+    assert!(
+        errors_of(&unknown, &[blink()])
+            .iter()
+            .any(|e| e.contains("switch.not_here")),
+        "{:?}",
+        errors_of(&unknown, &[blink()])
+    );
+    // A flow that repeats can't `set` a variable called round.
+    let mut named = serde_json::to_value(repeating("blink", json!({ "times": 2 }))).expect("json");
+    named["nodes"]["round"] = json!({ "type": "set", "name": "round", "expr": "1" });
+    named["wires"] = json!([
+        ["motion", "round"],
+        ["round", "again"],
+        ["again", "done"],
+        ["again:error", "oops"]
+    ]);
+    let named: Flow = serde_json::from_value(named).expect("a flow");
+    assert!(
+        errors_of(&named, &[blink()])
+            .iter()
+            .any(|e| e.contains("`round` is the number of the round")),
+        "{:?}",
+        errors_of(&named, &[blink()])
+    );
+}
+
+#[test]
+fn a_repeat_runs_its_flow_a_number_of_times_each_round_inside_the_step() {
+    let mut engine = engine_on(&[blink(), repeating("blink", json!({ "times": 3 }))]);
+    change(&mut engine, flag(MOTION, true, 10));
+    let (calls, done) = effects(&mut engine, at(10));
+    assert_eq!(levels(&calls), [json!(10), json!(20), json!(30)]);
+    assert_eq!(services(&calls).last(), Some(&"switch.turn_on"));
+    let record = &done[0];
+    assert_eq!(record.outcome, Some(Outcome::Completed));
+    let step = &record.steps[1];
+    let rounds: Vec<Option<u32>> = step.called.iter().map(|r| r.round).collect();
+    assert_eq!(rounds, [Some(1), Some(2), Some(3)]);
+    assert_eq!(step.called[2].inputs["level"], json!(30));
+    assert_eq!(step.note.as_deref(), Some("ran 3 times"));
+    assert_eq!(step.port, Some(irori_flow_types::Port::Out));
+}
+
+#[test]
+fn a_repeat_until_stops_when_its_condition_holds_and_fails_at_its_limit() {
+    let until = |expr: &str, at_most: u32| {
+        repeating(
+            "blink",
+            json!({ "until": { "type": "expr", "expr": expr }, "at_most": at_most }),
+        )
+    };
+    let mut engine = engine_on(&[blink(), until("var('round') >= 2", 5)]);
+    change(&mut engine, flag(MOTION, true, 10));
+    let (calls, done) = effects(&mut engine, at(10));
+    assert_eq!(levels(&calls), [json!(10), json!(20)]);
+    let step = &done[0].steps[1];
+    assert_eq!(step.called.len(), 2);
+    assert!(
+        step.note
+            .as_deref()
+            .is_some_and(|n| n.ends_with("held after round 2")),
+        "{:?}",
+        step.note
+    );
+    assert_eq!(step.port, Some(irori_flow_types::Port::Out));
+
+    // Still not holding after `at_most` rounds: an error, by the `error` port.
+    let mut engine = engine_on(&[blink(), until("var('round') > 10", 3)]);
+    change(&mut engine, flag(MOTION, true, 10));
+    let (calls, done) = effects(&mut engine, at(10));
+    assert_eq!(levels(&calls).len(), 3);
+    assert_eq!(services(&calls).last(), Some(&"switch.turn_off"));
+    let step = &done[0].steps[1];
+    assert_eq!(step.port, Some(irori_flow_types::Port::Error));
+    assert!(
+        step.note
+            .as_deref()
+            .is_some_and(|n| n.ends_with("still did not hold after 3 rounds")),
+        "{:?}",
+        step.note
+    );
+}
+
+#[test]
+fn a_round_that_fails_ends_the_repeat_by_error() {
+    let mut engine = engine_on(&[blink(), repeating("blink", json!({ "times": 5 }))]);
+    change(&mut engine, flag(MOTION, true, 10));
+    let (calls, done) = effects_with(&mut engine, at(10), |s| {
+        if s == "light.turn_on" {
+            Err("no answer".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(services(&calls), ["light.turn_on", "switch.turn_off"]);
+    let step = &done[0].steps[1];
+    assert_eq!(step.called.len(), 1);
+    assert_eq!(
+        step.note.as_deref(),
+        Some("round 1: `blink` ended in an error at on: no answer")
+    );
+}
+
+#[test]
+fn a_repeat_shares_the_runs_step_budget() {
+    // 30 steps a round, 100 rounds: more than the 2,048 a run and its called runs may take.
+    let mut nodes = serde_json::Map::new();
+    nodes.insert(
+        "called".into(),
+        json!({ "type": "trigger", "trigger": { "type": "called" } }),
+    );
+    let mut wires = Vec::new();
+    let mut before = "called".to_owned();
+    for i in 0..30 {
+        let name = format!("s{i}");
+        nodes.insert(
+            name.clone(),
+            json!({ "type": "set", "name": "x", "expr": "1" }),
+        );
+        wires.push(json!([before, name]));
+        before = name;
+    }
+    let long = flow(json!({
+        "id": "long", "name": "Long",
+        "callable": { "inputs": { "level": "number" } },
+        "nodes": nodes, "wires": wires
+    }));
+    assert!(
+        errors(&check(&long, &[])).is_empty(),
+        "{:?}",
+        check(&long, &[])
+    );
+    let mut engine = engine_on(&[long, repeating("long", json!({ "times": 100 }))]);
+    change(&mut engine, flag(MOTION, true, 10));
+    let (calls, done) = effects(&mut engine, at(10));
+    // The budget is the whole run's: with it spent, not even `error` has a step left.
+    assert!(calls.is_empty(), "{calls:?}");
+    let Some(Outcome::Error { message, .. }) = &done[0].outcome else {
+        panic!("{:?}", done[0].outcome);
+    };
+    assert!(
+        message.contains("took more than 2048 steps together"),
+        "{message}"
+    );
+    let called = done[0].steps[1].called.len();
+    assert!((60..100).contains(&called), "{called}");
+}
+
+#[test]
+fn a_repeat_carries_on_from_its_round_across_a_restart() {
+    let caller = || {
+        let mut f = repeating("glow", json!({ "times": 2 }));
+        // glow takes `level`; the repeat gives 10 × round.
+        f.id = rule("repeating");
+        f
+    };
+    let mut engine = engine_on(&[glow("10m"), caller()]);
+    change(&mut engine, flag(MOTION, true, 10));
+    let (calls, _) = effects(&mut engine, at(10));
+    // glow adds its own round (1, as a called run of its own) to the level.
+    assert_eq!(levels(&calls), [json!(11)]);
+    engine.advance(at(610));
+    let (calls, _) = effects(&mut engine, at(610));
+    assert_eq!(services(&calls), ["light.turn_off", "light.turn_on"]);
+    assert_eq!(levels(&calls), [json!(22)]);
+
+    // Stopped in round 2, it finishes round 2 after the restart and goes on.
+    let saved = kept(&mut engine, at(700));
+    let mut engine = restarted(&[glow("10m"), caller()], saved, at(800));
+    let (calls, done) = effects(&mut engine, at(800));
+    assert!(calls.is_empty() && done.is_empty(), "{calls:?} {done:?}");
+    engine.advance(at(1210));
+    let (calls, done) = effects(&mut engine, at(1210));
+    assert_eq!(services(&calls), ["light.turn_off", "switch.turn_on"]);
+    let step = &done[0].steps[1];
+    let rounds: Vec<Option<u32>> = step.called.iter().map(|r| r.round).collect();
+    assert_eq!(rounds, [Some(1), Some(2)]);
+    assert_eq!(step.note.as_deref(), Some("ran 2 times"));
+}
+
+#[test]
+fn a_dry_run_repeats_dry() {
+    let record = sim::dry_run_with(
+        &repeating("glow", json!({ "times": 3 })),
+        &"motion".parse().expect("valid"),
+        home(),
+        &BTreeMap::new(),
+        None,
+        at(0),
+        sim::With {
+            callees: &[glow("10m")],
+            inputs: BTreeMap::new(),
+        },
+    )
+    .expect("a run");
+    assert_eq!(record.outcome, Some(Outcome::Completed));
+    let step = &record.steps[1];
+    assert_eq!(step.called.len(), 3);
+    assert!(step.called.iter().all(|r| r.test == Some(TestKind::Dry)));
+    assert_eq!(step.note.as_deref(), Some("ran 3 times"));
+}

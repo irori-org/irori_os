@@ -15,7 +15,7 @@ use irori_flow_types::trace::{
 };
 use irori_flow_types::{
     CallData, Condition, Flow, Given, JoinMode, LimitedMode, MAX_CALL_DEPTH, Mode, NamedMode, Node,
-    NodeId, Port, ROUND, RuleService, Trigger, TypedValue, Values, WaitUntil, Wire,
+    NodeId, Port, ROUND, Repeat, RuleService, Trigger, TypedValue, Values, WaitUntil, Wire,
 };
 use irori_rules::clock::{self, Place};
 use irori_rules::cron::CronSpec;
@@ -150,6 +150,16 @@ enum Doing {
         run: ContextId,
         round: u32,
     },
+}
+
+/// What follows a round of a repeating `run` step.
+enum Next {
+    /// The next round is running.
+    Started,
+    /// The repeat is over: why, in words.
+    Done(String),
+    /// It ends in an error.
+    Failed(String),
 }
 
 /// Where a called run's outcome goes: the caller's run, and its path waiting at the `run` step.
@@ -1396,11 +1406,12 @@ impl Engine {
         let Some(Node::Run {
             flow: target,
             inputs: given,
+            repeat,
         }) = run.flow.nodes.get(&token.node).cloned()
         else {
             return Err("this is not a run step".into());
         };
-        let repeats = false;
+        let repeats = repeat.is_some();
         let depth = run.depth + 1;
         let (cause, test, by) = (
             run.record.cause.clone(),
@@ -1440,8 +1451,14 @@ impl Engine {
             return Err(too_many_steps());
         }
 
-        // The inputs, worked out in the caller from the home as it is now.
-        let snapshot = self.snapshot(run_id, now);
+        // The inputs, worked out in the caller from the home as it is now; a repeat's round is
+        // the one starting.
+        let mut snapshot = self.snapshot(run_id, now);
+        if repeats {
+            snapshot
+                .vars
+                .insert(ROUND.to_owned(), serde_json::Value::from(round));
+        }
         let mut read = Vec::new();
         let mut values = BTreeMap::new();
         let mut failed = None;
@@ -1537,11 +1554,18 @@ impl Engine {
             .iter()
             .map(|(name, value)| format!("{name} {}", words(value)))
             .collect();
+        let of = repeat
+            .as_ref()
+            .map(|repeat| match repeat {
+                Repeat::Times { times } => format!(", round {round} of {times}"),
+                Repeat::Until { at_most, .. } => format!(", round {round} of at most {at_most}"),
+            })
+            .unwrap_or_default();
         self.with_step(run_id, token_id, |step| {
             step.note = Some(if given.is_empty() {
-                format!("running {target}")
+                format!("running {target}{of}")
             } else {
-                format!("running {target} ({})", given.join(", "))
+                format!("running {target} ({}){of}", given.join(", "))
             });
         });
         self.leave(&child, &trigger, Port::Out);
@@ -1552,16 +1576,22 @@ impl Engine {
     /// the path waiting there goes on, by `out` or `error`. Without, the caller is ending too.
     fn called_ended(&mut self, parent: Parent, record: RunRecord, answer: bool, now: Timestamp) {
         let Parent { run, token } = parent;
-        let waiting = self
-            .runs
-            .get(&run)
-            .and_then(|r| r.tokens.get(&token))
-            .is_some_and(
-                |t| matches!(&t.doing, Doing::Called { run: child, .. } if *child == record.run_id),
-            );
-        if !waiting {
+        let Some((round, repeat)) = self.runs.get(&run).and_then(|r| {
+            let t = r.tokens.get(&token)?;
+            let Doing::Called { run: child, round } = &t.doing else {
+                return None;
+            };
+            if *child != record.run_id {
+                return None;
+            }
+            let repeat = match r.flow.nodes.get(&t.node) {
+                Some(Node::Run { repeat, .. }) => repeat.clone(),
+                _ => None,
+            };
+            Some((*round, repeat))
+        }) else {
             return;
-        }
+        };
         let flow = record.flow_id.clone();
         let result = match &record.outcome {
             Some(Outcome::Completed | Outcome::Stopped { .. }) => Ok(()),
@@ -1582,13 +1612,76 @@ impl Engine {
         if !answer {
             return;
         }
-        if result.is_ok() {
-            self.with_step(&run, token, |step| step.note = Some(ended));
-        } else if let Err(error) = &result {
-            let error = error.clone();
-            self.with_step(&run, token, |step| step.note = Some(error));
+        let result = match (result, repeat) {
+            (Err(error), Some(_)) => Err(format!("round {round}: {error}")),
+            (Err(error), None) => Err(error),
+            (Ok(()), None) => Ok(ended),
+            (Ok(()), Some(repeat)) => match self.next_round(&run, token, round, &repeat, now) {
+                Next::Started => return,
+                Next::Done(words) => Ok(words),
+                Next::Failed(error) => Err(error),
+            },
+        };
+        let words = match &result {
+            Ok(words) | Err(words) => words.clone(),
+        };
+        self.with_step(&run, token, |step| step.note = Some(words));
+        self.leave_by(&run, token, result.map(drop), now);
+    }
+
+    /// A round of a repeating `run` step ended well: starts the next, or says why it's done or
+    /// can't go on.
+    fn next_round(
+        &mut self,
+        run: &ContextId,
+        token: u32,
+        round: u32,
+        repeat: &Repeat,
+        now: Timestamp,
+    ) -> Next {
+        match repeat {
+            Repeat::Times { times } if round >= *times => {
+                return Next::Done(format!(
+                    "ran {times} {}",
+                    if *times == 1 { "time" } else { "times" }
+                ));
+            }
+            Repeat::Times { .. } => {}
+            Repeat::Until { until, at_most } => {
+                let mut snapshot = self.snapshot(run, now);
+                snapshot
+                    .vars
+                    .insert(ROUND.to_owned(), serde_json::Value::from(round));
+                let outcome = self.eval.condition(until, &snapshot);
+                let what = self.marked(until, &snapshot);
+                self.with_step(run, token, |step| {
+                    for read in reads(outcome.reads) {
+                        if !step.reads.contains(&read) {
+                            step.reads.push(read);
+                        }
+                    }
+                });
+                match outcome.result {
+                    Ok(true) => return Next::Done(format!("{what} held after round {round}")),
+                    Err(error) => {
+                        return Next::Failed(format!(
+                            "could not check {what} after round {round}: {error}"
+                        ));
+                    }
+                    Ok(false) if round >= *at_most => {
+                        return Next::Failed(format!(
+                            "{what} still did not hold after {at_most} {}",
+                            if *at_most == 1 { "round" } else { "rounds" }
+                        ));
+                    }
+                    Ok(false) => {}
+                }
+            }
         }
-        self.leave_by(&run, token, result, now);
+        match self.start_round(run, token, round + 1, now) {
+            Ok(()) => Next::Started,
+            Err(error) => Next::Failed(format!("round {}: {error}", round + 1)),
+        }
     }
 
     // --- Running ---------------------------------------------------------------------------

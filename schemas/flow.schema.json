@@ -965,6 +965,17 @@
                 }
               }
             },
+            "repeat": {
+              "description": "Runs the flow again, round after round: a number of times, or until a condition\nholds. Without it, the flow runs once.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Repeat"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "type": {
               "type": "string",
               "const": "run"
@@ -984,6 +995,45 @@
       "maxLength": 64,
       "minLength": 1,
       "pattern": "^[a-z0-9]+(_[a-z0-9]+)*$"
+    },
+    "Repeat": {
+      "description": "How a `run` step repeats. Each round starts when the one before ends without an error; a\nround that ends in an error ends the repeat by `error`. In the step's inputs and `until`,\n`var('round')` is the round: the one starting, or the one that just ended.",
+      "anyOf": [
+        {
+          "description": "This many rounds, 1–100.",
+          "type": "object",
+          "properties": {
+            "times": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1
+            }
+          },
+          "required": [
+            "times"
+          ]
+        },
+        {
+          "description": "Until `until` holds, checked in this flow after each round; an error if it still doesn't\nafter `at_most` rounds (1–100).",
+          "type": "object",
+          "properties": {
+            "at_most": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1
+            },
+            "until": {
+              "$ref": "#/$defs/Condition"
+            }
+          },
+          "required": [
+            "until",
+            "at_most"
+          ]
+        }
+      ]
     },
     "RuleId": {
       "description": "Format of a slug (rule id): lowercase letters a-z and digits, in words separated by single `_`. 1-64 characters.",

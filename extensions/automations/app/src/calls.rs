@@ -3,7 +3,9 @@
 
 use irori_flow_types::api::FlowSummary;
 use irori_flow_types::trace::RunRecord;
-use irori_flow_types::{Callable, Flow, Input, InputKind, InputSpec, Node, NodeId, Trigger};
+use irori_flow_types::{
+    Callable, Flow, Input, InputKind, InputSpec, MAX_ROUNDS, Node, NodeId, Repeat, Trigger,
+};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{Value, json};
@@ -296,7 +298,117 @@ pub fn RunForm(
                 }).collect_view()
             })
         }
+        <RepeatForm repeat=value["repeat"].clone() edit=edit.clone() />
         <p class="muted" style="font-size:.8rem">"Continues at “done” when that flow ends, or at “failed” if it ends in an error or can't run."</p>
+    }
+}
+
+/// How often a `run` step runs its flow: once, a number of times, or until a condition holds.
+#[component]
+fn RepeatForm(
+    repeat: Value,
+    edit: impl Fn(Box<dyn FnOnce(&mut Value)>) + Clone + Send + Sync + 'static,
+) -> impl IntoView {
+    let how = if repeat.get("times").is_some() {
+        "times"
+    } else if repeat.get("until").is_some() {
+        "until"
+    } else {
+        "once"
+    };
+    let put = {
+        let edit = edit.clone();
+        move |new: Value| {
+            edit(Box::new(move |v: &mut Value| {
+                if new.is_null() {
+                    if let Some(node) = v.as_object_mut() {
+                        node.remove("repeat");
+                    }
+                } else {
+                    v["repeat"] = new;
+                }
+            }));
+        }
+    };
+    let pick = {
+        let put = put.clone();
+        move |how: String| {
+            put(match how.as_str() {
+                "times" => json!({ "times": 2 }),
+                "until" => {
+                    json!({ "until": { "type": "expr", "expr": "var('round') >= 2" }, "at_most": 10 })
+                }
+                _ => Value::Null,
+            });
+        }
+    };
+    let count = |value: &Value, key: &str| value[key].as_u64().unwrap_or(1).to_string();
+    let rounds = |text: &str| {
+        text.trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=MAX_ROUNDS).contains(n))
+    };
+    let error = RwSignal::new(None::<String>);
+    let detail = match how {
+        "times" => {
+            let put = put.clone();
+            view! {
+                <label>"Times"</label>
+                <input type="number" min="1" max=MAX_ROUNDS.to_string() prop:value=count(&repeat, "times")
+                    on:change=move |e| match rounds(&event_target_value(&e)) {
+                        Some(n) => { error.set(None); put(json!({ "times": n })); }
+                        None => error.set(Some(format!("from 1 to {MAX_ROUNDS} times"))),
+                    } />
+            }
+            .into_any()
+        }
+        "until" => {
+            let until = repeat["until"].clone();
+            let at_most = repeat["at_most"].clone();
+            let condition = match until["expr"].as_str() {
+                Some(expr) if until["type"] == "expr" => {
+                    let put = put.clone();
+                    let at_most = at_most.clone();
+                    view! {
+                        <ExprInput value=expr.to_owned() commit=move |text| put(json!({
+                            "until": { "type": "expr", "expr": text }, "at_most": at_most.clone()
+                        })) />
+                    }
+                    .into_any()
+                }
+                _ => view! { <p class="muted">"This condition is edited as JSON below."</p> }
+                    .into_any(),
+            };
+            let put = put.clone();
+            view! {
+                <label>"Until"</label>
+                {condition}
+                <p class="muted" style="font-size:.8rem">"Checked after each round. var('round') is the round that just ended."</p>
+                <label>"At most (rounds)"</label>
+                <input type="number" min="1" max=MAX_ROUNDS.to_string() prop:value=count(&repeat, "at_most")
+                    on:change=move |e| match rounds(&event_target_value(&e)) {
+                        Some(n) => { error.set(None); put(json!({ "until": until.clone(), "at_most": n })); }
+                        None => error.set(Some(format!("from 1 to {MAX_ROUNDS} rounds"))),
+                    } />
+                <p class="muted" style="font-size:.8rem">"If the condition still doesn't hold after this many rounds, the step continues at “failed”."</p>
+            }
+            .into_any()
+        }
+        _ => ().into_any(),
+    };
+    view! {
+        <label>"Repeat"</label>
+        <select on:change=move |e| pick(event_target_value(&e))>
+            <option value="once" selected=how == "once">"Run once"</option>
+            <option value="times" selected=how == "times">"A number of times"</option>
+            <option value="until" selected=how == "until">"Until a condition holds"</option>
+        </select>
+        {detail}
+        {(how != "once").then(|| view! {
+            <p class="muted" style="font-size:.8rem">"Each round starts when the one before ends. A round that ends in an error stops the repeat. In this step's inputs, var('round') is the round starting."</p>
+        })}
+        {move || error.get().map(|e| view! { <div class="problem">{e}</div> })}
     }
 }
 
@@ -391,6 +503,8 @@ fn input_field(
 pub fn sentence(
     flow: &irori_types::RuleId,
     inputs: &std::collections::BTreeMap<irori_types::ObjectId, irori_flow_types::Given>,
+    repeat: Option<&Repeat>,
+    home: &crate::Home,
 ) -> String {
     let mut text = format!("run the flow {flow}");
     let given: Vec<String> = inputs
@@ -402,6 +516,14 @@ pub fn sentence(
         .collect();
     if !given.is_empty() {
         text.push_str(&format!(" ({})", given.join(", ")));
+    }
+    match repeat {
+        Some(Repeat::Times { times }) => text.push_str(&format!(", {times} times")),
+        Some(Repeat::Until { until, at_most }) => text.push_str(&format!(
+            ", until {} (at most {at_most} rounds)",
+            model::condition_words(until, home)
+        )),
+        None => {}
     }
     text
 }

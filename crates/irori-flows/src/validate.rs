@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use irori_flow_types::api::{Problem, Severity};
 use irori_flow_types::{
-    Condition, Flow, Given, InputKind, MAX_CALL_DEPTH, Node, NodeId, Port, ROUND, Trigger,
+    Condition, Flow, Given, InputKind, MAX_CALL_DEPTH, Node, NodeId, Port, ROUND, Repeat, Trigger,
     WaitUntil, Wire,
 };
 use irori_rules::{ExprString, RegistryView, VarKind};
@@ -202,6 +202,7 @@ fn check_runs(
         let Node::Run {
             flow: target,
             inputs,
+            ..
         } = node
         else {
             continue;
@@ -563,10 +564,15 @@ fn node_exprs(node: &Node) -> Vec<&ExprString> {
         Node::Call {
             data: Some(data), ..
         } => out.extend(data.exprs().into_iter().map(|(_, expr)| expr)),
-        Node::Run { inputs, .. } => out.extend(inputs.values().filter_map(|given| match given {
-            Given::Worked(worked) => Some(&worked.expr),
-            Given::Fixed(_) => None,
-        })),
+        Node::Run { inputs, repeat, .. } => {
+            out.extend(inputs.values().filter_map(|given| match given {
+                Given::Worked(worked) => Some(&worked.expr),
+                Given::Fixed(_) => None,
+            }));
+            if let Some(Repeat::Until { until, .. }) = repeat {
+                walk(until, &mut out);
+            }
+        }
         _ => {}
     }
     out
@@ -584,10 +590,13 @@ fn check_vars(
     // A called run starts with its inputs and `round` already set.
     let called = called_vars(flow);
     let mut kinds: BTreeMap<String, VarKind> = called.clone();
+    if repeats(flow) {
+        kinds.insert(ROUND.to_owned(), VarKind::Number);
+    }
     for id in order {
         if let Some(Node::Set { name, .. }) = flow.nodes.get(id)
             && name.as_str() == ROUND
-            && flow.callable.is_some()
+            && (flow.callable.is_some() || repeats(flow))
         {
             problems.push(error(
                 Some(id),
@@ -646,7 +655,14 @@ fn check_vars(
         let Some(node) = flow.nodes.get(id) else {
             continue;
         };
-        let before = set_before.get(id).cloned().unwrap_or_default();
+        let mut before = set_before.get(id).cloned().unwrap_or_default();
+        // A repeating step has its round.
+        if let Node::Run {
+            repeat: Some(_), ..
+        } = node
+        {
+            before.insert(ROUND.to_owned());
+        }
         for expr in node_exprs(node) {
             for name in irori_rules::vars_read(expr) {
                 if !before.contains(&name) {
@@ -786,6 +802,10 @@ fn check_home(
             },
             Node::Wait { until, .. } => irori_rules::check_wait("until", until, registry, vars),
             // A run's inputs are checked against the flow it runs, with the other flows.
+            Node::Run {
+                repeat: Some(Repeat::Until { until, .. }),
+                ..
+            } => irori_rules::check_condition("repeat/until", until, registry, vars),
             Node::Delay { .. } | Node::Join { .. } | Node::Stop { .. } | Node::Run { .. } => {
                 Vec::new()
             }
@@ -950,7 +970,14 @@ pub fn watched(flow: &Flow, registry: &impl RegistryView) -> BTreeSet<irori_type
             | Node::Call { entity, .. } => {
                 out.insert(entity.clone());
             }
-            Node::Gate { condition } => watched_condition(condition, &mut out),
+            Node::Gate { condition }
+            | Node::Run {
+                repeat:
+                    Some(Repeat::Until {
+                        until: condition, ..
+                    }),
+                ..
+            } => watched_condition(condition, &mut out),
             Node::Switch { cases } => {
                 for case in cases {
                     watched_condition(case, &mut out);
@@ -997,5 +1024,20 @@ fn every_var(flow: &Flow) -> BTreeMap<String, VarKind> {
             _ => None,
         })
         .chain(called_vars(flow))
+        .chain(repeats(flow).then(|| (ROUND.to_owned(), VarKind::Number)))
         .collect()
+}
+
+/// Whether a `run` step in the flow repeats: then `var('round')` is its round, in that step's
+/// inputs and `until`.
+fn repeats(flow: &Flow) -> bool {
+    flow.nodes.values().any(|node| {
+        matches!(
+            node,
+            Node::Run {
+                repeat: Some(_),
+                ..
+            }
+        )
+    })
 }

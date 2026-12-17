@@ -35,6 +35,8 @@ pub const MAX_CALL_DEPTH: usize = 5;
 /// The variable every called run has: which round of a repeat it is, from 1 (1 without a
 /// repeat). No input or `set` may take its name.
 pub const ROUND: &str = "round";
+/// Most rounds a repeating `run` step runs: its `times`, or its `at_most`.
+pub const MAX_ROUNDS: u32 = 100;
 
 /// A node's name inside its flow, e.g. `motion`. Stable: traces point at it.
 pub type NodeId = ObjectId;
@@ -497,7 +499,76 @@ pub enum Node {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         #[schemars(extend("maxProperties" = 16))]
         inputs: BTreeMap<ObjectId, Given>,
+        /// Runs the flow again, round after round: a number of times, or until a condition
+        /// holds. Without it, the flow runs once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repeat: Option<Repeat>,
     },
+}
+
+/// How a `run` step repeats. Each round starts when the one before ends without an error; a
+/// round that ends in an error ends the repeat by `error`. In the step's inputs and `until`,
+/// `var('round')` is the round: the one starting, or the one that just ended.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Repeat {
+    /// This many rounds, 1–100.
+    Times {
+        #[schemars(range(min = 1, max = 100))]
+        times: u32,
+    },
+    /// Until `until` holds, checked in this flow after each round; an error if it still doesn't
+    /// after `at_most` rounds (1–100).
+    Until {
+        until: Condition,
+        #[schemars(range(min = 1, max = 100))]
+        at_most: u32,
+    },
+}
+
+impl Repeat {
+    /// The most rounds it can run.
+    pub fn most(&self) -> u32 {
+        match self {
+            Self::Times { times } => *times,
+            Self::Until { at_most, .. } => *at_most,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Repeat {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            times: Option<u32>,
+            until: Option<Condition>,
+            at_most: Option<u32>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw {
+            Raw {
+                times: Some(times),
+                until: None,
+                at_most: None,
+            } => Ok(Self::Times { times }),
+            Raw {
+                times: None,
+                until: Some(until),
+                at_most: Some(at_most),
+            } => Ok(Self::Until { until, at_most }),
+            Raw {
+                times: None,
+                until: Some(_),
+                at_most: None,
+            } => Err(serde::de::Error::custom(
+                "a repeat with `until` needs `at_most`: the most rounds to run",
+            )),
+            _ => Err(serde::de::Error::custom(
+                "a repeat is {\"times\": n} or {\"until\": …, \"at_most\": n}",
+            )),
+        }
+    }
 }
 
 /// A call's settings, by the service's own field names: each either written down, or (for a
@@ -796,7 +867,18 @@ impl Node {
                 Ok(())
             }
             Self::Stop { reason } => reason.as_ref().map_or(Ok(()), StopReason::validate),
-            Self::Run { inputs, .. } => {
+            Self::Run { inputs, repeat, .. } => {
+                if let Some(repeat) = repeat {
+                    if !(1..=MAX_ROUNDS).contains(&repeat.most()) {
+                        return Err(inv(format!(
+                            "a repeat runs 1 to {MAX_ROUNDS} rounds, not {}",
+                            repeat.most()
+                        )));
+                    }
+                    if let Repeat::Until { until, .. } = repeat {
+                        until.validate(0)?;
+                    }
+                }
                 if inputs.len() > MAX_INPUTS {
                     return Err(inv(format!("a run gives at most {MAX_INPUTS} inputs")));
                 }

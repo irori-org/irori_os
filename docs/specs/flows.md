@@ -90,7 +90,7 @@ Unknown fields are rejected everywhere.
 | `wait` | `until`: a rules.md §7.3 matcher, `timeout`: duration | `matched`, `timeout` | Waits for a level to hold (for `for`, if given) |
 | `join` | `mode`: `all` \| `first`; `timeout` (required for `all`) | `out`, and `timeout` for `all` | Merges paths of one run |
 | `stop` | `reason?` | — | Ends the whole run, `completed` |
-| `run` | `flow`: a callable flow's id; `inputs?`: name → value | `out`, `error` | Runs that flow and waits for it to end (§2.2.2). Its `stop` or a normal end goes to `out`; an error, or not being able to run, goes to `error`; if nothing is wired there, the run ends with `error` |
+| `run` | `flow`: a callable flow's id; `inputs?`: name → value; `repeat?`: `{ times }` or `{ until, at_most }` | `out`, `error` | Runs that flow and waits for it to end (§2.2.2), round after round with `repeat`. Its `stop` or a normal end goes to `out`; an error, or not being able to run, goes to `error`; if nothing is wired there, the run ends with `error` |
 
 `from` without a port means `out`; naming `out` on a node that has no `out` port is an error.
 
@@ -179,6 +179,16 @@ of another flow runs it:
 - **Access.** A person's flow runs only that person's own flows. The home's flows run any flow.
   A called flow is armed as its own owner (§4), so it never reaches more than the flow that runs
   it.
+- **Repeat.** `"repeat": { "times": 3 }` runs the flow 3 times, one round after another.
+  `"repeat": { "until": <condition>, "at_most": 10 }` runs it until the condition (a §5 condition
+  of rules.md, as a `gate` takes) holds, checked in the caller after each round; if it still
+  doesn't after `at_most` rounds, the step ends by `error`. `times` and `at_most` are 1–100. A
+  round starts only when the one before ended by `out`; a round that ends in an error ends the
+  repeat by `error` ("round 2: …"). In the step's inputs and `until`, `var('round')` is the
+  round (the one starting, for inputs; the one just ended, for `until`), and each round's run
+  has it too. Every round's record goes into the step, in order. This is the only loop: the
+  graph stays acyclic (F1), and the shared step budget (§2.3) bounds a repeat as it does any
+  run.
 - **No rings, not too deep.** Flows that run each other in a ring are refused, naming the ring.
   At most **5** flows run one inside another below a run a trigger started, checked when a flow
   is checked and again when a step runs.
@@ -200,7 +210,8 @@ of another flow runs it:
    `error` port, or `stopped` by a `stop` node. A run takes at most **256 steps**; the 257th ends
    it with `error` ("too many steps"), a guard against fan-out, since cycles can't exist. A run
    and the runs its `run` steps start take at most **2,048 steps** together, for the same reason.
-7. A token arriving at a `run` step starts the called run (§2.2.2) and waits there until it ends.
+7. A token arriving at a `run` step starts the called run (§2.2.2) and waits there until it ends,
+   or until its last round ends.
 6. `restart` supersedes a run (outcome `superseded`); disabling, editing or removing the flow
    aborts it (`aborted`, with `disabled`, `changed` or `removed`); `cancel` from the page aborts it
    with `cancelled`. A run that is waiting carries on across a restart (§6.1).
@@ -269,6 +280,8 @@ Layer 3 graph checks:
 - a `join` has at least two incoming wires; a `join` with `all` has a `timeout`;
 - variables: set on every path before being read (§2.4), one type each; a callable flow's inputs
   and `round` are set on the paths from its `called` trigger, and no `set` there is named `round`;
+  a repeating `run` step's inputs and `until` may read `round`, and a flow with one has no `set`
+  named `round`;
 - a callable flow has one `called` trigger, and a flow that isn't callable has none;
 - **merge warning** (F4): a node, other than a `join`, reached by two paths of one run that
   forked at a port with several wires.
@@ -323,6 +336,7 @@ A **run record**:
 | `ended_at` | The nodes (and ports) its tokens ended at: the one-line summary ("ended at dark → no") |
 | `steps` | In order: `seq`, `node`, `token`, `via` (the wire it came in on), `at`, `port`, `reads` (`entity_id`, `availability`, `value`, and `field` when it read one of the entity's other values), and per node kind: the expression and its result or error, the call and its answer, the wait's end (`matched` / `timeout` / `gave_up`), a join's arrivals, and for a `run` step `called`: the record of each run it started, as far as each got |
 | `inputs` | For a run of a callable flow: its inputs, defaults filled in |
+| `round` | For a round of a repeating `run` step: which round, from 1. Absent otherwise |
 
 A **near-miss**: `at`, `flow_id`, `version`, `node`, `kind`, a sentence, and the reads.
 Deliberately narrow, so the log keeps the few that matter:
@@ -526,10 +540,10 @@ there either.
 ## 9. Limits
 
 128 nodes, 512 wires, 16 switch cases, 256 steps per run, 2,048 steps for a run and the runs it
-calls together, flows 5 deep, 16 inputs, `queued`/`parallel` max 32, expressions 512 characters,
-durations 1 ms – 7 days (rules.md §4.3).
+calls together, flows 5 deep, 16 inputs, 100 rounds of a repeat, `queued`/`parallel` max 32,
+expressions 512 characters, durations 1 ms – 7 days (rules.md §4.3).
 
 ## 10. Not in this spec
 
-Loops; custom protocol services; events from protocols; backtests longer
+Loops other than a `run` step's repeat (§2.2.2); custom protocol services; events from protocols; backtests longer
 than a day (C18). The shell tells a page the home changed (`docs/specs/automations.md` §B4).
