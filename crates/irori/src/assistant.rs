@@ -1222,8 +1222,8 @@ async fn given_back(data_dir: &Path, free_before: u64) {
     }
 }
 
-/// Loads a downloaded model and makes it the one the assistant uses, whatever it was set to
-/// before. Any other model in memory is let go first, so the room it held counts.
+/// Loads a downloaded model and sets it up for chats. It becomes the default only when it
+/// was not set up before. Any other model in memory is let go first, so the room it held counts.
 pub async fn choose(config: &Config, data_dir: &Path, tag: &str) -> Result<(), String> {
     let tag = model_tag(tag);
     let dir = config.dir().await;
@@ -1236,7 +1236,7 @@ pub async fn choose(config: &Config, data_dir: &Path, tag: &str) -> Result<(), S
     hold(data_dir, &tag, true, context).await?;
     // Read again: loading takes a while, and something else may have been saved meanwhile.
     let mut file = load_file(&dir);
-    file.mode = Mode::Local;
+    file.take_up(Mode::Local);
     file.local.tag = tag;
     write_file(&dir, &file.validated()?)
 }
@@ -1339,7 +1339,7 @@ async fn answer(
     let file = load_file(&env.config.dir().await);
     let key = env.config.assistant_key().await.unwrap_or_default();
     let data_dir = env.db.parent().unwrap_or(env.db);
-    let picture = status(&env, data_dir).await;
+    let mut picture = status(&env, data_dir).await;
     if !picture.ready {
         let _ = tx.send(ChatEvent::Error(picture.detail)).await;
         return;
@@ -1371,7 +1371,13 @@ async fn answer(
             .await;
         return;
     }
-    let provider = match provider_for(&file, chosen.id, &key, picture.context, effort, data_dir) {
+    let answering = chosen.id;
+    // What the model is told about "who answers" is this connection, not the default.
+    if answering != picture.mode {
+        picture.mode = answering;
+        picture.detail = String::new();
+    }
+    let provider = match provider_for(&file, answering, &key, picture.context, effort, data_dir) {
         Ok(provider) => provider,
         Err(error) => {
             let _ = tx.send(ChatEvent::Error(error)).await;
@@ -4176,7 +4182,7 @@ async fn settings_picture(env: &Env<'_>, status: &Status) -> SettingsPicture {
         ),
         Mode::Subscription => format!(
             "Claude answers through Claude Code on this machine, signed in to the person's own \
-             subscription: {}.",
+             subscription. {}",
             status.detail
         ),
     }];
@@ -4191,7 +4197,7 @@ async fn settings_picture(env: &Env<'_>, status: &Status) -> SettingsPicture {
             })
             .collect();
         assistant.push(format!(
-            "A chat can use any of these set-up connections: {}. The one above is the default.",
+            "A chat can use any of these set-up connections: {}.",
             names.join(", ")
         ));
     }

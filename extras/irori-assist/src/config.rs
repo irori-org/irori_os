@@ -294,6 +294,16 @@ impl AssistantFile {
             && (self.mode == connection || self.connections.contains(&connection))
     }
 
+    /// Sets a connection up. One that is new becomes the default.
+    pub fn take_up(&mut self, connection: Mode) {
+        if !self.offers(connection) {
+            self.mode = connection;
+        }
+        if !self.connections.contains(&connection) {
+            self.connections.push(connection);
+        }
+    }
+
     /// Takes a connection away. When it was the default, the next one takes its place.
     pub fn remove(&mut self, connection: Mode) {
         self.connections.retain(|kept| *kept != connection);
@@ -410,6 +420,15 @@ mod tests {
         .expect("a list");
         assert_eq!(file.connections, [Mode::Subscription, Mode::Local]);
         assert!(file.offers(Mode::Subscription) && !file.offers(Mode::Cloud));
+        // Setting up one that is there leaves the default; a new one takes it.
+        file.take_up(Mode::Local);
+        assert_eq!(file.mode, Mode::Local);
+        file.take_up(Mode::Subscription);
+        assert_eq!(file.mode, Mode::Local);
+        file.take_up(Mode::Cloud);
+        assert_eq!(file.mode, Mode::Cloud);
+        file.remove(Mode::Cloud);
+        file.mode = Mode::Local;
         file.remove(Mode::Local);
         assert_eq!(file.mode, Mode::Subscription);
         file.remove(Mode::Subscription);
