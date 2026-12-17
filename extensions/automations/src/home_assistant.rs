@@ -375,6 +375,9 @@ pub enum Waits {
     /// A flow that calls another flow, and repeated steps (issue #151): Home Assistant's
     /// scripts and `repeat`.
     ReusableFlows,
+    /// A switch given the light kind (issue #153): Home Assistant's light commands to a wall
+    /// switch or plug that drives a lamp.
+    SwitchAsLight,
 }
 
 impl Waits {
@@ -382,6 +385,7 @@ impl Waits {
     pub fn key(self) -> &'static str {
         match self {
             Waits::ReusableFlows => "reusable_flows",
+            Waits::SwitchAsLight => "switch_as_light",
         }
     }
 }
@@ -1773,6 +1777,17 @@ impl Build<'_, '_> {
             };
             let entity = entity.clone();
             let kind = entity.capabilities.kind();
+            if domain == "light" && kind.domain() == "switch" {
+                self.entities
+                    .insert(ha.clone(), Match::Waiting(Waits::SwitchAsLight));
+                self.wait(
+                    Waits::SwitchAsLight,
+                    format!(
+                        "`{service}` on `{ha}`, which Irori has as a switch: it can be imported once a switch can be shown as a light"
+                    ),
+                );
+                continue;
+            }
             if domain != "homeassistant" && domain != kind.domain() {
                 self.miss(format!(
                     "`{service}` on `{ha}`, which Irori has as a {}",

@@ -45,6 +45,7 @@ pub fn status_label(status: &str) -> (&'static str, &'static str, &'static str) 
 pub fn waiting_for(key: &str) -> &'static str {
     match key {
         "reusable_flows" => "waiting for flows that call other flows and repeat steps",
+        "switch_as_light" => "waiting for switches that can be shown as lights",
         _ => "waiting for planned support",
     }
 }

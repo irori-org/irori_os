@@ -28,6 +28,11 @@ fn registry() -> MapRegistry {
                 "capabilities": { "kind": "sensor", "value_type": "number", "device_class": "illuminance", "unit": "lx" },
             })),
             entity(json!({
+                "id": "switch.lamp_plug", "protocol": "homeassistant", "unique_id": "r-lamp-plug",
+                "name": "Lamp plug",
+                "capabilities": { "kind": "switch" },
+            })),
+            entity(json!({
                 "id": "event.hall_button", "protocol": "homeassistant", "unique_id": "r-hall-button",
                 "name": "Hall button",
                 "capabilities": { "kind": "event", "event_types": ["single", "double"], "device_class": "button" },
@@ -53,6 +58,7 @@ fn brought() -> BTreeMap<String, String> {
         ("sensor.hall_lux", "r-hall-lux"),
         ("light.kitchen", "r-kitchen"),
         ("event.hall_button", "r-hall-button"),
+        ("switch.lamp_plug", "r-lamp-plug"),
     ]
     .into_iter()
     .map(|(a, b)| (a.to_owned(), b.to_owned()))
@@ -1055,4 +1061,23 @@ fn steps_after_a_trigger_that_cant_be_read_are_still_reported() {
         report.entities.keys().collect::<Vec<_>>(),
         ["binary_sensor.garden", "light.kitchen", "script.announce"]
     );
+}
+
+#[test]
+fn a_light_command_to_a_switch_waits_for_switches_shown_as_lights() {
+    let (result, report) = report(on_motion(json!([
+        { "action": "light.turn_on", "target": { "entity_id": "switch.lamp_plug" } },
+    ])));
+    assert!(result.is_err());
+    assert!(report.only_waiting(), "{:?}", report.reasons);
+    assert_eq!(report.reasons[0].waits, Some(Waits::SwitchAsLight));
+    assert_eq!(
+        report.entities.get("switch.lamp_plug"),
+        Some(&Match::Waiting(Waits::SwitchAsLight))
+    );
+    // A switch's own command still comes over.
+    bring(on_motion(json!([
+        { "action": "switch.turn_on", "target": { "entity_id": "switch.lamp_plug" } },
+    ])))
+    .expect("a flow");
 }
