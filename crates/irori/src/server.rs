@@ -10810,6 +10810,16 @@ mod tests {
                         )
                             .into_response();
                     }
+                    // Says which effort it was asked for.
+                    if body["model"] == "grok-4.7" {
+                        let said = format!("effort={}", body["reasoning_effort"]);
+                        let line = serde_json::json!({"choices": [{"delta": {"content": said}}]});
+                        return (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            format!("data: {line}\n\ndata: [DONE]\n\n"),
+                        )
+                            .into_response();
+                    }
                     // A model that was never taught tools, and says so the way Ollama does.
                     if body["model"] == "no-tools" && !body["tools"].is_null() {
                         return (
@@ -12027,6 +12037,7 @@ mod tests {
                         "hello".into(),
                         None,
                         None,
+                        crate::assistant::Choice::default(),
                         tx,
                     )
                 })
@@ -12214,6 +12225,62 @@ mod tests {
             }
             let status = server.read("/api/assistant").await?;
             assert_eq!(status["local_context"], 8192);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn a_question_picks_its_connection_and_effort() -> anyhow::Result<()> {
+            async fn asked(server: &Server, extra: serde_json::Value) -> anyhow::Result<String> {
+                let mut body = serde_json::json!({ "scope": "general", "message": "Hello?" });
+                for (key, value) in extra.as_object().into_iter().flatten() {
+                    body[key] = value.clone();
+                }
+                let (_, bytes) = server
+                    .send(
+                        Request::post("/api/assistant/turns")
+                            .header("content-type", "application/json")
+                            .body(Body::from(serde_json::to_vec(&body)?))?,
+                    )
+                    .await?;
+                Ok(String::from_utf8(bytes)?)
+            }
+
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let mut config = configure(&base, "grok-4.7");
+            config["preset"] = "grok".into();
+            let (status, body) = server.json("PUT", "/api/assistant", config).await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["connections"][0]["id"], "cloud", "{body}");
+            assert_eq!(
+                body["connections"][0]["efforts"],
+                serde_json::json!(["low", "medium", "high"])
+            );
+
+            let plain = asked(&server, serde_json::json!({})).await?;
+            assert!(plain.contains("effort=null"), "{plain}");
+            let high = asked(
+                &server,
+                serde_json::json!({ "connection": "cloud", "effort": "high" }),
+            )
+            .await?;
+            assert!(high.contains("effort=\\\"high\\\""), "{high}");
+            let wrong = asked(&server, serde_json::json!({ "effort": "max" })).await?;
+            assert!(wrong.contains("does not have that effort"), "{wrong}");
+            let other = asked(&server, serde_json::json!({ "connection": "subscription" })).await?;
+            assert!(other.contains("is not set up"), "{other}");
+
+            // Taking away the only connection turns the assistant off.
+            let (status, body) = server
+                .json(
+                    "PUT",
+                    "/api/assistant",
+                    serde_json::json!({ "remove": "cloud" }),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["mode"], "off");
+            assert_eq!(body["connections"], serde_json::json!([]));
             Ok(())
         }
 

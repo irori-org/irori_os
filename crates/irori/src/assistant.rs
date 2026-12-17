@@ -197,6 +197,30 @@ pub struct Status {
     pub instructions_max: usize,
     /// The person's own Claude Code, as a way to answer.
     pub subscription: SubscriptionStatus,
+    /// The connections that are set up, which a chat chooses between.
+    pub connections: Vec<Connection>,
+}
+
+/// One set-up way to answer.
+#[derive(Debug, Clone, Serialize)]
+pub struct Connection {
+    pub id: Mode,
+    pub ready: bool,
+    /// Empty for anybody who is not an owner.
+    pub model: String,
+    /// Why it is not ready, for an owner.
+    pub detail: String,
+    /// Whether a question to it leaves the house.
+    pub cloud: bool,
+    /// The effort levels its model takes. Empty where it takes none, or Irori cannot know.
+    pub efforts: Vec<String>,
+}
+
+/// What the chat that asks chose.
+#[derive(Debug, Clone, Default)]
+pub struct Choice {
+    pub connection: Option<Mode>,
+    pub effort: Option<String>,
 }
 
 /// What Settings shows of Claude Code on this machine.
@@ -209,11 +233,9 @@ pub struct SubscriptionStatus {
     pub problem: String,
     pub version: Option<String>,
     pub min_version: String,
-    /// The model and effort asked of Claude Code. Empty is Claude Code's own choice.
+    /// The model asked of Claude Code. Empty is Claude Code's own choice.
     pub model: String,
-    pub effort: String,
     pub models: Vec<&'static str>,
-    pub efforts: Vec<&'static str>,
     /// The command that signs Claude Code in, which the person runs in a terminal.
     pub login_command: String,
     /// What installing does, shown before it is done, and whether Irori can do it here.
@@ -232,9 +254,7 @@ impl SubscriptionStatus {
             version: check.version.clone(),
             min_version: claude::MIN_VERSION.map(|n| n.to_string()).join("."),
             model: file.subscription.model.clone(),
-            effort: file.subscription.effort.clone(),
             models: claude::MODELS.to_vec(),
-            efforts: irori_assist::EFFORTS.to_vec(),
             login_command: claude::login_command(check.path.as_deref()),
             install_steps: claude::install_steps(),
             can_install: claude::can_install(),
@@ -243,12 +263,24 @@ impl SubscriptionStatus {
 }
 
 impl Status {
+    /// The connection a question with no choice goes to: the default when it is ready, and
+    /// otherwise the first that is.
+    fn answering(&self) -> Option<&Connection> {
+        self.connections
+            .iter()
+            .find(|one| one.id == self.mode && one.ready)
+            .or_else(|| self.connections.iter().find(|one| one.ready))
+    }
+
     /// What somebody who isn't an owner is told: whether they can ask, and whether what they
     /// ask leaves the house. How the model is set up, the machine it runs on and the standing
     /// instructions are the owner's.
     pub fn for_a_person(self) -> Status {
-        let detail = match (self.ready, self.cloud) {
-            (true, true) if self.mode == Mode::Subscription => "Claude gives the answers, through \
+        let answering = self.answering().map(|one| (one.id, one.cloud));
+        let cloud = answering.map_or(self.cloud, |(_, cloud)| cloud);
+        let mode = answering.map_or(self.mode, |(id, _)| id);
+        let detail = match (self.ready, cloud) {
+            (true, true) if mode == Mode::Subscription => "Claude gives the answers, through \
                 Claude Code on this machine. Your question goes out of the house. The names and \
                 states of the devices in your rooms and your automations go with it."
                 .to_owned(),
@@ -276,6 +308,15 @@ impl Status {
             base_url: String::new(),
             cloud_model: String::new(),
             cloud: self.cloud,
+            connections: self
+                .connections
+                .into_iter()
+                .map(|one| Connection {
+                    model: String::new(),
+                    detail: String::new(),
+                    ..one
+                })
+                .collect(),
             memory_free: 0,
             memory_total: 0,
             local_context: 0,
@@ -473,6 +514,7 @@ async fn status(env: &Env<'_>, data_dir: &Path) -> Status {
         Vec::new()
     };
     let mut models = Vec::new();
+    let mut local_efforts = Vec::new();
     for model in pulled {
         let described = described(&model).await;
         let needs = irori_assist::local_needs(
@@ -480,6 +522,9 @@ async fn status(env: &Env<'_>, data_dir: &Path) -> Status {
             described.shape,
             local_context(file.local.context, described.context_most),
         );
+        if model.name == file.local.tag {
+            local_efforts = described.efforts.clone();
+        }
         models.push(Pulled {
             active: model.name == file.local.tag,
             loaded: in_memory.contains(&model.name),
@@ -501,15 +546,96 @@ async fn status(env: &Env<'_>, data_dir: &Path) -> Status {
     // A local model is ready when it is in memory. Downloaded is not enough: the first
     // question would otherwise wait on a load that may not fit, or take minutes.
     let is_loaded = active.is_some_and(|model| model.loaded);
-    let local_ready = file.mode == Mode::Local && ollama_up && is_loaded;
+    let local_ready = file.offers(Mode::Local) && ollama_up && is_loaded;
     let cloud = cloud_ready(&file, has_key);
-    // Only a person who chose Claude Code has their login looked at on every reading: the
-    // Settings card asks for it by itself when it is opened.
-    let claude = claude::inspect(file.mode == Mode::Subscription).await;
-    let claude_ready = file.mode == Mode::Subscription && claude.health == claude::Health::Ready;
-    let ready = local_ready || cloud || claude_ready;
+    // Only where Claude Code is set up is its login looked at on every reading: the Settings
+    // card asks for it by itself when it is opened.
+    let claude = claude::inspect(file.offers(Mode::Subscription)).await;
+    let claude_ready = file.offers(Mode::Subscription) && claude.health == claude::Health::Ready;
+    let mut connections = Vec::new();
+    for &id in &file.connections {
+        if file.mode == Mode::Off {
+            break;
+        }
+        let (ready, model, efforts) = match id {
+            Mode::Local => (local_ready, file.local.tag.clone(), local_efforts.clone()),
+            Mode::Cloud => (
+                cloud,
+                file.cloud.model.clone(),
+                cloud_efforts(&file, env.config, cloud).await,
+            ),
+            Mode::Subscription => (
+                claude_ready,
+                file.subscription.model.clone(),
+                irori_assist::EFFORTS.map(str::to_owned).to_vec(),
+            ),
+            Mode::Off => continue,
+        };
+        let detail = if ready {
+            String::new()
+        } else {
+            match id {
+                Mode::Off => String::new(),
+                Mode::Subscription => match &claude.health {
+                    claude::Health::NotFound => {
+                        "Irori cannot find Claude Code on this machine.".to_owned()
+                    }
+                    claude::Health::TooOld => format!(
+                        "Claude Code {} is older than version {}. Run `claude update`.",
+                        claude.version.as_deref().unwrap_or("?"),
+                        claude::MIN_VERSION.map(|n| n.to_string()).join(".")
+                    ),
+                    claude::Health::NotSignedIn => format!(
+                        "Claude Code is not signed in. Run `{}` in a terminal.",
+                        claude::LOGIN_COMMAND
+                    ),
+                    claude::Health::Broken(problem) => problem.clone(),
+                    claude::Health::Installed | claude::Health::Ready => {
+                        "Claude Code is not ready.".to_owned()
+                    }
+                },
+                Mode::Local if !ollama_up => format!(
+                    "Ollama is not running on this machine yet. Install and download puts it here along with {DEFAULT_TAG}."
+                ),
+                Mode::Local if active.is_none() => {
+                    format!("Download {} to this machine.", file.local.tag)
+                }
+                Mode::Local if fits => format!(
+                    "{} is downloaded but not loaded. Load it to use it.",
+                    file.local.tag
+                ),
+                Mode::Local => {
+                    let needs = active.map(|model| model.needs).unwrap_or(0);
+                    format!(
+                        "{} takes about {} of memory once loaded, and {} is free. Free some, or use a smaller model.",
+                        file.local.tag,
+                        bytes(needs),
+                        bytes(memory_free)
+                    )
+                }
+                Mode::Cloud if !has_key => "A cloud model needs its key.".to_owned(),
+                Mode::Cloud if file.cloud.model.is_empty() => "Name the cloud model.".to_owned(),
+                Mode::Cloud => "A cloud model needs an endpoint.".to_owned(),
+            }
+        };
+        connections.push(Connection {
+            id,
+            ready,
+            model,
+            detail,
+            cloud: id != Mode::Local,
+            efforts,
+        });
+    }
+    let ready = connections.iter().any(|one| one.ready);
+    // What is said at the top is about the default, or else about one that works.
+    let shown = connections
+        .iter()
+        .find(|one| one.id == file.mode && one.ready)
+        .or_else(|| connections.iter().find(|one| one.ready))
+        .map_or(file.mode, |one| one.id);
     let detail = if ready {
-        match file.mode {
+        match shown {
             Mode::Local => format!("{} is running on this machine.", file.local.tag),
             Mode::Cloud => format!(
                 "Answers come from {} at {}. What you ask leaves the house, and with it device names and states, your automations, the floorplan, Irori's settings and lines of its log.",
@@ -529,65 +655,22 @@ async fn status(env: &Env<'_>, data_dir: &Path) -> Status {
             Mode::Off => String::new(),
         }
     } else {
-        match file.mode {
-            Mode::Off => {
-                "Select a local model, a cloud API or your Claude subscription.".to_owned()
-            }
-            Mode::Subscription => match &claude.health {
-                claude::Health::NotFound => {
-                    "Irori cannot find Claude Code on this machine.".to_owned()
-                }
-                claude::Health::TooOld => format!(
-                    "Claude Code {} is older than version {}. Run `claude update`.",
-                    claude.version.as_deref().unwrap_or("?"),
-                    claude::MIN_VERSION.map(|n| n.to_string()).join(".")
-                ),
-                claude::Health::NotSignedIn => format!(
-                    "Claude Code is not signed in. Run `{}` in a terminal.",
-                    claude::LOGIN_COMMAND
-                ),
-                claude::Health::Broken(problem) => problem.clone(),
-                claude::Health::Installed | claude::Health::Ready => {
-                    "Claude Code is not ready.".to_owned()
-                }
-            },
-            Mode::Local if !ollama_up => format!(
-                "Ollama is not running on this machine yet. Install and download puts it here along with {DEFAULT_TAG}."
-            ),
-            Mode::Local if active.is_none() => {
-                format!("Download {} to this machine.", file.local.tag)
-            }
-            Mode::Local if fits => format!(
-                "{} is downloaded but not loaded. Load it to use it.",
-                file.local.tag
-            ),
-            Mode::Local => {
-                let needs = active.map(|model| model.needs).unwrap_or(0);
-                format!(
-                    "{} takes about {} of memory once loaded, and {} is free. Free some, or use a smaller model.",
-                    file.local.tag,
-                    bytes(needs),
-                    bytes(memory_free)
-                )
-            }
-            Mode::Cloud if !has_key => "A cloud model needs its key.".to_owned(),
-            Mode::Cloud if file.cloud.model.is_empty() => "Name the cloud model.".to_owned(),
-            Mode::Cloud => "A cloud model needs an endpoint.".to_owned(),
-        }
+        connections
+            .iter()
+            .find(|one| one.id == file.mode)
+            .map_or_else(
+                || "Select a local model, a cloud API or your Claude subscription.".to_owned(),
+                |one| one.detail.clone(),
+            )
     };
-    let model = if local_ready {
-        Some(file.local.tag.clone())
-    } else if claude_ready {
-        Some(if file.subscription.model.is_empty() {
-            "Claude".to_owned()
-        } else {
-            format!("Claude {}", file.subscription.model)
-        })
-    } else if cloud && file.mode == Mode::Cloud {
-        Some(file.cloud.model.clone())
-    } else {
-        None
-    };
+    let model = connections
+        .iter()
+        .find(|one| one.id == shown && one.ready)
+        .map(|one| match one.id {
+            Mode::Subscription if one.model.is_empty() => "Claude".to_owned(),
+            Mode::Subscription => format!("Claude {}", one.model),
+            _ => one.model.clone(),
+        });
     let subscription = SubscriptionStatus::read(&file, &claude);
     Status {
         ready,
@@ -606,8 +689,9 @@ async fn status(env: &Env<'_>, data_dir: &Path) -> Status {
         preset: file.cloud.preset,
         base_url: file.cloud.base_url,
         cloud_model: file.cloud.model,
-        cloud: matches!(file.mode, Mode::Cloud | Mode::Subscription),
+        cloud: matches!(shown, Mode::Cloud | Mode::Subscription),
         subscription,
+        connections,
         local_context: file.local.context,
         context_min: irori_assist::CONTEXT_MIN,
         context_max: irori_assist::CONTEXT_MAX,
@@ -624,7 +708,11 @@ pub async fn save(
     body: &Value,
 ) -> Result<AssistantFile, String> {
     let mut file = load_file(&config.dir().await);
-    let before = (file.mode, file.local.tag.clone(), file.local.context);
+    let before = (
+        file.offers(Mode::Local),
+        file.local.tag.clone(),
+        file.local.context,
+    );
     if let Some(mode) = body.get("mode").and_then(|value| value.as_str()) {
         file.mode = match mode {
             "off" => Mode::Off,
@@ -633,6 +721,14 @@ pub async fn save(
             "subscription" => Mode::Subscription,
             _ => return Err("mode is off, local, cloud, or subscription".to_owned()),
         };
+    }
+    if let Some(remove) = body.get("remove").and_then(|value| value.as_str()) {
+        file.remove(match remove {
+            "local" => Mode::Local,
+            "cloud" => Mode::Cloud,
+            "subscription" => Mode::Subscription,
+            _ => return Err("remove is local, cloud, or subscription".to_owned()),
+        });
     }
     if let Some(tag) = body.get("local_tag").and_then(|value| value.as_str()) {
         file.local.tag = tag.to_owned();
@@ -660,12 +756,6 @@ pub async fn save(
     {
         file.subscription.model = model.to_owned();
     }
-    if let Some(effort) = body
-        .get("subscription_effort")
-        .and_then(|value| value.as_str())
-    {
-        file.subscription.effort = effort.to_owned();
-    }
     if let Some(text) = body.get("instructions").and_then(|value| value.as_str()) {
         file.instructions = text.to_owned();
     }
@@ -677,8 +767,8 @@ pub async fn save(
     let file = file.validated()?;
     // A model in memory was loaded with the context it was asked for then. A new one means
     // loading it again, so whether it would still fit is settled before anything is written.
-    let resized = file.mode == Mode::Local
-        && before.0 == Mode::Local
+    let resized = file.offers(Mode::Local)
+        && before.0
         && file.local.tag == before.1
         && file.local.context != before.2
         && loaded().await.contains(&file.local.tag);
@@ -687,10 +777,10 @@ pub async fn save(
     }
     write_file(&config.dir().await, &file)?;
     claude::forget();
-    // The model that stops being the one in use gives its memory back now: two of them
-    // don't fit on a small machine.
-    if before.0 == Mode::Local
-        && (file.mode != Mode::Local || file.local.tag != before.1)
+    // A model that stops being set up gives its memory back now: two of them don't fit on a
+    // small machine.
+    if before.0
+        && (!file.offers(Mode::Local) || file.local.tag != before.1)
         && loaded().await.contains(&before.1)
     {
         let _ = hold(data_dir, &before.1, false, before.2).await;
@@ -700,7 +790,7 @@ pub async fn save(
     }
     // Choosing a downloaded model is asking to use it, so it is loaded. If it won't fit, the
     // card says it is not loaded, and Load says why.
-    if file.mode == Mode::Local && (before.0 != Mode::Local || file.local.tag != before.1) {
+    if file.offers(Mode::Local) && (!before.0 || file.local.tag != before.1) {
         let _ = hold(data_dir, &file.local.tag, true, file.local.context).await;
     }
     if resized {
@@ -1049,7 +1139,7 @@ pub async fn wake(config: &Config, data_dir: &Path) {
         }
     }
     let file = load_file(&config.dir().await);
-    if file.mode == Mode::Local
+    if file.offers(Mode::Local)
         && let Err(error) = hold(data_dir, &file.local.tag, true, file.local.context).await
     {
         tracing::warn!(tag = %file.local.tag, %error, "the local model was not loaded");
@@ -1169,8 +1259,8 @@ pub async fn forget(config: &Config, tag: &str) -> Result<(), String> {
     }
     let dir = config.dir().await;
     let mut file = load_file(&dir);
-    if file.mode == Mode::Local && file.local.tag == tag {
-        file.mode = Mode::Off;
+    if file.connections.contains(&Mode::Local) && file.local.tag == tag {
+        file.remove(Mode::Local);
         write_file(&dir, &file)?;
     }
     Ok(())
@@ -1184,8 +1274,8 @@ pub async fn uninstall(config: &Config, data_dir: &Path) -> Result<(), String> {
     ollama::uninstall(data_dir).await?;
     let dir = config.dir().await;
     let mut file = load_file(&dir);
-    if file.mode == Mode::Local {
-        file.mode = Mode::Off;
+    if file.connections.contains(&Mode::Local) {
+        file.remove(Mode::Local);
         write_file(&dir, &file)?;
     }
     Ok(())
@@ -1197,6 +1287,7 @@ async fn answer(
     message: String,
     plan: Option<Floorplan>,
     attachment: Option<Attachment>,
+    choice: Choice,
     tx: mpsc::Sender<ChatEvent>,
 ) {
     if let Err(error) = check_scope(&scope) {
@@ -1253,7 +1344,34 @@ async fn answer(
         let _ = tx.send(ChatEvent::Error(picture.detail)).await;
         return;
     }
-    let provider = match provider_for(&file, &key, picture.context, data_dir) {
+    let chosen = match choice.connection {
+        Some(id) => picture.connections.iter().find(|one| one.id == id),
+        None => picture.answering(),
+    };
+    let Some(chosen) = chosen else {
+        let _ = tx
+            .send(ChatEvent::Error(
+                "That connection is not set up. Select a different one.".into(),
+            ))
+            .await;
+        return;
+    };
+    if !chosen.ready {
+        let _ = tx.send(ChatEvent::Error(chosen.detail.clone())).await;
+        return;
+    }
+    let effort = choice.effort.filter(|effort| !effort.is_empty());
+    if let Some(effort) = &effort
+        && !chosen.efforts.contains(effort)
+    {
+        let _ = tx
+            .send(ChatEvent::Error(
+                "This model does not have that effort level. Select a different one.".into(),
+            ))
+            .await;
+        return;
+    }
+    let provider = match provider_for(&file, chosen.id, &key, picture.context, effort, data_dir) {
         Ok(provider) => provider,
         Err(error) => {
             let _ = tx.send(ChatEvent::Error(error)).await;
@@ -1642,11 +1760,11 @@ async fn answer(
 /// remembered of it.
 pub async fn check(config: &Config) -> Result<(), String> {
     let file = load_file(&config.dir().await);
-    if file.mode != Mode::Cloud {
+    if !file.offers(Mode::Cloud) {
         return Err("No cloud model is chosen.".to_owned());
     }
     let key = config.assistant_key().await.unwrap_or_default();
-    let provider = provider_for(&file, &key, 0, &config.dir().await)?;
+    let provider = provider_for(&file, Mode::Cloud, &key, 0, None, &config.dir().await)?;
     let conversation =
         Conversation::from_turns("Answer with the one word: ok", &[], "Are you there?");
     let (tx, mut rx) = mpsc::channel(64);
@@ -1799,15 +1917,18 @@ enum Provider {
         url: String,
         key: String,
         model: String,
+        effort: Option<String>,
     },
     Anthropic {
         url: String,
         key: String,
         model: String,
+        effort: Option<String>,
     },
     Ollama {
         model: String,
         think: bool,
+        effort: Option<String>,
         /// The context it is loaded with, in tokens.
         context: u64,
     },
@@ -1837,34 +1958,91 @@ impl Provider {
 /// `context` is what the model in use is loaded with, for a model on this machine.
 fn provider_for(
     file: &AssistantFile,
+    connection: Mode,
     key: &str,
     context: u64,
+    effort: Option<String>,
     data_dir: &Path,
 ) -> Result<Provider, String> {
-    match file.mode {
+    match connection {
         Mode::Local => Ok(Provider::Ollama {
             think: file.local.tag == DEFAULT_TAG,
             model: file.local.tag.clone(),
             context,
+            effort,
         }),
         Mode::Cloud if file.cloud.preset.is_anthropic() => Ok(Provider::Anthropic {
             url: format!("{}/v1/messages", file.cloud.base_url),
             key: key.to_owned(),
             model: file.cloud.model.clone(),
+            effort,
         }),
         Mode::Cloud => Ok(Provider::OpenAi {
             url: format!("{}/chat/completions", file.cloud.base_url),
             key: key.to_owned(),
             model: file.cloud.model.clone(),
+            effort,
         }),
         Mode::Subscription => Ok(Provider::Claude(claude::Settings {
             path: claude::locate().ok_or("Irori cannot find Claude Code on this machine.")?,
             model: file.subscription.model.clone(),
-            effort: file.subscription.effort.clone(),
+            effort: effort.unwrap_or_default(),
             work_dir: data_dir.join("claude"),
         })),
         Mode::Off => Err("Choose a model in Settings.".into()),
     }
+}
+
+/// The effort levels the cloud model takes. Anthropic is asked, once in a while.
+async fn cloud_efforts(file: &AssistantFile, config: &Config, ready: bool) -> Vec<String> {
+    if !file.cloud.preset.is_anthropic() {
+        return irori_assist::named_efforts(file.cloud.preset, &file.cloud.model);
+    }
+    if !ready {
+        return Vec::new();
+    }
+    type Said = (Instant, String, Vec<String>);
+    static SAID: Mutex<Option<Said>> = Mutex::new(None);
+    let url = format!("{}/v1/models/{}", file.cloud.base_url, file.cloud.model);
+    let kept = SAID
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|(at, asked, levels)| {
+            // No answer is tried again soon. An answer stands for an hour.
+            let fresh = if levels.is_empty() { 300 } else { 3600 };
+            *asked == url && at.elapsed() < Duration::from_secs(fresh)
+        })
+        .map(|(_, _, levels)| levels.clone());
+    if let Some(levels) = kept {
+        return levels;
+    }
+    let key = config.assistant_key().await.unwrap_or_default();
+    let levels = described_by_anthropic(&url, &key).await.unwrap_or_default();
+    *SAID.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some((Instant::now(), url, levels.clone()));
+    levels
+}
+
+async fn described_by_anthropic(url: &str, key: &str) -> Option<Vec<String>> {
+    let response = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(5))
+        // A redirect would carry the key somewhere nobody named.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?
+        .get(url)
+        .header("x-api-key", key)
+        .header("anthropic-version", "2023-06-01")
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let said = response.json::<Value>().await.ok()?;
+    Some(irori_assist::anthropic_efforts(&said))
 }
 
 struct Conversation {
@@ -1957,12 +2135,20 @@ async fn complete(
         Provider::Claude(settings) => {
             return complete_claude(settings, conversation, tools_for, tx).await;
         }
-        Provider::OpenAi { url, key, model } => {
+        Provider::OpenAi {
+            url,
+            key,
+            model,
+            effort,
+        } => {
             let mut body = json!({
                 "model": model,
                 "stream": true,
                 "messages": openai_messages(conversation),
             });
+            if let Some(effort) = effort {
+                body["reasoning_effort"] = json!(effort);
+            }
             // Only where it is known to be understood: an endpoint that merely speaks the
             // same shape may refuse a field it has not heard of.
             if url.starts_with("https://api.openai.com/") || url.starts_with("https://api.x.ai/") {
@@ -1976,7 +2162,12 @@ async fn complete(
             }
             (client.post(url).bearer_auth(key).json(&body), key.as_str())
         }
-        Provider::Anthropic { url, key, model } => {
+        Provider::Anthropic {
+            url,
+            key,
+            model,
+            effort,
+        } => {
             let mut body = json!({
                 "model": model,
                 // A whole floor is a long list of walls: drawing gets room to finish one.
@@ -1991,6 +2182,11 @@ async fn complete(
                 "system": conversation.system,
                 "messages": anthropic_messages(conversation),
             });
+            if let Some(effort) = effort {
+                body["output_config"] = json!({ "effort": effort });
+                // Thinking is counted in the answer's length, so an effort needs more of it.
+                body["max_tokens"] = json!(16_000);
+            }
             if let Some((scope, drawing, owner)) = tools_for {
                 body["tools"] = anthropic_tools(scope, drawing, owner);
             }
@@ -2007,6 +2203,7 @@ async fn complete(
             model,
             think,
             context,
+            effort,
         } => {
             let mut body = json!({
                 "model": model,
@@ -2016,7 +2213,9 @@ async fn complete(
             // The same context it was loaded with: another would have Ollama load it again.
             body["options"] = json!({ "num_ctx": context });
             body["keep_alive"] = json!(KEEP_LOADED);
-            if *think {
+            if let Some(effort) = effort {
+                body["think"] = json!(effort);
+            } else if *think {
                 body["think"] = json!(false);
             }
             if let Some((scope, drawing, owner)) = tools_for {
@@ -3981,6 +4180,21 @@ async fn settings_picture(env: &Env<'_>, status: &Status) -> SettingsPicture {
             status.detail
         ),
     }];
+    if status.connections.len() > 1 {
+        let names: Vec<&str> = status
+            .connections
+            .iter()
+            .map(|one| match one.id {
+                Mode::Local => "a model on this machine",
+                Mode::Cloud => "a cloud model",
+                _ => "Claude through a subscription",
+            })
+            .collect();
+        assistant.push(format!(
+            "A chat can use any of these set-up connections: {}. The one above is the default.",
+            names.join(", ")
+        ));
+    }
     assistant.push(format!(
         "A cloud API key is {}. The key itself is never shown.",
         if status.credential == "set" {
@@ -4524,8 +4738,10 @@ async fn loaded() -> Vec<String> {
 }
 
 /// What a model says of itself that Irori goes by.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct Described {
+    /// The effort levels it thinks at.
+    efforts: Vec<String>,
     /// The numbers that decide how much memory its context takes.
     shape: Option<Shape>,
     /// The most context it was made for, in tokens.
@@ -4542,7 +4758,7 @@ async fn described(model: &RemoteModel) -> Described {
             known
                 .iter()
                 .find(|(n, s, _)| n == name && *s == size)
-                .map(|(_, _, described)| *described)
+                .map(|(_, _, described)| described.clone())
         })
     };
     if let Some(described) = known(&model.name, model.size) {
@@ -4573,11 +4789,12 @@ async fn described(model: &RemoteModel) -> Described {
         })
     };
     let described = Described {
+        efforts: irori_assist::ollama_efforts(&value),
         shape: shape(),
         context_most: number("context_length"),
     };
     if let Ok(mut known) = KNOWN.lock() {
-        known.push((model.name.clone(), model.size, described));
+        known.push((model.name.clone(), model.size, described.clone()));
     }
     described
 }
@@ -4976,9 +5193,10 @@ pub async fn take_turn(
     message: String,
     plan: Option<Floorplan>,
     attachment: Option<Attachment>,
+    choice: Choice,
     tx: mpsc::Sender<ChatEvent>,
 ) {
-    answer(turn.env(), scope, message, plan, attachment, tx).await
+    answer(turn.env(), scope, message, plan, attachment, choice, tx).await
 }
 
 /// How a turn that is no longer running came out.

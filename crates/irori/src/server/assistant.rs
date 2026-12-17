@@ -87,6 +87,12 @@ pub struct Ask {
     /// A picture or PDF of a floorplan to draw from. Read for this answer and not kept.
     #[serde(default)]
     attachment: Option<assistant::Attachment>,
+    /// Which set-up connection answers. Without one, the default does.
+    #[serde(default)]
+    connection: Option<irori_assist::Mode>,
+    /// How hard the model thinks, from the connection's own list. Without one, its default.
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 /// The most a question may weigh: the words, the plan being edited, and a file of the size
@@ -129,6 +135,10 @@ pub async fn turns(
                     ask.message,
                     ask.plan,
                     ask.attachment,
+                    assistant::Choice {
+                        connection: ask.connection,
+                        effort: ask.effort,
+                    },
                     tx,
                 )
             })
