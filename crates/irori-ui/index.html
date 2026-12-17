@@ -3563,9 +3563,14 @@
     .assistant-models .needs { font: .75rem var(--mono); }
     .assistant-models .needs.tight { color: var(--warn); }
     /* The connections a chat can use: one row each, the default marked. */
-    .assistant-connections { padding-top: .9rem; border-top: 1px solid var(--line); }
-    .assistant-connections .label { color: var(--muted); font: .7rem var(--mono);
-                                    letter-spacing: .08em; text-transform: uppercase; }
+    /* The tabs and what each sets up, in one box: everything after it is for every
+       connection, so it stands apart, with room between its sections. */
+    .assistant-setup { display: grid; gap: .9rem; padding: .9rem; border: 1px solid var(--line);
+                       border-radius: .8rem; background: color-mix(in srgb, var(--sunk) 45%, transparent); }
+    .assistant-setup > .label, .assistant-connections .label {
+        color: var(--muted); font: .7rem var(--mono); letter-spacing: .08em;
+        text-transform: uppercase; }
+    .assistant-connections { margin-top: 1.75rem; }
     .assistant-models li .quiet-button { flex: none; }
     .assistant-memory { display: grid; gap: .3rem; font: .75rem var(--mono); color: var(--muted); }
     .assistant-memory .bar { height: .3rem; overflow: hidden; background: var(--sunk);
@@ -3596,7 +3601,7 @@
     .chat-context.high .bar span { background: var(--warn); }
     .assistant-context { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
     .assistant-context input { width: 8rem; padding: .45rem .6rem; font-family: var(--mono); }
-    .assistant-instructions { margin-top: 1.1rem; padding-top: 1rem;
+    .assistant-instructions { margin-top: 1.75rem; padding-top: 1.5rem;
                               border-top: 1px solid var(--line); }
     .assistant-instructions textarea { width: 100%; min-height: 5.5rem; font: inherit;
                                        font-size: .9rem; line-height: 1.45; }
