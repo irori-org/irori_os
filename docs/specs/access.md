@@ -53,8 +53,10 @@ view, but **does not count** for a person's rooms: a device cannot join Leo's ro
 plugged in. An entity is in its device's room (`entity.area_id` is not set today, and when it is
 it wins).
 
-An entity with no device and no room (a helper, a computed value), a device with no saved room,
-and Irori's own machine are **in no room**. A person with rooms does not see them and cannot use
+An entity with no device that stands for another one is in that one's room: a switch shown as a
+light (`[switch_as]`) is where its switch is, and moves with it (`room_of`,
+[protocols.md](protocols.md) §6.2). Any other entity with no device and no room (a helper, a
+computed value), a device with no saved room, and Irori's own machine are **in no room**. A person with rooms does not see them and cannot use
 them. A person without `areas` sees all of them.
 
 ### 1.2 The one answer

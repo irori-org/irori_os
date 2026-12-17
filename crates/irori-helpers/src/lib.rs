@@ -414,6 +414,7 @@ impl Made {
         let unique = UniqueId::try_from(format!("{what}-{id}"))?;
         Ok(Self {
             description: EntityDescription {
+                room_of: None,
                 table: None,
                 description: None,
                 unique_id: unique.clone(),
@@ -1372,6 +1373,13 @@ mod tests {
         let ids: Vec<String> = made.iter().map(Made::entity_id).collect();
         for id in ["light.hall_lamp", "light.downstairs", "sensor.bedroom_wall"] {
             assert!(ids.iter().any(|made| made == id), "{id} in {ids:?}");
+        }
+        // The shown light is in the switch's room; nothing else follows one.
+        for made in &made {
+            let room_of = made.description.room_of.as_ref().map(ToString::to_string);
+            let expected = (made.entity_id() == "light.hall_lamp")
+                .then(|| "switch.hall_wall_channel_1".to_owned());
+            assert_eq!(room_of, expected, "{}", made.entity_id());
         }
         let risk = HelperKind::of_table("mould_risk").expect("a kind");
         let id = ObjectId::try_from("wall").expect("valid");

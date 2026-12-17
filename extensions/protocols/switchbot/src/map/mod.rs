@@ -185,6 +185,7 @@ mod tests {
                 );
                 keys.push(entity.key);
                 let described = EntityDescription {
+                    room_of: None,
                     table: None,
                     description: None,
                     unique_id: UniqueId::try_from(format!("AABBCCDDEEFF:{}", entity.key))

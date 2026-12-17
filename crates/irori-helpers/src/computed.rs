@@ -572,7 +572,14 @@ pub(crate) fn made(
     spec.check()
         .map_err(|why| irori_protocol::ProtocolError::new(format!("the {what} `{id}`: {why}")))?;
     let capabilities = capabilities(&spec, None);
-    Ok(vec![Made::computed(what, id, name, capabilities, spec)?])
+    // A switch shown as a light is in the switch's room, so the room's lights include it.
+    let room_of = match &spec {
+        Spec::SwitchAs(s) => Some(s.switch.clone()),
+        _ => None,
+    };
+    let mut made = Made::computed(what, id, name, capabilities, spec)?;
+    made.description.room_of = room_of;
+    Ok(vec![made])
 }
 
 /// When a history helper with no `over` starts looking: midnight at home.

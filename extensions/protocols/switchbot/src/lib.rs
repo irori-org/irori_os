@@ -899,6 +899,7 @@ impl World {
                 continue;
             }
             let description = EntityDescription {
+                room_of: None,
                 table: None,
                 description: None,
                 unique_id: entity_id(&known.listed.id, entity.key)?,
