@@ -7,8 +7,10 @@
 //! ```
 //!
 //! `--not-admin` makes the token a non-administrator's, to see what an Irori says about it.
-//! `--automations` adds three automations on the first device: one that can be brought over as
-//! a flow, one that can't yet (it uses a template), and one written in YAML without an `id`.
+//! `--automations` adds six automations on the first device: two that can be brought over as
+//! flows (one with a choice, a template condition and a wait on a template), one that can't yet
+//! (a template trigger), one that waits for flows that call flows (it runs a script), one that
+//! names a light Home Assistant has but Irori doesn't, and one written in YAML without an `id`.
 //!
 //! Prints `listening <url>` once it serves, then once a second how many changes it has sent.
 //!
@@ -131,7 +133,7 @@ fn twin(world: &mut World) {
         .named("Signal strength");
 }
 
-/// Three automations on the first device's light and motion sensor.
+/// Six automations on the first device's light and motion sensor.
 fn automations(world: &mut World) {
     world
         .automation(
@@ -162,6 +164,51 @@ fn automations(world: &mut World) {
                 "alias": "Warm evening",
                 "triggers": [{ "trigger": "template", "value_template": "{{ states('sensor.d0_temperature_2') | float > 25 }}" }],
                 "actions": [{ "action": "light.turn_on", "target": { "entity_id": "light.d0" }, "data": { "brightness_pct": 40 } }]
+            }),
+        )
+        .automation(
+            "automation.evening_or_night",
+            "Evening or night light",
+            true,
+            Some("1700000000003"),
+            json!({
+                "id": "1700000000003",
+                "alias": "Evening or night light",
+                "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.d0_motion", "to": "on" }],
+                "conditions": "{{ states('sensor.d0_temperature_2') | float < 30 }}",
+                "actions": [
+                    { "choose": [
+                        { "conditions": "{{ now().hour >= 22 }}",
+                          "sequence": [{ "action": "light.turn_on", "target": { "entity_id": "light.d0" }, "data": { "brightness_pct": 10 } }] },
+                    ],
+                      "default": [{ "action": "light.turn_on", "target": { "entity_id": "light.d0" }, "data": { "brightness_pct": 80 } }] },
+                    { "wait_template": "{{ is_state('binary_sensor.d0_motion', 'off') }}", "timeout": "00:15:00" },
+                    { "action": "light.turn_off", "target": { "entity_id": "light.d0" } }
+                ]
+            }),
+        )
+        .automation(
+            "automation.morning_announcement",
+            "Morning announcement",
+            true,
+            Some("1700000000004"),
+            json!({
+                "id": "1700000000004",
+                "alias": "Morning announcement",
+                "triggers": [{ "trigger": "time", "at": "07:30:00" }],
+                "actions": [{ "action": "script.turn_on", "target": { "entity_id": "script.announce" } }]
+            }),
+        )
+        .automation(
+            "automation.porch_light",
+            "Porch light at sunset",
+            true,
+            Some("1700000000005"),
+            json!({
+                "id": "1700000000005",
+                "alias": "Porch light at sunset",
+                "triggers": [{ "trigger": "sun", "event": "sunset" }],
+                "actions": [{ "action": "light.turn_on", "target": { "entity_id": "light.porch" } }]
             }),
         )
         .automation(

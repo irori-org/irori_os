@@ -122,7 +122,7 @@ pub fn CheckReport(checks: Checks) -> impl IntoView {
                                     <li>
                                         <span class="ha-count">{count}</span>" "{why}
                                         {waiting.map(|key| view! {
-                                            <span class="chip warn">{waiting_for(&key)}</span>
+                                            " "<span class="chip warn">{waiting_for(&key)}</span>
                                         })}
                                     </li>
                                 }).collect_view()}
@@ -174,6 +174,8 @@ pub fn CheckReport(checks: Checks) -> impl IntoView {
 pub fn CheckedRow(checked: Result<api::Checked, String>) -> impl IntoView {
     match checked {
         Err(why) => view! { <div class="problems-box">"Not checked: "{why}</div> }.into_any(),
+        // The row already says it was added.
+        Ok(checked) if checked.status == "added" => ().into_any(),
         Ok(checked) => {
             let (label, class, means) = status_label(&checked.status);
             let reasons = checked.reasons;

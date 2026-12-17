@@ -1040,3 +1040,19 @@ fn a_wait_template_is_a_wait_on_its_expression() {
         ])
     );
 }
+
+#[test]
+fn steps_after_a_trigger_that_cant_be_read_are_still_reported() {
+    let (result, report) = report(json!({
+        "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.garden", "to": "on" }],
+        "actions": [
+            { "action": "light.turn_on", "target": { "entity_id": "light.kitchen" } },
+            { "action": "script.announce" },
+        ],
+    }));
+    assert!(result.is_err());
+    assert_eq!(
+        report.entities.keys().collect::<Vec<_>>(),
+        ["binary_sensor.garden", "light.kitchen", "script.announce"]
+    );
+}

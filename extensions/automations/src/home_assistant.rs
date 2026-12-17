@@ -228,6 +228,10 @@ pub const WITHIN: Duration = Duration::from_secs(25);
 /// other questions before it gets to it, and the page waits 30 seconds.
 pub const SAVE_WITHIN: Duration = Duration::from_secs(28);
 
+/// Where the steps after triggers that could not be read are wired: never in a flow, since one
+/// is made only when every part could be read.
+const UNREAD: &str = "unread";
+
 /// Why one without an id can't come over.
 const NO_ID: &str = "it is defined in Home Assistant's YAML without an `id`, so Home Assistant \
  has no stored configuration to read";
@@ -558,6 +562,11 @@ fn build_flow(
         build
             .missing
             .push("it has no trigger, so nothing would start it".to_owned());
+    }
+    // No trigger could be read, so no flow is made: the rest is still read, so that every
+    // reason and every entity it names is said.
+    if tails.is_empty() {
+        tails = vec![UNREAD.to_owned()];
     }
     // Its variables, worked out before its conditions are checked, as in Home Assistant.
     if let Some(variables) = setup.get("variables").filter(|v| !v.is_null()) {
