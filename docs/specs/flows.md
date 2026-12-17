@@ -411,7 +411,10 @@ says what it is about, and a test fails for one that does not. The assistant cal
 **Handing an automation over** (issue #199). The one thing Irori changes in Home Assistant, by
 the owner's choice: when they turn on a flow brought over, after a warning that names the
 automation, the Home Assistant extension switches that one automation off
-(`automation.turn_off`), so the two don't both run. Turning the flow off, deleting it, Restore,
+(`automation.turn_off`), so the two don't both run. The warning offers **Replay the last 24 hours** first: a
+`backtest` of the saved flow (§7), said in one sentence (how many times it would have run and
+how many commands it would have sent, over the window history really covers), with each run in
+the flow's Backtest tab. Nothing is sent and nothing in Home Assistant changes. Turning the flow off, deleting it, Restore,
 or removing the Home Assistant extension switches it back on (`automation.turn_on`); one the
 owner had switched off in Home Assistant before is never touched. The Home Assistant extension
 keeps the list of what it switched off in its store, so it survives restarts, and switches back

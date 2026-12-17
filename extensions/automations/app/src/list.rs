@@ -453,7 +453,7 @@ fn FlowCard(flow: FlowSummary, shared: Shared) -> impl IntoView {
                 let id = warned.clone();
                 let automation = twin.clone().unwrap_or_default();
                 view! {
-                    <HandOverWarning automation=automation busy=handing
+                    <HandOverWarning flow=warned.clone() automation=automation busy=handing
                         confirm=Callback::new(move |()| {
                             let id = id.clone();
                             handing.set(true);
