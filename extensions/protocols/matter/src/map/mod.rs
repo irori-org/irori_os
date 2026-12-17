@@ -567,6 +567,7 @@ pub fn describe(fabric: u64, node: &Node, updates: bool) -> Described {
             };
             Mapped {
                 description: EntityDescription {
+                    room_of: None,
                     table: None,
                     description: None,
                     unique_id: UniqueId::try_from(format!("{device}-{endpoint}-{key}"))

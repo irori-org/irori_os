@@ -15,6 +15,7 @@ pub fn describe(
     entity: &ListEntitiesLockResponse,
 ) -> Result<EntityDescription, ProtocolError> {
     Ok(EntityDescription {
+        room_of: None,
         table: None,
         description: None,
         unique_id: entity_id(device, EntityKind::Lock, entity.key)?,

@@ -324,6 +324,14 @@ fn page(
         });
     let has_camera = !cameras.is_empty();
     let also_has = also_has(&shape.unmodeled);
+    let crate::Session(session) = expect_context::<crate::Session>();
+    let owner = session.with_untracked(|s| s.as_ref().is_none_or(|s| s.owner));
+    // Only the owner makes helpers, and only a switch can be shown as something else.
+    let show_as = (owner
+        && entities
+            .iter()
+            .any(|entity| matches!(entity.capabilities, Capabilities::Switch(_))))
+    .then(ShowAs::new);
     let subtitle = [device.manufacturer.clone(), device.model.clone()]
         .into_iter()
         .flatten()
@@ -714,6 +722,7 @@ fn page(
                             controls=controls
                             trouble=trouble
                             editing=editing
+                            show_as=show_as
                         />
                     }
                 };
@@ -752,7 +761,113 @@ fn page(
             }}
             {also_has.map(|text| view! { <p class="muted small">{text}</p> })}
         </section>
+        {show_as.map(ShowAs::window)}
     }
+}
+
+/// "Show as a light": a switch that powers a lamp becomes a light of its own, a `switch_as`
+/// helper, made in the Helpers builder filled in from the switch. A switch that already is
+/// one says so instead.
+#[derive(Debug, Clone, Copy)]
+struct ShowAs {
+    /// Which switches are shown as what: the helpers as `GET /api/helpers` lists them.
+    helpers: RwSignal<Vec<api::ListedHelper>>,
+    /// The switch being shown as something, while the builder is open.
+    picking: RwSignal<Option<Entity>>,
+}
+
+impl ShowAs {
+    fn new() -> Self {
+        let show = Self {
+            helpers: RwSignal::new(Vec::new()),
+            picking: RwSignal::new(None),
+        };
+        show.load();
+        show
+    }
+
+    fn load(self) {
+        spawn_local(async move {
+            if let Ok(helpers) = api::fetch_helpers().await {
+                self.helpers.try_set(helpers);
+            }
+        });
+    }
+
+    /// What `switch` is already shown as: the entities of the helpers made from it.
+    fn shown(self, switch: &EntityId) -> Vec<String> {
+        self.helpers.with(|helpers| shown_from(helpers, switch))
+    }
+
+    /// Under the switch's name: what it is shown as, or the button to show it as a light.
+    fn line(self, entity: &Entity) -> AnyView {
+        let entity = entity.clone();
+        (move || {
+            let shown = self.shown(&entity.id);
+            if shown.is_empty() {
+                let entity = entity.clone();
+                view! {
+                    <button
+                        type="button"
+                        class="quiet-button show-as"
+                        title="Make a light (or a fan, cover, valve, lock or siren) that turns this \
+                               switch on and off. It is in the switch's room and joins light \
+                               groups."
+                        on:click=move |_| self.picking.set(Some(entity.clone()))
+                    >
+                        "Show as a light…"
+                    </button>
+                }
+                .into_any()
+            } else {
+                view! {
+                    <span class="muted small show-as">
+                        "Shown as "{shown.join(", ")}
+                    </span>
+                }
+                .into_any()
+            }
+        })
+        .into_any()
+    }
+
+    /// The Helpers builder, filled in from the switch being shown.
+    fn window(self) -> impl IntoView {
+        move || {
+            self.picking.get().map(|switch| {
+                let start = serde_json::json!({
+                    "kind": "switch_as",
+                    "name": switch.name.as_str(),
+                    "settings": {"switch": switch.id.to_string(), "as": "light"},
+                });
+                view! {
+                    <crate::modal::Modal
+                        title=format!("Show {} as a light", switch.name)
+                        on_close=move || self.picking.set(None)
+                        wide=true
+                    >
+                        <devices::builder::HelperBuilder
+                            start=start
+                            on_added=move || {
+                                self.picking.set(None);
+                                self.load();
+                            }
+                        />
+                    </crate::modal::Modal>
+                }
+            })
+        }
+    }
+}
+
+/// The entities of the `switch_as` helpers made from `switch`.
+fn shown_from(helpers: &[api::ListedHelper], switch: &EntityId) -> Vec<String> {
+    helpers
+        .iter()
+        .filter(|helper| helper.kind == "switch_as")
+        .filter(|helper| helper.switch.as_deref() == Some(switch.as_str()))
+        .filter_map(|helper| helper.entity_id.clone())
+        .collect()
 }
 
 /// A "?" beside a name: what the thing is, in a bubble that grows out of it on hover, focus or
@@ -936,6 +1051,9 @@ fn EntityRow(
     /// A camera's own card: its picture always shown under it, with no history to roll down.
     #[prop(optional)]
     fixed: bool,
+    /// For a switch: what it is shown as, or the button to show it as a light.
+    #[prop(default = None)]
+    show_as: Option<ShowAs>,
 ) -> impl IntoView {
     let live = expect_context::<crate::Live>();
     let id = entity.id.clone();
@@ -1040,6 +1158,9 @@ fn EntityRow(
                 <span class="names">
                     <span class="name-line">{names}{about_button}</span>
                     <span class="id" title=shown_id.clone()>{shown_id.clone()}</span>
+                    {show_as
+                        .filter(|_| matches!(entity.capabilities, Capabilities::Switch(_)))
+                        .map(|show| show.line(&entity))}
                 </span>
                 {move || offline.get().then(|| view! { <span class="badge">"offline"</span> })}
                 {control}
@@ -2266,6 +2387,25 @@ mod tests {
 
     /// The table's Time column shows the clock part of the server's UTC timestamps, not the
     /// date-long string that would crowd the column.
+    /// A switch is shown as what its `switch_as` helpers make, and nothing else counts.
+    #[test]
+    fn a_switch_is_shown_as_what_its_switch_as_helpers_make() {
+        let listed = |kind: &str, entity: &str, switch: Option<&str>| api::ListedHelper {
+            kind: kind.to_owned(),
+            entity_id: Some(entity.to_owned()),
+            switch: switch.map(str::to_owned),
+        };
+        let helpers = [
+            listed("switch_as", "light.hall_lamp", Some("switch.wall_1")),
+            listed("switch_as", "fan.attic", Some("switch.wall_2")),
+            listed("groups", "switch.all", None),
+        ];
+        let wall_1 = EntityId::try_from("switch.wall_1").expect("valid");
+        assert_eq!(shown_from(&helpers, &wall_1), ["light.hall_lamp"]);
+        let wall_3 = EntityId::try_from("switch.wall_3").expect("valid");
+        assert!(shown_from(&helpers, &wall_3).is_empty());
+    }
+
     #[test]
     fn clock_time_shows_the_clock_part() {
         let at: Timestamp = "2026-09-16T10:00:01.123Z"
