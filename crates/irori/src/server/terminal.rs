@@ -113,11 +113,17 @@ impl Terminals {
 
     fn seat(&self) -> Option<Seat> {
         let open = self.open.clone();
-        open.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-            (n < MOST_OPEN).then_some(n + 1)
-        })
-        .ok()?;
-        Some(Seat(open))
+        // A compare-and-swap loop: the update helper was renamed between Rust releases.
+        let mut now = open.load(Ordering::SeqCst);
+        loop {
+            if now >= MOST_OPEN {
+                return None;
+            }
+            match open.compare_exchange(now, now + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Some(Seat(open)),
+                Err(seen) => now = seen,
+            }
+        }
     }
 }
 
