@@ -1704,8 +1704,7 @@ pub fn Section() -> impl IntoView {
             busy.set(false);
         });
     };
-    // How one connection stands, under its own fields: its state, and for one that is set up,
-    // the ways to make it the default or take it away.
+    // Why a set-up connection does not work, under its own fields.
     let connection_state = move |id: &'static str| {
         move || {
             let status = status()?;
@@ -1727,19 +1726,8 @@ pub fn Section() -> impl IntoView {
                     .into_any()
                 });
             };
-            let default = status.mode == id;
-            let words = match (one.ready, default) {
-                (false, _) => one.detail.clone(),
-                (true, true) if status.detail.is_empty() => "The default.".to_owned(),
-                (true, true) => format!("The default. {}", status.detail),
-                (true, false) => "Set up. You can select it in a chat.".to_owned(),
-            };
-            Some(
-                view! {
-                    <p class="assistant-detail" class:ok=one.ready>{words}</p>
-                }
-                .into_any(),
-            )
+            // A connection that works says nothing here: the Connections list shows it.
+            (!one.ready).then(|| view! { <p class="assistant-detail">{one.detail}</p> }.into_any())
         }
     };
     let ollama_up = move || status().is_some_and(|status| status.ollama == "up");
@@ -1817,6 +1805,9 @@ pub fn Section() -> impl IntoView {
                  Ask opens this section."
             </p>
             {move || trouble.get().map(|why| view! { <p class="banner">{why}</p> })}
+            // Each tab sets up one source of answers. What follows the box is for all of them.
+            <div class="assistant-setup">
+            <span class="label">"SET UP A CONNECTION"</span>
             <div
                 class="modes"
                 role="radiogroup"
@@ -2514,6 +2505,7 @@ pub fn Section() -> impl IntoView {
                 }
                 .into_any(),
             }}
+            </div>
             // Which of the set-up connections a chat can use, and which answers first.
             {move || {
                 let status = status().filter(|status| {
@@ -2565,7 +2557,7 @@ pub fn Section() -> impl IntoView {
                             }).collect_view()}
                         </ul>
                         <p class="muted small">
-                            "A chat can use any of these. The default answers first. Anybody who \
+                            "A chat can use any of the connections set up above. The default answers first. Anybody who \
                              can ask a question can select any of them, including a cloud model \
                              that costs you money."
                         </p>
@@ -2595,7 +2587,8 @@ pub fn Section() -> impl IntoView {
                     ></textarea>
                 </label>
                 <p class="muted small">
-                    "Instructions the assistant reads before every question, in every chat: \
+                    "Instructions the assistant reads before every question, in every chat and \
+                     with every connection: \
                      answer style, names to use and priorities. They do not give it control of \
                      devices. For a local model, they use part of the context."
                 </p>
