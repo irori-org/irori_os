@@ -35,6 +35,12 @@ pub(crate) const DEMAND_BELOW: f64 = 0.3;
 pub(crate) const SETTLE_SECONDS: f64 = 60.0;
 /// The least time between two switches of the heater, so a boiler is not cycled on and off.
 pub(crate) const HEATER_SECONDS: f64 = 60.0;
+/// How long after starting a correction is taken as provisional: see [`Sent::started`].
+const STARTUP_SECONDS: f64 = 300.0;
+
+fn half_a_minute() -> f64 {
+    30.0
+}
 
 fn ten_minutes() -> f64 {
     600.0
@@ -60,9 +66,9 @@ pub struct RoomThermostat {
     #[serde(default = "ten_minutes")]
     pub min_interval: f64,
     /// How long, in seconds, a window has to stay open before the heating goes off: a door
-    /// that is only walked through then costs the valves nothing. None unless said; it is
-    /// acted on within a minute of running out.
-    #[serde(default)]
+    /// that is only walked through then costs the valves nothing. 30 seconds unless said; it
+    /// is acted on within a minute of running out.
+    #[serde(default = "half_a_minute")]
     pub window_delay: f64,
 }
 
@@ -215,6 +221,10 @@ pub(crate) struct Sent {
     /// The target a person had set when the valves were last steered: a new one is sent at
     /// once, not held back like a correction.
     pub asked: Option<f64>,
+    /// When steering started (the helpers started, or the thermostat was made). Until the
+    /// readings it starts from have all been reported again, they may be of different ages, so
+    /// a correction sent in the first `STARTUP_SECONDS` is only held back a minute.
+    pub started: Option<Timestamp>,
 }
 
 /// What it comes to now: its own state, a problem to show beside it, and what to send.
@@ -287,6 +297,7 @@ pub(crate) fn decide(
         })
         .collect();
     let heating = setting.heating && open.is_empty();
+    let started = *sent.started.get_or_insert(now);
     let newly_asked = sent.asked.is_some_and(|asked| asked != setting.target);
     // Whether a valve's write had to wait: then the new target still counts as new next time.
     // While nothing heats (off, a window open), no target is sent, so it waits too.
@@ -332,14 +343,14 @@ pub(crate) fn decide(
             .state
             .target_temperature
             .is_none_or(|now| (now - target).abs() >= valve.step / 2.0);
-        // A correction waits `min_interval`; a target a person just set only waits for the
-        // last write to have been reported.
-        let hold = if newly_asked {
-            SETTLE_SECONDS
-        } else {
-            spec.min_interval.max(SETTLE_SECONDS)
-        };
+        // A correction waits `min_interval`; a target a person just set, or a correction made
+        // just after starting, only waits for the last write to have been reported.
         let recently = sent.targets.get(valve.id).is_some_and(|(at, last)| {
+            let hold = if newly_asked || maths::seconds(started, *at) < STARTUP_SECONDS {
+                SETTLE_SECONDS
+            } else {
+                spec.min_interval.max(SETTLE_SECONDS)
+            };
             since(*at) < hold
                 || ((*last - target).abs() < valve.step / 2.0 && since(*at) < SETTLE_SECONDS)
         });
@@ -626,7 +637,11 @@ mod tests {
     #[test]
     fn valve_writes_are_held_back_to_save_their_batteries() {
         let mut room = Room::new(Some(18.0), false, true);
-        let mut sent = Sent::default();
+        // Steering for an hour already, so this is no provisional start.
+        let mut sent = Sent {
+            started: Some(at(-3600)),
+            ..Sent::default()
+        };
         assert_eq!(room.decide(TWENTY, &mut sent, at(0)).commands.len(), 2);
         // Asked again before the valves report: nothing.
         assert!(room.decide(TWENTY, &mut sent, at(10)).commands.is_empty());
@@ -665,8 +680,11 @@ mod tests {
         );
         // Back at 20, and the valves report what was sent first: a change smaller than half a
         // step is no change.
-        sent = Sent::default();
-        sent.asked = Some(20.0);
+        sent = Sent {
+            started: Some(at(-3600)),
+            asked: Some(20.0),
+            ..Sent::default()
+        };
         sent.targets.insert(id("climate.valve_a"), (at(601), 24.0));
         sent.targets.insert(id("climate.valve_b"), (at(601), 23.0));
         room.set("climate.valve_a", valve(HvacMode::Heat, 23.1, 24.0, None));
@@ -721,6 +739,57 @@ mod tests {
                 r#"switch.boiler turn_on {}"#,
             ]
         );
+    }
+
+    /// Just after starting, the room's reading may be older than the valve's: a correction
+    /// from them is held back only a minute, so a fresh reading can put it right.
+    #[test]
+    fn a_correction_just_after_starting_is_put_right_soon() {
+        let mut room = Room::new(Some(18.0), false, true);
+        let mut sent = Sent::default();
+        assert_eq!(room.decide(TWENTY, &mut sent, at(0)).commands.len(), 2);
+        room.set("climate.valve_a", valve(HvacMode::Heat, 23.0, 25.0, None));
+        room.set("climate.valve_b", valve(HvacMode::Heat, 22.0, 24.0, None));
+        room.set(
+            "sensor.room",
+            State::Sensor(SensorState {
+                value: SensorValue::Number(21.0),
+            }),
+        );
+        let targets = |decision: &Decision| {
+            told(decision)
+                .into_iter()
+                .filter(|line| line.contains("set_temperature"))
+                .collect::<Vec<_>>()
+        };
+        assert!(targets(&room.decide(TWENTY, &mut sent, at(30))).is_empty());
+        assert_eq!(
+            targets(&room.decide(TWENTY, &mut sent, at(61))),
+            [
+                r#"climate.valve_a set_temperature {"temperature":22.0}"#,
+                r#"climate.valve_b set_temperature {"temperature":21.0}"#,
+            ]
+        );
+        // Once a write is made past the start, the next correction waits `min_interval`.
+        room.set("climate.valve_a", valve(HvacMode::Heat, 23.0, 22.0, None));
+        room.set("climate.valve_b", valve(HvacMode::Heat, 22.0, 21.0, None));
+        room.set(
+            "sensor.room",
+            State::Sensor(SensorState {
+                value: SensorValue::Number(19.0),
+            }),
+        );
+        assert_eq!(targets(&room.decide(TWENTY, &mut sent, at(400))).len(), 2);
+        room.set("climate.valve_a", valve(HvacMode::Heat, 23.0, 24.0, None));
+        room.set("climate.valve_b", valve(HvacMode::Heat, 22.0, 23.0, None));
+        room.set(
+            "sensor.room",
+            State::Sensor(SensorState {
+                value: SensorValue::Number(18.0),
+            }),
+        );
+        assert!(targets(&room.decide(TWENTY, &mut sent, at(700))).is_empty());
+        assert_eq!(targets(&room.decide(TWENTY, &mut sent, at(1001))).len(), 2);
     }
 
     /// A target set while a window is open goes as soon as the window is closed, not after

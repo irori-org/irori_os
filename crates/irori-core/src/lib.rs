@@ -2280,7 +2280,13 @@ impl Core {
         let events = {
             let mut home = write(&self.0.home);
             let mut events = f(&mut home, &stamp)?;
-            events.extend(home.follow_rooms());
+            // A reading moves no room: only a change to the registry can.
+            if events
+                .iter()
+                .any(|event| !matches!(event, Event::StateChanged { .. }))
+            {
+                events.extend(home.follow_rooms());
+            }
             events
         };
         self.keep_known();

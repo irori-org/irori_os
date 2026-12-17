@@ -589,7 +589,7 @@ pub(crate) const HELPER_KINDS: [HelperKind; 23] = [
                 demand. Home Assistant's Better Thermostat.",
         example: "Living room heating",
         shelf: Shelf::Worked,
-        start: r#"{"valves": [], "windows": [], "min_interval": 600, "window_delay": 0}"#,
+        start: r#"{"valves": [], "windows": [], "min_interval": 600, "window_delay": 30}"#,
         fields: &[
             field(
                 "valves",
@@ -613,7 +613,7 @@ pub(crate) const HELPER_KINDS: [HelperKind; 23] = [
             ),
             field(
                 "min_interval",
-                "Least time between target changes sent to a valve",
+                "Minimum time between target changes sent to a valve",
                 Widget::Seconds,
             ),
             field(
