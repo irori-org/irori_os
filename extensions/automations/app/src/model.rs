@@ -59,8 +59,33 @@ pub fn in_anchor(at: [f64; 2]) -> [f64; 2] {
     [at[0], at[1] + HEAD_H / 2.0]
 }
 
-/// A wire's curve, from `a` to `b`.
+/// A wire's curve, from `a` to `b`. One going back to a step further left (round a circle)
+/// loops down under both nodes rather than cutting through them.
 pub fn curve(a: [f64; 2], b: [f64; 2]) -> String {
+    if b[0] < a[0] - 20.0 {
+        // `b` is the head of its node: go below that node's usual height as well as `a`.
+        let low = a[1].max(b[1] + 120.0) + 40.0;
+        let r = 40.0;
+        return format!(
+            "M {} {} C {} {}, {} {}, {} {} L {} {} C {} {}, {} {}, {} {}",
+            a[0],
+            a[1],
+            a[0] + r * 1.5,
+            a[1],
+            a[0] + r * 1.5,
+            low,
+            a[0],
+            low,
+            b[0],
+            low,
+            b[0] - r * 1.5,
+            low,
+            b[0] - r * 1.5,
+            b[1],
+            b[0],
+            b[1]
+        );
+    }
     let pull = ((b[0] - a[0]).abs() / 2.0).max(60.0);
     format!(
         "M {} {} C {} {}, {} {}, {} {}",
@@ -77,6 +102,7 @@ pub fn curve(a: [f64; 2], b: [f64; 2]) -> String {
 
 /// Every node's position: its own, or one worked out from how far it is from a trigger.
 pub fn positions(flow: &Flow) -> BTreeMap<NodeId, [f64; 2]> {
+    let back = back_wires(flow);
     let mut depth: BTreeMap<NodeId, usize> = BTreeMap::new();
     let mut queue: VecDeque<NodeId> = flow
         .nodes
@@ -94,7 +120,13 @@ pub fn positions(flow: &Flow) -> BTreeMap<NodeId, [f64; 2]> {
             break;
         }
         let here = depth.get(&id).copied().unwrap_or(0);
-        for wire in flow.wires.iter().filter(|wire| wire.from.node == id) {
+        // A wire going back round a circle doesn't push its step further right.
+        for (_, wire) in flow
+            .wires
+            .iter()
+            .enumerate()
+            .filter(|(i, wire)| wire.from.node == id && !back.contains(i))
+        {
             let next = here + 1;
             if depth.get(&wire.to).is_none_or(|d| *d < next) && next < 64 {
                 depth.insert(wire.to.clone(), next);
@@ -116,6 +148,46 @@ pub fn positions(flow: &Flow) -> BTreeMap<NodeId, [f64; 2]> {
             (id.clone(), at)
         })
         .collect()
+}
+
+/// The wires that go back round a circle, by index: walking from the triggers, each wire that
+/// leads to a step still on the way there.
+pub fn back_wires(flow: &Flow) -> BTreeSet<usize> {
+    fn walk<'a>(
+        flow: &'a Flow,
+        id: &'a NodeId,
+        on_path: &mut BTreeSet<&'a NodeId>,
+        done: &mut BTreeSet<&'a NodeId>,
+        back: &mut BTreeSet<usize>,
+    ) {
+        on_path.insert(id);
+        for (i, wire) in flow.wires.iter().enumerate() {
+            if &wire.from.node != id {
+                continue;
+            }
+            if on_path.contains(&wire.to) {
+                back.insert(i);
+            } else if !done.contains(&wire.to) && flow.nodes.contains_key(&wire.to) {
+                walk(flow, &wire.to, on_path, done, back);
+            }
+        }
+        on_path.remove(id);
+        done.insert(id);
+    }
+    let mut back = BTreeSet::new();
+    let mut done = BTreeSet::new();
+    let starts = flow
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.is_trigger())
+        .chain(flow.nodes.iter().filter(|(_, node)| !node.is_trigger()))
+        .map(|(id, _)| id);
+    for id in starts {
+        if !done.contains(id) {
+            walk(flow, id, &mut BTreeSet::new(), &mut done, &mut back);
+        }
+    }
+    back
 }
 
 /// The draft a suggestion becomes, and the flow Discard puts back.
@@ -1214,6 +1286,38 @@ mod tests {
             serde_json::json!({ "id": "f", "name": "F", "nodes": nodes, "wires": wires }),
         )
         .expect("a flow")
+    }
+
+    #[test]
+    fn steps_round_a_circle_are_laid_out_left_to_right_once() {
+        // start → on → off → more, and more's `yes` goes back to on.
+        let f = flow(
+            &[
+                ("start", "trigger"),
+                ("on", "act"),
+                ("off", "act"),
+                ("more", "gate"),
+                ("done", "act"),
+            ],
+            &[
+                ["start", "on"],
+                ["on", "off"],
+                ["off", "more"],
+                ["more:yes", "on"],
+                ["more:no", "done"],
+            ],
+        );
+        assert_eq!(back_wires(&f), BTreeSet::from([3]));
+        let at = positions(&f);
+        let column =
+            |id: &str| ((at[&id.parse::<NodeId>().expect("valid")][0] - 40.0) / 280.0) as usize;
+        assert_eq!(
+            ["start", "on", "off", "more", "done"].map(column),
+            [0, 1, 2, 3, 4]
+        );
+        // Going back loops under the nodes rather than through them.
+        assert!(curve([900.0, 100.0], [300.0, 60.0]).contains(" L "));
+        assert!(!curve([300.0, 100.0], [900.0, 60.0]).contains(" L "));
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Flows that run flows (`docs/specs/flows.md` §2.2, issue #151): checks, runs, traces, dry
-//! runs and restarts.
+//! Flows that run flows, repeats, and steps that go round in a circle (`docs/specs/flows.md`
+//! F1 and §2.2.2, issue #151): checks, runs, traces, dry runs and restarts.
 
 use std::collections::BTreeMap;
 
@@ -1139,4 +1139,186 @@ fn a_dry_run_repeats_dry() {
     assert_eq!(step.called.len(), 3);
     assert!(step.called.iter().all(|r| r.test == Some(TestKind::Dry)));
     assert_eq!(step.note.as_deref(), Some("ran 3 times"));
+}
+
+// --- Circles --------------------------------------------------------------------------------
+
+/// Blinks the hall light `times` times by going round a circle: on, wait, off, wait, count, and
+/// back to on while the count is below `times`.
+fn blinking(times: u32) -> Flow {
+    flow(json!({
+        "id": "blinking", "name": "Blinking",
+        "nodes": {
+            "motion": { "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } },
+            "start": { "type": "set", "name": "count", "expr": "0" },
+            "on": { "type": "call", "service": "light.turn_on", "entity": LIGHT },
+            "lit": { "type": "delay", "for": "1s" },
+            "off": { "type": "call", "service": "light.turn_off", "entity": LIGHT },
+            "dark": { "type": "delay", "for": "1s" },
+            "count": { "type": "set", "name": "count", "expr": "var('count') + 1" },
+            "more": { "type": "gate", "condition": { "type": "expr", "expr": format!("var('count') < {times}") } },
+            "done": { "type": "call", "service": "switch.turn_on", "entity": GUESTS }
+        },
+        "wires": [["motion", "start"], ["start", "on"], ["on", "lit"], ["lit", "off"],
+                  ["off", "dark"], ["dark", "count"], ["count", "more"], ["more:yes", "on"],
+                  ["more:no", "done"]]
+    }))
+}
+
+#[test]
+fn steps_can_go_round_a_circle_that_has_a_way_out() {
+    assert!(
+        check(&blinking(3), &[]).is_empty(),
+        "{:?}",
+        check(&blinking(3), &[])
+    );
+
+    // No way out: every port leads back round.
+    let mut stuck = serde_json::to_value(blinking(3)).expect("json");
+    stuck["wires"] = json!([
+        ["motion", "start"],
+        ["start", "on"],
+        ["on", "lit"],
+        ["lit", "off"],
+        ["off", "dark"],
+        ["dark", "on"]
+    ]);
+    for gone in ["count", "more", "done"] {
+        stuck["nodes"].as_object_mut().expect("nodes").remove(gone);
+    }
+    let stuck: Flow = serde_json::from_value(stuck).expect("a flow");
+    // Only the step limit would end it: a warning, not a refusal.
+    let problems = check(&stuck, &[]);
+    assert!(errors(&problems).is_empty(), "{problems:?}");
+    let errors: Vec<String> = problems.iter().map(|p| p.message.clone()).collect();
+    assert!(
+        errors.iter().any(|e| e
+            .starts_with("these steps go round in a circle with no way out (dark, lit, off, on)")),
+        "{errors:?}"
+    );
+    // A failure isn't a way out: an unwired `error` port only ends the run when a call fails.
+    assert!(errors.iter().all(|e| !e.contains("join")), "{errors:?}");
+
+    // A join can't sit in a circle.
+    let mut joined = serde_json::to_value(blinking(3)).expect("json");
+    joined["nodes"]["meet"] = json!({ "type": "join", "mode": "first" });
+    joined["wires"] = json!([
+        ["motion", "start"],
+        ["start", "meet"],
+        ["meet", "on"],
+        ["on", "lit"],
+        ["lit", "off"],
+        ["off", "dark"],
+        ["dark", "count"],
+        ["count", "more"],
+        ["more:yes", "meet"],
+        ["more:no", "done"]
+    ]);
+    let joined: Flow = serde_json::from_value(joined).expect("a flow");
+    assert!(
+        errors_of(&joined, &[])
+            .iter()
+            .any(|e| e.starts_with("a join can't be part of a circle of steps")),
+        "{:?}",
+        errors_of(&joined, &[])
+    );
+
+    // A variable set only further round the circle isn't set the first time round.
+    let mut late = serde_json::to_value(blinking(3)).expect("json");
+    late["nodes"]["on"] = json!({ "type": "call", "service": "light.turn_on", "entity": LIGHT,
+                                  "data": { "brightness_pct": { "expr": "var('level')" } } });
+    late["nodes"]["count"] = json!({ "type": "set", "name": "level", "expr": "50" });
+    late["nodes"]["more"] =
+        json!({ "type": "gate", "condition": { "type": "expr", "expr": "var('count') < 3" } });
+    let late: Flow = serde_json::from_value(late).expect("a flow");
+    assert!(
+        errors_of(&late, &[]).contains(
+            &"var('level') is not set on every path that reaches here; set it earlier on each of them"
+                .to_owned()
+        ),
+        "{:?}",
+        errors_of(&late, &[])
+    );
+}
+
+#[test]
+fn a_run_goes_round_its_circle_until_the_way_out() {
+    let mut engine = engine_on(&[blinking(3)]);
+    change(&mut engine, flag(MOTION, true, 10));
+    let mut calls = Vec::new();
+    let mut done = Vec::new();
+    for second in 10..20 {
+        engine.advance(at(second));
+        let (c, d) = effects(&mut engine, at(second));
+        calls.extend(c);
+        done.extend(d);
+    }
+    assert_eq!(
+        services(&calls),
+        [
+            "light.turn_on",
+            "light.turn_off",
+            "light.turn_on",
+            "light.turn_off",
+            "light.turn_on",
+            "light.turn_off",
+            "switch.turn_on"
+        ]
+    );
+    let record = &done[0];
+    assert_eq!(record.outcome, Some(Outcome::Completed));
+    // Each time round is in the trace, in order.
+    let ons = record
+        .steps
+        .iter()
+        .filter(|s| s.node.as_str() == "on")
+        .count();
+    assert_eq!(ons, 3);
+    assert_eq!(record.steps.last().map(|s| s.node.as_str()), Some("done"));
+}
+
+#[test]
+fn a_circle_that_never_takes_its_way_out_ends_at_the_step_limit() {
+    // The way out is there, but the count never reaches it.
+    let mut endless = serde_json::to_value(blinking(3)).expect("json");
+    endless["nodes"]["count"] = json!({ "type": "set", "name": "count", "expr": "0" });
+    endless["nodes"]["lit"] = json!({ "type": "set", "name": "x", "expr": "1" });
+    endless["nodes"]["dark"] = json!({ "type": "set", "name": "y", "expr": "1" });
+    let endless: Flow = serde_json::from_value(endless).expect("a flow");
+    let mut engine = engine_on(&[endless]);
+    change(&mut engine, flag(MOTION, true, 10));
+    let (calls, done) = effects(&mut engine, at(10));
+    assert!(calls.len() > 50, "{}", calls.len());
+    let Some(Outcome::Error { message, .. }) = &done[0].outcome else {
+        panic!("{:?}", done[0].outcome);
+    };
+    assert_eq!(
+        message,
+        "the run took more than 256 steps; paths multiply, or go round a circle, too many times"
+    );
+}
+
+#[test]
+fn a_run_waiting_partway_round_a_circle_carries_on_across_a_restart() {
+    let mut engine = engine_on(&[blinking(2)]);
+    change(&mut engine, flag(MOTION, true, 10));
+    let _ = effects(&mut engine, at(10));
+    engine.advance(at(11));
+    let _ = effects(&mut engine, at(11));
+    engine.advance(at(12));
+    let (calls, _) = effects(&mut engine, at(12));
+    // Second time round: on again, then waiting at `lit`.
+    assert_eq!(services(&calls), ["light.turn_on"]);
+    let saved = kept(&mut engine, at(12));
+    let mut engine = restarted(&[blinking(2)], saved, at(12));
+    let mut calls = Vec::new();
+    let mut done = Vec::new();
+    for second in 12..20 {
+        engine.advance(at(second));
+        let (c, d) = effects(&mut engine, at(second));
+        calls.extend(c);
+        done.extend(d);
+    }
+    assert_eq!(services(&calls), ["light.turn_off", "switch.turn_on"]);
+    assert_eq!(done[0].outcome, Some(Outcome::Completed));
 }

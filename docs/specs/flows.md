@@ -17,7 +17,7 @@ is a graph, not a list.
 
 | # | Decision | Why |
 |---|---|---|
-| F1 | **A flow is a directed acyclic graph** of nodes and wires, drawn freely on a canvas. Flows that run other flows (§2.2.2) don't run in a ring either. | Several triggers, branches, parallel paths and merges fit in one picture (pillar 1). Acyclic keeps every run finite and every trace readable. |
+| F1 | **A flow is a directed graph** of nodes and wires, drawn freely on a canvas. A wire may lead back to an earlier step, so steps can go round a **circle** (§2.3.1): blink a light while a door is open, retry until something answers. A run takes at most 256 steps however it goes round; a circle with no way out is warned about. Flows that run other flows (§2.2.2) don't run each other in a ring. | Several triggers, branches, parallel paths, merges and loops fit in one picture (pillar 1). The step limit keeps every run finite; the trace lists each time round in order. |
 | F2 | **One trigger firing is one run.** Every path it takes carries the same `run_id`. | A trace is one object with one outcome, even when paths fork (pillar 4). |
 | F3 | **Mode is per flow**: `single` (default), `restart`, `queued { max }`, `parallel { max }`, max 1–32. | Same as rules.md K7. With several triggers, a door-open firing in `restart` cancels the motion run's wait: one flow, one thing going on. |
 | F4 | **Fork is implicit, merge is explicit.** A port with several wires runs them all. Paths that forked meet again only through a `join` (`all` or `first`); the validator warns otherwise. Paths that split at *different ports of one exclusive node* (a gate's yes/no, a wait's matched/timeout, a switch's cases) never both run, so they rejoin freely. | Node-RED's "a node runs once per message that arrives" is what multiplies runs nobody meant to have. |
@@ -186,9 +186,9 @@ of another flow runs it:
   round starts only when the one before ended by `out`; a round that ends in an error ends the
   repeat by `error` ("round 2: …"). In the step's inputs and `until`, `var('round')` is the
   round (the one starting, for inputs; the one just ended, for `until`), and each round's run
-  has it too. Every round's record goes into the step, in order. This is the only loop: the
-  graph stays acyclic (F1), and the shared step budget (§2.3) bounds a repeat as it does any
-  run.
+  has it too. Every round's record goes into the step, in order. The shared step budget
+  (§2.3) bounds a repeat as it does any run. Steps in one flow can also go round a circle
+  (§2.3.1); a repeat is the way to loop over a whole other flow.
 - **No rings, not too deep.** Flows that run each other in a ring are refused, naming the ring.
   At most **5** flows run one inside another below a run a trigger started, checked when a flow
   is checked and again when a step runs.
@@ -208,7 +208,7 @@ of another flow runs it:
      path that didn't arrive.
 5. The run ends when no token is left: `completed`, or `error` if a token ended at an unwired
    `error` port, or `stopped` by a `stop` node. A run takes at most **256 steps**; the 257th ends
-   it with `error` ("too many steps"), a guard against fan-out, since cycles can't exist. A run
+   it with `error` ("too many steps"), a guard against fan-out and circles gone round too often. A run
    and the runs its `run` steps start take at most **2,048 steps** together, for the same reason.
 7. A token arriving at a `run` step starts the called run (§2.2.2) and waits there until it ends,
    or until its last round ends.
@@ -217,6 +217,31 @@ of another flow runs it:
    with `cancelled`. A run that is waiting carries on across a restart (§6.1).
 
 Tokens run in a deterministic order: by time, then by the order they were created.
+
+#### 2.3.1 Circles
+
+A wire may go back to a step the run already passed, and the token runs that step again: a
+circle. Nothing else changes: each time round is more steps in the same run, in the trace in the
+order they ran, and the 256-step limit ends a run that goes round too often.
+
+```json
+"wires": [["motion", "start"], ["start", "on"], ["on", "lit"], ["lit", "off"], ["off", "dark"],
+          ["dark", "count"], ["count", "more"], ["more:yes", "on"], ["more:no", "done"]]
+```
+
+Here `count` adds one to `var('count')` and `more` checks `var('count') < 3`: the light blinks
+three times, then the run goes on to `done`.
+
+- **A way out.** A circle should have a port, other than `error`, that leads out of it or to no
+  wire (the path ends there), or a `stop`. Usually that's the other answer of a condition, or a
+  wait's `timeout`. A circle with none is a warning: only the step limit would end it.
+- **No joins in a circle.** A `join` lets a run's paths through once (§2.3, 4), so the second
+  time round would end there. A join inside a circle is refused.
+- **Variables.** "Set on every path" (§2.4) counts the paths in from outside the circle: the
+  first time round only those have been taken. A variable a step further round sets is not yet
+  set the first time, and reading it at the top of the circle is a problem.
+- **Merges** (F4) work as before: two paths of one run that forked and meet inside a circle
+  still need a join, and that join can't be in the circle, so put it before.
 
 ### 2.4 Variables
 
@@ -275,7 +300,8 @@ Any trigger can also be fired by hand (§7).
 Layer 3 graph checks:
 
 - every wire's nodes exist; its port exists on that node; no duplicate wires;
-- no cycles; nothing wired into a trigger; at least one trigger;
+- nothing wired into a trigger; at least one trigger;
+- a circle (§2.3.1) holds no `join`; one with no way out other than `error` is a warning;
 - every non-trigger node is reachable from a trigger (warning otherwise: "never runs");
 - a `join` has at least two incoming wires; a `join` with `all` has a `timeout`;
 - variables: set on every path before being read (§2.4), one type each; a callable flow's inputs
@@ -545,5 +571,5 @@ expressions 512 characters, durations 1 ms – 7 days (rules.md §4.3).
 
 ## 10. Not in this spec
 
-Loops other than a `run` step's repeat (§2.2.2); custom protocol services; events from protocols; backtests longer
+Custom protocol services; events from protocols; backtests longer
 than a day (C18). The shell tells a page the home changed (`docs/specs/automations.md` §B4).

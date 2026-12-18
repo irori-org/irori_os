@@ -10,6 +10,8 @@ use irori_flow_types::{
 use irori_rules::{ExprString, RegistryView, VarKind};
 use irori_types::RuleId;
 
+use crate::engine::MAX_STEPS;
+
 /// The other flows, as a flow's `run` steps see them (`docs/specs/flows.md` §4).
 pub trait Flows {
     /// The flow `id`, if the flow being checked may run it. `None` both for a flow that isn't
@@ -80,20 +82,14 @@ pub fn check_with(
     }
     // The rest walks the graph, which only makes sense once every wire joins real ports.
     if wires_ok {
-        if let Some(order) = topological(flow) {
-            check_reachable(flow, &mut problems);
-            check_joins(flow, &mut problems);
-            check_merges(flow, &mut problems);
-            let vars = check_vars(flow, &order, registry, &mut problems);
-            check_home(flow, registry, &vars, runs_the_home, &mut problems);
-            check_runs(flow, registry, &vars, flows, &mut problems);
-        } else {
-            problems.push(error(
-                None,
-                None,
-                "the wires go round in a circle; a flow has to run one way, from its triggers",
-            ));
-        }
+        let (order, back) = forward_order(flow);
+        check_reachable(flow, &mut problems);
+        check_joins(flow, &mut problems);
+        check_circles(flow, &mut problems);
+        check_merges(flow, &mut problems);
+        let vars = check_vars(flow, &order, &back, registry, &mut problems);
+        check_home(flow, registry, &vars, runs_the_home, &mut problems);
+        check_runs(flow, registry, &vars, flows, &mut problems);
     }
     problems.sort_by_key(|problem| std::cmp::Reverse(problem.severity));
     problems
@@ -412,10 +408,49 @@ fn check_wires(flow: &Flow, problems: &mut Vec<Problem>) -> bool {
     problems.len() == before
 }
 
-/// The nodes in an order where every wire goes forward, or `None` if the wires make a circle.
-pub fn topological(flow: &Flow) -> Option<Vec<NodeId>> {
+/// The nodes in an order where every wire goes forward, but for the wires that go back round a
+/// circle (F1), which are answered by their index in `flow.wires`. Which wire of a circle is the
+/// one going back is decided by walking from the triggers, so it is the one that closes it.
+pub fn forward_order(flow: &Flow) -> (Vec<NodeId>, BTreeSet<usize>) {
+    fn walk<'a>(
+        flow: &'a Flow,
+        id: &'a NodeId,
+        on_path: &mut BTreeSet<&'a NodeId>,
+        done: &mut BTreeSet<&'a NodeId>,
+        back: &mut BTreeSet<usize>,
+    ) {
+        on_path.insert(id);
+        for (i, wire) in flow.wires.iter().enumerate() {
+            if &wire.from.node != id {
+                continue;
+            }
+            if on_path.contains(&wire.to) {
+                back.insert(i);
+            } else if !done.contains(&wire.to) && flow.nodes.contains_key(&wire.to) {
+                walk(flow, &wire.to, on_path, done, back);
+            }
+        }
+        on_path.remove(id);
+        done.insert(id);
+    }
+    let mut back = BTreeSet::new();
+    let mut done = BTreeSet::new();
+    let starts = flow
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.is_trigger())
+        .chain(flow.nodes.iter().filter(|(_, node)| !node.is_trigger()))
+        .map(|(id, _)| id);
+    for id in starts {
+        if !done.contains(id) {
+            walk(flow, id, &mut BTreeSet::new(), &mut done, &mut back);
+        }
+    }
+
+    // With the wires going back left out, what's left runs one way.
+    let forward = |i: &usize| !back.contains(i);
     let mut incoming: BTreeMap<&NodeId, usize> = flow.nodes.keys().map(|id| (id, 0)).collect();
-    for wire in &flow.wires {
+    for (_, wire) in flow.wires.iter().enumerate().filter(|(i, _)| forward(i)) {
         if let Some(count) = incoming.get_mut(&wire.to) {
             *count += 1;
         }
@@ -428,7 +463,12 @@ pub fn topological(flow: &Flow) -> Option<Vec<NodeId>> {
     let mut order = Vec::new();
     while let Some(id) = ready.pop_front() {
         order.push(id.clone());
-        for wire in flow.wires.iter().filter(|wire| &wire.from.node == id) {
+        for (_, wire) in flow
+            .wires
+            .iter()
+            .enumerate()
+            .filter(|(i, wire)| forward(i) && &wire.from.node == id)
+        {
             if let Some(count) = incoming.get_mut(&wire.to) {
                 *count -= 1;
                 if *count == 0 {
@@ -437,7 +477,73 @@ pub fn topological(flow: &Flow) -> Option<Vec<NodeId>> {
             }
         }
     }
-    (order.len() == flow.nodes.len()).then_some(order)
+    (order, back)
+}
+
+/// Steps that go round in a circle (F1): a circle with no way out other than a failure is
+/// warned about, since only the step limit would end it; one can't hold a join, which lets a
+/// run's paths through only once.
+fn check_circles(flow: &Flow, problems: &mut Vec<Problem>) {
+    let reaches: BTreeMap<&NodeId, BTreeSet<NodeId>> =
+        flow.nodes.keys().map(|id| (id, reach(flow, id))).collect();
+    let reached = |from: &NodeId, to: &NodeId| reaches.get(from).is_some_and(|r| r.contains(to));
+    let mut seen: BTreeSet<NodeId> = BTreeSet::new();
+    for id in flow.nodes.keys() {
+        if seen.contains(id) {
+            continue;
+        }
+        let in_circle = flow
+            .wires
+            .iter()
+            .any(|wire| &wire.from.node == id && reached(&wire.to, id));
+        if !in_circle {
+            continue;
+        }
+        let circle: BTreeSet<NodeId> = flow
+            .nodes
+            .keys()
+            .filter(|other| reached(id, other) && reached(other, id))
+            .cloned()
+            .collect();
+        seen.extend(circle.iter().cloned());
+        for member in &circle {
+            if let Some(Node::Join { .. }) = flow.nodes.get(member) {
+                problems.push(error(
+                    Some(member),
+                    None,
+                    "a join can't be part of a circle of steps: it lets a run's paths through \
+                     once, so the second time round would end here",
+                ));
+            }
+        }
+        // A way out: a port, other than `error`, that leads out of the circle or nowhere (the
+        // path ends there), or a `stop`.
+        let way_out = circle.iter().any(|member| {
+            let Some(node) = flow.nodes.get(member) else {
+                return false;
+            };
+            matches!(node, Node::Stop { .. })
+                || node.ports().into_iter().any(|port| {
+                    port != Port::Error
+                        && flow
+                            .wires_from(member, &port)
+                            .all(|wire| !circle.contains(&wire.to))
+                })
+        });
+        if !way_out {
+            let names: Vec<&str> = circle.iter().map(NodeId::as_str).collect();
+            problems.push(warning(
+                circle.first(),
+                None,
+                format!(
+                    "these steps go round in a circle with no way out ({}); add one, such as a \
+                     condition whose other answer leaves the circle, or the run ends in an error \
+                     after {MAX_STEPS} steps",
+                    names.join(", ")
+                ),
+            ));
+        }
+    }
 }
 
 /// Every node reachable from `start`, `start` included.
@@ -583,6 +689,7 @@ fn node_exprs(node: &Node) -> Vec<&ExprString> {
 fn check_vars(
     flow: &Flow,
     order: &[NodeId],
+    back: &BTreeSet<usize>,
     registry: &impl RegistryView,
     problems: &mut Vec<Problem>,
 ) -> BTreeMap<String, VarKind> {
@@ -631,22 +738,29 @@ fn check_vars(
             }
         }
     }
-    // What's set on every path to each node: the intersection over the paths coming in.
+    // What's set on every path to each node: the intersection over the paths coming in. A wire
+    // going back round a circle is left out: its path went through here already, so it holds
+    // at least what was set here then, and the first time round it wasn't taken at all.
     let mut set_before: BTreeMap<&NodeId, BTreeSet<String>> = BTreeMap::new();
     for id in order {
-        let mut incoming = flow.wires_into(id).map(|wire| {
-            let mut set = set_before.get(&wire.from.node).cloned().unwrap_or_default();
-            match flow.nodes.get(&wire.from.node) {
-                Some(Node::Set { name, .. }) => {
-                    set.insert(name.as_str().to_owned());
+        let mut incoming = flow
+            .wires
+            .iter()
+            .enumerate()
+            .filter(|(i, wire)| &wire.to == id && !back.contains(i))
+            .map(|(_, wire)| {
+                let mut set = set_before.get(&wire.from.node).cloned().unwrap_or_default();
+                match flow.nodes.get(&wire.from.node) {
+                    Some(Node::Set { name, .. }) => {
+                        set.insert(name.as_str().to_owned());
+                    }
+                    Some(Node::Trigger {
+                        trigger: Trigger::Called {},
+                    }) => set.extend(called.keys().cloned()),
+                    _ => {}
                 }
-                Some(Node::Trigger {
-                    trigger: Trigger::Called {},
-                }) => set.extend(called.keys().cloned()),
-                _ => {}
-            }
-            set
-        });
+                set
+            });
         let first = incoming.next().unwrap_or_default();
         let before = incoming.fold(first, |all, set| all.intersection(&set).cloned().collect());
         set_before.insert(id, before);

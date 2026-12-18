@@ -1849,7 +1849,9 @@ impl Engine {
             if let Some(run) = self.runs.get_mut(run_id) {
                 run.error = Some((
                     node_id,
-                    format!("the run took more than {MAX_STEPS} steps; paths multiply too much"),
+                    format!(
+                        "the run took more than {MAX_STEPS} steps; paths multiply, or go round a circle, too many times"
+                    ),
                 ));
             }
             let tokens: Vec<u32> = self
