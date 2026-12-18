@@ -1223,6 +1223,28 @@ fn steps_can_go_round_a_circle_that_has_a_way_out() {
         errors_of(&joined, &[])
     );
 
+    // A second way into the circle comes back round to `a` without passing `set_x`. The walk
+    // starts at `motion`, so the wire from `g` back to `a` is the one closing the circle; a run
+    // from `zone` still takes it, and reads x unset.
+    let two_ways = flow(json!({
+        "id": "two_ways", "name": "Two ways in",
+        "nodes": {
+            "motion": { "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } },
+            "zone": { "type": "trigger", "trigger": { "type": "state", "entity": GUESTS, "to": true } },
+            "set_x": { "type": "set", "name": "x", "expr": "40" },
+            "a": { "type": "call", "service": "light.turn_on", "entity": LIGHT,
+                   "data": { "brightness_pct": { "expr": "var('x')" } } },
+            "b": { "type": "delay", "for": "1s" },
+            "g": { "type": "gate", "condition": { "type": "expr", "expr": "true" } }
+        },
+        "wires": [["motion", "set_x"], ["set_x", "a"], ["a", "b"], ["b", "g"], ["g:yes", "a"],
+                  ["zone", "b"]]
+    }));
+    assert_eq!(
+        errors_of(&two_ways, &[]),
+        ["var('x') is not set on every path that reaches here; set it earlier on each of them"]
+    );
+
     // A variable set only further round the circle isn't set the first time round.
     let mut late = serde_json::to_value(blinking(3)).expect("json");
     late["nodes"]["on"] = json!({ "type": "call", "service": "light.turn_on", "entity": LIGHT,
@@ -1321,4 +1343,27 @@ fn a_run_waiting_partway_round_a_circle_carries_on_across_a_restart() {
     }
     assert_eq!(services(&calls), ["light.turn_off", "switch.turn_on"]);
     assert_eq!(done[0].outcome, Some(Outcome::Completed));
+}
+
+#[test]
+fn a_caller_whose_called_run_wasnt_kept_ends_instead_of_waiting_for_ever() {
+    let mut engine = engine_on(&[glow("10m"), motion_glow()]);
+    change(&mut engine, flag(MOTION, true, 10));
+    let _ = effects(&mut engine, at(10));
+    let mut saved = kept(&mut engine, at(100));
+    // Only the caller is read back: the run it called is missing.
+    saved.retain(|s| s.parent().is_none());
+    assert_eq!(saved.len(), 1);
+
+    let mut engine = restarted(&[glow("10m"), motion_glow()], saved, at(300));
+    let (calls, done) = effects(&mut engine, at(300));
+    assert!(calls.is_empty(), "{calls:?}");
+    assert_eq!(done.len(), 1);
+    assert_eq!(
+        done[0].outcome,
+        Some(Outcome::Aborted {
+            reason: AbortReason::Interrupted
+        })
+    );
+    assert!(engine.active(None).is_empty());
 }

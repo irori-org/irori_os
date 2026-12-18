@@ -237,8 +237,9 @@ three times, then the run goes on to `done`.
   wait's `timeout`. A circle with none is a warning: only the step limit would end it.
 - **No joins in a circle.** A `join` lets a run's paths through once (§2.3, 4), so the second
   time round would end there. A join inside a circle is refused.
-- **Variables.** "Set on every path" (§2.4) counts the paths in from outside the circle: the
-  first time round only those have been taken. A variable a step further round sets is not yet
+- **Variables.** "Set on every path" (§2.4) counts every way into a step, the wire coming back
+  round the circle and each way in from outside it alike: a run can come in by any of them, and
+  the first time round it hasn't come back yet. A variable a step further round sets is not yet
   set the first time, and reading it at the top of the circle is a problem.
 - **Merges** (F4) work as before: two paths of one run that forked and meet inside a circle
   still need a join, and that join can't be in the circle, so put it before.

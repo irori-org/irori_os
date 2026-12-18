@@ -82,12 +82,12 @@ pub fn check_with(
     }
     // The rest walks the graph, which only makes sense once every wire joins real ports.
     if wires_ok {
-        let (order, back) = forward_order(flow);
+        let (order, _) = forward_order(flow);
         check_reachable(flow, &mut problems);
         check_joins(flow, &mut problems);
         check_circles(flow, &mut problems);
         check_merges(flow, &mut problems);
-        let vars = check_vars(flow, &order, &back, registry, &mut problems);
+        let vars = check_vars(flow, &order, registry, &mut problems);
         check_home(flow, registry, &vars, runs_the_home, &mut problems);
         check_runs(flow, registry, &vars, flows, &mut problems);
     }
@@ -689,7 +689,6 @@ fn node_exprs(node: &Node) -> Vec<&ExprString> {
 fn check_vars(
     flow: &Flow,
     order: &[NodeId],
-    back: &BTreeSet<usize>,
     registry: &impl RegistryView,
     problems: &mut Vec<Problem>,
 ) -> BTreeMap<String, VarKind> {
@@ -738,32 +737,64 @@ fn check_vars(
             }
         }
     }
-    // What's set on every path to each node: the intersection over the paths coming in. A wire
-    // going back round a circle is left out: its path went through here already, so it holds
-    // at least what was set here then, and the first time round it wasn't taken at all.
-    let mut set_before: BTreeMap<&NodeId, BTreeSet<String>> = BTreeMap::new();
-    for id in order {
-        let mut incoming = flow
-            .wires
-            .iter()
-            .enumerate()
-            .filter(|(i, wire)| &wire.to == id && !back.contains(i))
-            .map(|(_, wire)| {
-                let mut set = set_before.get(&wire.from.node).cloned().unwrap_or_default();
-                match flow.nodes.get(&wire.from.node) {
-                    Some(Node::Set { name, .. }) => {
-                        set.insert(name.as_str().to_owned());
-                    }
-                    Some(Node::Trigger {
-                        trigger: Trigger::Called {},
-                    }) => set.extend(called.keys().cloned()),
-                    _ => {}
-                }
-                set
+    // What's set on every path to each node: the intersection over the paths coming in,
+    // worked out until nothing changes, since wires may go round a circle. A node something
+    // leads into starts from everything and only loses what some path doesn't set; one nothing
+    // leads into (a trigger) has nothing set.
+    let everything: BTreeSet<String> = flow
+        .nodes
+        .values()
+        .filter_map(|node| match node {
+            Node::Set { name, .. } => Some(name.as_str().to_owned()),
+            _ => None,
+        })
+        .chain(called.keys().cloned())
+        .collect();
+    let set_after = |id: &NodeId, before: &BTreeSet<String>| {
+        let mut set = before.clone();
+        match flow.nodes.get(id) {
+            Some(Node::Set { name, .. }) => {
+                set.insert(name.as_str().to_owned());
+            }
+            Some(Node::Trigger {
+                trigger: Trigger::Called {},
+            }) => set.extend(called.keys().cloned()),
+            _ => {}
+        }
+        set
+    };
+    let mut set_before: BTreeMap<&NodeId, BTreeSet<String>> = order
+        .iter()
+        .map(|id| {
+            let fed = flow.wires.iter().any(|wire| &wire.to == id);
+            (
+                id,
+                if fed {
+                    everything.clone()
+                } else {
+                    BTreeSet::new()
+                },
+            )
+        })
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for id in order {
+            let mut incoming = flow.wires.iter().filter(|wire| &wire.to == id).map(|wire| {
+                let before = set_before.get(&wire.from.node).cloned().unwrap_or_default();
+                set_after(&wire.from.node, &before)
             });
-        let first = incoming.next().unwrap_or_default();
-        let before = incoming.fold(first, |all, set| all.intersection(&set).cloned().collect());
-        set_before.insert(id, before);
+            let Some(first) = incoming.next() else {
+                continue;
+            };
+            let before: BTreeSet<String> =
+                incoming.fold(first, |all, set| all.intersection(&set).cloned().collect());
+            if set_before.get(id) != Some(&before) {
+                set_before.insert(id, before);
+                changed = true;
+            }
+        }
     }
     for id in order {
         let Some(node) = flow.nodes.get(id) else {

@@ -140,7 +140,7 @@ impl Service {
     /// wherever it compares a number with a sensor Irori converts to °C. Checked as its owner:
     /// against the rooms they have and what they may send (`docs/specs/access.md` §4).
     pub fn problems(&self, flow: &irori_flow_types::Flow) -> Vec<irori_flow_types::api::Problem> {
-        let seen = RefCell::new(BTreeSet::from([flow.id.clone()]));
+        let seen = RefCell::new(Checking::of(&flow.id));
         self.problems_seen(flow, Some(flow), &seen)
     }
 
@@ -150,7 +150,7 @@ impl Service {
         &self,
         flow: &irori_flow_types::Flow,
         draft: Option<&Flow>,
-        seen: &RefCell<BTreeSet<RuleId>>,
+        seen: &RefCell<Checking>,
     ) -> Vec<irori_flow_types::api::Problem> {
         let view = match self.view(flow.owner.as_ref()) {
             Ok(view) => view,
@@ -212,7 +212,26 @@ pub struct Callees<'a> {
     pub owner: Option<&'a UserId>,
     /// The flow being checked, in place of the saved one of its id.
     pub draft: Option<&'a Flow>,
-    pub seen: &'a RefCell<BTreeSet<RuleId>>,
+    pub seen: &'a RefCell<Checking>,
+}
+
+/// One check of a flow and the flows it runs: those being checked further up, where a ring
+/// stops, and what each flow it runs came to, so a flow run from several steps, or from
+/// several flows below, is checked once.
+#[derive(Debug, Default)]
+pub struct Checking {
+    seen: BTreeSet<RuleId>,
+    broken: BTreeMap<RuleId, Option<String>>,
+}
+
+impl Checking {
+    /// A check that starts at the flow `id`.
+    pub fn of(id: &RuleId) -> Self {
+        Self {
+            seen: BTreeSet::from([id.clone()]),
+            broken: BTreeMap::new(),
+        }
+    }
 }
 
 impl validate::Flows for Callees<'_> {
@@ -229,19 +248,25 @@ impl validate::Flows for Callees<'_> {
 
     fn broken(&self, id: &RuleId) -> Option<String> {
         let flow = self.flow(id)?;
+        if let Some(known) = self.seen.borrow().broken.get(id) {
+            return known.clone();
+        }
         // A flow further up: a ring, which is said where it's found.
-        if !self.seen.borrow_mut().insert(id.clone()) {
+        if !self.seen.borrow_mut().seen.insert(id.clone()) {
             return None;
         }
         let problems = self.service.problems_seen(flow, self.draft, self.seen);
-        self.seen.borrow_mut().remove(id);
-        problems
+        let why = problems
             .into_iter()
             .find(irori_flow_types::api::Problem::is_error)
             .map(|problem| match problem.node {
                 Some(node) => format!("{node}: {}", problem.message),
                 None => problem.message,
-            })
+            });
+        let mut checking = self.seen.borrow_mut();
+        checking.seen.remove(id);
+        checking.broken.insert(id.clone(), why.clone());
+        why
     }
 }
 
@@ -249,7 +274,7 @@ impl Service {
     /// The flows a dry run or a backtest of `flow` needs beside it: those its `run` steps reach,
     /// as its owner may run them.
     pub fn callees_of(&self, flow: &Flow) -> Vec<Flow> {
-        let seen = RefCell::new(BTreeSet::new());
+        let seen = RefCell::new(Checking::default());
         validate::called_flows(
             flow,
             &Callees {
@@ -549,7 +574,7 @@ impl Service {
                     .into_iter()
                     .find(|problem| problem.is_error())?
                     .message;
-                let seen = RefCell::new(BTreeSet::from([flow.id.clone()]));
+                let seen = RefCell::new(Checking::of(&flow.id));
                 let callees = Callees {
                     service: self,
                     owner: None,

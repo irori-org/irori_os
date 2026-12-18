@@ -436,8 +436,26 @@ impl Engine {
             .iter()
             .map(|kept| (kept.parent().cloned(), kept.calls()))
             .collect();
-        let judged: Vec<Result<Judged, Box<Refused>>> =
+        let kept: BTreeSet<ContextId> =
+            tree.iter().map(|kept| kept.record.run_id.clone()).collect();
+        let mut judged: Vec<Result<Judged, Box<Refused>>> =
             tree.into_iter().map(|kept| self.judge(kept, now)).collect();
+        // A path waiting for a run that wasn't kept would wait for ever: nothing can end it.
+        for (i, (_, calls)) in links.iter().enumerate() {
+            let Some((_, step)) = calls.iter().find(|(run, _)| !kept.contains(run)) else {
+                continue;
+            };
+            if let Ok(Judged { run, .. }) = &judged[i] {
+                judged[i] = Err(Box::new(Refused {
+                    record: run.record.clone(),
+                    reason: AbortReason::Interrupted,
+                    step: *step,
+                    why: "Not resumed: the run this step was waiting for wasn't kept, so \
+                          nothing could tell it when that run ended."
+                        .into(),
+                }));
+            }
+        }
         let refusal = judged.iter().find_map(|judged| match judged {
             Err(refused) => Some((refused.reason, refused.record.flow_id.clone())),
             Ok(_) => None,

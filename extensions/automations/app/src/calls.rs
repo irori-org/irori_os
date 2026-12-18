@@ -447,6 +447,8 @@ fn input_field(
         }
     };
     let put_mode = put.clone();
+    // An expression can't be empty: it starts as the value written down, or one of its kind.
+    let starter = starter_expr(kind, &given);
     let put_expr = put.clone();
     let is_worked = worked.is_some();
     let value_field = match (&worked, kind) {
@@ -490,13 +492,26 @@ fn input_field(
         {value_field}
         <label class="check">
             <input type="checkbox" prop:checked=is_worked on:change=move |e| {
-                put_mode(if event_target_checked(&e) { json!({ "expr": "" }) } else { Value::Null });
+                put_mode(if event_target_checked(&e) { json!({ "expr": starter.clone() }) } else { Value::Null });
             } />
             "Work it out from an expression"
         </label>
         {move || error.get().map(|e| view! { <div class="problem">{e}</div> })}
     }
     .into_any()
+}
+
+/// The expression an input starts from when it's switched to one: `value` written as an
+/// expression, or a plain value of `kind` when there's none (or it doesn't fit).
+fn starter_expr(kind: InputKind, value: &Value) -> String {
+    match (kind, value) {
+        (InputKind::Number, Value::Number(n)) => n.to_string(),
+        (InputKind::Bool, Value::Bool(b)) => b.to_string(),
+        (InputKind::Text, Value::String(text)) => format!("'{}'", text.replace(['\'', '"'], "")),
+        (InputKind::Number, _) => "0".into(),
+        (InputKind::Bool, _) => "true".into(),
+        (InputKind::Text, _) => "''".into(),
+    }
 }
 
 /// A `run` step's sentence on the canvas.
