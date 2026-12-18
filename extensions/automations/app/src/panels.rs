@@ -244,6 +244,7 @@ fn Trace(record: RunRecord, upto: usize) -> impl IntoView {
                     <div class="row"><strong class="mono">{format!("{} ", step.seq)}</strong>
                         <span class="grow">{line}</span><span class="when">{at}</span></div>
                     {(!note.is_empty()).then(|| view! { <div class="muted">{note}</div> })}
+                    {(!step.called.is_empty()).then(|| crate::calls::called_runs(step.called.clone()))}
                 </div>
             }
         }).collect_view()}
@@ -311,6 +312,8 @@ struct TestSettings {
     mode: TestMode,
     trigger: Option<NodeId>,
     pretend: Vec<Pretend>,
+    /// For a test from the `called` trigger: each input as typed.
+    inputs: BTreeMap<String, String>,
 }
 
 const MODES: [(TestMode, &str, &str); 3] = [
@@ -399,12 +402,20 @@ pub fn Test() -> impl IntoView {
         } else {
             BTreeMap::new()
         };
+        let inputs = match crate::calls::test_inputs(&flow, &trigger, &kept.inputs) {
+            Ok(inputs) => inputs,
+            Err(why) => {
+                result.set(Some(why));
+                return;
+            }
+        };
         let request = TestRequest {
             flow: dry.then(|| flow.clone()),
             id: flow.id.clone(),
             trigger,
             dry,
             overrides: pretend,
+            inputs,
         };
         busy.set(true);
         spawn_local(async move {
@@ -460,12 +471,49 @@ pub fn Test() -> impl IntoView {
         }
     };
 
+    // The callable flow's inputs, when the test starts from its `called` trigger.
+    let input_fields = move || {
+        let chosen = settings.with(|s| s.trigger.clone());
+        let fields = ed.draft.with(|d| {
+            let flow = d.as_ref()?;
+            let trigger = chosen
+                .filter(|t| flow.nodes.contains_key(t))
+                .or_else(|| triggers().into_iter().next().map(|(id, _)| id))?;
+            let called = matches!(
+                flow.nodes.get(&trigger),
+                Some(irori_flow_types::Node::Trigger {
+                    trigger: irori_flow_types::Trigger::Called {}
+                })
+            );
+            let callable = flow.callable.as_ref().filter(|_| called)?;
+            Some(
+                callable
+                    .inputs
+                    .iter()
+                    .map(|(name, input)| {
+                        (name.to_string(), input.kind(), input.default().is_some())
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })?;
+        (!fields.is_empty()).then(|| {
+            view! {
+                <crate::calls::TestInputs inputs=fields
+                    typed_in=Signal::derive(move || settings.with(|s| s.inputs.clone()))
+                    set=move |name: String, text: String| settings.update(|s| {
+                        s.inputs.insert(name, text);
+                    }) />
+            }
+        })
+    };
+
     let body = move || {
         match mode() {
         TestMode::Dry => view! {
             <div class="mode-body">
             <p class="muted mode-note">"Runs the draft without controlling devices, and skips waits. Set simulated values first to test a situation."</p>
             {picker}
+            {input_fields}
             <PretendList settings=settings />
             <div class="row" style="margin-top:.9rem">
                 <button class="btn primary" disabled=move || busy.get() on:click=move |_| run()>"Dry run"</button>
@@ -477,6 +525,7 @@ pub fn Test() -> impl IntoView {
             <div class="mode-body">
             <p class="muted mode-note">"Runs the saved flow now as if its trigger occurred. Devices are controlled."</p>
             {picker}
+            {input_fields}
             {move || ed.dirty().then(|| view! { <p class="problem warning">"Save your changes first: this runs the saved flow."</p> })}
             <div class="row" style="margin-top:.9rem">
                 <button class="btn primary" disabled=move || busy.get() || ed.dirty() on:click=move |_| run()>"Trigger now"</button>

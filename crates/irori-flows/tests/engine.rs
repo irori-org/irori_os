@@ -803,9 +803,16 @@ fn the_graph_is_checked_where_a_canvas_can_go_wrong() {
         },
         "wires": [["motion", "a"], ["a", "b"], ["b", "a"]]
     }));
+    // Going round with no way out is allowed (F1), but only the step limit would end it.
     let problems = validate::check(&circle, &registry());
     assert!(
-        problems.iter().any(|p| p.message.contains("circle")),
+        problems.iter().any(|p| p.severity == Severity::Warning
+            && p.message
+                .starts_with("these steps go round in a circle with no way out (a, b)")),
+        "{problems:#?}"
+    );
+    assert!(
+        problems.iter().all(|p| p.severity != Severity::Error),
         "{problems:#?}"
     );
 }

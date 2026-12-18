@@ -45,10 +45,10 @@ but the contract in Part B is shaped so that it can do all of them.
    merges in one picture. A node reads as a sentence with the live value next to it
    ("Hallway lux below 30 — now 42"), not as a form.
 2. **Freeform, with semantics you can reason about.** What keeps a canvas from becoming Node-RED
-   spaghetti is not the drawing but the rules underneath: graphs are acyclic; one trigger firing
-   is one **run**, and every path it takes shares its id; merging parallel paths is explicit (a
-   **join**); variables are checked to be set on every path that reads them; an unavailable
-   sensor never counts as a value. Where nodes sit on the canvas is not part of the definition.
+   spaghetti is not the drawing but the rules underneath: a loop needs a way out and every run
+   has a step limit; one trigger firing is one **run**, and every path it takes shares its id;
+   merging parallel paths is explicit (a **join**); variables are checked to be set on every
+   path that reads them; an unavailable sensor never counts as a value. Where nodes sit on the canvas is not part of the definition.
 3. **You can't save a broken automation.** Every edit is checked against the real home — the
    entity exists, it's the right kind, it can do what's asked, the expression type-checks — and
    problems are pinned to the node, in words. A draft with problems is kept but not armed.

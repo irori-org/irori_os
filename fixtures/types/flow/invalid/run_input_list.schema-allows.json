@@ -1,0 +1,9 @@
+{
+  "id": "door_announce",
+  "name": "Announce the door",
+  "nodes": {
+    "door": { "type": "trigger", "trigger": { "type": "startup" } },
+    "announce": { "type": "run", "flow": "announce", "inputs": { "room": ["hall", "porch"] } }
+  },
+  "wires": [["door", "announce"]]
+}

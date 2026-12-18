@@ -1,0 +1,18 @@
+{
+  "id": "announce",
+  "name": "Announce",
+  "description": "Turns the hall light on at a level, then off again: other flows run it.",
+  "callable": {
+    "inputs": {
+      "level": "number",
+      "room": { "type": "text", "default": "hall" }
+    }
+  },
+  "nodes": {
+    "called": { "type": "trigger", "trigger": { "type": "called" } },
+    "on": { "type": "call", "service": "light.turn_on", "entity": "light.demo_hall_light", "data": { "brightness_pct": { "expr": "var('level')" } } },
+    "pause": { "type": "delay", "for": "2s" },
+    "off": { "type": "call", "service": "light.turn_off", "entity": "light.demo_hall_light" }
+  },
+  "wires": [["called", "on"], ["on", "pause"], ["pause", "off"]]
+}
