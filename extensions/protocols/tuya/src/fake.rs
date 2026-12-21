@@ -33,6 +33,8 @@ struct State {
     complain: bool,
     /// Answer 3.3 queries with the reading unencrypted, as an impostor without the key would.
     in_clear: bool,
+    /// After answering a query properly, push one reading in clear text.
+    push_in_clear: bool,
 }
 
 pub struct Fake {
@@ -135,6 +137,10 @@ impl Fake {
 
     pub fn complain_about_frames_it_cant_read(&self) {
         self.state.lock().expect("state").complain = true;
+    }
+
+    pub fn push_in_clear_after_answering(&self) {
+        self.state.lock().expect("state").push_in_clear = true;
     }
 
     pub fn answer_in_clear(&self) {
@@ -279,9 +285,14 @@ async fn serve(
                             .await;
                         continue;
                     }
-                    let (dps, hang_up, in_clear) = {
+                    let (dps, hang_up, in_clear, push_in_clear) = {
                         let state = state.lock().expect("state");
-                        (state.dps.clone(), state.hang_up, state.in_clear)
+                        (
+                            state.dps.clone(),
+                            state.hang_up,
+                            state.in_clear,
+                            state.push_in_clear,
+                        )
                     };
                     let payload = conn.dps_payload(&dps);
                     if in_clear {
@@ -291,6 +302,9 @@ async fn serve(
                         continue;
                     }
                     if !conn.send(frame.command, Some(0), &payload).await || hang_up {
+                        return;
+                    }
+                    if push_in_clear && !conn.send_clear(cmd::STATUS, &payload).await {
                         return;
                     }
                 }

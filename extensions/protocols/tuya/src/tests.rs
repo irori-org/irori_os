@@ -570,6 +570,25 @@ async fn a_reading_sent_in_clear_text_is_never_believed() {
 }
 
 #[tokio::test]
+async fn a_bad_frame_after_a_good_reading_is_backed_off_not_looped() {
+    // The query is answered under the key, then a reading comes in clear: a key error after a
+    // good first reading, with the version not configured.
+    let fake = Fake::start(Version::V33, KEY, initial(PRESENCE)).await;
+    fake.push_in_clear_after_answering();
+    let world = world(settings(true, None), fake.address.port(), None).await;
+    world
+        .until_state(&id("occupancy"), |r| occupied(r, true))
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let before = fake.connections();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let made = fake.connections() - before;
+    // Waits of 0.8 s and more by now in tests; the loop made about eight a second.
+    assert!(made <= 4, "{made} connections in two seconds");
+    world.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_configured_device_that_never_answers_is_counted_unreachable() {
     let port = free_port();
     let world = world(settings(true, Some(Version::V34)), port, None).await;

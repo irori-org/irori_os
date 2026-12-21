@@ -155,7 +155,15 @@ async fn run(
                     failures = 0;
                     wait = RETRY_FIRST;
                 }
-                ended
+                match ended {
+                    // The key worked for the first reading, so a later frame that fails its
+                    // check is a bad frame, not a wrong key or version: an ordinary failure,
+                    // counted and backed off like any other.
+                    SessionError::Key => {
+                        SessionError::Protocol("a frame failed its integrity check".into())
+                    }
+                    other => other,
+                }
             }
             Err(error) => error,
         };
