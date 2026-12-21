@@ -63,7 +63,7 @@ pub fn Waiting() -> impl IntoView {
                     )}
                 </h2>
                 <p class="muted small">
-                    "Irori can see these, but can't use them yet."
+                    "Irori detects these devices but cannot use them yet."
                 </p>
                 <ul class="waiting-list">{items}</ul>
             </section>
@@ -96,7 +96,7 @@ pub fn WaitingFor(extension: ExtensionId) -> impl IntoView {
         view! {
             <div class="waiting-for">
                 <p class="muted small">
-                    "Found, and waiting for you: Irori can see these, but can't use them yet."
+                    "Found and waiting for setup: Irori detects these devices but cannot use them yet."
                 </p>
                 <ul class="waiting-list">{rows}</ul>
             </div>
@@ -213,8 +213,8 @@ fn Item(extension: ExtensionId, through: String, item: Waiting) -> impl IntoView
                         <p class="muted small">{format!("Where to find it: {hint}.")}</p>
                     })}
                     <p class="muted small">
-                        "Kept in secrets.toml in Irori's config folder, readable only by Irori. "
-                        "The page never shows it again."
+                        "Stored in secrets.toml in Irori's config folder, readable only by Irori. "
+                        "It is not shown again."
                     </p>
                 }
             })}

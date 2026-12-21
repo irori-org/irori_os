@@ -146,7 +146,7 @@ pub(crate) fn alarm_control(
                     })
                 >
                     {lets_in.then(|| view! {
-                        <p>"This turns the alarm off. Irori sends it as soon as you confirm."</p>
+                        <p>"This disarms the alarm. Irori sends the command when you confirm."</p>
                     })}
                     {code_format.map(|format| view! {
                         <label class="lock-code">

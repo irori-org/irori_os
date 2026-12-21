@@ -631,7 +631,7 @@ pub fn Canvas() -> impl IntoView {
                     <div class="hint live-strip" data-n=n.to_string()><span class="live-dot"></span>{words}</div>
                 }.into_any(),
                 _ => view! {
-                    <div class="hint">"Click a node to open it. Drag a port on its right to another node to wire them."</div>
+                    <div class="hint">"Click a node to open it. Drag from a port on its right side to another node to connect them."</div>
                 }.into_any(),
             }}
             <div class="zoom">
@@ -974,7 +974,7 @@ fn NodeCard(
                                 .unwrap_or_default(),
                             t.until
                                 .map(|u| format!(
-                                    " · gives up in {}",
+                                    " · times out in {}",
                                     time::span(time::millis(u) - now)
                                 ))
                                 .unwrap_or_default()

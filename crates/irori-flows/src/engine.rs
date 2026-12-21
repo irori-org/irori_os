@@ -216,6 +216,9 @@ pub struct Engine {
     next_timer: u64,
     /// Calls are recorded as done instead of asked for (dry runs, backtests).
     dry: bool,
+    /// Lock and alarm codes, by name, from `secrets.toml`. Only ever put into a call as it's
+    /// sent: a trace, a saved run and a note keep the name.
+    codes: BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -243,7 +246,14 @@ impl Engine {
             next_call: 0,
             next_timer: 0,
             dry: false,
+            codes: BTreeMap::new(),
         }
+    }
+
+    /// The codes a call can name, from `secrets.toml` (`[automations.codes]`). A dry run never
+    /// reads them: nothing it does is sent, so a code stands in.
+    pub fn set_codes(&mut self, codes: BTreeMap<String, String>) {
+        self.codes = codes;
     }
 
     /// An engine whose calls are recorded instead of made.
@@ -340,8 +350,8 @@ impl Engine {
                 &node,
                 NearMissKind::Missed,
                 format!(
-                    "Irori fell behind and {missed} in the home weren't passed on; \
-                     a change to {} may have been missed",
+                    "Irori was overloaded and {missed} in the home were not delivered; a change \
+                     to {} may have been missed",
                     names.join(" or ")
                 ),
                 reads,
@@ -647,14 +657,14 @@ impl Engine {
         let loaded = self
             .flows
             .get(flow)
-            .ok_or_else(|| format!("there's no flow `{flow}`"))?;
+            .ok_or_else(|| format!("there is no flow `{flow}`"))?;
         if !matches!(loaded.flow.nodes.get(trigger), Some(Node::Trigger { .. })) {
-            return Err(format!("`{trigger}` isn't a trigger of `{flow}`"));
+            return Err(format!("`{trigger}` is not a trigger of `{flow}`"));
         }
         match &loaded.armed {
             Armed::Armed => {}
             Armed::Disabled => return Err(format!("`{flow}` is turned off")),
-            Armed::Unarmed { reason } => return Err(format!("`{flow}` can't run: {reason}")),
+            Armed::Unarmed { reason } => return Err(format!("`{flow}` cannot run: {reason}")),
         }
         let started = self.fire_now(
             flow,
@@ -938,13 +948,13 @@ impl Engine {
                 let what = if new.availability == Availability::Unavailable {
                     "became unavailable"
                 } else {
-                    "doesn't know its value"
+                    "has no known value"
                 };
                 self.near_miss(
                     flow,
                     node,
                     NearMissKind::Unavailable,
-                    format!("{entity} {what}, so this trigger can't fire until it's back"),
+                    format!("{entity} {what}, so this trigger cannot fire until it is available"),
                     vec![read],
                     now,
                 );
@@ -989,8 +999,8 @@ impl Engine {
                     node,
                     NearMissKind::SameValue,
                     format!(
-                        "{watched} reported {} again, but it already was, so a change to {} \
-                         didn't happen",
+                        "{watched} reported {} again without a change, so there was no change to \
+                         {}",
                         words(&new_value),
                         words(&new_value)
                     ),
@@ -1490,27 +1500,45 @@ impl Engine {
                     None => Ok((None, Vec::new())),
                     Some(data) => {
                         let snapshot = self.snapshot(run_id, now);
-                        data.resolve(service, |expr| {
-                            let outcome = self.eval.value(expr.as_str(), &snapshot);
-                            read.extend(outcome.reads);
-                            match outcome.result? {
-                                serde_json::Value::Number(n) => n
-                                    .as_f64()
-                                    .ok_or_else(|| format!("`{}` isn't a number", expr.as_str())),
-                                other => {
-                                    Err(format!("`{}` gave {other}, not a number", expr.as_str()))
+                        let codes = &self.codes;
+                        data.resolve_with(
+                            service,
+                            |expr| {
+                                let outcome = self.eval.value(expr.as_str(), &snapshot);
+                                read.extend(outcome.reads);
+                                match outcome.result? {
+                                    serde_json::Value::Number(n) => n.as_f64().ok_or_else(|| {
+                                        format!("`{}` is not a number", expr.as_str())
+                                    }),
+                                    other => Err(format!(
+                                        "`{}` gave {other}, not a number",
+                                        expr.as_str()
+                                    )),
                                 }
-                            }
-                        })
+                            },
+                            |name| {
+                                if dry {
+                                    return Ok(irori_flow_types::STAND_IN_CODE.to_owned());
+                                }
+                                codes.get(name.as_str()).cloned().ok_or_else(|| {
+                                    format!(
+                                        "there's no code called {} in secrets.toml, under [automations.codes]",
+                                        name.as_str()
+                                    )
+                                })
+                            },
+                        )
                         .map(|(data, notes)| (Some(data), notes))
                     }
                 };
+                // The call's settings as the flow gives them, before any is worked out or read.
+                let asked = data;
                 let (data, worked) = match resolved {
                     Ok(resolved) => resolved,
                     Err(error) => {
                         self.with_step(run_id, token_id, |step| {
                             step.reads = reads(read);
-                            step.note = Some(format!("couldn't work out the settings: {error}"));
+                            step.note = Some(format!("could not evaluate the settings: {error}"));
                             step.call = Some(CallDetail {
                                 service: service.to_string(),
                                 entity_id: entity.clone(),
@@ -1523,12 +1551,17 @@ impl Engine {
                         return;
                     }
                 };
+                // A code from a secret is kept in the trace by its name, never as it is.
+                let shown = match (&data, &asked) {
+                    (Some(sent), Some(asked)) => Some(asked.shown(sent)),
+                    (sent, _) => sent.clone(),
+                };
                 self.with_step(run_id, token_id, |step| {
                     step.reads = reads(read);
                     step.call = Some(CallDetail {
                         service: service.to_string(),
                         entity_id: entity.clone(),
-                        data: data
+                        data: shown
                             .as_ref()
                             .and_then(|data| serde_json::to_value(data).ok()),
                         result: None,
@@ -1582,7 +1615,7 @@ impl Engine {
                     Err(error) => {
                         self.with_step(run_id, token_id, |step| {
                             step.reads = reads(outcome.reads);
-                            step.note = Some(format!("couldn't work out {name}: {error}"));
+                            step.note = Some(format!("could not evaluate {name}: {error}"));
                         });
                         if let Some(run) = self.runs.get_mut(run_id) {
                             run.error.get_or_insert((node_id, error));
@@ -1870,7 +1903,7 @@ impl Engine {
             JoinMode::First => {
                 if join.passed {
                     self.with_step(run_id, token_id, |step| {
-                        step.note = Some("another path got here first".into());
+                        step.note = Some("another branch reached this step first".into());
                     });
                     self.end_token(run_id, token_id, now);
                 } else {
@@ -2353,7 +2386,7 @@ fn clock_note(place: &Place, trigger: &Trigger, now: Timestamp) -> String {
         _ => {
             let day = usize::try_from(place.civil(now).date().weekday().to_monday_zero_offset())
                 .unwrap_or(0);
-            format!("it's {wall} on {}", DAYS[day % 7])
+            format!("it is {wall} on {}", DAYS[day % 7])
         }
     }
 }

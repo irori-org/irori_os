@@ -11,7 +11,7 @@ use super::prompt;
 
 fn err(error: irori_client::Error) -> String {
     let message = explain(&error);
-    if message.contains("`automations` isn't running") {
+    if message.contains("`automations` is not running") {
         format!("{message}. Install it with `irori extensions install automations`.")
     } else {
         message
@@ -128,7 +128,7 @@ async fn validate(
         detail
             .get("flow")
             .cloned()
-            .ok_or_else(|| "the flow didn't come back".to_owned())?
+            .ok_or_else(|| "the flow did not come back".to_owned())?
     };
     let problems = rpc(client, "flows.validate", &json!({ "flow": flow })).await?;
     let errors = problems
@@ -161,8 +161,8 @@ async fn validate(
 
 fn read_flow(path: &Path) -> Result<Value, String> {
     let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("couldn't read {}: {error}", path.display()))?;
-    serde_json::from_str(&text).map_err(|error| format!("that file isn't JSON: {error}"))
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    serde_json::from_str(&text).map_err(|error| format!("that file is not JSON: {error}"))
 }
 
 const RPC: &str = "/api/apps/automations/rpc";

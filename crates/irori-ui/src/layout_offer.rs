@@ -82,7 +82,7 @@ pub fn LayoutOffer(extension: ExtensionId) -> impl IntoView {
                     // Busy until the page has the new home, so the old prompt can't be clicked
                     // again.
                     Ok(()) => crate::reload(live).await,
-                    Err(why) => trouble.set(Some(format!("Couldn't bring them over: {why}"))),
+                    Err(why) => trouble.set(Some(format!("Could not import them: {why}"))),
                 }
                 busy.set(false);
             });
@@ -99,12 +99,12 @@ pub fn LayoutOffer(extension: ExtensionId) -> impl IntoView {
             <div class="layout-offer">
                 <div class="layout-offer-text">
                     <p>
-                        <strong>{format!("Bring over {name}'s {}", counted(&layout))}</strong>
+                        <strong>{format!("Import {name}'s {}", counted(&layout))}</strong>
                     </p>
                     <p class="muted small">{named(&layout)}</p>
                     <p class="muted small">
-                        "Rooms you already have are left as they are. Devices it says are in \
-                         one of these rooms go into it."
+                        "Existing rooms are not changed. Devices that it reports in one of these \
+                         rooms are placed in that room."
                     </p>
                     {move || trouble.get().map(|why| view! { <p class="why">{why}</p> })}
                 </div>
@@ -114,7 +114,7 @@ pub fn LayoutOffer(extension: ExtensionId) -> impl IntoView {
                     disabled=move || busy.get()
                     on:click=move |_| accept(shown.clone())
                 >
-                    "Bring them over"
+                    "Import"
                 </button>
             </div>
         }

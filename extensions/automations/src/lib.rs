@@ -127,9 +127,11 @@ impl Service {
                 seen: standing.seen.as_ref(),
             }),
             Some(_) => Err(format!(
-                "{user} is not in the home any more, so what their flow may touch can't be told"
+                "{user} no longer exists, so the entities that their flow can access cannot be determined"
             )),
-            None => Err("what the owner of this flow can reach could not be told yet".to_owned()),
+            None => Err(
+                "the entities that the owner of this flow can access are not known yet".to_owned(),
+            ),
         }
     }
 
@@ -200,7 +202,7 @@ pub fn flows_dir() -> (PathBuf, PathBuf) {
         Some(config) => PathBuf::from(config).join("flows"),
         None => {
             tracing::warn!(
-                "the core didn't say where the config directory is; keeping flows in this \
+                "the core did not say where the config directory is; keeping flows in this \
                  extension's own data instead"
             );
             data.join("flows")
@@ -216,7 +218,7 @@ fn place_of(registry: &Registry) -> Option<Place> {
     match Place::new(zone, said.latitude.zip(said.longitude)) {
         Ok(place) => Some(place),
         Err(error) => {
-            tracing::warn!(%error, "the home's time zone can't be used; time triggers stay off");
+            tracing::warn!(%error, "the home's time zone cannot be used; time triggers stay off");
             None
         }
     }
@@ -245,9 +247,19 @@ impl Service {
         client: EngineClient,
         store: Store,
     ) -> Result<(Self, mpsc::UnboundedReceiver<(u64, Result<(), String>)>), String> {
+        Self::start_with_codes(client, store, BTreeMap::new()).await
+    }
+
+    /// Connects to the core with `codes` already in place before any resumed or startup call runs.
+    pub async fn start_with_codes(
+        client: EngineClient,
+        store: Store,
+        codes: BTreeMap<String, String>,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<(u64, Result<(), String>)>), String> {
         let (calls, answers) = mpsc::unbounded_channel();
         let (fetched_tx, fetched) = mpsc::unbounded_channel();
         let mut engine = Engine::new(Box::new(RandomIds));
+        engine.set_codes(codes);
         // Subscribed before reading, so nothing that happens in between is missed.
         client
             .subscribe(true, true)
@@ -347,7 +359,7 @@ impl Service {
                 self.people.insert(user.clone(), standing);
             }
             Err(error) => {
-                tracing::warn!(%user, %error, "couldn't ask what this person can reach");
+                tracing::warn!(%user, %error, "could not ask what this person can reach");
                 self.people.remove(user);
             }
         }
@@ -378,7 +390,7 @@ impl Service {
                     &format!("{owner} was removed; it is kept, turned off, and the home's own"),
                 ),
                 Err(error) => {
-                    tracing::warn!(flow = %id, %error, "couldn't hand over a removed person's flow");
+                    tracing::warn!(flow = %id, %error, "could not hand over a removed person's flow");
                 }
             }
         }
@@ -396,7 +408,7 @@ impl Service {
         let at = now();
         for flow in self.store.flows() {
             if let Err(error) = self.store.keep_version(flow, at, None) {
-                tracing::warn!(flow = %flow.id, %error, "couldn't keep this version");
+                tracing::warn!(flow = %flow.id, %error, "could not keep this version");
             }
         }
         let before = self.engine.armed();
@@ -471,7 +483,7 @@ impl Service {
                     .client
                     .note("flow_turned_off", flow.id.as_str(), &reason),
                 Err(error) => {
-                    tracing::warn!(flow = %flow.id, %error, "couldn't turn off a flow that can't run");
+                    tracing::warn!(flow = %flow.id, %error, "could not turn off a flow that cannot run");
                 }
             }
         }
@@ -637,14 +649,14 @@ impl Service {
                 // A time that was due as the home changed has just fired.
                 self.apply_effects();
             }
-            Err(error) => tracing::warn!(%error, "couldn't read the registry again"),
+            Err(error) => tracing::warn!(%error, "could not read the registry again"),
         }
         match self.client.get_states().await {
             Ok(states) => {
                 self.engine.resync(states, now());
                 self.apply_effects();
             }
-            Err(error) => tracing::warn!(%error, "couldn't read the states again"),
+            Err(error) => tracing::warn!(%error, "could not read the states again"),
         }
     }
 
@@ -666,7 +678,7 @@ impl Service {
                 .store
                 .flow(id)
                 .cloned()
-                .ok_or_else(|| format!("there's no flow `{id}`")),
+                .ok_or_else(|| format!("there is no flow `{id}`")),
         }
     }
 }
@@ -690,17 +702,37 @@ pub fn command(
     (service.action().to_owned(), data)
 }
 
+/// The lock and alarm codes a flow can name, from this extension's table in `secrets.toml`:
+/// `[automations.codes]`, a name and its code on each line. One that isn't text is left out and
+/// said by its name only. A change to the table restarts the extension, which reads it again.
+fn codes(settings: &serde_json::Value) -> BTreeMap<String, String> {
+    let Some(table) = settings.get("codes").and_then(serde_json::Value::as_object) else {
+        return BTreeMap::new();
+    };
+    table
+        .iter()
+        .filter_map(|(name, code)| match code.as_str() {
+            Some(code) => Some((name.clone(), code.to_owned())),
+            None => {
+                tracing::warn!(%name, "a code in [automations.codes] isn't text; it's left out");
+                None
+            }
+        })
+        .collect()
+}
+
 /// Runs the extension until the core says stop.
 pub async fn run() -> Result<(), String> {
-    let (_settings, client, incoming) = irori_protocol::engine::connect_stdio()
+    let (settings, client, incoming) = irori_protocol::engine::connect_stdio()
         .await
         .map_err(|e| e.to_string())?;
+    let codes = codes(&settings);
     let (flows, data) = flows_dir();
     let store = Store::open(flows, data);
     for problem in store.problems() {
         tracing::warn!(file = %problem.file, "{}", problem.reason);
     }
-    let (service, answers) = Service::start(client, store).await?;
+    let (service, answers) = Service::start_with_codes(client, store, codes).await?;
     tracing::info!(flows = service.store.flows().count(), "automations started");
     serve(service, incoming, answers).await;
     Ok(())
@@ -912,4 +944,26 @@ pub(crate) async fn history(
         .get_history(entities, since)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_read_from_the_codes_table_and_anything_but_text_is_left_out() {
+        let settings = serde_json::json!({
+            "codes": { "front_door": "4321", "alarm": 1234, "garage": "0007" },
+            "other": "kept for something else"
+        });
+        assert_eq!(
+            codes(&settings),
+            BTreeMap::from([
+                ("front_door".to_owned(), "4321".to_owned()),
+                ("garage".to_owned(), "0007".to_owned()),
+            ])
+        );
+        assert!(codes(&serde_json::json!({})).is_empty());
+        assert!(codes(&serde_json::json!({ "codes": "not a table" })).is_empty());
+    }
 }

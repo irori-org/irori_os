@@ -95,7 +95,7 @@ async fn run(
                 }
             }
             Err(error) => {
-                tracing::debug!(uuid = %uuid, %error, "Cast device didn't connect");
+                tracing::debug!(uuid = %uuid, %error, "Cast device did not connect");
             }
         }
         if !backoff(delay, &mut commands).await {
@@ -200,7 +200,7 @@ async fn session(
             }
             _ = wait_until(deadline), if deadline.is_some() => {
                 if let Some(next) = wire.pending.take() {
-                    next.call.reply(Err(ServiceError::failed("the Cast device didn't answer")));
+                    next.call.reply(Err(ServiceError::failed("the Cast device did not answer")));
                 }
                 wire.wait_deadline = None;
             }
@@ -519,7 +519,7 @@ fn once_message(
 fn drop_pending(pending: &mut Option<Pending>) {
     if let Some(pending) = pending.take() {
         pending.call.reply(Err(ServiceError::unavailable(
-            "the Cast device can't be reached",
+            "the Cast device cannot be reached",
         )));
     }
 }
@@ -533,7 +533,7 @@ async fn backoff(delay: Duration, commands: &mut mpsc::Receiver<IncomingCall>) -
             call = commands.recv() => {
                 match call {
                     Some(call) => call.reply(Err(ServiceError::unavailable(
-                        "the Cast device can't be reached",
+                        "the Cast device cannot be reached",
                     ))),
                     None => return false,
                 }
@@ -665,13 +665,13 @@ async fn connect(
 ) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(address))
         .await
-        .map_err(|_| "the Cast device didn't answer".to_owned())?
-        .map_err(|_| "the Cast device didn't answer".to_owned())?;
+        .map_err(|_| "the Cast device did not answer".to_owned())?
+        .map_err(|_| "the Cast device did not answer".to_owned())?;
     let name = ServerName::try_from("cast.local").expect("cast.local is a name");
     tokio::time::timeout(CONNECT_TIMEOUT, connector().connect(name, tcp))
         .await
-        .map_err(|_| "the Cast device didn't finish TLS".to_owned())?
-        .map_err(|_| "the Cast device didn't finish TLS".to_owned())
+        .map_err(|_| "the Cast device did not finish TLS".to_owned())?
+        .map_err(|_| "the Cast device did not finish TLS".to_owned())
 }
 
 fn connector() -> TlsConnector {

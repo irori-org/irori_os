@@ -1,0 +1,27 @@
+[extension]
+id = "petkit"
+name = "PetKit"
+version = "0.2.0"
+irori = ">=1.6.0"
+# 1.6.0 is the first core whose network map has a vendor's cloud on it.
+description = "PetKit feeders and litter boxes via the PetKit cloud: food, litter and waste bin levels, feeding, and litter box cleaning."
+config_schema = "config.schema.json"
+icon = "icon.svg"
+
+# Readings and feeds go through PetKit's servers. The email and password stay on this machine;
+# the password leaves it only hashed, as the PetKit app sends it, and only to PetKit's servers.
+[[contributes.protocol]]
+iot_class = "cloud_polling"
+entity_kinds = ["sensor", "binary_sensor", "number", "button"]
+run = { command = "bin/irori-ext-petkit" }
+
+[permissions]
+network = [
+    "passport.petkt.com",
+    "api.petkt.com",
+    "api.eu-pet.com",
+    "api.petktasia.com",
+    "api.petkit.com",
+    "api.petkit.cn",
+    "api-ru.petkit.cn",
+]

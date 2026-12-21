@@ -53,7 +53,7 @@ pub(crate) fn parse(root: &serde_json::Value) -> Result<(Capabilities, EntityTop
             }
             ValueTemplate::Unsupported(_) => {
                 return Err(format!(
-                    "its `value_template` {template:?} needs Jinja, which Irori doesn't run"
+                    "its `value_template` {template:?} needs Jinja, which Irori does not run"
                 ));
             }
             simple => EventSource::Template(simple),

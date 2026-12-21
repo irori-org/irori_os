@@ -100,6 +100,13 @@ impl Budget {
         self.spent += cost;
     }
 
+    /// Gives back `cost` spent on something that never reached the vendor, such as a call that
+    /// found no connection. Nothing is given back across periods: a new period starts at zero.
+    pub fn refund(&mut self, cost: u64, now: u64) {
+        self.roll(now);
+        self.spent = self.spent.saturating_sub(cost);
+    }
+
     /// The vendor said the allowance is used up, whatever this count says.
     pub fn exhaust(&mut self, now: u64) {
         self.roll(now);
@@ -178,6 +185,19 @@ mod tests {
         assert_eq!(budget.resets_at(), 1_792_886_400, "2026-10-25T00:00:00Z");
         assert!(budget.try_spend(1, budget.resets_at()), "a new day");
         assert_eq!(budget.spent(), 1);
+    }
+
+    #[test]
+    fn a_refund_gives_back_only_this_periods_spending() {
+        let mut budget = Budget::new(Period::Day, 6, NOON);
+        budget.spend(2, NOON);
+        budget.refund(1, NOON);
+        assert_eq!(budget.spent(), 1);
+        budget.refund(5, NOON);
+        assert_eq!(budget.spent(), 0, "never below zero");
+        budget.spend(3, NOON);
+        budget.refund(3, budget.resets_at());
+        assert_eq!(budget.spent(), 0, "a new day starts at zero, not below");
     }
 
     #[test]

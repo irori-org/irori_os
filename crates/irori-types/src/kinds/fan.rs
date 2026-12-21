@@ -149,7 +149,7 @@ pub(crate) fn supports_oscillate(caps: &FanCapabilities) -> Result<(), String> {
     if caps.oscillate {
         Ok(())
     } else {
-        Err("doesn't swing".into())
+        Err("does not swing".into())
     }
 }
 

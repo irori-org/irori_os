@@ -18,11 +18,11 @@ pub async fn listen(adapter: usize, out: mpsc::Sender<Radio>) -> Result<(), Stri
     let mut events = central
         .events()
         .await
-        .map_err(|error| format!("the Bluetooth adapter can't be watched: {error}"))?;
+        .map_err(|error| format!("the Bluetooth adapter cannot be monitored: {error}"))?;
     central
         .start_scan(ScanFilter::default())
         .await
-        .map_err(|error| format!("the Bluetooth adapter won't scan: {error}"))?;
+        .map_err(|error| format!("the Bluetooth adapter cannot scan: {error}"))?;
     if out.send(Radio::Listening).await.is_err() {
         return Ok(());
     }
@@ -111,18 +111,18 @@ fn remember<K: std::hash::Hash + Eq>(known: &mut HashMap<K, bool>, id: K, is: bo
 async fn open(adapter: usize) -> Result<Adapter, String> {
     let manager = Manager::new()
         .await
-        .map_err(|error| format!("Bluetooth isn't available: {error}"))?;
+        .map_err(|error| format!("Bluetooth is not available: {error}"))?;
     let adapters = manager
         .adapters()
         .await
-        .map_err(|error| format!("Bluetooth isn't available: {error}"))?;
+        .map_err(|error| format!("Bluetooth is not available: {error}"))?;
     let count = adapters.len();
     adapters
         .into_iter()
         .nth(adapter)
         .ok_or_else(|| match count {
             0 => "no Bluetooth adapter found".to_owned(),
-            _ => format!("there's no Bluetooth adapter number {adapter} (found {count})"),
+            _ => format!("there is no Bluetooth adapter number {adapter} (found {count})"),
         })
 }
 

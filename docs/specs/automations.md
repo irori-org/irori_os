@@ -163,7 +163,7 @@ engine that awaits an answer while changes pour in still gets it. A request unan
 fails with an error.
 
 A request outside the extension's declared scopes is answered with an error naming the missing
-scope, e.g. `this extension didn't ask for services:call`. **Scopes are enforced here**, on every
+scope, e.g. `this extension did not request services:call`. **Scopes are enforced here**, on every
 request.
 
 `call_service` takes what a person's command takes: `command`, one of the entity's kind's
@@ -299,7 +299,9 @@ Done so far: 1 (triggers, checks and waits take any kind by its value), 2 (a cal
 kind's service, with that service's own fields, read off the `ServiceCall` schema), 3 (a state
 trigger on an `event` fires on every report), 4 (triggers, checks, waits and expressions read
 an entity's other values by name), 5 for temperatures, and 6 (the editor's pickers and the
-call form are drawn from what each entity offers). Still to do: 5 for other units, and 7. Until 7, a call can't carry a `code`.
+call form are drawn from what each entity offers), and 7 (a flow names a code kept in
+`secrets.toml`; [flows.md](flows.md) §2.2.1). Still to do: 5 for other units. A rule still can't
+carry a `code`.
 
 1. **Read entities by value, not by kind.** The engine and its page once parsed entities with
    `irori-types`' closed enums and refused what they didn't know. They read what every entity
@@ -336,7 +338,8 @@ call form are drawn from what each entity offers). Still to do: 5 for other unit
    the templates' kind lists).
 7. **Keep secrets out of what it writes.** A lock's or an alarm's code travels with the call
    (`lock.unlock {code}`). It must come from `secrets.toml` rather than sit in a flow file, and
-   it must not be copied into traces.
+   it must not be copied into traces. A flow names it as `{ "secret": "front_door" }`
+   ([flows.md](flows.md) §2.2.1).
 8. **Skip what it doesn't understand** instead of failing. With 1–7 done, its `entity_format` can
    follow Irori's own.
 

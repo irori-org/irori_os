@@ -6,8 +6,8 @@
 //! entities belong to it.
 
 use irori_types::{
-    Area, AreaId, Availability, Capabilities, Device, Entity, EntityCategory, EntityId,
-    EntityState, SensorValue, State, StateClass,
+    Area, AreaId, Availability, Capabilities, Device, Entity, EntityGroup, EntityId, EntityState,
+    SensorValue, State, StateClass,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -172,7 +172,8 @@ fn twin_of(home: &Home, twin: &irori_types::DeviceId) -> (String, Option<String>
     }
 }
 
-/// The device's entities, in the order the list pages use them.
+/// The device's entities, in the order its page lists them: by group, then the device's own
+/// entity, then by name. (The list pages keep their own order, by category and name.)
 fn of_device(home: &Home, device: &Device) -> Vec<Entity> {
     let mut entities: Vec<Entity> = home
         .entities
@@ -180,11 +181,93 @@ fn of_device(home: &Home, device: &Device) -> Vec<Entity> {
         .filter(|entity| entity.device_id.as_ref() == Some(&device.id))
         .cloned()
         .collect();
-    // What the device is for first, then its settings and diagnostics.
-    entities.sort_by(|a, b| {
-        (a.entity_category, &a.name, &a.id).cmp(&(b.entity_category, &b.name, &b.id))
-    });
+    // By group, as the page lists them; in each, the device's own entity first (the one named
+    // after it), then by name.
+    let key = |entity: &Entity| {
+        (
+            group_of(entity),
+            entity.name != device.name,
+            entity.name.to_string(),
+            entity.id.clone(),
+        )
+    };
+    entities.sort_by_cached_key(key);
     entities
+}
+
+/// Where an entity is listed on its device's page.
+fn group_of(entity: &Entity) -> EntityGroup {
+    EntityGroup::of(entity.capabilities.kind(), entity.entity_category)
+}
+
+/// One thing in a group: an entity's row, or a table of the entities that share its title.
+#[derive(Debug, Clone, PartialEq)]
+enum Item {
+    Row(Box<Entity>),
+    Table(String, Vec<Entity>),
+}
+
+/// The device's entities in their groups, in the order given, each group with something in it.
+/// Entities that share a table become one grid, in the group of the first of them and where it
+/// would have been, so a table is never split between groups.
+fn in_groups(entities: Vec<Entity>) -> Vec<(EntityGroup, Vec<Item>)> {
+    let mut items: Vec<(EntityGroup, Item)> = Vec::new();
+    for entity in entities {
+        let title = entity.table.as_ref().map(|cell| cell.title.clone());
+        let table = title.as_ref().and_then(|title| {
+            items.iter_mut().find_map(|(_, item)| match item {
+                Item::Table(t, members) if t == title => Some(members),
+                _ => None,
+            })
+        });
+        match (title, table) {
+            (_, Some(members)) => members.push(entity),
+            (Some(title), None) => {
+                items.push((group_of(&entity), Item::Table(title, vec![entity])))
+            }
+            (None, None) => items.push((group_of(&entity), Item::Row(Box::new(entity)))),
+        }
+    }
+    let mut groups: Vec<(EntityGroup, Vec<Item>)> = Vec::new();
+    for (group, item) in items {
+        match groups.iter_mut().find(|(g, _)| *g == group) {
+            Some((_, members)) => members.push(item),
+            None => groups.push((group, vec![item])),
+        }
+    }
+    groups.sort_by_key(|(group, _)| *group);
+    groups
+}
+
+/// How many entities a group holds, counting each of a table's.
+fn entity_count(items: &[Item]) -> usize {
+    items
+        .iter()
+        .map(|item| match item {
+            Item::Row(_) => 1,
+            Item::Table(_, members) => members.len(),
+        })
+        .sum()
+}
+
+/// What a group has above it on the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heading {
+    /// Nothing: the page's only group is its Controls or its Sensors.
+    None,
+    /// The group's title.
+    Plain,
+    /// A fold, closed until clicked, with the title and how many entities are in it.
+    Folded(usize),
+}
+
+/// The heading of `group`, given whether it is the page's only group.
+fn heading(group: EntityGroup, items: &[Item], only: bool) -> Heading {
+    match group {
+        EntityGroup::Controls | EntityGroup::Sensors if only => Heading::None,
+        EntityGroup::Diagnostics if !only => Heading::Folded(entity_count(items)),
+        _ => Heading::Plain,
+    }
 }
 
 /// Which of the things on this page that are a person's to decide is being changed.
@@ -376,16 +459,16 @@ fn page(
     let suggestion = match (&suggested, &asked_for) {
         (None, _) => None,
         (Some(suggests), None) => Some(format!(
-            "The device says it's in \"{suggests}\". Irori doesn't make areas on its own, but an \
-             area called that would collect it."
+            "The device reports the area \"{suggests}\". Irori does not create areas \
+             automatically. Create an area with this name to place the device in it."
         )),
         (Some(suggests), Some(room)) if in_room.as_ref() == Some(room) => Some(format!(
-            "The device says it's in \"{suggests}\", and it is."
+            "The device reports the area \"{suggests}\" and is in it."
         )),
         // The area exists and the device isn't in it: somebody decided otherwise.
         (Some(suggests), Some(_)) => Some(format!(
-            "The device says it's in \"{suggests}\", but it's been put elsewhere. Choose \
-             \"Wherever the device says\" to let it decide again."
+            "The device reports the area \"{suggests}\" but was moved to a different area. Choose \
+             \"Area reported by the device\" to use the reported area again."
         )),
     };
 
@@ -438,7 +521,7 @@ fn page(
                 let (shown, from) = (description.clone(), description.clone());
                 crate::inline::editable(
                     "Change the description".to_owned(),
-                    "What it's for, or where exactly it is",
+                    "Its purpose or exact location",
                     Signal::derive(move || editing.is(&Field::Description)),
                     editing.draft,
                     move || {
@@ -508,7 +591,7 @@ fn page(
                                 if suggested.is_some() {
                                     options.push((
                                         LET_THE_DEVICE_SAY.to_owned(),
-                                        "Wherever the device says".to_owned(),
+                                        "Area reported by the device".to_owned(),
                                     ));
                                 }
                                 let here = in_room
@@ -615,13 +698,15 @@ fn page(
             {if entities.is_empty() {
                 (!has_camera).then(|| view! {
                     <p class="muted">
-                        "Nothing Irori can model yet."
+                        "Irori does not support this device's features yet."
                     </p>
                 })
                 .into_any()
             } else {
-                // What the device is for, then its settings and diagnostics under their own
-                // headings, as the protocol marked them.
+                // Controls, Sensors, Settings, then Diagnostics, each under its heading.
+                // A page with only controls or only sensors needs no heading: the card's title
+                // says enough. Diagnostics start folded away, with their count, unless they're
+                // all the page has.
                 let row = move |entity: Entity| {
                     view! {
                         <EntityRow
@@ -632,52 +717,37 @@ fn page(
                         />
                     }
                 };
-                let (main, rest): (Vec<_>, Vec<_>) =
-                    entities.into_iter().partition(|e| e.entity_category.is_none());
-                let (settings, diagnostics): (Vec<_>, Vec<_>) = rest
-                    .into_iter()
-                    .partition(|e| e.entity_category == Some(EntityCategory::Config));
-                // Entities that share a table are drawn as one grid, where the first of them
-                // would have been; the rest are a row each.
-                let rows = move |group: Vec<Entity>| {
-                    let mut tables: Vec<(String, Vec<Entity>)> = Vec::new();
-                    let mut order: Vec<Result<Entity, usize>> = Vec::new();
-                    for entity in group {
-                        match entity.table.as_ref().map(|cell| cell.title.clone()) {
-                            None => order.push(Ok(entity)),
-                            Some(title) => match tables.iter().position(|(t, _)| *t == title) {
-                                Some(at) => tables[at].1.push(entity),
-                                None => {
-                                    order.push(Err(tables.len()));
-                                    tables.push((title, vec![entity]));
-                                }
-                            },
-                        }
-                    }
-                    order
+                let rows = move |items: Vec<Item>| {
+                    items
                         .into_iter()
                         .map(|item| match item {
-                            Ok(entity) => row(entity).into_any(),
-                            Err(at) => {
-                                let (title, members) = tables[at].clone();
-                                entity_table(title, members)
-                            }
+                            Item::Row(entity) => row(*entity).into_any(),
+                            Item::Table(title, members) => entity_table(title, members),
                         })
                         .collect_view()
                 };
-                let section = move |title: &'static str, group: Vec<Entity>| {
-                    (!group.is_empty()).then(|| {
-                        view! {
-                            <h3 class="entity-group">{title}</h3>
-                            {rows(group)}
+                let groups = in_groups(entities);
+                let only = groups.len() == 1;
+                groups
+                    .into_iter()
+                    .map(|(group, items)| match heading(group, &items, only) {
+                        Heading::None => rows(items).into_any(),
+                        Heading::Folded(count) => view! {
+                            <details class="entity-fold">
+                                <summary class="entity-group">
+                                    {format!("{} ({count})", group.title())}
+                                </summary>
+                                {rows(items)}
+                            </details>
                         }
+                        .into_any(),
+                        Heading::Plain => view! {
+                            <h3 class="entity-group">{group.title()}</h3>
+                            {rows(items)}
+                        }
+                        .into_any(),
                     })
-                };
-                view! {
-                    {rows(main)}
-                    {section("Settings", settings)}
-                    {section("Diagnostics", diagnostics)}
-                }
+                    .collect_view()
                 .into_any()
             }}
             {also_has.map(|text| view! { <p class="muted small">{text}</p> })}
@@ -841,12 +911,12 @@ fn also_has(unmodeled: &[irori_types::Unmodeled]) -> Option<String> {
     let mut said = Vec::new();
     if !items.is_empty() {
         said.push(format!(
-            "Also has {}, which Irori doesn't support yet.",
+            "Also has {}, which Irori does not support yet.",
             items.join("; ")
         ));
     }
     if !refused.is_empty() {
-        said.push(format!("Couldn't use {}.", refused.join("; ")));
+        said.push(format!("Could not use {}.", refused.join("; ")));
     }
     Some(said.join(" "))
 }
@@ -1140,23 +1210,23 @@ fn day_body(
             // A number's chart will need the room: keep it, so the drawer doesn't jump
             // when the day arrives.
             None if numeric => view! {
-                <div class="chart-waiting" aria-label="Looking for the last 24 hours…"></div>
+                <div class="chart-waiting" aria-label="Loading the last 24 hours…"></div>
             }
             .into_any(),
             None => view! {
-                <p class="muted small history-note">"Looking for the last 24 hours…"</p>
+                <p class="muted small history-note">"Loading the last 24 hours…"</p>
             }
             .into_any(),
             Some(Err(why)) => view! {
                 <p class="why">{why}</p>
-                <p class="muted small history-note">"Nothing to show until it can be asked again."</p>
+                <p class="muted small history-note">"No data. Irori cannot read the history at the moment."</p>
             }
             .into_any(),
             Some(Ok(states)) if states.is_empty() => view! {
                 <p class="muted small history-note">
-                    "No changes in the last 24 hours. Irori records a change each time one "
-                    "happens and keeps that detailed history for the number of days in Settings, "
-                    "including across a restart. A gap is a period when it was not running."
+                    "No changes in the last 24 hours. Irori records every change and keeps this "
+                    "history for the number of days set in Settings. A gap is a period when "
+                    "Irori was not running."
                 </p>
             }
             .into_any(),
@@ -1187,8 +1257,8 @@ fn borrowed_note(borrowed: &crate::api::Borrowed) -> AnyView {
     view! {
         <p class="muted small history-note history-borrowed">
             {format!(
-                "Before {until}, this is {}'s history: Irori wasn't recording it yet. It's read \
-                 from there when you look, and not stored in Irori.",
+                "History before {until} comes from {}, because Irori was not recording it then. \
+                 It is read on request and not stored in Irori.",
                 borrowed.from
             )}
         </p>
@@ -1228,18 +1298,18 @@ fn HourlyHistory(entity: Entity, window: RwSignal<Window>) -> impl IntoView {
     view! {
         {move || match points.get() {
             None => view! {
-                <div class="chart-waiting" aria-label="Looking for hourly summaries…"></div>
+                <div class="chart-waiting" aria-label="Loading hourly summaries…"></div>
             }
             .into_any(),
             Some(Err(why)) => view! {
                 <p class="why">{why}</p>
-                <p class="muted small history-note">"Nothing to show until it can be asked again."</p>
+                <p class="muted small history-note">"No data. Irori cannot read the history at the moment."</p>
             }
             .into_any(),
             Some(Ok((points, _))) if points.is_empty() => view! {
                 <p class="muted small history-note">
-                    "No hourly summaries in this range yet. Irori saves one each hour for a \
-                     sensor that measures or counts, and keeps those after the detailed history \
+                    "No hourly summaries in this range yet. Irori saves one each hour for \
+                     measurement and counter sensors, and keeps them after the detailed history \
                      is deleted."
                 </p>
             }
@@ -1257,8 +1327,8 @@ fn HourlyHistory(entity: Entity, window: RwSignal<Window>) -> impl IntoView {
                 view! {
                     {borrowed.as_ref().map(borrowed_note)}
                     <p class="muted small history-note">
-                        "Each point is one hour. A measurement is the average for that hour. A \
-                         counter is how much it changed."
+                        "Each point is one hour. A measurement shows the hourly average. A \
+                         counter shows the hourly increase."
                     </p>
                     <chart::StepChart
                         readings
@@ -1725,8 +1795,8 @@ fn presses(states: &[EntityState]) -> AnyView {
     if pressed.is_empty() {
         return view! {
             <p class="muted small history-note">
-                "Not pressed in the last 24 hours. Each press is kept here, from this page, a flow "
-                "or a program, for the days of history set in Settings."
+                "Not pressed in the last 24 hours. Presses from this page, a flow or a program "
+                "are kept for the number of days set in Settings."
             </p>
         }
         .into_any();
@@ -1805,7 +1875,7 @@ fn missing(id: &str, known: bool) -> impl IntoView {
                 {if known {
                     format!("Irori has no device called `{id}`. It may have been removed.")
                 } else {
-                    "Irori hasn't heard from any devices yet.".to_owned()
+                    "No devices have reported to Irori yet.".to_owned()
                 }}
             </p>
             <p><A href="/devices" attr:class="quiet-button">"All devices"</A></p>
@@ -1839,8 +1909,8 @@ mod tests {
         assert_eq!(
             also_has(&[refused, entry("fan", None)]).as_deref(),
             Some(
-                "Also has fan, which Irori doesn't support yet. \
-                 Couldn't use Level (number): its command_template needs Jinja."
+                "Also has fan, which Irori does not support yet. \
+                 Could not use Level (number): its command_template needs Jinja."
             )
         );
         assert_eq!(
@@ -1853,7 +1923,7 @@ mod tests {
             .as_deref(),
             Some(
                 "Also has Ceiling fan (fan); Timeout, Sensitivity (number); water heater, \
-                 which Irori doesn't support yet."
+                 which Irori does not support yet."
             )
         );
         let not_yet = |name: &str| irori_types::Unmodeled {
@@ -1862,7 +1932,7 @@ mod tests {
         };
         assert_eq!(
             also_has(&[not_yet("Clear"), not_yet("Fluent")]).as_deref(),
-            Some("Couldn't use Clear, Fluent (camera): not brought over yet.")
+            Some("Could not use Clear, Fluent (camera): not brought over yet.")
         );
     }
 
@@ -1936,6 +2006,178 @@ mod tests {
             states: vec![state],
             ..Home::default()
         }
+    }
+
+    /// One of the radar's entities: `kind` is `switch`, `button`, `event` or `binary_sensor`.
+    fn one(kind: &str, name: &str, category: Option<irori_types::EntityCategory>) -> Entity {
+        let capabilities = match kind {
+            "switch" => {
+                Capabilities::Switch(irori_types::SwitchCapabilities { device_class: None })
+            }
+            "button" => {
+                Capabilities::Button(irori_types::ButtonCapabilities { device_class: None })
+            }
+            "event" => Capabilities::Event(irori_types::EventCapabilities {
+                event_types: vec!["pressed".to_owned()],
+                device_class: None,
+            }),
+            _ => Capabilities::BinarySensor(BinarySensorCapabilities { device_class: None }),
+        };
+        let slug = name.to_lowercase().replace(' ', "_");
+        Entity {
+            id: format!("{}.radar_{slug}", capabilities.kind())
+                .parse()
+                .expect("a valid entity id"),
+            unique_id: format!("radar-{slug}").parse().expect("a valid unique id"),
+            name: name.parse().expect("a valid name"),
+            capabilities,
+            entity_category: category,
+            ..entity()
+        }
+    }
+
+    fn in_table(mut entity: Entity, row: &str) -> Entity {
+        entity.table = Some(irori_types::TableCell {
+            title: "Zones".to_owned(),
+            row: row.to_owned(),
+            column: "Occupied".to_owned(),
+        });
+        entity
+    }
+
+    /// The page as names under headings, a table as its title and its members.
+    fn outline(entities: Vec<Entity>) -> Vec<(&'static str, Vec<String>)> {
+        let home = Home {
+            devices: vec![device()],
+            entities,
+            ..Home::default()
+        };
+        in_groups(of_device(&home, &device()))
+            .into_iter()
+            .map(|(group, items)| {
+                let names = items
+                    .into_iter()
+                    .map(|item| match item {
+                        Item::Row(entity) => entity.name.to_string(),
+                        Item::Table(title, members) => format!(
+                            "{title}: {}",
+                            members
+                                .iter()
+                                .map(|m| m.name.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    })
+                    .collect();
+                (group.title(), names)
+            })
+            .collect()
+    }
+
+    /// What you operate apart from what you read, as Home Assistant's device page has them:
+    /// the switch and button under Controls, the readings and events under Sensors, settings
+    /// and diagnostics after them. The device's own entity, named after it, leads its group.
+    #[test]
+    fn entities_are_grouped_controls_sensors_settings_diagnostics() {
+        use irori_types::EntityCategory::{Config, Diagnostic};
+        let page = outline(vec![
+            one("binary_sensor", "Signal lost", Some(Diagnostic)),
+            one("binary_sensor", "Moving", None),
+            one("switch", "Auto calibrate", Some(Config)),
+            one("button", "Restart", None),
+            one("event", "Tapped", None),
+            one("switch", "Radar", None),
+            one("switch", "Bluetooth", None),
+            one("binary_sensor", "Still", None),
+        ]);
+        assert_eq!(
+            page,
+            [
+                (
+                    "Controls",
+                    vec!["Radar".into(), "Bluetooth".into(), "Restart".into()]
+                ),
+                (
+                    "Sensors",
+                    vec!["Moving".into(), "Still".into(), "Tapped".into()]
+                ),
+                ("Settings", vec!["Auto calibrate".into()]),
+                ("Diagnostics", vec!["Signal lost".into()]),
+            ]
+        );
+    }
+
+    /// A group with nothing in it isn't there, and a table is never split between groups: it
+    /// goes where its first member would, with all its members, even one marked a diagnostic.
+    #[test]
+    fn a_table_stays_whole_in_the_group_of_its_first_member() {
+        use irori_types::EntityCategory::Diagnostic;
+        let page = outline(vec![
+            in_table(one("binary_sensor", "Zone 2", Some(Diagnostic)), "2"),
+            in_table(one("binary_sensor", "Zone 1", None), "1"),
+            one("binary_sensor", "Moving", None),
+            one("binary_sensor", "Uptime alarm", Some(Diagnostic)),
+        ]);
+        assert_eq!(
+            page,
+            [
+                (
+                    "Sensors",
+                    vec!["Moving".into(), "Zones: Zone 1, Zone 2".into()]
+                ),
+                ("Diagnostics", vec!["Uptime alarm".into()]),
+            ]
+        );
+        assert_eq!(
+            entity_count(
+                &in_groups(vec![
+                    in_table(one("binary_sensor", "Zone 1", None), "1"),
+                    in_table(one("binary_sensor", "Zone 2", None), "2"),
+                    one("binary_sensor", "Moving", None),
+                ])[0]
+                    .1
+            ),
+            3
+        );
+    }
+
+    /// A page with only controls or only sensors needs no heading; Diagnostics folds, with its
+    /// count, unless it is all the page has.
+    #[test]
+    fn headings_are_left_out_alone_and_diagnostics_fold() {
+        use irori_types::EntityCategory::Diagnostic;
+        let items = |entities: Vec<Entity>| -> Vec<Item> {
+            in_groups(entities)
+                .into_iter()
+                .flat_map(|(_, items)| items)
+                .collect()
+        };
+        let readings = items(vec![
+            in_table(one("binary_sensor", "Zone 1", None), "1"),
+            in_table(one("binary_sensor", "Zone 2", None), "2"),
+            one("binary_sensor", "Uptime alarm", None),
+        ]);
+        for group in [EntityGroup::Controls, EntityGroup::Sensors] {
+            assert_eq!(heading(group, &readings, true), Heading::None, "{group:?}");
+            assert_eq!(
+                heading(group, &readings, false),
+                Heading::Plain,
+                "{group:?}"
+            );
+        }
+        assert_eq!(
+            heading(EntityGroup::Settings, &readings, true),
+            Heading::Plain
+        );
+        let diagnostics = items(vec![one("binary_sensor", "Signal lost", Some(Diagnostic))]);
+        assert_eq!(
+            heading(EntityGroup::Diagnostics, &readings, false),
+            Heading::Folded(3)
+        );
+        assert_eq!(
+            heading(EntityGroup::Diagnostics, &diagnostics, true),
+            Heading::Plain
+        );
     }
 
     /// The rule that keeps a half-typed name on the page. A presence sensor reports every

@@ -37,7 +37,7 @@ impl Addresses {
         self.0.insert(id.to_owned(), ip);
         let value = serde_json::to_value(&self.0).unwrap_or_default();
         if ctx.store(KEY, value).await.is_err() {
-            tracing::warn!("a camera's address couldn't be remembered");
+            tracing::warn!("a camera's address could not be remembered");
         }
     }
 }

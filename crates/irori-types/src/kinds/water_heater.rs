@@ -219,7 +219,7 @@ impl WaterHeaterState {
             .flatten()
         {
             if !value.is_finite() {
-                return Err(InvariantError(format!("{value} isn't a temperature")));
+                return Err(InvariantError(format!("{value} is not a temperature")));
             }
         }
         Ok(())
@@ -285,7 +285,7 @@ pub(crate) fn supports_turn_off(caps: &WaterHeaterCapabilities) -> Result<(), St
     if caps.on_off {
         return Ok(());
     }
-    supports_mode(caps, &WaterHeaterMode::Off).map_err(|_| "can't be turned off".into())
+    supports_mode(caps, &WaterHeaterMode::Off).map_err(|_| "cannot be turned off".into())
 }
 
 pub(crate) fn supports_turn_on(caps: &WaterHeaterCapabilities) -> Result<(), String> {

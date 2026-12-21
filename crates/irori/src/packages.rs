@@ -82,6 +82,7 @@ pub fn official_icon(id: &ExtensionId) -> Option<&'static str> {
         "zigbee" => include_str!("../../../extensions/protocols/zigbee/icon.svg"),
         "matter" => include_str!("../../../extensions/protocols/matter/icon.svg"),
         "switchbot" => include_str!("../../../extensions/protocols/switchbot/icon.svg"),
+        "petkit" => include_str!("../../../extensions/protocols/petkit/icon.svg"),
         "homeassistant" => include_str!("../../../extensions/protocols/homeassistant/icon.svg"),
         "automations" => include_str!("../../../extensions/automations/icon.svg"),
         _ => return None,
@@ -376,7 +377,7 @@ fn build_from_checkout(item: &Official, root: &Path, dest: &Path) -> Result<(), 
         .args(["build", "-p", &item.crate_name, "--bin", &item.bin])
         .current_dir(root)
         .status()
-        .map_err(|e| format!("couldn't run cargo: {e}"))?;
+        .map_err(|e| format!("could not run cargo: {e}"))?;
     if !status.success() {
         return Err(format!("cargo build -p {} failed", item.crate_name));
     }
@@ -400,7 +401,7 @@ fn build_from_checkout(item: &Official, root: &Path, dest: &Path) -> Result<(), 
             {
                 Ok(status) if status.success() => {}
                 Ok(status) => {
-                    tracing::warn!(dir = %dir.display(), %status, "couldn't build the extension's page")
+                    tracing::warn!(dir = %dir.display(), %status, "could not build the extension's page")
                 }
                 Err(error) => {
                     tracing::warn!(%error, "no `trunk` to build the extension's page with; `cargo xtask ui` builds it")
@@ -414,7 +415,7 @@ fn build_from_checkout(item: &Official, root: &Path, dest: &Path) -> Result<(), 
 /// The folder an extension's page lives in, from its manifest's `[[contributes.app]]`.
 fn page_dir(source: &Path) -> Result<Option<irori_types::PackagePath>, String> {
     let text = fs::read_to_string(source.join("irori-extension.toml"))
-        .map_err(|e| format!("can't read the manifest in {}: {e}", source.display()))?;
+        .map_err(|e| format!("cannot read the manifest in {}: {e}", source.display()))?;
     let manifest = irori_protocol::parse_manifest(&text)?;
     Ok(manifest.app().and_then(|app| {
         app.entry
@@ -431,7 +432,7 @@ fn download_github(item: &Official, dest: &Path, hint: &str) -> Result<(), Strin
     let url = release_asset_url_for(item);
     install_url(&url, dest).map_err(|e| {
         format!(
-            "couldn't download {url}: {e}. {hint}; \
+            "could not download {url}: {e}. {hint}; \
              a Pi image should ship packages under /usr/share/irori/extensions."
         )
     })
@@ -480,7 +481,7 @@ fn stage_package(source: &Path, binary: &Path, dest: &Path, bin_name: &str) -> R
         let from = source.join(path.as_str());
         if !from.is_file() {
             return Err(format!(
-                "the manifest declares `{path}`, which isn't in {}",
+                "the manifest declares `{path}`, which is not in {}",
                 source.display()
             ));
         }
@@ -506,7 +507,7 @@ fn stage_package(source: &Path, binary: &Path, dest: &Path, bin_name: &str) -> R
 /// this returns can name a file outside the extension's own directory.
 fn declared_files(source: &Path) -> Result<Vec<irori_types::PackagePath>, String> {
     let text = fs::read_to_string(source.join("irori-extension.toml"))
-        .map_err(|e| format!("can't read the manifest in {}: {e}", source.display()))?;
+        .map_err(|e| format!("cannot read the manifest in {}: {e}", source.display()))?;
     let manifest = irori_protocol::parse_manifest(&text)?;
     Ok([manifest.extension.icon, manifest.extension.config_schema]
         .into_iter()
@@ -533,7 +534,7 @@ fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
     let status = Command::new(cmd)
         .args(args)
         .status()
-        .map_err(|e| format!("couldn't run {cmd}: {e}"))?;
+        .map_err(|e| format!("could not run {cmd}: {e}"))?;
     if status.success() {
         Ok(())
     } else {
@@ -545,11 +546,11 @@ fn run_captured(cmd: &str, args: &[&str]) -> Result<String, String> {
     let output = Command::new(cmd)
         .args(args)
         .output()
-        .map_err(|e| format!("couldn't run {cmd}: {e}"))?;
+        .map_err(|e| format!("could not run {cmd}: {e}"))?;
     if !output.status.success() {
         return Err(format!("{cmd} failed"));
     }
-    String::from_utf8(output.stdout).map_err(|_| format!("{cmd} output isn't UTF-8"))
+    String::from_utf8(output.stdout).map_err(|_| format!("{cmd} output is not UTF-8"))
 }
 
 /// Runs `cmd` with `out` as its stdout, so its whole output lands in one file rather than
@@ -560,7 +561,7 @@ fn run_to_file(cmd: &str, args: &[&str], out: &Path) -> Result<(), String> {
         .args(args)
         .stdout(Stdio::from(file))
         .status()
-        .map_err(|e| format!("couldn't run {cmd}: {e}"))?;
+        .map_err(|e| format!("could not run {cmd}: {e}"))?;
     if status.success() {
         Ok(())
     } else {
@@ -584,7 +585,7 @@ mod tests {
                     panic!("no manifest for {} at {}: {e}", item.id, path.display())
                 });
                 let manifest = irori_protocol::parse_manifest(&text)
-                    .unwrap_or_else(|e| panic!("{}'s manifest doesn't parse: {e}", item.id));
+                    .unwrap_or_else(|e| panic!("{}'s manifest does not parse: {e}", item.id));
                 (item, manifest)
             })
             .collect()
@@ -947,7 +948,7 @@ mod tests {
         assert!(dest.join("irori-extension.toml").is_file());
         assert!(
             !dest.join(OFFICIAL_MARK).exists(),
-            "an archive can't say it"
+            "an archive cannot say it"
         );
         assert!(!is_official_install(packages.path(), &automations));
 

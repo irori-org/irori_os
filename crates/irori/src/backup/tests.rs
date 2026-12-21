@@ -755,12 +755,15 @@ fn restoring_after_going_back_to_an_older_irori_takes_the_backup_whole() -> anyh
          VALUES ('b', 2, 'newer')",
     )?;
     set_version(&db, LATEST + 1)?;
-    assert!(crate::db::open(&data).is_err(), "Irori won't start on it");
+    assert!(
+        crate::db::open(&data).is_err(),
+        "Irori will not start on it"
+    );
 
     let done = restore_now(&backup, None, Parts::USUAL, &config, &data)?;
     assert!(
         done.warnings.iter().any(|w| w.contains("put back whole")),
-        "the owner is told the parts weren't kept to: {:?}",
+        "the owner is told the parts were not kept to: {:?}",
         done.warnings
     );
     assert_eq!(version(&db)?, LATEST);
@@ -802,7 +805,7 @@ fn a_failed_restore_onto_a_newer_home_puts_it_back() -> anyhow::Result<()> {
     assert!(error.contains("put back as it was"), "{error}");
     assert!(
         !done.warnings.iter().any(|w| w.contains("put back whole")),
-        "nothing was put back, so the note isn't there: {:?}",
+        "nothing was put back, so the note is not there: {:?}",
         done.warnings
     );
     assert_eq!(version(&db)?, LATEST + 1);

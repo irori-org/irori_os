@@ -44,7 +44,7 @@ pub fn run(args: BackupArgs) -> Result<(), String> {
                     }
                     if let (true, Some(key)) = (key_made, &key) {
                         println!(
-                            "\nThese backups are encrypted with a new recovery key:\n\n    {key}\n\nWrite it down somewhere that isn't this machine. Without it a backup can't be opened."
+                            "\nThese backups are encrypted with a new recovery key:\n\n    {key}\n\nWrite it down somewhere that is not this machine. Without it a backup cannot be opened."
                         );
                     }
                 },
@@ -229,7 +229,7 @@ fn parts_from(keep_history: bool, only: &[String]) -> Result<Parts, String> {
             "activity" => parts.activity = true,
             other => {
                 return Err(format!(
-                    "`{other}` isn't something to restore: choose from settings, extensions, \
+                    "`{other}` is not something to restore: choose from settings, extensions, \
                      state, history, activity"
                 ));
             }

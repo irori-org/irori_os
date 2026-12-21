@@ -161,9 +161,9 @@ pub(crate) fn update_control(
                         </p>
                     })}
                     <p class="muted small">
-                        "It can't be used while it installs, and restarts when it's done. "
-                        "If another update is installing on the same network, this one waits "
-                        "its turn."
+                        "The device is unavailable during the update and restarts when it "
+                        "finishes. If another device on the same network is updating, this "
+                        "update waits."
                     </p>
                     <div class="ext-actions">
                         <button type="button" class="danger" on:click=move |_| asking.set(false)>
@@ -232,7 +232,7 @@ pub(crate) fn update_control(
                 {(!can_install).then(|| tuck(
                     view! {
                         <span class="muted small" title="It is updated where it was installed">
-                            "Can't be updated from here"
+                            "Cannot be updated from Irori"
                         </span>
                     }
                     .into_any(),

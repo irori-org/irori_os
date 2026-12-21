@@ -140,7 +140,7 @@ pub(crate) fn camera_picture(entity: &Entity, open: Signal<bool>) -> AnyView {
             />
             <figcaption class="muted small">
                 {move || if failed.get() {
-                    "It didn't send a picture. Trying again in a moment."
+                    "No image received. Retrying."
                 } else if image {
                     "Its latest picture"
                 } else {

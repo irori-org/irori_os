@@ -214,8 +214,8 @@ pub(super) async fn hand_over(
                 return refused(
                     StatusCode::BAD_GATEWAY,
                     format!(
-                        "Automations didn't take the change to “{}”: {why}. {done}{half}. Try \
-                         again to finish.",
+                        "Automations did not accept the change to “{}”: {why}. {done}{half}. Try \
+                         again to complete it.",
                         uses.name
                     ),
                 );
@@ -325,7 +325,7 @@ async fn plan_for(state: &AppState, id: &DeviceId) -> Result<Plan, Refusal> {
     // whole-home: handing a device over is an owner's
     let devices = core.devices();
     let Some(from) = devices.iter().find(|device| &device.id == id).cloned() else {
-        return Err((StatusCode::NOT_FOUND, format!("there's no device `{id}`")));
+        return Err((StatusCode::NOT_FOUND, format!("there is no device `{id}`")));
     };
     let handovers = core.handovers();
     // Handing back: a device that stepped aside for this one. Only while its extension still
@@ -356,17 +356,14 @@ async fn plan_for(state: &AppState, id: &DeviceId) -> Result<Plan, Refusal> {
         _ => {
             return Err((
                 StatusCode::NOT_FOUND,
-                format!(
-                    "{} has no other way of being reached to hand it over to",
-                    from.name
-                ),
+                format!("{} has no other connection to hand over to", from.name),
             ));
         }
     };
     if back.is_none() && !core.same_hardware(id, &to_id) {
         return Err((
             StatusCode::CONFLICT,
-            format!("{} isn't recognised as the same device any more", from.name),
+            format!("{} is no longer recognised as the same device", from.name),
         ));
     }
     let to = side_of(core, &to_id, &devices, back.as_ref().map(|_| &from));
@@ -504,7 +501,7 @@ fn unreachable(
     });
     if !running {
         return Some(format!(
-            "{} isn't running, so it can't reach {}. Turn it on, then try again.",
+            "{} is not running, so it cannot reach {}. Start it, then try again.",
             to.through, to.name
         ));
     }
@@ -526,7 +523,7 @@ fn unreachable(
         .collect();
     (!silent.is_empty()).then(|| {
         format!(
-            "{} hasn't heard from {} yet: {} {} unavailable. Hand it over once it has.",
+            "{} has not received data from {} yet: {} {} unavailable. Try the handover again after it reports.",
             to.through,
             to.name,
             silent.join(", "),
@@ -683,11 +680,10 @@ async fn automations_using(
 ) -> Result<Vec<Found>, String> {
     let installed = core.extensions().contains_key(&automations());
     let cannot = |error: AppRequestError| match error {
-        AppRequestError::NotRunning(_) => "Automations isn't running, so the automations that \
-                                           might use this device can't be checked. Turn it on, \
-                                           then try again."
+        AppRequestError::NotRunning(_) => "Automations is not running, so automations that use \
+         this device cannot be checked. Start it, then try again."
             .to_owned(),
-        other => format!("the automations that might use this device can't be checked: {other}"),
+        other => format!("automations that use this device cannot be checked: {other}"),
     };
     let listed = match core
         .app_request(
@@ -763,7 +759,7 @@ async fn wont_check(
         };
         if !new.is_empty() {
             return Some(format!(
-                "“{}” wouldn't work with {to}'s entities: {}. Change it first.",
+                "“{}” is not compatible with {to}'s entities: {}. Change it first.",
                 found.uses.name,
                 new.join("; ")
             ));

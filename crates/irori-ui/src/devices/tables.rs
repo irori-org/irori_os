@@ -70,7 +70,7 @@ pub fn DeviceTable(filter: RwSignal<String>) -> impl IntoView {
                 let message = if any.get() {
                     "Nothing matches that."
                 } else {
-                    "No devices yet. Extensions bring them in; \"Add device\" says how."
+                    "No devices yet. Devices are added through extensions; see \"Add device\"."
                 };
                 return view! { <p class="empty">{message}</p> }.into_any();
             }
@@ -249,7 +249,7 @@ pub fn EntityTable(filter: RwSignal<String>) -> impl IntoView {
                 let message = if any.get() {
                     "Nothing matches that."
                 } else {
-                    "No devices yet. Extensions bring them in; the demo extension provides a few."
+                    "No devices yet. Devices are added through extensions; the Demo extension provides examples."
                 };
                 return view! { <p class="empty">{message}</p> }.into_any();
             }

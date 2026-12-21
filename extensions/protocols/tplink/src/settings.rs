@@ -25,13 +25,13 @@ pub struct Settings {
     /// That account's password.
     #[serde(default, deserialize_with = "account")]
     pub password: Option<String>,
-    /// Devices to ask by address, as well as anything that answers the broadcast. Each one has to
-    /// be a private, loopback, or link-local IPv4 address, or a name under `.local`, `.home.arpa`,
-    /// `.internal`, `.lan`, or `.home`. A port, a bare name, an IPv6 address, a public address, or
-    /// an internet hostname is refused: TP-Link devices are found over IPv4.
+    /// Devices to connect to by address, in addition to those that respond to the broadcast. Each
+    /// entry must be a private, loopback or link-local IPv4 address, or a name under `.local`,
+    /// `.home.arpa`, `.internal`, `.lan` or `.home`. A port, a bare name, an IPv6 address, a public
+    /// address or an internet hostname is refused, because TP-Link devices use IPv4.
     #[serde(default, deserialize_with = "known_hosts")]
     pub known_hosts: Vec<String>,
-    /// Seconds between readings of each device, 5 to 300. 15 when left out.
+    /// Seconds between readings of each device, 5 to 300. Default: 15.
     #[serde(default, deserialize_with = "poll_seconds")]
     #[schemars(range(min = 5, max = 300))]
     pub poll_seconds: Option<u32>,
@@ -67,7 +67,7 @@ fn account<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>,
     match value {
         Some(value) if value.is_empty() => Ok(None),
         Some(value) if value.chars().any(char::is_control) => Err(serde::de::Error::custom(
-            "the TP-Link account can't contain control characters",
+            "the TP-Link account cannot contain control characters",
         )),
         other => Ok(other),
     }
@@ -108,13 +108,13 @@ fn normalize_host(host: &str) -> Result<String, String> {
     {
         return match ip {
             // Discovery and KLAP are IPv4 only, so an IPv6 host would never be reached.
-            IpAddr::V6(_) => Err("a known host has to be an IPv4 address or a name".into()),
+            IpAddr::V6(_) => Err("a known host must be an IPv4 address or a name".into()),
             IpAddr::V4(_) if is_lan_ip(ip) => Ok(ip.to_string()),
             IpAddr::V4(_) => Err("a known host is not on the local network".into()),
         };
     }
     if host.contains(':') {
-        return Err("a known host can't include a port".into());
+        return Err("a known host cannot include a port".into());
     }
     let name = host.to_ascii_lowercase();
     if is_lan_name(&name) {

@@ -291,13 +291,13 @@ fn needs(flag: bool, why: &str) -> Result<(), String> {
 /// Whether a reported state is one this player can be in.
 pub(crate) fn fits(caps: &MediaPlayerCapabilities, state: &MediaPlayerState) -> Result<(), String> {
     if state.volume.is_some() && !caps.volume {
-        return Err("it reports a volume, but can't be set".into());
+        return Err("it reports a volume, but cannot be set".into());
     }
     if state.muted.is_some() && !caps.mute {
-        return Err("it says whether it's muted, but can't be muted".into());
+        return Err("it says whether it is muted, but cannot be muted".into());
     }
     if state.position.is_some() && !caps.seek {
-        return Err("it reports a position, but can't seek".into());
+        return Err("it reports a position, but cannot seek".into());
     }
     Ok(())
 }
@@ -426,15 +426,15 @@ pub(crate) fn supports_service(
     service: &Service,
 ) -> Result<(), String> {
     match service {
-        Service::MediaPlayerTurnOn => needs(caps.turn_on, "can't be turned on"),
-        Service::MediaPlayerTurnOff => needs(caps.turn_off, "can't be turned off"),
-        Service::MediaPlayerVolumeSet(_) => needs(caps.volume, "can't set its volume"),
-        Service::MediaPlayerVolumeMute(_) => needs(caps.mute, "can't be muted"),
-        Service::MediaPlayerSeek(_) => needs(caps.seek, "can't seek"),
+        Service::MediaPlayerTurnOn => needs(caps.turn_on, "cannot be turned on"),
+        Service::MediaPlayerTurnOff => needs(caps.turn_off, "cannot be turned off"),
+        Service::MediaPlayerVolumeSet(_) => needs(caps.volume, "cannot set its volume"),
+        Service::MediaPlayerVolumeMute(_) => needs(caps.mute, "cannot be muted"),
+        Service::MediaPlayerSeek(_) => needs(caps.seek, "cannot seek"),
         Service::MediaPlayerNextTrack | Service::MediaPlayerPreviousTrack => {
             needs(caps.queue, "has no queue")
         }
-        Service::MediaPlayerPlayMedia(_) => needs(caps.play_media, "can't play media"),
+        Service::MediaPlayerPlayMedia(_) => needs(caps.play_media, "cannot play media"),
         Service::MediaPlayerPlay
         | Service::MediaPlayerPause
         | Service::MediaPlayerPlayPause
@@ -499,7 +499,7 @@ mod tests {
         };
         assert_eq!(
             fits(&speaker, &reported),
-            Err("it reports a volume, but can't be set".into())
+            Err("it reports a volume, but cannot be set".into())
         );
         assert!(supports_service(&speaker, &Service::MediaPlayerTurnOn).is_ok());
         let bare = MediaPlayerCapabilities {
@@ -514,7 +514,7 @@ mod tests {
         };
         assert_eq!(
             supports_service(&bare, &Service::MediaPlayerTurnOn),
-            Err("can't be turned on".into())
+            Err("cannot be turned on".into())
         );
         assert_eq!(
             asks_for(&Service::MediaPlayerPlay),

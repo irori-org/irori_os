@@ -110,9 +110,8 @@ pub fn Settings() -> impl IntoView {
         };
         if !window()
             .confirm_with_message(
-                "Restart Irori? It stays where it runs while it starts again (same container, \
-                 same service) — the page just goes quiet for a few seconds, and every device \
-                 reconnects.",
+                "Restart Irori? It restarts in the same container or service. The page is \
+                 unavailable for a few seconds, and all devices reconnect.",
             )
             .unwrap_or(false)
         {
@@ -262,9 +261,9 @@ pub fn Settings() -> impl IntoView {
                         <div class="setting-words">
                             <span class="setting-name">"Motion"</span>
                             <p class="muted small">
-                                "Switches that spring across, rows that roll open, and the Live \
-                                 dot breathing while Irori answers. Remembered by this browser, \
-                                 and always off when the system is set to reduce motion."
+                                "Animated switches, expanding rows and a pulsing Live indicator. \
+                                 Stored in this browser. Always off when the system is set to \
+                                 reduce motion."
                             </p>
                         </div>
                         <button
@@ -381,9 +380,9 @@ pub fn Settings() -> impl IntoView {
             });
             unanswered.then(|| view! {
                 <p class="muted small welcome-again">
-                    "This home isn't fully set up. "
+                    "Setup is not complete. "
                     <button type="button" class="link" on:click=move |_| welcoming.set(true)>
-                        "Go through the welcome"
+                        "Open the setup steps"
                     </button>
                 </p>
             })

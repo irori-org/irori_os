@@ -569,7 +569,7 @@ fn a_join_waits_for_every_path_or_lets_the_first_through() {
     assert!(validate::check(&joined("all"), &registry()).is_empty());
     change(&mut engine, flag(MOTION, true, 10));
     let (calls, _, _) = effects(&mut engine, at(10));
-    assert!(calls.is_empty(), "the slow path isn't here yet");
+    assert!(calls.is_empty(), "the slow path is not here yet");
     engine.advance(at(13));
     let (calls, done, _) = effects(&mut engine, at(13));
     assert_eq!(calls.len(), 1, "once, not once per path");
@@ -586,7 +586,7 @@ fn a_join_waits_for_every_path_or_lets_the_first_through() {
         done[0]
             .steps
             .iter()
-            .any(|s| s.note.as_deref() == Some("another path got here first"))
+            .any(|s| s.note.as_deref() == Some("another branch reached this step first"))
     );
 }
 
@@ -678,7 +678,7 @@ fn a_dry_run_sends_nothing_and_says_what_it_assumed() {
     assert_eq!(
         path,
         ["motion", "dark", "on", "clear", "off"],
-        "pretending it's dark"
+        "pretending it is dark"
     );
     assert!(record.steps[2].call.as_ref().is_some_and(|c| c.simulated));
     assert!(
@@ -1000,6 +1000,122 @@ fn a_call_takes_a_setting_worked_out_earlier_in_the_run() {
     );
 }
 
+const DOOR: &str = "lock.front_door";
+
+/// Motion locks the front door with the code kept under `front_door`.
+fn locks_the_door() -> (Flow, MapRegistry) {
+    let flow = flow(serde_json::json!({
+        "id": "locks_the_door", "name": "Locks the door",
+        "nodes": {
+            "motion": { "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } },
+            "lock": { "type": "call", "service": "lock.lock", "entity": DOOR,
+                      "data": { "code": { "secret": "front_door" } } }
+        },
+        "wires": [["motion", "lock"]]
+    }));
+    let mut registry = registry();
+    let door = entity(
+        DOOR,
+        Capabilities::Lock(irori_types::LockCapabilities {
+            open: false,
+            requires_code: true,
+            code_format: Some("^\\d{4}$".into()),
+        }),
+    );
+    registry.entities.insert(door.id.clone(), door);
+    (flow, registry)
+}
+
+fn door_engine(engine: Engine) -> Engine {
+    let (flow, registry) = locks_the_door();
+    let problems = validate::check(&flow, &registry);
+    assert!(problems.is_empty(), "{problems:#?}");
+    let mut engine = engine;
+    engine.load_states([flag(MOTION, false, 0)]);
+    engine.set_flows(vec![Arm { flow, problems }], at(0));
+    engine
+}
+
+#[test]
+fn a_code_is_read_from_secrets_and_its_trace_keeps_only_its_name() {
+    let mut engine = door_engine(Engine::new(Box::new(CountingIds::default())));
+    engine.set_codes(BTreeMap::from([(
+        "front_door".to_owned(),
+        "4321".to_owned(),
+    )]));
+    change(&mut engine, flag(MOTION, true, 10));
+    let asked = engine.take_effects();
+    let Some(Effect::Call {
+        call_id,
+        data: Some(sent),
+        ..
+    }) = asked.first()
+    else {
+        panic!("a call with its code");
+    };
+    assert_eq!(sent.0["code"], "4321", "the code goes to the lock");
+    // What's kept on disk while the call is out, so a restart can tell what happened.
+    let saved = serde_json::to_string(&engine.saved()).expect("as JSON");
+    assert!(saved.contains("front_door"), "{saved}");
+    assert!(!saved.contains("4321"), "{saved}");
+    engine.call_finished(*call_id, Ok(()), at(10));
+    let (_, done, _) = effects(&mut engine, at(10));
+    let step = done[0]
+        .steps
+        .iter()
+        .find(|s| s.node.as_str() == "lock")
+        .expect("as written");
+    assert_eq!(
+        step.call.as_ref().expect("as written").data,
+        Some(serde_json::json!({ "code": { "secret": "front_door" } }))
+    );
+    assert!(
+        step.note
+            .as_deref()
+            .is_some_and(|note| note.contains("code from secret front_door")),
+        "{:?}",
+        step.note
+    );
+    let record = serde_json::to_string(&done[0]).expect("as JSON");
+    assert!(!record.contains("4321"), "the code is nowhere in the trace");
+}
+
+#[test]
+fn a_code_missing_from_secrets_fails_the_call_and_nothing_is_sent() {
+    let mut engine = door_engine(Engine::new(Box::new(CountingIds::default())));
+    change(&mut engine, flag(MOTION, true, 10));
+    let (calls, done, _) = effects(&mut engine, at(10));
+    assert!(calls.is_empty(), "nothing is sent");
+    assert!(
+        matches!(&done[0].outcome, Some(Outcome::Error { node, message })
+            if node.as_str() == "lock" && message.contains("front_door") && message.contains("secrets.toml")),
+        "{:?}",
+        done[0].outcome
+    );
+}
+
+/// A dry run sends nothing, so it needs no code: one with none in `secrets.toml` runs through.
+#[test]
+fn a_dry_run_never_reads_a_code() {
+    let mut engine = door_engine(Engine::dry(Box::new(CountingIds::default())));
+    change(&mut engine, flag(MOTION, true, 10));
+    let (_, done, _) = effects(&mut engine, at(10));
+    assert!(
+        matches!(done[0].outcome, Some(Outcome::Completed)),
+        "{:?}",
+        done[0].outcome
+    );
+    let step = done[0]
+        .steps
+        .iter()
+        .find(|s| s.node.as_str() == "lock")
+        .expect("as written");
+    assert_eq!(
+        step.call.as_ref().expect("as written").data,
+        Some(serde_json::json!({ "code": { "secret": "front_door" } }))
+    );
+}
+
 #[test]
 fn a_worked_out_setting_is_checked_like_any_expression() {
     // Text where a number belongs.
@@ -1105,7 +1221,7 @@ fn a_level_trigger_fires_once_it_has_held_below_and_not_while_it_wobbles() {
     change(&mut engine, lux(22.0, 20));
     change(&mut engine, lux(28.0, 30));
     let (calls, _, misses) = effects(&mut engine, at(30));
-    assert!(calls.is_empty(), "30s haven't passed yet");
+    assert!(calls.is_empty(), "30s have not passed yet");
     assert!(misses.is_empty(), "{misses:?}");
     engine.advance(at(40));
     let (calls, done, _) = effects(&mut engine, at(40));
@@ -1611,7 +1727,7 @@ fn a_press_is_not_something_to_check_or_wait_for_and_a_blind_is_asked_only_what_
     let held = problems_of(serde_json::json!({
         "t": { "type": "trigger", "trigger": { "type": "state", "entity": BUTTON, "to": "single", "for": "5s" } }
     }));
-    assert!(held.contains("can't hold"), "{held}");
+    assert!(held.contains("cannot hold"), "{held}");
 
     let checked = problems_of(serde_json::json!({
         "t": { "type": "trigger", "trigger": { "type": "state", "entity": BUTTON } },
@@ -1658,7 +1774,7 @@ fn a_press_is_not_something_to_check_or_wait_for_and_a_blind_is_asked_only_what_
             "id": "odd", "name": "Odd",
             "nodes": { "c": { "type": "call", "service": service, "entity": BLIND, "data": data } }
         }))
-        .expect_err("refused as it's read");
+        .expect_err("refused as it is read");
         assert!(refused.to_string().contains(said), "{service}: {refused}");
     }
 }
@@ -1774,7 +1890,7 @@ fn a_time_of_day_fires_at_its_minute_and_again_the_next_day_it_is_for() {
     assert_eq!(runs[0].started_at, seven);
     assert_eq!(runs[0].trigger.as_str(), "seven");
     let note = runs[0].steps[0].note.clone().unwrap_or_default();
-    assert_eq!(note, "it's 07:00 on Friday");
+    assert_eq!(note, "it is 07:00 on Friday");
 
     // Weekdays only: the weekend is skipped, and Monday is next.
     let flow = at_seven().id;

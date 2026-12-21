@@ -286,7 +286,7 @@ pub fn StateTimeline(
             .map(|block| block.label.clone().unwrap_or_else(|| NO_READING.to_owned()))
             .unwrap_or_default();
         format!(
-            "{name}, last 24 hours: {} changes, now {now}. Arrow keys step through them.",
+            "{name}, last 24 hours: {} changes, now {now}. Use the arrow keys to move through them.",
             blocks.len().saturating_sub(1),
         )
     };

@@ -40,7 +40,7 @@ pub async fn get(
 fn conversation(who: &Actor, scope: &str) -> Result<String, String> {
     assistant::check_scope(scope)?;
     if !who.owner && matches!(scope, "settings" | "helpers") {
-        return Err("that conversation doesn't exist".to_owned());
+        return Err("the conversation does not exist".to_owned());
     }
     Ok(assistant::remembered_in(
         scope,

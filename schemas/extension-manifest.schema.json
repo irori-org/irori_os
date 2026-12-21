@@ -101,7 +101,7 @@
           "pattern": "^[a-z0-9]+(_[a-z0-9]+)*$"
         },
         "label": {
-          "description": "What the choice says, e.g. \"It's new, or reset\".",
+          "description": "What the choice says, e.g. \"It is new, or reset\".",
           "type": "string",
           "minLength": 1,
           "pattern": "\\S"
@@ -584,7 +584,7 @@
       }
     },
     "PackagePath": {
-      "description": "A path relative to the extension package root, e.g. `bin/esphome`. Segments use letters, digits, `.`, `_`, `-` and don't start with `.`.",
+      "description": "A path relative to the extension package root, e.g. `bin/esphome`. Segments use letters, digits, `.`, `_`, `-` and do not start with `.`.",
       "type": "string",
       "maxLength": 255,
       "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$"

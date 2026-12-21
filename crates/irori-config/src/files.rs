@@ -163,7 +163,7 @@ impl RawPlacement {
             RawPlacement::In(area) => Ok(Placement::In(area)),
             RawPlacement::Nowhere(false) => Ok(Placement::Nowhere),
             RawPlacement::Nowhere(true) => Err(
-                "`area = true` doesn't say which room; use a room's id, or `false` for none"
+                "`area = true` does not say which room; use a room's id, or `false` for none"
                     .to_owned(),
             ),
         }
@@ -357,7 +357,7 @@ pub fn write_home(home: &HomeSettings) -> String {
          # the time zone, sunrise and sunset need the location as well.\n\
          #\n\
          # Written by Irori, and yours to edit: changes are picked up within a couple of seconds.\n\
-         # Comments and ordering don't survive a rewrite. See docs/specs/config.md.\n\n{}",
+         # Comments and ordering do not survive a rewrite. See docs/specs/config.md.\n\n{}",
         toml::to_string_pretty(home).unwrap_or_default()
     )
 }
@@ -420,7 +420,7 @@ pub fn write_users(users: &[User]) -> String {
          # here: they are kept, hashed, in secrets.toml.\n\
          #\n\
          # Written by Irori, and yours to edit: changes are picked up within a couple of seconds.\n\
-         # Comments and ordering don't survive a rewrite. See docs/specs/config.md.\n\n{}",
+         # Comments and ordering do not survive a rewrite. See docs/specs/config.md.\n\n{}",
         toml::to_string_pretty(&file).unwrap_or_default()
     )
 }
@@ -706,13 +706,13 @@ pub fn read_secrets(text: &str) -> Result<ExtensionSettings, String> {
             let line = text[..span.start.min(text.len())].lines().count().max(1);
             format!(" on line {line}")
         });
-        format!("isn't valid TOML{at}: {}", e.message())
+        format!("is not valid TOML{at}: {}", e.message())
     })?;
     let mut tables = std::collections::BTreeMap::new();
     for (extension, value) in table {
         let id: ExtensionId = extension
             .parse()
-            .map_err(|e| format!("`[{extension}]` isn't an extension id: {e}"))?;
+            .map_err(|e| format!("`[{extension}]` is not an extension id: {e}"))?;
         let toml::Value::Table(inner) = value else {
             return Err(format!(
                 "`{extension}` has to be a table (`[{extension}]`), holding that extension's secrets"
@@ -720,7 +720,7 @@ pub fn read_secrets(text: &str) -> Result<ExtensionSettings, String> {
         };
         // TOML's types all have a JSON form apart from dates, which no secret is.
         let serde_json::Value::Object(inner) = serde_json::to_value(inner)
-            .map_err(|_| format!("`[{extension}]` holds something that isn't a plain value"))?
+            .map_err(|_| format!("`[{extension}]` holds something that is not a plain value"))?
         else {
             unreachable!("a TOML table becomes a JSON object");
         };
@@ -734,7 +734,7 @@ pub fn read_extension(text: &str) -> Result<serde_json::Map<String, serde_json::
     let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
     match serde_json::to_value(table) {
         Ok(serde_json::Value::Object(map)) => Ok(map),
-        _ => Err("holds something that isn't a plain value".to_owned()),
+        _ => Err("holds something that is not a plain value".to_owned()),
     }
 }
 
@@ -748,7 +748,7 @@ pub fn write_extension(
 ) -> Result<String, String> {
     let body = toml::to_string_pretty(settings).map_err(|e| e.to_string())?;
     Ok(format!(
-        "# Settings for the `{extension}` extension that aren't secret. Secrets for it go in\n\
+        "# Settings for the `{extension}` extension that are not secret. Secrets for it go in\n\
          # secrets.toml, under [{extension}].\n\
          #\n\
          # Written by Irori, and yours to edit: changes are picked up within a couple of seconds, and\n\
@@ -898,11 +898,11 @@ fn preamble(file: File) -> String {
              # corners in order; the last joins back to the first."
         }
         File::Devices => {
-            "What you've said about your devices: what each is called, what it's for, and which\n\
-             # room it's in. Each key is the device's id, the same one its page and the API use."
+            "What you have said about your devices: what each is called, what it is for, and which\n\
+             # room it is in. Each key is the device's id, the same one its page and the API use."
         }
         File::Entities => {
-            "What you've said about individual entities.\n\
+            "What you have said about individual entities.\n\
              # Each key is `<protocol>/<the protocol's own id for the entity>`."
         }
         File::Gone => {
@@ -927,7 +927,7 @@ fn preamble(file: File) -> String {
         "# {what}\n\
          #\n\
          # Written by Irori, and yours to edit: changes are picked up within a couple of seconds.\n\
-         # Comments and ordering don't survive a rewrite. See docs/specs/config.md.\n\n"
+         # Comments and ordering do not survive a rewrite. See docs/specs/config.md.\n\n"
     )
 }
 
@@ -1434,7 +1434,10 @@ mod tests {
         )
         .expect_err("a door hanging off the end");
         assert!(error.contains("hangs off the end"), "{error}");
-        assert!(error.contains("ground"), "and which floor it's on: {error}");
+        assert!(
+            error.contains("ground"),
+            "and which floor it is on: {error}"
+        );
     }
 
     /// An entry left with nothing in it is the shape a rename-then-undo leaves behind. Writing

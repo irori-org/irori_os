@@ -57,9 +57,12 @@ the user-facing ids, timestamps, contexts, history, and checking that what it's 
    after 1 s, then 2 s, 4 s, … up to 5 minutes between attempts; the delay resets after
    10 minutes of running. A process that answers pings and says nothing at all, pongs
    included, for **90 seconds** counts as crashed too: it's killed, its entities become
-   `unavailable`, and it's restarted the same way. It's pinged once it has said nothing for 30 seconds.
-   One that stops reading counts the same: a message to it that can't be written before those
-   90 seconds are up ends it too, though every message gets at least 30 seconds to go through.
+   `unavailable`, and it's restarted the same way. It's pinged once it has said nothing for
+   between 30 and 60 seconds. Messages to a process are written by a task of their own, so one
+   that stops reading holds up only them, up to 64 waiting. Past that, a message waits for room
+   until the 90 seconds are up, and gets at least 30 seconds, so one that has stopped reading
+   too is ended within **120 seconds** of its last word. Turning it off or changing its settings
+   never waits to say `stop`: it gets its grace period either way.
 5. **Restart.** A restarted protocol describes its devices and entities again. The registry
    keeps them in between, matched by `unique_id`, so ids, areas, and names the user set survive.
    Nothing is removed unless the protocol removes it (§5).
@@ -170,8 +173,8 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
 - An action can have **ways**, each a small form: `[[...actions.ways]]` with `id`, `label`, an
   optional `hint`, `fields = [{ id, label, hint?, placeholder? }]` (lines of text) and
   `settings = [...]` (names from the extension's `config_schema`). At most 4 ways, 4 fields and 8
-  settings each. Matter's "Add device" has two: *It's set up in another app* (a pairing code) and
-  *It's new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
+  settings each. Matter's "Add device" has two: *It is set up in another app* (a pairing code) and
+  *It is new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
   - The page shows a choice of way when there's more than one, then that way's settings,
     prefilled the way the settings form is, then its fields.
   - The call carries the way and every one of its fields, trimmed, not empty and at most 512 bytes.
@@ -428,7 +431,7 @@ says what the device is, and the core recognises it:
 | `device_unique_id` | `UniqueId` | if no name | The device it belongs to |
 | `suggested_object_id` | slug | no | The part after `.` in its entity id, when it's new. Otherwise derived from the names |
 | `capabilities` | `Capabilities` ([entities.md](entities.md) §4.4) | yes | `capabilities.kind` is the entity's kind, and must be one of the manifest's `entity_kinds` |
-| `entity_category` | `config` \| `diagnostic` | no | When it's one of the device's settings or diagnostics ([entities.md](entities.md) §4.4). Updated each time it's described |
+| `entity_category` | `config` \| `diagnostic` | no | When it's one of the device's settings or diagnostics ([entities.md](entities.md) §4.4). Without one, the device's page lists the entity under Controls or Sensors by its kind. Updated each time it's described |
 
 Describing an existing entity again updates its name and capabilities (a nameless entity follows
 its device's name); it never changes its kind or its id. A different kind needs a different
@@ -857,7 +860,7 @@ answered with the same `id`. Sample conversations are in
 |---|---|---|---|
 | core → | `hello` | `settings`, `pings`? | The first message, always from the core: the extension's settings ([extensions.md](extensions.md) §5). `pings: true` offers pings to an extension that answers them. |
 | → core | `pong` | — | Sent once after a `hello` with `pings: true`, to say this extension answers pings, then in answer to each `ping`. Answer from the code that does the work, not from a thread that only reads the pipe: the answer is what tells the core the extension isn't hung. The Rust library does this for you. |
-| core → | `ping` | — | Are you still there? Sent only to an extension that said it answers, when it has been quiet. One that sends nothing for 90 s is taken for hung and restarted (§3). One that never answers is never pinged. |
+| core → | `ping` | — | Are you still there? Sent only to an extension that said it answers, when it has been quiet. One that sends nothing for 90 s is taken for hung and restarted, within 120 s if it has stopped reading too (§3). One that never answers is never pinged. |
 | core → | `stop` | — | Finish up and exit. Killed if it hasn't within the grace period (default 5 s). |
 | → core | `set_health` | `health`: `"running"` or `{"degraded": reason}` | What the extension says about itself (§6.5). |
 

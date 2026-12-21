@@ -551,7 +551,7 @@ fn write_forever(shared: &Shared, waiting: &Receiver<Message>) {
         match connect(&shared.db) {
             Ok(conn) => break conn,
             Err(error) => {
-                tracing::warn!(%error, "couldn't open the activity log; trying again");
+                tracing::warn!(%error, "could not open the activity log; trying again");
                 std::thread::sleep(RETRY);
             }
         }
@@ -648,7 +648,7 @@ fn write_batch(conn: &mut Connection, shared: &Shared, rows: &[Stamped]) -> bool
         match result {
             Ok(()) => return true,
             Err(error) => {
-                tracing::warn!(%error, attempt, "couldn't write to the activity log");
+                tracing::warn!(%error, attempt, "could not write to the activity log");
                 std::thread::sleep(RETRY);
                 if let Ok(fresh) = connect(&shared.db) {
                     *conn = fresh;
@@ -670,7 +670,7 @@ fn prune(conn: &mut Connection, shared: &Shared) {
         .checked_sub(jiff::SignedDuration::from_hours(i64::from(keep.days) * 24))
         .map_or(0, |at| i64::try_from(at.as_nanosecond()).unwrap_or(0));
     if let Err(error) = conn.execute("DELETE FROM audit WHERE at_ns < ?1", [cutoff]) {
-        tracing::warn!(%error, "couldn't prune the activity log by age");
+        tracing::warn!(%error, "could not prune the activity log by age");
         return;
     }
     let max = i64::from(keep.max_rows);
@@ -690,7 +690,7 @@ fn prune(conn: &mut Connection, shared: &Shared) {
         [keep_rows],
     );
     let Ok(removed) = cut else {
-        tracing::warn!("couldn't trim the activity log to its size");
+        tracing::warn!("could not trim the activity log to its size");
         return;
     };
     say_trimmed(conn, removed + noise_removed, max, false);
@@ -720,7 +720,7 @@ fn trim_noise(conn: &Connection, max: i64) -> usize {
         [kept],
     )
     .unwrap_or_else(|_| {
-        tracing::warn!("couldn't trim the refusals in the activity log");
+        tracing::warn!("could not trim the refusals in the activity log");
         0
     })
 }

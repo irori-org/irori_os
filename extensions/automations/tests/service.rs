@@ -9,8 +9,9 @@ use irori_protocol::engine::{Caller, Incoming};
 use irori_protocol::{FromExt, ToExt};
 use irori_types::{
     Availability, BinarySensorCapabilities, BinarySensorState, Capabilities, Context, ContextId,
-    Entity, EntityId, EntityState, LightCapabilities, LightState, Name, Origin, SensorCapabilities,
-    SensorState, SensorValue, SensorValueType, State, Timestamp, UniqueId,
+    Entity, EntityId, EntityState, LightCapabilities, LightState, LockCapabilities, LockState,
+    LockStatus, Name, Origin, SensorCapabilities, SensorState, SensorValue, SensorValueType, State,
+    Timestamp, UniqueId,
 };
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
@@ -19,6 +20,7 @@ const MOTION: &str = "binary_sensor.demo_movement_motion";
 const LUX: &str = "sensor.demo_luminosity_illuminance";
 const OCCUPANCY: &str = "binary_sensor.demo_mmwave_occupancy";
 const LIGHT: &str = "light.demo_hall_light";
+const LOCK: &str = "lock.demo_front_door";
 
 fn id(s: &str) -> EntityId {
     s.parse().expect("an entity id")
@@ -88,6 +90,14 @@ fn home() -> (Vec<Entity>, Vec<EntityState>) {
                     rgb: false,
                 }),
             ),
+            entity(
+                LOCK,
+                Capabilities::Lock(LockCapabilities {
+                    open: false,
+                    requires_code: true,
+                    code_format: Some("^\\d{4}$".into()),
+                }),
+            ),
         ],
         vec![
             binary(MOTION, false),
@@ -106,6 +116,12 @@ fn home() -> (Vec<Entity>, Vec<EntityState>) {
                     color_mode: None,
                     color_temp_kelvin: None,
                     rgb: None,
+                }),
+            ),
+            state(
+                LOCK,
+                State::Lock(LockState {
+                    state: LockStatus::Locked,
                 }),
             ),
         ],
@@ -166,7 +182,7 @@ async fn fake_core_with(
                     let reply = ToExt::Answer {
                         id: *id,
                         value: None,
-                        error: Some("the core couldn't tell".to_owned()),
+                        error: Some("the core could not tell".to_owned()),
                     };
                     let mut text = serde_json::to_string(&reply).expect("serializes");
                     text.push('\n');
@@ -260,7 +276,7 @@ async fn a_run_cut_off_without_warning_is_recorded_at_the_next_start() {
         })
     );
     assert!(cut.finished_at.is_some());
-    assert!(!running.exists(), "it's answered once");
+    assert!(!running.exists(), "it is answered once");
     drop(service);
 
     // A stop with warning records the run itself, and leaves nothing to answer again.
@@ -619,7 +635,7 @@ async fn it_arms_what_it_finds_calls_as_its_runs_and_answers_its_page() {
         "It is NOT armed and cannot run until this is fixed",
         "- Error (stops it running), at step `off`",
         "`light.nope` = no such entity in the home",
-        "The last run that wasn't a test: started",
+        "The last run that was not a test: started",
         "was aborted from outside (\"changed\")",
     ] {
         assert!(text.contains(said), "no {said:?} in:\n{text}");
@@ -710,7 +726,7 @@ async fn it_arms_what_it_finds_calls_as_its_runs_and_answers_its_page() {
         )
         .await
         .is_err(),
-        "no settings for a flow that isn't there"
+        "no settings for a flow that is not there"
     );
     let gone = rpc::handle(&mut service, &Caller::owner(), "tests.get", id)
         .await
@@ -1066,7 +1082,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
         )
         .await
         .expect_err(method);
-        assert_eq!(said, "there's no flow `hallway_motion_light`", "{method}");
+        assert_eq!(said, "there is no flow `hallway_motion_light`", "{method}");
     }
     let missing = rpc::handle(
         &mut service,
@@ -1075,10 +1091,10 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
         serde_json::json!({ "id": "zq_nothing_here" }),
     )
     .await
-    .expect_err("there's none");
+    .expect_err("there is none");
     assert_eq!(
         missing.replace("zq_nothing_here", "ID"),
-        "there's no flow `ID`",
+        "there is no flow `ID`",
         "a flow of someone else's answers as one that was never there"
     );
     let overwritten = rpc::handle(
@@ -1089,7 +1105,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
     )
     .await
     .expect_err("not his to write over");
-    assert!(overwritten.contains("exists already"), "{overwritten}");
+    assert!(overwritten.contains("already exists"), "{overwritten}");
     assert!(
         service
             .store
@@ -1232,7 +1248,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
         )
         .await
         .expect_err(method);
-        assert!(taken.contains("exists already"), "{method}: {taken}");
+        assert!(taken.contains("already exists"), "{method}: {taken}");
     }
 
     // His motion sensor leaves his rooms: the flow is turned off, and the log is told once.
@@ -1332,7 +1348,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
     );
     let said = rpc::handle(&mut service, &leo(), "flows.list", serde_json::json!({}))
         .await
-        .expect_err("he is told nothing he can't be told");
+        .expect_err("he is told nothing he cannot be told");
     assert!(said.contains("could not be told"), "{said}");
     people
         .lock()
@@ -1455,7 +1471,7 @@ async fn a_regular_user_cannot_take_what_a_deleted_or_unreadable_flow_left() {
     )
     .await
     .expect_err("not free");
-    assert!(taken.contains("exists already"), "{taken}");
+    assert!(taken.contains("already exists"), "{taken}");
     assert!(
         service
             .store
@@ -1491,7 +1507,7 @@ async fn a_regular_user_cannot_take_what_a_deleted_or_unreadable_flow_left() {
         )
         .await
         .expect_err(method);
-        assert!(taken.contains("exists already"), "{method}: {taken}");
+        assert!(taken.contains("already exists"), "{method}: {taken}");
     }
     // A name nothing has used is free, and a dry run of a draft that is not saved yet works.
     rpc::handle(
@@ -1858,4 +1874,152 @@ async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
         kept["flow"]["home_assistant"]["entity_id"],
         "automation.hall_light"
     );
+}
+
+/// Access codes from `secrets.toml` must be loaded before `Service::start_with_codes` resumes
+/// waiting runs or fires startup triggers, so neither kind of call fails looking up its code.
+#[tokio::test]
+async fn codes_are_in_place_before_startup_and_resumed_calls_run() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    std::fs::create_dir_all(dir.path().join("flows")).expect("mkdir");
+    let resumed_flow = serde_json::json!({
+        "id": "unlock_when_clear",
+        "name": "Unlock when motion clears",
+        "enabled": true,
+        "mode": "single",
+        "nodes": {
+            "moved": {
+                "type": "trigger",
+                "trigger": { "type": "state", "entity": MOTION, "to": true }
+            },
+            "clear": {
+                "type": "wait",
+                "until": { "type": "state", "entity": MOTION, "is": false },
+                "timeout": "10m"
+            },
+            "unlock": {
+                "type": "call",
+                "service": "lock.unlock",
+                "entity": LOCK,
+                "data": { "code": { "secret": "side_door" } }
+            }
+        },
+        "wires": [
+            ["moved", "clear"],
+            ["clear:matched", "unlock"]
+        ]
+    });
+    std::fs::write(
+        dir.path().join("flows/unlock_when_clear.json"),
+        serde_json::to_string_pretty(&resumed_flow).expect("json"),
+    )
+    .expect("wrote resumed flow");
+
+    let start = |codes: BTreeMap<String, String>| async {
+        let (core_end, engine_end) = tokio::io::duplex(1 << 20);
+        let (calls_tx, calls) = mpsc::unbounded_channel();
+        tokio::spawn(fake_core(core_end, calls_tx));
+        let (read, write) = tokio::io::split(engine_end);
+        let (_, client, _incoming) = irori_protocol::engine::connect(read, write)
+            .await
+            .expect("connects");
+        let store = Store::open(dir.path().join("flows"), dir.path().join("data"));
+        assert!(store.problems().is_empty(), "{:?}", store.problems());
+        let (service, answers) = Service::start_with_codes(client, store, codes)
+            .await
+            .expect("starts");
+        (service, answers, calls)
+    };
+
+    // First start: put `unlock_when_clear` into its waiting state on disk, then stop.
+    let (mut first, _answers, _calls) = start(BTreeMap::new()).await;
+    let mut moved = binary(MOTION, true);
+    moved.last_updated =
+        Timestamp::from_jiff(stamp().as_jiff() + jiff::SignedDuration::from_secs(1));
+    moved.last_changed = moved.last_updated;
+    assert!(
+        first
+            .incoming(Incoming::StateChanged {
+                entity_id: id(MOTION),
+                old_state: Some(Box::new(binary(MOTION, false))),
+                new_state: Box::new(moved),
+            })
+            .await
+    );
+    assert_eq!(first.engine.active(None).len(), 1);
+    drop(first);
+
+    // Add a startup-triggered flow too, then restart with both codes supplied up front.
+    // `home()` reports `MOTION` as off, so the resumed run's wait is met immediately on start.
+    let startup_flow = serde_json::json!({
+        "id": "unlock_on_start",
+        "name": "Unlock on start",
+        "enabled": true,
+        "mode": "single",
+        "nodes": {
+            "boot": { "type": "trigger", "trigger": { "type": "startup" } },
+            "unlock": {
+                "type": "call",
+                "service": "lock.unlock",
+                "entity": LOCK,
+                "data": { "code": { "secret": "front_door" } }
+            }
+        },
+        "wires": [["boot", "unlock"]]
+    });
+    std::fs::write(
+        dir.path().join("flows/unlock_on_start.json"),
+        serde_json::to_string_pretty(&startup_flow).expect("json"),
+    )
+    .expect("wrote startup flow");
+
+    let codes = BTreeMap::from([
+        ("front_door".to_owned(), "4321".to_owned()),
+        ("side_door".to_owned(), "9876".to_owned()),
+    ]);
+    let (mut service, mut answers, mut calls) = start(codes).await;
+
+    // Both calls must have been dispatched during `Service::start_with_codes` with resolved codes.
+    let mut sent_codes = std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        match calls.recv().await.expect("call dispatched during start") {
+            FromExt::CallService {
+                entity_id,
+                command,
+                data,
+                ..
+            } => {
+                assert_eq!(entity_id, id(LOCK));
+                assert_eq!(command, "unlock");
+                let code = data
+                    .as_ref()
+                    .and_then(|d| d.get("code"))
+                    .and_then(serde_json::Value::as_str)
+                    .expect("resolved code on the wire")
+                    .to_owned();
+                sent_codes.insert(code);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+    assert_eq!(
+        sent_codes,
+        std::collections::BTreeSet::from(["4321".to_owned(), "9876".to_owned()])
+    );
+
+    // Finish both calls and verify neither code ever hits disk in traces or running state.
+    for _ in 0..2 {
+        let (call_id, result) = answers.recv().await.expect("call answer");
+        service
+            .engine
+            .call_finished(call_id, result, irori_engine_automations::now());
+        service.apply_effects();
+    }
+    for flow_id in ["unlock_on_start", "unlock_when_clear"] {
+        let runs = service.store.runs(&flow_id.parse().expect("valid flow id"));
+        assert_eq!(runs.len(), 1, "{flow_id} recorded one run");
+        let saved = serde_json::to_string(&runs).expect("json");
+        assert!(!saved.contains("4321"), "{flow_id} leaked front_door code");
+        assert!(!saved.contains("9876"), "{flow_id} leaked side_door code");
+    }
 }

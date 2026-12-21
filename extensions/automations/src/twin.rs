@@ -113,12 +113,12 @@ fn ask_twins(service: &Service, looking: bool) {
 /// Starts on the owner's question about a flow with a twin.
 pub fn start(service: &mut Service, request: AppRequest) {
     let Some((id, twin)) = twin(service, &request.params) else {
-        request.answer(Err("there's no such flow".to_owned()));
+        request.answer(Err("there is no such flow".to_owned()));
         return;
     };
     if service.twins_underway.contains(&id) {
         request.answer(Err(
-            "Home Assistant is still being asked about this flow's automation; try again in a moment"
+            "a request to Home Assistant about this flow's automation is still in progress; try again shortly"
                 .to_owned(),
         ));
         return;
@@ -132,16 +132,16 @@ pub fn start(service: &mut Service, request: AppRequest) {
             }
             if request.params[CONFIRMED] != json!(true) {
                 request.answer(Err(format!(
-                    "turning this flow on switches off “{}” in Home Assistant; turn it on from \
-                     the Automations page, which asks you first",
+                    "turning this flow on turns off “{}” in Home Assistant; turn it on from the \
+                     Automations page, which asks for confirmation",
                     twin.entity_id
                 )));
                 return;
             }
             if !crate::rpc::home_assistant(service) {
                 request.answer(Err(
-                    "the Home Assistant extension isn't here to switch off its automation, so \
-                     the flow stays off"
+                    "the Home Assistant extension is not available, so it cannot turn off the \
+                     automation and the flow stays off"
                         .to_owned(),
                 ));
                 return;
@@ -202,7 +202,7 @@ pub fn handed_over(
         Ok(answer) => answer,
         Err(why) => {
             request.answer(Err(format!(
-                "Home Assistant's automation wasn't switched off, so the flow stays off: {why}"
+                "Home Assistant's automation was not switched off, so the flow stays off: {why}"
             )));
             // In case it went off after all, after the answer was given up on.
             reconcile(service);
@@ -225,7 +225,7 @@ pub fn handed_over(
         Err(why) => {
             // Not on in Irori after all: Home Assistant runs it again.
             give_back(service, entity_id, None, Value::Null);
-            request.answer(Err(format!("the flow couldn't be turned on: {why}")));
+            request.answer(Err(format!("the flow could not be turned on: {why}")));
         }
     }
 }
@@ -235,7 +235,7 @@ pub fn handed_over(
 pub fn gave_back(request: Option<AppRequest>, done: Value, answer: Result<Value, String>) {
     let Some(request) = request else {
         if let Err(why) = answer {
-            tracing::warn!(%why, "couldn't ask for Home Assistant's automation back");
+            tracing::warn!(%why, "could not ask for Home Assistant's automation back");
         }
         return;
     };
@@ -254,8 +254,8 @@ pub fn gave_back(request: Option<AppRequest>, done: Value, answer: Result<Value,
         }
         Err(why) => {
             done["home_assistant_waiting"] = json!(format!(
-                "the Home Assistant extension couldn't be asked to switch it back on ({why}); \
-                 use Restore in the Add from Home Assistant window once it's running"
+                "the request to the Home Assistant extension to turn it on again failed ({why}); \
+                 use Restore in the Add from Home Assistant window when the extension is running"
             ));
         }
     }

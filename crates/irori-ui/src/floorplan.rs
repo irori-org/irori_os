@@ -290,25 +290,24 @@ impl Tool {
     fn hint(self) -> &'static str {
         match self {
             Tool::Select => {
-                "Click something to pick it up. Drag it to move it, or press Delete to take it \
-                 away. Drag the empty plan to move around, and scroll to zoom. Shift-drag a \
-                 box to pick up several things."
+                "Click an item to select it. Drag to move it, or press Delete to remove it. Drag \
+                 the empty plan to pan, and scroll to zoom. Shift-drag to select several items."
             }
             Tool::Many => {
-                "Drag a box round what you want: everything wholly inside it is picked up. \
-                 Drag inside the box to move it all, or press Delete to take it all away."
+                "Drag a box to select every item fully inside it. Drag inside the box to move the \
+                 selection, or press Delete to remove it."
             }
             Tool::Wall => {
-                "Click to start a wall, then click for each corner. Right-click or Escape ends \
-                 the run. Ends snap to corners, onto walls, and level with other walls; a \
-                 wall's middle is marked. Hold Alt for the grid alone."
+                "Click to start a wall, then click at each corner. Right-click or press Escape to \
+                 finish. Ends snap to corners, to walls and into line with other walls; the \
+                 midpoint of a wall is marked. Hold Alt to snap to the grid only."
             }
             Tool::Door => "Click a wall to cut a door into it.",
             Tool::Window => "Click a wall to cut a window into it.",
             Tool::Area => {
-                "Choose a room, then click round its corners. Corners land on the walls you've \
-                 drawn before they land on the grid. Click the first corner again, or \
-                 right-click, to close it."
+                "Choose a room, then click at each of its corners. Corners snap to existing walls \
+                 before the grid. Click the first corner again, or right-click, to close the \
+                 shape."
             }
             Tool::Device => "Choose a device, then click where it lives.",
         }
@@ -818,7 +817,7 @@ pub fn Floorplan() -> impl IntoView {
             if !editing.get_untracked() {
                 start_editing();
                 note.set(Some(
-                    "The assistant drew on the plan. Save keeps it; Cancel or Undo takes it away."
+                    "The assistant changed the plan. Save keeps the changes; Cancel or Undo removes them."
                         .into(),
                 ));
             }
@@ -2071,7 +2070,7 @@ pub fn Floorplan() -> impl IntoView {
                                         here.pan.1 + middle.1 * here.scale,
                                     );
                                     let words = format!(
-                                        "This {}'s sensor isn't answering",
+                                        "This {}'s sensor is not responding",
                                         opening.kind.label().to_lowercase()
                                     );
                                     view! {
@@ -2448,8 +2447,8 @@ pub fn Floorplan() -> impl IntoView {
                     <span class="tool-gap"></span>
                     <button
                         type="button"
-                        title="Remove what's picked up"
-                        aria-label="Remove what's picked up"
+                        title="Remove the selection"
+                        aria-label="Remove the selection"
                         disabled=move || picked.get().is_none() && group.with(Group::is_empty)
                         on:click=move |_| remove_picked()
                     >
@@ -2483,8 +2482,8 @@ pub fn Floorplan() -> impl IntoView {
                             <h2>"Picked up"</h2>
                             <p class="name">{many.said()}</p>
                             <p class="muted small">
-                                "Drag inside the box to move them together, or press Delete to \
-                                 take them all away."
+                                "Drag inside the box to move the selection, or press Delete to \
+                                 remove it."
                             </p>
                         </div>
                     })
@@ -2556,8 +2555,8 @@ pub fn Floorplan() -> impl IntoView {
                     } else if level.get().is_empty() {
                         ""
                     } else {
-                        "The devices on the plan show what they're doing. Hover one for its name, \
-                         and click a light, a plug or a player to switch it."
+                        "Devices on the plan show their current state. Hover over a device for \
+                         its name. Click a light, plug or player to control it."
                     }}
                 </p>
             </div>
@@ -3110,7 +3109,7 @@ fn Inspector(
                             {if sensor.is_some() {
                                 "It opens and shuts on the plan as its sensor says."
                             } else {
-                                "Give it a contact sensor, or the opener that drives it, and it opens and shuts on \
+                                "Link a contact sensor or its opener to show it open or closed on \
                                  the plan."
                             }}
                         </p>
@@ -3242,8 +3241,8 @@ fn Inspector(
                             <p class="name">{name}</p>
                             <p class="muted small">{marked.to_string()}</p>
                             <p class="muted small">{if copy {
-                                "Drag it to move it. A copy shows and switches the same device, \
-                                 and doesn't decide which room it is in."
+                                "Drag to move it. A copy shows and controls the same device and \
+                                 does not change its room."
                             } else {
                                 "Drag it to move it."
                             }}</p>
@@ -3658,7 +3657,7 @@ fn EmptyPlan(
                 view! {
                     <>
                         <p class="empty-title">"A plan belongs to a floor"</p>
-                        <p class="empty-lede">"and this home hasn't got one yet"</p>
+                        <p class="empty-lede">"and this home has no floors yet"</p>
                         <button
                             type="button"
                             class="solid"
@@ -5557,7 +5556,7 @@ mod tests {
                     ..Opening::new(OpeningKind::Door, 200, 240)
                 }];
                 let opening = &wall.openings[0];
-                assert_eq!(leaves(&wall, opening)[0].swing, 0.0, "it doesn't turn");
+                assert_eq!(leaves(&wall, opening)[0].swing, 0.0, "it does not turn");
                 let (middle, _, normal) = along(&wall, 200.0);
                 let out = |point: (f64, f64)| {
                     (point.0 - middle.0) * normal.0 + (point.1 - middle.1) * normal.1
@@ -5669,7 +5668,7 @@ mod tests {
             )
             .point,
             Point::new(400, 0),
-            "the corner being dragged doesn't catch itself"
+            "the corner being dragged does not catch itself"
         );
     }
 
@@ -5878,7 +5877,7 @@ mod tests {
         );
         assert_ne!(
             mine.clockwise, theirs.clockwise,
-            "each bends the opposite way as it's drawn, into the same corner"
+            "each bends the opposite way as it is drawn, into the same corner"
         );
         // The two halves meet in the middle of the corner, on the inside of the drawn point.
         for half in [mine, theirs] {
@@ -5940,7 +5939,7 @@ mod tests {
         assert!((near.back - 2.0).abs() < 1e-9, "up to the door: {near:?}");
         assert!(
             (turned(finishes(&plan, 1).0).back - 2.0).abs() < 1e-9,
-            "and the other wall agrees, or the two halves wouldn't meet"
+            "and the other wall agrees, or the two halves would not meet"
         );
 
         let stub = Level {
