@@ -2391,6 +2391,34 @@ async fn complete(
     } else {
         Vec::new()
     };
+    with_written(&mut calls, &written, tools_for, cut_off);
+    if cut_off {
+        mark_cut_off(&mut calls);
+    }
+    // What the provider counted, and where it didn't, about what the words come to. A count
+    // of what it was sent that is under half of that is a provider counting only what it had
+    // not already read, so the estimate stands in for it.
+    let about = conversation.about();
+    let prompt = counted
+        .0
+        .filter(|prompt| *prompt >= about / 2)
+        .unwrap_or(about);
+    let used = prompt + counted.1.unwrap_or_else(|| tokens_in(text.chars().count()));
+    if calls.is_empty() {
+        Ok((Outcome::Text(text), used))
+    } else {
+        Ok((Outcome::Tools { said: text, calls }, used))
+    }
+}
+
+/// Puts a dashboard's files written in the answer's words into the `propose_dashboard` call
+/// that names the dashboard, and makes that call when the model made none.
+fn with_written(
+    calls: &mut Vec<ToolCall>,
+    written: &[(String, String)],
+    tools_for: Option<(&str, bool, bool)>,
+    cut_off: bool,
+) {
     // Files written in the words with no call after them still make a draft: the call is
     // made for the model, and a dashboard.toml it left out is taken from what is there.
     if !written.is_empty()
@@ -2417,7 +2445,7 @@ async fn complete(
                 // A dashboard.toml written as a file is the dashboard's description, not part
                 // of its page: it stands for `dashboard` when the call has none.
                 let mut files = serde_json::Map::new();
-                for (path, text) in &written {
+                for (path, text) in written {
                     if path == irori_types::dashboard::DESCRIPTION {
                         if args.get("dashboard").is_none_or(Value::is_null) {
                             // One that cannot be read is told to the model, rather than the
@@ -2437,23 +2465,6 @@ async fn complete(
                 call.arguments = args.to_string();
             }
         }
-    }
-    if cut_off {
-        mark_cut_off(&mut calls);
-    }
-    // What the provider counted, and where it didn't, about what the words come to. A count
-    // of what it was sent that is under half of that is a provider counting only what it had
-    // not already read, so the estimate stands in for it.
-    let about = conversation.about();
-    let prompt = counted
-        .0
-        .filter(|prompt| *prompt >= about / 2)
-        .unwrap_or(about);
-    let used = prompt + counted.1.unwrap_or_else(|| tokens_in(text.chars().count()));
-    if calls.is_empty() {
-        Ok((Outcome::Text(text), used))
-    } else {
-        Ok((Outcome::Tools { said: text, calls }, used))
     }
 }
 
@@ -2603,14 +2614,25 @@ async fn complete_claude(
     let mut splitter = claude::Splitter::default();
     let mut text = String::new();
     let mut counted = (None, None);
-    let show = async |words: String, text: &mut String| {
+    // A dashboard's files written in the answer's words, as in `complete`.
+    let mut blocks = tools_for
+        .filter(|(scope, _, _)| writes_dashboard(scope))
+        .map(|_| irori_assist::FileBlocks::default());
+    let mut written: Vec<(String, String)> = Vec::new();
+    let mut shown_at: Option<Instant> = None;
+    let mut show = async |words: String, text: &mut String| {
         if words.is_empty() {
             return Ok(());
         }
-        text.push_str(&words);
-        tx.send(ChatEvent::Delta(words))
-            .await
-            .map_err(|_| CLIENT_LEFT.to_owned())
+        let pieces = match blocks.as_mut() {
+            Some(blocks) => blocks.push(&words),
+            None => vec![irori_assist::Block::Said(words)],
+        };
+        if take_blocks(pieces, text, &mut written, &mut shown_at, tx).await {
+            Ok(())
+        } else {
+            Err(CLIENT_LEFT.to_owned())
+        }
     };
     while let Some(event) = waited(tx, QUIET, run.next())
         .await?
@@ -2644,15 +2666,33 @@ async fn complete_claude(
             }
         }
     }
-    let (rest, calls) = splitter.finish();
+    let (rest, mut calls) = splitter.finish();
     show(rest, &mut text).await?;
+    if let Some(blocks) = blocks.as_mut() {
+        let rest = blocks.finish();
+        if !take_blocks(rest, &mut text, &mut written, &mut shown_at, tx).await {
+            return Err(CLIENT_LEFT.to_owned());
+        }
+        if !written.is_empty()
+            && tx
+                .send(ChatEvent::Building(building_of(&written)))
+                .await
+                .is_err()
+        {
+            return Err(CLIENT_LEFT.to_owned());
+        }
+    }
+    if tools_for.is_none() {
+        calls.clear();
+    }
+    with_written(&mut calls, &written, tools_for, false);
     let about = conversation.about();
     let prompt = counted
         .0
         .filter(|prompt| *prompt >= about / 2)
         .unwrap_or(about);
     let used = prompt + counted.1.unwrap_or_else(|| tokens_in(text.chars().count()));
-    if tools_for.is_none() || calls.is_empty() {
+    if calls.is_empty() {
         Ok((Outcome::Text(text), used))
     } else {
         Ok((Outcome::Tools { said: text, calls }, used))
@@ -5586,6 +5626,55 @@ mod tests {
             effort: String::new(),
             work_dir: dir.join("work"),
         }
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::unwrap_used)]
+    #[tokio::test]
+    async fn claude_code_writes_a_dashboard_in_its_words() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = stand_in(dir.path());
+        // Writes the page as a file block, split over two pieces, and makes no call.
+        let delta = |text: &str| {
+            let line = json!({"type": "stream_event", "event": {"type": "content_block_delta",
+                "delta": {"type": "text_delta", "text": text}}});
+            format!("printf '%s\\n' '{line}'\n")
+        };
+        let script = format!(
+            "#!/bin/sh\ncat > /dev/null\n{}{}{}\
+             printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"\"}}'\n",
+            delta("Making it.\n```file:index.html\n<button "),
+            delta("data-irori-ask>Change</button>\n"),
+            delta("```\nDone.\n"),
+        );
+        settings.path = dir.path().join("writes");
+        std::fs::write(&settings.path, script).unwrap();
+        std::fs::set_permissions(&settings.path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let conversation = Conversation::from_turns("You are the assistant.", &[], "A hall page.");
+        let (tx, mut rx) = mpsc::channel(64);
+        let tools = Some(("dashboard:hall", false, true));
+        let (outcome, _) = complete_claude(&settings, &conversation, tools, &tx)
+            .await
+            .unwrap();
+        let Outcome::Tools { said, calls } = outcome else {
+            panic!("the files make a draft");
+        };
+        // The page goes to the draft, not into the chat.
+        assert_eq!(said, "Making it.\nDone.\n");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "propose_dashboard");
+        let args: Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        assert_eq!(args["id"], "hall");
+        assert_eq!(
+            args["files"]["index.html"],
+            "<button data-irori-ask>Change</button>\n"
+        );
+        let mut building = false;
+        while let Ok(event) = rx.try_recv() {
+            building |= matches!(event, ChatEvent::Building(_));
+        }
+        assert!(building, "the page saw the dashboard take shape");
     }
 
     #[cfg(unix)]
