@@ -2023,6 +2023,8 @@ pub struct SubscriptionStatus {
     pub install_steps: Vec<String>,
     #[serde(default)]
     pub can_install: bool,
+    #[serde(default)]
+    pub terminal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

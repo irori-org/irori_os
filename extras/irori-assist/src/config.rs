@@ -277,6 +277,11 @@ impl AssistantFile {
                 "a Claude model is a short name such as sonnet, or a full model name".to_owned(),
             );
         }
+        // Off is no connection at all: none is kept out of sight, to come back when one is
+        // set up again.
+        if self.mode == Mode::Off {
+            self.connections.clear();
+        }
         // A file from before there was a list has only `mode`, so the default is set up.
         let mut connections = Vec::new();
         for connection in self.connections.iter().copied().chain([self.mode]) {
@@ -408,6 +413,25 @@ mod tests {
                 .expect("toml")
                 .contains("[subscription]")
         );
+    }
+
+    #[test]
+    fn turning_off_sets_up_no_connection() {
+        let mut file = AssistantFile {
+            mode: Mode::Cloud,
+            connections: vec![Mode::Local, Mode::Cloud],
+            ..AssistantFile::default()
+        }
+        .validated()
+        .expect("valid");
+        file.mode = Mode::Off;
+        let mut file = file.validated().expect("valid");
+        assert!(file.connections.is_empty());
+        // Setting one up again brings back that one only.
+        file.take_up(Mode::Subscription);
+        let file = file.validated().expect("valid");
+        assert_eq!(file.connections, vec![Mode::Subscription]);
+        assert!(!file.offers(Mode::Local) && !file.offers(Mode::Cloud));
     }
 
     #[test]

@@ -241,6 +241,8 @@ pub struct SubscriptionStatus {
     /// What installing does, shown before it is done, and whether Irori can do it here.
     pub install_steps: Vec<String>,
     pub can_install: bool,
+    /// Whether Irori's terminal can run a shell here: not on Windows.
+    pub terminal: bool,
 }
 
 impl SubscriptionStatus {
@@ -258,6 +260,7 @@ impl SubscriptionStatus {
             login_command: claude::login_command(check.path.as_deref()),
             install_steps: claude::install_steps(),
             can_install: claude::can_install(),
+            terminal: cfg!(unix),
         }
     }
 }
@@ -274,10 +277,15 @@ impl Status {
     /// ask leaves the house. How the model is set up, the machine it runs on and the standing
     /// instructions are the owner's.
     pub fn for_a_person(self) -> Status {
-        let answering = self.answering().map(|one| (one.id, one.cloud));
-        let cloud = answering.map_or(self.cloud, |(_, cloud)| cloud);
-        let mode = answering.map_or(self.mode, |(id, _)| id);
-        let detail = match (self.ready, cloud) {
+        let answering = self.answering().map(|one| (one.id, one.cloud, one.ready));
+        let cloud = answering.map_or(self.cloud, |(_, cloud, _)| cloud);
+        let mode = answering.map_or(self.mode, |(id, _, _)| id);
+        // What is said is about the default, which a chat uses unless told otherwise.
+        let default_ready = answering.is_some_and(|(_, _, ready)| ready);
+        let detail = match (default_ready, cloud) {
+            (false, _) if self.ready => "The default connection is not ready. Select a \
+                different one in the chat, or ask an owner of the home to look at it."
+                .to_owned(),
             (true, true) if mode == Mode::Subscription => "Claude gives the answers, through \
                 Claude Code on this machine. Your question goes out of the house. The names and \
                 states of the devices in your rooms and your automations go with it."
@@ -1338,8 +1346,24 @@ async fn answer(
     let key = env.config.assistant_key().await.unwrap_or_default();
     let data_dir = env.db.parent().unwrap_or(env.db);
     let mut picture = status(&env, data_dir).await;
+    // Why a connection is not ready names the model, the machine's memory or the Claude Code
+    // version: an owner's to know. Somebody else is told only what they can do about it.
+    let why_not = |detail: &str| {
+        if env.owner {
+            detail.to_owned()
+        } else {
+            "That connection is not ready. Select a different one, or ask an owner of the home \
+             to look at the assistant in Settings."
+                .to_owned()
+        }
+    };
     if !picture.ready {
-        let _ = tx.send(ChatEvent::Error(picture.detail)).await;
+        let detail = if env.owner {
+            picture.detail
+        } else {
+            "The assistant is not ready. An owner of the home sets it up in Settings.".to_owned()
+        };
+        let _ = tx.send(ChatEvent::Error(detail)).await;
         return;
     }
     let chosen = match choice.connection {
@@ -1355,12 +1379,22 @@ async fn answer(
         return;
     };
     if !chosen.ready {
-        let _ = tx.send(ChatEvent::Error(chosen.detail.clone())).await;
+        let _ = tx.send(ChatEvent::Error(why_not(&chosen.detail))).await;
         return;
     }
     let effort = choice.effort.filter(|effort| !effort.is_empty());
+    // Right after a start, Irori may not have heard Anthropic's levels yet, so it asks now
+    // rather than refuse an effort that the browser kept from before.
+    let mut efforts = chosen.efforts.clone();
+    if effort.is_some()
+        && efforts.is_empty()
+        && chosen.id == Mode::Cloud
+        && file.cloud.preset.is_anthropic()
+    {
+        efforts = cloud_efforts_now(&file, env.config).await;
+    }
     if let Some(effort) = &effort
-        && !chosen.efforts.contains(effort)
+        && !efforts.contains(effort)
     {
         let _ = tx
             .send(ChatEvent::Error(
@@ -2015,7 +2049,8 @@ type Said = (Instant, String, Vec<String>);
 static ANTHROPIC_LEVELS: Mutex<Option<Said>> = Mutex::new(None);
 
 /// The effort levels the cloud model takes. Anthropic is asked in the background, once in a
-/// while, so that reading the status never waits for it: until it answers, there are none.
+/// while, so that reading the status never waits for it. While it is asked again, the levels
+/// it gave before still count; before its first answer, there are none.
 async fn cloud_efforts(file: &AssistantFile, config: &Config, ready: bool) -> Vec<String> {
     if !file.cloud.preset.is_anthropic() {
         return irori_assist::named_efforts(file.cloud.preset, &file.cloud.model);
@@ -2026,32 +2061,77 @@ async fn cloud_efforts(file: &AssistantFile, config: &Config, ready: bool) -> Ve
     let Some(url) = model_address(&file.cloud.base_url, &file.cloud.model) else {
         return Vec::new();
     };
-    {
+    let known = {
         let mut said = ANTHROPIC_LEVELS
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some((at, asked, levels)) = said.as_ref() {
+        let known = said
+            .as_ref()
+            .filter(|(_, asked, _)| *asked == url)
+            .map(|(at, _, levels)| (*at, levels.clone()));
+        if let Some((at, levels)) = &known {
             // No answer is asked again after 5 minutes. An answer stands for an hour.
             let fresh = if levels.is_empty() { 300 } else { 3600 };
-            if *asked == url && at.elapsed() < Duration::from_secs(fresh) {
+            if at.elapsed() < Duration::from_secs(fresh) {
                 return levels.clone();
             }
         }
-        // Marked as asked now, so that only one question is on its way.
-        *said = Some((Instant::now(), url.clone(), Vec::new()));
-    }
+        // Marked as asked now, so that only one question is on its way. What it said before
+        // stays until it answers.
+        let levels = known.map(|(_, levels)| levels).unwrap_or_default();
+        *said = Some((Instant::now(), url.clone(), levels.clone()));
+        levels
+    };
     let key = config.assistant_key().await.unwrap_or_default();
     tokio::spawn(async move {
-        let levels = described_by_anthropic(&url, &key).await.unwrap_or_default();
-        let mut said = ANTHROPIC_LEVELS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // Unless the key changed meanwhile, which cleared it.
-        if said.as_ref().is_some_and(|(_, asked, _)| *asked == url) {
-            *said = Some((Instant::now(), url, levels));
-        }
+        let levels = described_by_anthropic(&url, &key).await;
+        keep_levels(&url, levels);
     });
-    Vec::new()
+    known
+}
+
+/// The effort levels of the cloud model, asked of Anthropic now when Irori has none yet: for
+/// a question that names an effort, right after Irori starts.
+async fn cloud_efforts_now(file: &AssistantFile, config: &Config) -> Vec<String> {
+    let Some(url) = model_address(&file.cloud.base_url, &file.cloud.model) else {
+        return Vec::new();
+    };
+    let key = config.assistant_key().await.unwrap_or_default();
+    let levels = described_by_anthropic(&url, &key).await.unwrap_or_default();
+    if !levels.is_empty() {
+        *ANTHROPIC_LEVELS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), url, levels.clone()));
+    }
+    levels
+}
+
+/// Keeps what Anthropic said for `url`, unless the key changed meanwhile, which cleared it.
+/// When it did not answer, the levels it gave before still stand, for 5 minutes more.
+fn keep_levels(url: &str, levels: Option<Vec<String>>) {
+    let mut said = ANTHROPIC_LEVELS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let Some((at, asked, known)) = said.as_mut() else {
+        return;
+    };
+    if asked != url {
+        return;
+    }
+    match levels {
+        Some(levels) if !levels.is_empty() => {
+            *at = Instant::now();
+            *known = levels;
+        }
+        // Asked again in 5 minutes, also when there were levels before.
+        _ if !known.is_empty() => {
+            let now = Instant::now();
+            *at = now
+                .checked_sub(Duration::from_secs(3600 - 300))
+                .unwrap_or(now);
+        }
+        _ => *at = Instant::now(),
+    }
 }
 
 /// `{base}/v1/models/{model}`, with the model name encoded as one part of the path.
@@ -5626,6 +5706,59 @@ mod tests {
             effort: String::new(),
             work_dir: dir.join("work"),
         }
+    }
+
+    #[test]
+    fn a_person_is_told_when_the_default_is_not_ready() {
+        let one = |id, ready, cloud| Connection {
+            id,
+            ready,
+            model: "qwen3:4b".to_owned(),
+            detail: "There is 1.2 GB of free memory.".to_owned(),
+            cloud,
+            efforts: Vec::new(),
+        };
+        let status = Status {
+            ready: true,
+            mode: Mode::Local,
+            model: Some("qwen3:4b".to_owned()),
+            detail: String::new(),
+            credential: "",
+            local_tag: String::new(),
+            library: String::new(),
+            library_index: "",
+            ollama: "",
+            managed: false,
+            pulled: Vec::new(),
+            preset: CloudPreset::Grok,
+            base_url: String::new(),
+            cloud_model: String::new(),
+            cloud: false,
+            connections: vec![one(Mode::Local, false, false), one(Mode::Cloud, true, true)],
+            memory_free: 0,
+            memory_total: 0,
+            local_context: 0,
+            context_min: 0,
+            context_max: 0,
+            context: 0,
+            instructions: String::new(),
+            instructions_max: 0,
+            subscription: SubscriptionStatus::default(),
+        }
+        .for_a_person();
+        assert!(status.detail.contains("not ready"), "{}", status.detail);
+        assert!(
+            !status.detail.contains("on this machine"),
+            "{}",
+            status.detail
+        );
+        // Nothing of the owner's setup is in it.
+        assert!(
+            status
+                .connections
+                .iter()
+                .all(|one| one.model.is_empty() && one.detail.is_empty())
+        );
     }
 
     #[cfg(unix)]

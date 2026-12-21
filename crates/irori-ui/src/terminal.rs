@@ -332,7 +332,8 @@ fn Screen(ticket: String, command: Option<String>) -> impl IntoView {
     let parser = Rc::new(RefCell::new(vt100::Parser::new(24, 80, SCROLLBACK)));
     let drawn = RwSignal::new(Drawn::default());
     let ended = RwSignal::new(None::<String>);
-    let copied = RwSignal::new(false);
+    // Whether the last copy worked, for two seconds after it.
+    let copied = RwSignal::new(None::<bool>);
     let keys = StoredValue::new_local(None::<Keys>);
     let size = StoredValue::new((0u16, 0u16));
     let scrolled = StoredValue::new(0usize);
@@ -606,11 +607,24 @@ fn Screen(ticket: String, command: Option<String>) -> impl IntoView {
                             "Open the link"
                         </a>
                         <button type="button" class="quiet-button" on:click=move |_| {
-                            let _ = window().navigator().clipboard().write_text(&copy);
-                            copied.set(true);
-                            set_timeout(move || { copied.try_set(false); }, Duration::from_secs(2));
+                            let copy = copy.clone();
+                            // Irori's own copy, which works over plain HTTP too and says so
+                            // when the browser refuses.
+                            spawn_local(async move {
+                                copied.try_set(Some(
+                                    crate::log_window::write_to_clipboard(&copy).await,
+                                ));
+                                set_timeout(
+                                    move || { copied.try_set(None); },
+                                    Duration::from_secs(2),
+                                );
+                            });
                         }>
-                            {move || if copied.get() { "Copied" } else { "Copy the link" }}
+                            {move || match copied.get() {
+                                Some(true) => "Copied",
+                                Some(false) => "Copy failed: the browser denied clipboard access",
+                                None => "Copy the link",
+                            }}
                         </button>
                         <span class="muted small">{address}</span>
                     </div>

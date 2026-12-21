@@ -2426,19 +2426,27 @@ pub fn Section() -> impl IntoView {
                             let command = status()
                                 .map(|status| status.subscription.login_command)
                                 .unwrap_or_default();
+                            let terminal = status().is_some_and(|status| status.subscription.terminal);
                             view! {
                                 <div class="assistant-ollama">
                                     <p class="muted small">
-                                        "Sign in one time with this command. You can run it in Irori's \
-                                         terminal, or in a terminal on the Irori machine with the Irori \
-                                         user account."
+                                        {if terminal {
+                                            "Sign in one time with this command. You can run it in Irori's \
+                                             terminal, or in a terminal on the Irori machine with the Irori \
+                                             user account."
+                                        } else {
+                                            "Sign in one time with this command. Run it in a terminal on the \
+                                             Irori machine with the Irori user account."
+                                        }}
                                     </p>
                                     <p><code>{command.clone()}</code></p>
                                     <div class="assistant-actions">
-                                        <TerminalButton
-                                            label="Open terminal"
-                                            command=command
-                                            on_close=after_terminal />
+                                        {terminal.then(|| view! {
+                                            <TerminalButton
+                                                label="Open terminal"
+                                                command=command
+                                                on_close=after_terminal />
+                                        })}
                                         <button type="button" class="quiet-button"
                                             disabled=move || busy.get()
                                             on:click=move |_| claude_check()>
@@ -2448,8 +2456,11 @@ pub fn Section() -> impl IntoView {
                                 </div>
                             }
                         })}
-                        {move || (matches!(claude_state().as_str(), "broken" | "installed") || claude_state() == "too_old"
-                            && !status().is_some_and(|status| status.subscription.can_install))
+                        // Where Irori cannot install it (Windows), "Check again" is how the
+                        // person says that they installed it themselves.
+                        {move || (matches!(claude_state().as_str(), "broken" | "installed")
+                            || matches!(claude_state().as_str(), "too_old" | "not_found")
+                                && !status().is_some_and(|status| status.subscription.can_install))
                             .then(|| view! {
                                 <div class="assistant-actions">
                                     <button type="button" class="quiet-button"
@@ -2567,6 +2578,8 @@ pub fn Section() -> impl IntoView {
                         })}
                         <div class="assistant-actions end">
                             <button type="button" class="quiet-button danger"
+                                title="Removes every connection. You can set up each one again \
+                                       later, one at a time."
                                 disabled=move || busy.get()
                                 on:click=move |_| save(serde_json::json!({ "mode": "off" }))>
                                 "Turn the assistant off"

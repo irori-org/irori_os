@@ -695,10 +695,10 @@ model = ""              # a Claude Code alias such as "sonnet", or a full name; 
 
 You can set up one connection of each type: a model on this machine, a cloud model and Claude
 Code. `connections` lists them. `mode` names the default one. A file with no `connections` has
-one set-up connection, the one in `mode`. `mode = "off"` turns the assistant off and keeps the
-list.
+one set-up connection, the one in `mode`. `mode = "off"` turns the assistant off and empties the
+list. The settings of each connection stay, so that each one can be set up again, one at a time.
 
-Each chat has a list to select the connection, when more than one is ready, and a list to select
+Each chat has a list to select the connection, when more than one is set up, and a list to select
 the effort, when the model has effort levels. The browser keeps the two selections. Everyone who
 can ask a question can use each set-up connection, which includes a cloud model that costs you
 money. When the selected connection is not ready, the question fails with the reason. Irori never

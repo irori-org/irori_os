@@ -424,8 +424,16 @@ mod shell {
         drop(output);
         writer.abort();
         let _ = writer.await;
-        let _ = child.start_kill();
-        let status = child.wait().await.ok().and_then(|status| status.code());
+        // A shell that stopped by itself (`exit`) keeps its own exit code: it is killed only
+        // when it is still there after a short wait.
+        let ended = match tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
+            Ok(ended) => ended,
+            Err(_) => {
+                let _ = child.start_kill();
+                child.wait().await
+            }
+        };
+        let status = ended.ok().and_then(|status| status.code());
         say(socket, serde_json::json!({ "exit": status })).await;
     }
 }
