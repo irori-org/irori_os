@@ -432,8 +432,11 @@ extension back, or the power coming back.
   of value starts a run as usual.
 - **A run and the runs it called go together.** A called run is kept beside its caller, and
   waiting for it counts as waiting. At the next start they go on together, or end together if
-  any of them can't (each record saying why, the called ones inside their callers' steps). A
-  stop with warning that finds any of them calling ends them all.
+  any of them can't (each record saying why, the called ones inside their callers' steps). They
+  also settle together: none goes on until every one of them has its entities back (or the 2
+  minutes are up), and if any still can't arm by then, they all end `interrupted`. A run
+  waiting for a called run that isn't in the file ends `interrupted` too. A stop with warning
+  that finds any of them calling ends them all.
 - A file from before runs could be resumed holds the records alone: those runs end `interrupted`.
   A file that doesn't read is set aside as `running.json.unreadable`, and the extension starts
   without it.

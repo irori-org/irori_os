@@ -461,8 +461,22 @@ impl Engine {
             Ok(_) => None,
         });
         let Some((reason, flow)) = refusal else {
+            let mut root = None;
             for judged in judged.into_iter().flatten() {
-                self.take_back(judged, now);
+                let id = self.take_back(judged);
+                root.get_or_insert(id);
+            }
+            // The tree settles as one: no run of it goes on before every run of it may.
+            if let Some(root) = root {
+                if self.tree_settled(&root) {
+                    self.release_tree(&root, now);
+                } else {
+                    let until = plus(
+                        now,
+                        SETTLE_AT_MOST.as_millis().try_into().unwrap_or(i64::MAX),
+                    );
+                    self.schedule(until, Timer::Settle { run: root });
+                }
             }
             return;
         };
@@ -708,8 +722,9 @@ impl Engine {
         })
     }
 
-    /// Puts a kept run back: each path's step says it was resumed, and it settles (rule 4).
-    fn take_back(&mut self, judged: Judged, now: Timestamp) {
+    /// Puts a kept run back: each path's step says it was resumed, and it settles (rule 4) with
+    /// the rest of its tree. Answers its id.
+    fn take_back(&mut self, judged: Judged) -> ContextId {
         let Judged {
             mut run,
             timers,
@@ -735,28 +750,47 @@ impl Engine {
             timers,
         });
         self.runs.insert(run_id.clone(), run);
-        let settled = self
-            .runs
-            .get(&run_id)
-            .and_then(|run| run.settle.as_ref())
-            .is_some_and(Settle::done);
-        if settled {
-            self.release(&run_id, now);
-        } else {
-            let until = plus(
-                now,
-                SETTLE_AT_MOST.as_millis().try_into().unwrap_or(i64::MAX),
-            );
-            self.schedule(until, Timer::Settle { run: run_id });
+        run_id
+    }
+
+    /// The runs of the tree whose root is `root`: it and the runs it called, near or far.
+    fn tree(&self, root: &ContextId) -> Vec<ContextId> {
+        self.runs
+            .keys()
+            .filter(|id| self.root_of(id) == *root)
+            .cloned()
+            .collect()
+    }
+
+    /// Whether every run of `root`'s tree is done settling.
+    fn tree_settled(&self, root: &ContextId) -> bool {
+        self.tree(root).iter().all(|id| {
+            self.runs
+                .get(id)
+                .and_then(|run| run.settle.as_ref())
+                .is_none_or(Settle::done)
+        })
+    }
+
+    /// Every run of `root`'s tree is done settling: each goes on, the settling of all of them
+    /// ended first, so none goes on while another of its tree still settles.
+    fn release_tree(&mut self, root: &ContextId, now: Timestamp) {
+        let settles: Vec<(ContextId, Settle)> = self
+            .tree(root)
+            .into_iter()
+            .filter_map(|id| {
+                let settle = self.runs.get_mut(&id)?.settle.take()?;
+                Some((id, settle))
+            })
+            .collect();
+        for (run_id, settle) in settles {
+            self.release(&run_id, settle, now);
         }
     }
 
     /// A resumed run is done settling: what it waits for counts again, and what fell due goes
     /// on now.
-    pub(super) fn release(&mut self, run_id: &ContextId, now: Timestamp) {
-        let Some(settle) = self.runs.get_mut(run_id).and_then(|run| run.settle.take()) else {
-            return;
-        };
+    fn release(&mut self, run_id: &ContextId, settle: Settle, now: Timestamp) {
         for (at, timer) in settle.timers {
             // Late is now, not when it was due: the trace says when it really went on.
             self.schedule(if at < now { now } else { at }, timer);
@@ -778,6 +812,22 @@ impl Engine {
         }
     }
 
+    /// Releases the trees of `done`, runs that have just finished settling, whose every run
+    /// has too.
+    fn release_settled(&mut self, done: Vec<ContextId>, now: Timestamp) {
+        let roots: BTreeSet<ContextId> = done.iter().map(|id| self.root_of(id)).collect();
+        let mut released = false;
+        for root in roots {
+            if self.tree_settled(&root) {
+                self.release_tree(&root, now);
+                released = true;
+            }
+        }
+        if released {
+            self.advance(now);
+        }
+    }
+
     /// `entity` was heard from: a resumed run waiting for it may be done settling.
     pub(super) fn settle_heard(&mut self, entity: &EntityId, now: Timestamp) {
         if !self
@@ -796,13 +846,7 @@ impl Engine {
                 settle.done().then(|| id.clone())
             })
             .collect();
-        if done.is_empty() {
-            return;
-        }
-        for run in done {
-            self.release(&run, now);
-        }
-        self.advance(now);
+        self.release_settled(done, now);
     }
 
     /// `flow` has just armed: a resumed run waiting for it may be done settling.
@@ -817,42 +861,50 @@ impl Engine {
                 settle.done().then(|| id.clone())
             })
             .collect();
-        if done.is_empty() {
-            return;
-        }
-        for run in done {
-            self.release(&run, now);
-        }
-        self.advance(now);
+        self.release_settled(done, now);
     }
 
     /// A resumed run has settled as long as it may. One whose flow still can't arm ends here;
     /// any other goes on without the entities that aren't back.
+    /// The tree settles as one, so if any run of it still can't arm, the whole tree ends.
     pub(super) fn settle_over(&mut self, run_id: &ContextId, now: Timestamp) {
-        let Some(run) = self.runs.get(run_id) else {
-            return;
-        };
-        if !run.settle.as_ref().is_some_and(Settle::unarmed) {
-            self.release(run_id, now);
+        let root = self.root_of(run_id);
+        let unarmed: Vec<ContextId> = self
+            .tree(&root)
+            .into_iter()
+            .filter(|id| {
+                self.runs
+                    .get(id)
+                    .and_then(|run| run.settle.as_ref())
+                    .is_some_and(Settle::unarmed)
+            })
+            .collect();
+        if unarmed.is_empty() {
+            self.release_tree(&root, now);
             return;
         }
-        let reason = match self.flows.get(&run.record.flow_id).map(|l| &l.armed) {
-            Some(Armed::Unarmed { reason }) => reason.clone(),
-            _ => "it is not armed".to_owned(),
-        };
-        let why = format!(
-            "Not resumed: the flow could not run within {} of the restart ({reason}).",
-            span(SETTLE_AT_MOST)
-        );
-        let tokens: Vec<u32> = run.tokens.keys().copied().collect();
-        for token in tokens {
-            self.with_step(run_id, token, |step| {
-                step.note = Some(with_note(step.note.as_deref(), &why));
-                step.finished_at.get_or_insert(now);
-            });
+        for id in &unarmed {
+            let Some(run) = self.runs.get(id) else {
+                continue;
+            };
+            let reason = match self.flows.get(&run.record.flow_id).map(|l| &l.armed) {
+                Some(Armed::Unarmed { reason }) => reason.clone(),
+                _ => "it is not armed".to_owned(),
+            };
+            let why = format!(
+                "Not resumed: the flow could not run within {} of the restart ({reason}).",
+                span(SETTLE_AT_MOST)
+            );
+            let tokens: Vec<u32> = run.tokens.keys().copied().collect();
+            for token in tokens {
+                self.with_step(id, token, |step| {
+                    step.note = Some(with_note(step.note.as_deref(), &why));
+                    step.finished_at.get_or_insert(now);
+                });
+            }
         }
         self.finish(
-            run_id,
+            &root,
             Some(Outcome::Aborted {
                 reason: AbortReason::Interrupted,
             }),

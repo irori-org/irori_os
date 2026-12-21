@@ -1817,8 +1817,31 @@ impl Engine {
         self.leave(run_id, &token.node, port);
     }
 
+    /// A path that is cut off while it waits for a run it called: that run ends first, cut
+    /// short, so its record goes into the step while the path is still there to take it.
+    fn cut_called(&mut self, run_id: &ContextId, token_id: u32, now: Timestamp) {
+        let child = self
+            .runs
+            .get(run_id)
+            .and_then(|run| match &run.tokens.get(&token_id)?.doing {
+                Doing::Called { run, .. } => Some(run.clone()),
+                _ => None,
+            });
+        if let Some(child) = child {
+            self.end_run(
+                &child,
+                Some(Outcome::Aborted {
+                    reason: AbortReason::Cancelled,
+                }),
+                false,
+                now,
+            );
+        }
+    }
+
     /// The token's path ends inside its node.
     fn end_token(&mut self, run_id: &ContextId, token_id: u32, now: Timestamp) {
+        self.cut_called(run_id, token_id, now);
         self.with_step(run_id, token_id, |step| step.finished_at = Some(now));
         if let Some(run) = self.runs.get_mut(run_id)
             && let Some(token) = run.tokens.remove(&token_id)
@@ -2155,6 +2178,7 @@ impl Engine {
                     .unwrap_or_default();
                 for token in others {
                     if token != token_id {
+                        self.cut_called(run_id, token, now);
                         self.with_step(run_id, token, |step| {
                             step.finished_at = Some(now);
                             step.note

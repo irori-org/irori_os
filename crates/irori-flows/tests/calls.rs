@@ -1367,3 +1367,124 @@ fn a_caller_whose_called_run_wasnt_kept_ends_instead_of_waiting_for_ever() {
     );
     assert!(engine.active(None).is_empty());
 }
+
+#[test]
+fn a_wide_fan_of_calls_is_checked_quickly() {
+    // Seven flows, each of the first six running the next from 100 steps: 100^6 paths, so the
+    // depth check has to look at each flow once, not once per path.
+    let mut flows = Vec::new();
+    for level in 0..7 {
+        let mut nodes = serde_json::Map::new();
+        let mut wires = Vec::new();
+        nodes.insert(
+            "start".into(),
+            if level == 0 {
+                json!({ "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } })
+            } else {
+                json!({ "type": "trigger", "trigger": { "type": "called" } })
+            },
+        );
+        if level < 6 {
+            for i in 0..100 {
+                let id = format!("run_{i}");
+                nodes.insert(
+                    id.clone(),
+                    json!({ "type": "run", "flow": format!("level_{}", level + 1) }),
+                );
+                wires.push(json!(["start", id]));
+            }
+        } else {
+            nodes.insert("wait".into(), json!({ "type": "delay", "for": "1s" }));
+            wires.push(json!(["start", "wait"]));
+        }
+        let mut value = json!({
+            "id": format!("level_{level}"), "name": format!("Level {level}"),
+            "nodes": nodes, "wires": wires
+        });
+        if level > 0 {
+            value["callable"] = json!({});
+        }
+        flows.push(flow(value));
+    }
+    let started = std::time::Instant::now();
+    let errors = errors_of(&flows[0], &flows[1..]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("at most 5 flows can run one inside another")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_stop_on_another_path_keeps_the_record_of_the_run_it_cut_short() {
+    let caller = flow(json!({
+        "id": "stopper", "name": "Stopper",
+        "nodes": {
+            "motion": { "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } },
+            "glow": { "type": "run", "flow": "glow", "inputs": { "level": 40 } },
+            "soon": { "type": "delay", "for": "1s" },
+            "halt": { "type": "stop" }
+        },
+        "wires": [["motion", "glow"], ["motion", "soon"], ["soon", "halt"]]
+    }));
+    let mut engine = engine_on(&[glow("10m"), caller]);
+    change(&mut engine, flag(MOTION, true, 10));
+    let (calls, _) = effects(&mut engine, at(10));
+    assert_eq!(calls.len(), 1, "glow turned the light on: {calls:?}");
+    engine.advance(at(11));
+    let (_, done) = effects(&mut engine, at(11));
+    assert_eq!(done.len(), 1);
+    assert!(matches!(done[0].outcome, Some(Outcome::Stopped { .. })));
+    let step = done[0]
+        .steps
+        .iter()
+        .find(|step| step.node.as_str() == "glow")
+        .expect("the run step");
+    assert_eq!(step.called.len(), 1, "the cut-short run's record is kept");
+    let called = &step.called[0];
+    assert_eq!(
+        called.outcome,
+        Some(Outcome::Aborted {
+            reason: AbortReason::Cancelled
+        })
+    );
+    assert!(
+        called.steps.iter().any(|step| step.call.is_some()),
+        "{called:?}"
+    );
+}
+
+#[test]
+fn a_called_run_waits_for_its_caller_to_settle_after_a_restart() {
+    let mut engine = engine_on(&[glow("4m"), motion_glow()]);
+    change(&mut engine, flag(MOTION, true, 10));
+    let _ = effects(&mut engine, at(10));
+    let saved = kept(&mut engine, at(100));
+
+    // The caller's switch isn't back yet; the light glow uses is.
+    let mut engine = engine_on(&[glow("4m"), motion_glow()]);
+    let mut away = flag(GUESTS, false, 0);
+    away.availability = Availability::Unavailable;
+    away.state = None;
+    engine.load_states(
+        home()
+            .into_iter()
+            .filter(|state| state.entity_id != id(GUESTS))
+            .chain([away]),
+    );
+    engine.resume(saved, at(300));
+    engine.start(at(300));
+    // glow's wait fell due while Irori was stopped, but its caller is still settling.
+    let (calls, done) = effects(&mut engine, at(300));
+    assert!(calls.is_empty() && done.is_empty(), "{calls:?} {done:?}");
+
+    // The switch comes back: the whole tree goes on.
+    change(&mut engine, flag(GUESTS, false, 310));
+    let (calls, done) = effects(&mut engine, at(310));
+    let services: Vec<&str> = calls.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(services, ["light.turn_off", "switch.turn_on"], "{done:?}");
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].outcome, Some(Outcome::Completed));
+}

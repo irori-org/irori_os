@@ -194,6 +194,8 @@ fn check_runs(
             flows.flow(id)
         }
     };
+    // How deep each flow's calls go, worked out once for all of this flow's steps.
+    let mut depths = BTreeMap::new();
     for (id, node) in &flow.nodes {
         let Node::Run {
             flow: target,
@@ -268,7 +270,7 @@ fn check_runs(
         }
         // Where its calls lead: back here, round some other circle, or too deep.
         let mut path = vec![flow.id.clone()];
-        match below(target, &get, &mut path) {
+        match below(target, &get, &mut path, &mut depths) {
             Err(ring) => {
                 let ring: Vec<String> = ring.iter().map(ToString::to_string).collect();
                 problems.push(at(
@@ -307,30 +309,36 @@ fn check_runs(
 }
 
 /// How many flows deep the calls go from `id`, itself counted, or the ring they go round. `path`
-/// is the flows that led here. Stops looking once it's deeper than any flow may go.
+/// is the flows that led here; `depths` what each flow already looked at came to, so a flow run
+/// from many steps or many flows is looked at once. A depth past any flow may go counts as one
+/// more than the most, which is all a check needs to know.
 fn below<'a>(
     id: &RuleId,
     get: &impl Fn(&RuleId) -> Option<&'a Flow>,
     path: &mut Vec<RuleId>,
+    depths: &mut BTreeMap<RuleId, usize>,
 ) -> Result<usize, Vec<RuleId>> {
     if let Some(at) = path.iter().position(|seen| seen == id) {
         let mut ring = path[at..].to_vec();
         ring.push(id.clone());
         return Err(ring);
     }
-    if path.len() > MAX_CALL_DEPTH + 1 {
-        return Ok(1);
+    if let Some(depth) = depths.get(id) {
+        return Ok(*depth);
     }
     let Some(flow) = get(id) else {
         return Ok(1);
     };
+    let next: BTreeSet<&RuleId> = flow.runs().map(|(_, next)| next).collect();
     path.push(id.clone());
     let mut deepest = 0;
-    for (_, next) in flow.runs() {
-        deepest = deepest.max(below(next, get, path)?);
+    for next in next {
+        deepest = deepest.max(below(next, get, path, depths)?);
     }
     path.pop();
-    Ok(deepest + 1)
+    let depth = (deepest + 1).min(MAX_CALL_DEPTH + 2);
+    depths.insert(id.clone(), depth);
+    Ok(depth)
 }
 
 /// Every flow `flow`'s `run` steps may reach, near or far, `flow` itself left out: what a dry
