@@ -4,19 +4,19 @@
   "type": "object",
   "properties": {
     "allow_test_devices": {
-      "description": "Accept devices made with development certificates: samples from Matter SDKs, the dev lab's\nemulated devices, a prototype. A shop-bought device never needs this. Turn it on only for\ndevices you made or trust.",
+      "description": "Accept devices with development certificates: Matter SDK samples, emulated lab devices or\nprototypes. Commercial devices do not need this. Turn it on only for devices that you built\nor trust.",
       "type": "boolean",
       "default": false
     },
     "bluetooth": {
       "title": "Add over Bluetooth",
-      "description": "Add new devices over Bluetooth: one fresh out of its box that isn't on a network yet.\nIrori hands it the Wi-Fi or Thread network below. On Linux the Matter server's Node.js\nneeds `cap_net_raw` and `cap_net_admin` to reach the adapter; on a Mac, Bluetooth\npermission for the app Irori runs in.",
+      "description": "Add new devices over Bluetooth, for devices that are not yet on a network. Irori gives the\ndevice the Wi-Fi or Thread network below. On Linux, the Matter server's Node.js needs\n`cap_net_raw` and `cap_net_admin` to use the adapter. On a Mac, the app that runs Irori\nneeds Bluetooth permission.",
       "type": "boolean",
       "default": false,
       "x-irori-group": "Bluetooth"
     },
     "bluetooth_adapter": {
-      "description": "Which Bluetooth adapter, on Linux: 0 for `hci0`. A Mac has one, and ignores this.",
+      "description": "The Bluetooth adapter on Linux: 0 for `hci0`. Ignored on a Mac.",
       "type": "integer",
       "format": "uint8",
       "default": 0,
@@ -25,19 +25,19 @@
       "x-irori-group": "Bluetooth"
     },
     "firmware_updates": {
-      "description": "Offer each device's firmware updates, from the Matter DCL (the CSA's register of devices\nand their firmware). An update is only installed when someone installs it.",
+      "description": "Show firmware updates for each device from the Matter DCL (the CSA's registry of devices and\ntheir firmware). Updates are installed only on request.",
       "type": "boolean",
       "default": true
     },
     "matter_server_version": {
-      "description": "Pins the Open Home Foundation Matter Server to one version, e.g. `1.5.0`. Left out, the\nfirst start installs the version this extension was tested with, and keeps it.",
+      "description": "Pins the Open Home Foundation Matter Server to one version, e.g. `1.5.0`. If not set, the\nfirst start installs the version this extension was tested with, and keeps it.",
       "type": [
         "string",
         "null"
       ]
     },
     "port": {
-      "description": "The port the Matter server listens on for this extension. It only listens on this\nmachine's loopback address, never the network. Change it only if something else here\nalready uses it. Not 5580, which a Home Assistant Matter server on this machine may use.",
+      "description": "The port the Matter server listens on for this extension, on the loopback address only.\nChange it only if another program on this machine uses it. Do not use 5580, which a Home\nAssistant Matter server can use.",
       "type": "integer",
       "format": "uint16",
       "default": 15580,
@@ -45,7 +45,7 @@
       "minimum": 1
     },
     "primary_interface": {
-      "description": "The network interface Matter devices are on, e.g. `eth0` or `wlan0`, for a machine with\nmore than one. Left out, the server picks.",
+      "description": "The network interface of the Matter devices, e.g. `eth0` or `wlan0`, on a machine with more\nthan one. If not set, the server selects one.",
       "type": [
         "string",
         "null"
@@ -53,7 +53,7 @@
     },
     "thread_dataset": {
       "title": "Thread dataset",
-      "description": "The Thread network a new Thread device joins when it's added over Bluetooth: its active\noperational dataset, as hex, which holds the network's key. Home Assistant shows it in\nits Thread settings (the network's ⓘ, \"Thread dataset TLV\"); an OpenThread border router\nprints it with `ot-ctl dataset active -x`. Apple's and Google's border routers keep theirs\nto themselves: add their Thread devices in their own apps first, then share them.",
+      "description": "The Thread network that a new Thread device joins when it is added over Bluetooth: its\nactive operational dataset, as hex, which contains the network key. Home Assistant shows it\nin its Thread settings (the network's ⓘ, \"Thread dataset TLV\"). An OpenThread border router\nprints it with `ot-ctl dataset active -x`. Apple and Google border routers do not share\ntheir dataset: add those Thread devices in the vendor's app first, then share them.",
       "format": "hex",
       "anyOf": [
         {
@@ -80,7 +80,7 @@
     },
     "wifi_ssid": {
       "title": "Wi-Fi network",
-      "description": "The Wi-Fi network a new Wi-Fi device joins when it's added over Bluetooth. 2.4 GHz: most\nMatter devices can't join a 5 GHz network.",
+      "description": "The Wi-Fi network that a new Wi-Fi device joins when it is added over Bluetooth. Use 2.4\nGHz: most Matter devices cannot join a 5 GHz network.",
       "type": [
         "string",
         "null"

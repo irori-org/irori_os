@@ -11,6 +11,7 @@
 //!   A bridged device adds the bridged device's own UniqueID, or `ep<N>` when it gives none.
 //!   An entity adds its endpoint and what it is: `…-1-light`, `…-1-temperature`.
 
+pub mod button;
 mod climate;
 mod cover;
 mod fan;
@@ -27,10 +28,10 @@ use crate::model::{Command, Node, NodeId, Path, cluster, device_type};
 use irori_types::{
     BinarySensorCapabilities, BinarySensorClass, BinarySensorState, Capabilities,
     ClimateCapabilities, CoverCapabilities, DeviceDescription, EntityCategory, EntityDescription,
-    FanCapabilities, HvacMode, LightCapabilities, LockCapabilities, Name, ObjectId,
-    SelectCapabilities, SelectState, SensorCapabilities, SensorClass, SensorState, SensorValue,
-    SensorValueType, Service, State, StateClass, SwitchCapabilities, SwitchClass, SwitchState,
-    UniqueId, Unmodeled,
+    EventCapabilities, EventClass, FanCapabilities, HvacMode, LightCapabilities, LockCapabilities,
+    Name, ObjectId, SelectCapabilities, SelectState, SensorCapabilities, SensorClass, SensorState,
+    SensorValue, SensorValueType, Service, State, StateClass, SwitchCapabilities, SwitchClass,
+    SwitchState, UniqueId, Unmodeled,
 };
 
 /// Everything a node is, in Irori's terms.
@@ -66,6 +67,8 @@ pub enum Reading {
     Fan(FanCapabilities),
     /// What its On/Off cluster does when power comes back (StartUpOnOff).
     PowerOn,
+    /// A switch's presses, which come as node events: what it can report ([`button`]).
+    Button(Vec<String>),
     /// The node's firmware.
     Update,
 }
@@ -133,7 +136,6 @@ const SPEAKER: u32 = 0x0022;
 
 /// Clusters for things Irori has a kind for but this extension doesn't read yet.
 const NOT_YET: &[(u32, &str)] = &[
-    (cluster::SWITCH, "event"),
     (cluster::VALVE, "valve"),
     (cluster::SMOKE_CO_ALARM, "smoke_co_alarm"),
 ];
@@ -507,6 +509,23 @@ pub fn describe(fabric: u64, node: &Node, updates: bool) -> Described {
                 Reading::Fan(fan::capabilities(node, endpoint)),
             ));
         }
+        if node.has_cluster(endpoint, cluster::SWITCH) {
+            match button::event_types(node, endpoint) {
+                Some(types) => found.push((
+                    device.clone(),
+                    endpoint,
+                    "button",
+                    Some("Button"),
+                    Reading::Button(types),
+                )),
+                None => unmodeled.push(Unmodeled {
+                    device_unique_id: Some(device.clone()),
+                    platform: ObjectId::try_from("event").expect("a slug"),
+                    name: None,
+                    reason: Some("a button that doesn't say what it can report".to_owned()),
+                }),
+            }
+        }
         if endpoint == 0 && updates && update::has_requestor(node) {
             found.push((
                 own.clone(),
@@ -548,6 +567,8 @@ pub fn describe(fabric: u64, node: &Node, updates: bool) -> Described {
             };
             Mapped {
                 description: EntityDescription {
+                    table: None,
+                    description: None,
                     unique_id: UniqueId::try_from(format!("{device}-{endpoint}-{key}"))
                         .expect("built from valid parts"),
                     name: name.map(|name| Name::try_from(name).expect("a short name")),
@@ -667,6 +688,10 @@ fn capabilities(reading: &Reading) -> Capabilities {
         Reading::Climate(climate) => Capabilities::Climate(climate.clone()),
         Reading::Fan(fan) => Capabilities::Fan(fan.clone()),
         Reading::Update => Capabilities::Update(update::capabilities()),
+        Reading::Button(types) => Capabilities::Event(EventCapabilities {
+            event_types: types.clone(),
+            device_class: Some(EventClass::Button),
+        }),
         Reading::PowerOn => Capabilities::Select(SelectCapabilities {
             options: POWER_ON
                 .iter()
@@ -693,6 +718,8 @@ pub fn state(node: &Node, mapped: &Mapped, known: &Known<'_>) -> Option<State> {
         Reading::Climate(caps) => climate::state(node, endpoint, caps),
         Reading::Fan(caps) => fan::state(node, endpoint, caps),
         Reading::Update => update::state(node, known.update),
+        // A press is reported as it comes, never read back from the node.
+        Reading::Button(_) => None,
         Reading::PowerOn => {
             // Read with `get`, not `value`: its `null` is a choice, not "not known".
             let value = node.get(endpoint, cluster::ON_OFF, START_UP_ON_OFF)?;
@@ -753,7 +780,7 @@ pub fn command(
                 "off",
                 json!({}),
             )]),
-            other => Err(format!("a switch doesn't take {}", other.name())),
+            other => Err(format!("a switch does not take {}", other.name())),
         },
         Reading::Lock(_) => lock::command(endpoint, service),
         Reading::Cover(_) => cover::command(endpoint, service),
@@ -770,16 +797,16 @@ pub fn command(
                 let (_, raw) = POWER_ON
                     .iter()
                     .find(|(option, _)| *option == choice.option)
-                    .ok_or_else(|| format!("power-on behaviour can't be {:?}", choice.option))?;
+                    .ok_or_else(|| format!("power-on behaviour cannot be {:?}", choice.option))?;
                 Ok(vec![Command::Write {
                     path: Path::new(endpoint, cluster::ON_OFF, START_UP_ON_OFF),
                     value: raw.map_or(serde_json::Value::Null, |raw| json!(raw)),
                 }])
             }
-            other => Err(format!("power-on behaviour doesn't take {}", other.name())),
+            other => Err(format!("power-on behaviour does not take {}", other.name())),
         },
-        Reading::Sensor(_) | Reading::Binary(_) | Reading::Update => {
-            Err(format!("it doesn't take {}", service.name()))
+        Reading::Sensor(_) | Reading::Binary(_) | Reading::Update | Reading::Button(_) => {
+            Err(format!("it does not take {}", service.name()))
         }
     }
 }
@@ -1215,13 +1242,61 @@ mod tests {
     }
 
     #[test]
-    fn buttons_are_listed_as_not_read_yet() {
-        for name in ["mock_generic_switch", "silabs_light_switch"] {
+    fn a_switch_is_a_button_that_reports_what_its_features_say() {
+        for (name, endpoint, types) in [
+            (
+                "mock_generic_switch",
+                1,
+                &[
+                    "initial_press",
+                    "short_release",
+                    "long_press",
+                    "long_release",
+                ][..],
+            ),
+            (
+                "silabs_light_switch",
+                2,
+                &["initial_press", "short_release"][..],
+            ),
+        ] {
             let described = describe(FABRIC, &fixture(name), false);
-            assert!(described.entities.is_empty(), "{name}");
-            assert_eq!(described.unmodeled.len(), 1, "{name}");
-            assert_eq!(described.unmodeled[0].platform.as_str(), "event");
+            assert!(described.unmodeled.is_empty(), "{name}");
+            assert_eq!(described.entities.len(), 1, "{name}");
+            let button = &described.entities[0];
+            assert_eq!(button.endpoint, endpoint, "{name}");
+            assert!(
+                button
+                    .description
+                    .unique_id
+                    .as_str()
+                    .ends_with(&format!("-{endpoint}-button")),
+                "{name}"
+            );
+            assert_eq!(
+                button.description.capabilities,
+                Capabilities::Event(EventCapabilities {
+                    event_types: types.iter().map(|t| (*t).to_owned()).collect(),
+                    device_class: Some(EventClass::Button),
+                }),
+                "{name}"
+            );
+            let node = fixture(name);
+            assert_eq!(
+                state(&node, button, &Known::default()),
+                None,
+                "no state to read"
+            );
         }
+        // A switch that doesn't say what it can report is listed, not guessed at.
+        let mut unsaid = fixture("mock_generic_switch");
+        unsaid
+            .attributes
+            .remove(&crate::model::Path::new(1, cluster::SWITCH, 0xFFFC));
+        let described = describe(FABRIC, &unsaid, false);
+        assert!(described.entities.is_empty());
+        assert_eq!(described.unmodeled.len(), 1);
+        assert_eq!(described.unmodeled[0].platform.as_str(), "event");
     }
 
     #[test]

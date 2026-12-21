@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "access_code": {
+      "title": "Access code",
+      "description": "The printer's LAN access code. Find it under Settings → Network on the printer's screen.\nIt is sent only to the printer address above.\n\nOn first connection, the printer's certificate is saved. After that, the code is sent\nonly to a printer with the same certificate.",
+      "$ref": "#/$defs/Secret",
+      "x-irori-secret-for": "host"
+    },
+    "certificate": {
+      "title": "Trust only this certificate",
+      "description": "Optional. The SHA-256 fingerprint of the printer's certificate (64 hex characters). If\nset, the access code is sent only to a printer with this certificate. To accept a new\ncertificate after a printer reset, paste the fingerprint shown on the extension's card.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "host": {
+      "title": "Printer address",
+      "description": "The printer's IP address or local hostname. Find it under Settings → Network on the\nprinter's screen. Only local network addresses are accepted.",
+      "type": "string"
+    },
+    "port": {
+      "description": "The printer's MQTT port. Default: 8883.",
+      "type": "integer",
+      "format": "uint16",
+      "default": 8883,
+      "maximum": 65535,
+      "minimum": 0
+    },
+    "serial": {
+      "title": "Serial number",
+      "description": "The printer's serial number, from its screen or label.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "host",
+    "serial",
+    "access_code"
+  ],
+  "$defs": {
+    "Secret": {
+      "type": "string",
+      "writeOnly": true
+    }
+  }
+}

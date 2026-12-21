@@ -22,6 +22,21 @@ pub struct Health {
     /// Absent from an Irori before the count was added.
     #[serde(default)]
     pub history: HistoryHealth,
+    /// What was lost in the last day because Irori fell behind, oldest first. Absent when
+    /// nothing was, and from an Irori before this was added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fell_behind: Vec<FellBehind>,
+}
+
+/// A spell in which Irori fell behind and lost something.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FellBehind {
+    /// `history`, `automations` or `reports`; a word this client doesn't know yet is kept.
+    pub lost: String,
+    pub from: Timestamp,
+    pub to: Timestamp,
+    /// How many changes, events or reports.
+    pub count: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -29,6 +44,9 @@ pub struct HistoryHealth {
     /// State changes left out of history since that start because the recorder fell behind.
     #[serde(default)]
     pub dropped_changes: u64,
+    /// The home's events that never reached the recorder since that start.
+    #[serde(default)]
+    pub missed_events: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

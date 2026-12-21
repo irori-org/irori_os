@@ -28,6 +28,17 @@
         }
       }
     },
+    "home_assistant": {
+      "description": "The Home Assistant automation this flow was brought over from: its twin, which goes on\nrunning in Home Assistant until the owner says otherwise. Absent for a flow made in\nIrori. Not part of the version.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HomeAssistantTwin"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "id": {
       "$ref": "#/$defs/RuleId"
     },
@@ -92,10 +103,13 @@
   ],
   "$defs": {
     "Amount": {
-      "description": "One setting of a call: fixed, or worked out when the call runs.",
+      "description": "One setting of a call: fixed, worked out when the call runs, or a code named here and read\nfrom `secrets.toml` when the call runs.",
       "anyOf": [
         {
           "$ref": "#/$defs/Worked"
+        },
+        {
+          "$ref": "#/$defs/Secret"
         },
         true
       ]
@@ -545,6 +559,29 @@
         "$ref": "#/$defs/Amount"
       }
     },
+    "HomeAssistantTwin": {
+      "description": "Which Home Assistant automation a flow was brought over from.",
+      "type": "object",
+      "properties": {
+        "entity_id": {
+          "description": "Its entity in Home Assistant, e.g. `automation.hall_light_at_dusk`.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        },
+        "id": {
+          "description": "The id Home Assistant keeps its setup under (its `id`), e.g. `1700000000001`.",
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "entity_id",
+        "id"
+      ]
+    },
     "JoinMode": {
       "description": "How a join brings paths together.",
       "oneOf": [
@@ -969,6 +1006,19 @@
         "water_heater.toggle",
         "water_heater.turn_off",
         "water_heater.turn_on"
+      ]
+    },
+    "Secret": {
+      "description": "A code named here and kept in `secrets.toml`, under `[automations.codes]`, so it never sits\nin the flow's file, its versions or its traces (`docs/specs/flows.md` §2.2.1).",
+      "type": "object",
+      "properties": {
+        "secret": {
+          "$ref": "#/$defs/ObjectId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "secret"
       ]
     },
     "StopReason": {

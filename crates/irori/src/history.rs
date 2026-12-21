@@ -5,11 +5,12 @@
 //! the core, asks the recorder for the last day when the page does, and for everything since a
 //! timestamp when an engine does. An entity that leaves the home takes its history with it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-#[cfg(test)]
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use irori_core::behind::{Lost, Spell, Spells};
 use irori_core::{Core, Event};
 use irori_types::units::Conversion;
 use irori_types::{Capabilities, Entity, EntityId, EntityState, StateClass, Timestamp};
@@ -20,10 +21,37 @@ use tokio::sync::broadcast;
 /// How far back the page looks. The database keeps longer; the page asks for a day.
 const PAGE_WINDOW_HOURS: i64 = 24;
 
+/// How many holes are kept for one entity, newest last.
+const HOLES_PER_ENTITY: usize = 4;
+
+/// How many entities' holes are kept. Past this, a hole in another entity's history is still
+/// on the home page's notice, but not on its chart.
+const HOLED_ENTITIES: usize = 10_000;
+
+/// Where history has holes because Irori fell behind, since this start (issue #97). Written
+/// only when a change is lost; read when a chart is drawn.
+#[derive(Debug, Default)]
+struct Holes {
+    /// Changes the recorder couldn't save, by the entity they were of.
+    by_entity: HashMap<EntityId, Spells>,
+    /// Events this listener never got. Which entities they were of isn't known, so the hole is
+    /// in every entity's history.
+    everywhere: Spells,
+    /// When `by_entity` was last cleared of holes too old to show. A full table is looked over
+    /// at most once an hour, so a flood that fills it isn't made slower by every drop.
+    pruned: Option<Timestamp>,
+}
+
+/// How often a full table of holes may be looked over for old ones.
+const PRUNE_EVERY: jiff::SignedDuration = jiff::SignedDuration::from_hours(1);
+
 /// The diary the page and the engines read.
 #[derive(Clone, Debug)]
 pub struct History {
     recorder: irori_recorder::Recorder,
+    holes: Arc<Mutex<Holes>>,
+    /// Events the listener that feeds the recorder never got, since this start.
+    missed: Arc<AtomicU64>,
     /// Holds a throwaway directory open for tests that do not name a file. Dropped with the
     /// last clone, which is after the recorder thread has stopped.
     #[cfg(test)]
@@ -37,6 +65,8 @@ impl History {
         drop(crate::db::connect(path)?);
         Ok(Self {
             recorder: irori_recorder::Recorder::open_keeping(path, retention)?,
+            holes: Arc::default(),
+            missed: Arc::default(),
             #[cfg(test)]
             _kept: None,
         })
@@ -54,21 +84,103 @@ impl History {
                 irori_recorder::Retention::default(),
             )
             .expect("a temporary recorder"),
+            holes: Arc::default(),
+            missed: Arc::default(),
             _kept: Some(Arc::new(dir)),
         }
     }
 
     /// Remembers a change that is kept as itself, not summarized. The recorder drops it if its
-    /// queue is full, rather than making the event loop wait.
-    pub fn record(&self, entity_id: EntityId, state: EntityState) {
-        self.record_with(entity_id, state, None);
+    /// queue is full, rather than making the event loop wait, and the entity's history then
+    /// says it has a hole there. `false` is a change that was dropped.
+    pub fn record(&self, entity_id: EntityId, state: EntityState) -> bool {
+        self.record_with(entity_id, state, None)
     }
 
     /// [`Self::record`] for a sensor that measures or counts. `class` is what earns the
     /// five-minute and hourly summaries; without one, the change is kept as itself.
-    pub fn record_with(&self, entity_id: EntityId, state: EntityState, class: Option<StateClass>) {
+    pub fn record_with(
+        &self,
+        entity_id: EntityId,
+        state: EntityState,
+        class: Option<StateClass>,
+    ) -> bool {
         debug_assert_eq!(entity_id, state.entity_id);
-        self.recorder.append_with(state, class);
+        let at = state.last_updated;
+        let taken = self.recorder.append_with(state, class);
+        if !taken {
+            self.holed(entity_id, at);
+        }
+        taken
+    }
+
+    /// A change of `entity_id` at `at` that won't be in its history.
+    pub(crate) fn holed(&self, entity_id: EntityId, at: Timestamp) {
+        let mut holes = self.holes.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(spells) = holes.by_entity.get_mut(&entity_id) {
+            spells.note(at, at, 1, HOLES_PER_ENTITY);
+            return;
+        }
+        if holes.by_entity.len() >= HOLED_ENTITIES {
+            // Make room by letting go of holes the page no longer shows, at most once an hour:
+            // a table full of today's holes stays full, and looking again with every drop
+            // would cost the most when Irori is already behind.
+            let due = holes
+                .pruned
+                .is_none_or(|last| at.as_jiff().duration_since(last.as_jiff()) >= PRUNE_EVERY);
+            if due {
+                holes.pruned = Some(at);
+                let since = day_ago();
+                holes
+                    .by_entity
+                    .retain(|_, spells| spells.since(since).next().is_some());
+            }
+            if holes.by_entity.len() >= HOLED_ENTITIES {
+                return;
+            }
+        }
+        let mut spells = Spells::default();
+        spells.note(at, at, 1, HOLES_PER_ENTITY);
+        holes.by_entity.insert(entity_id, spells);
+    }
+
+    /// `count` events between `from` and `to` that never reached the recorder: a hole in every
+    /// entity's history, since which of them changed isn't known.
+    fn missed(&self, from: Timestamp, to: Timestamp, count: u64) {
+        self.missed.fetch_add(count, Ordering::Relaxed);
+        self.holes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .everywhere
+            .note(from, to, count, irori_core::behind::KEPT);
+    }
+
+    /// Where the last day of `entity_id`'s history has holes because Irori fell behind, oldest
+    /// first. Empty in a home that kept up.
+    pub fn holes(&self, entity_id: &EntityId) -> Vec<Spell> {
+        let since = day_ago();
+        let holes = self.holes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut found: Vec<Spell> = holes
+            .by_entity
+            .get(entity_id)
+            .into_iter()
+            .flat_map(|spells| spells.since(since))
+            .chain(holes.everywhere.since(since))
+            .copied()
+            .collect();
+        found.sort_by_key(|spell| spell.from);
+        // This entity's own and every entity's holes, close together, are one on its chart.
+        let mut merged = Spells::default();
+        for spell in found {
+            merged.note(spell.from, spell.to, spell.count, usize::MAX);
+        }
+        merged.since(since).copied().collect()
+    }
+
+    /// How many of the home's events never reached the recorder since this start, because the
+    /// listener that feeds it fell behind.
+    pub fn missed_events(&self) -> u64 {
+        self.missed.load(Ordering::Relaxed)
     }
 
     /// Converts what's stored for an entity whose device speaks another unit than the model
@@ -107,11 +219,33 @@ impl History {
         off_the_runtime(move || recorder.summaries(&entity_id, since))
     }
 
+    /// Keeps hourly summaries a bridge kept from before Irori as this entity's own, before the
+    /// bridge goes.
+    pub fn keep_hours(&self, entity_id: &EntityId, hours: Vec<irori_recorder::SummaryPoint>) {
+        self.recorder.keep_hours(entity_id, hours);
+    }
+
+    /// Keeps what a device that stepped aside recorded, while another stood for it, as the
+    /// other's: for when the first leaves for good (its extension is uninstalled). Each of its
+    /// entities that had one standing for it gives that one its history from the handover's
+    /// span (`docs/specs/config.md` §3.11).
+    pub fn keep_handed_over(&self, handover: &irori_types::Handover) {
+        for (from, to) in &handover.entities {
+            self.recorder
+                .hand_over(from, to, handover.since, handover.at);
+        }
+    }
+
     /// Drops everything recorded for an entity: it has left the home, and a device removed from
     /// the home takes its history with it (`docs/specs/config.md` §3.2). Were it added again, its
     /// table starts from then.
     pub fn forget(&self, entity_id: &EntityId) {
         self.recorder.forget(entity_id);
+        self.holes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .by_entity
+            .remove(entity_id);
     }
 
     /// Changes from the last day, oldest first. Empty when the entity has not changed in that
@@ -142,8 +276,22 @@ impl irori_core::HistorySource for History {
         off_the_runtime(move || recorder.since(&entity_id, since))
     }
 
+    fn began(&self, entity_id: &EntityId, hourly: bool) -> Option<Timestamp> {
+        let recorder = self.recorder.clone();
+        let entity_id = entity_id.clone();
+        off_the_runtime(move || recorder.began(&entity_id, hourly))
+    }
+
     fn forget(&self, entity_id: &EntityId) {
         self.recorder.forget(entity_id);
+    }
+
+    /// A button's press row isn't a state it was in: a button has none to come back to.
+    fn last(&self, entity_id: &EntityId) -> Option<EntityState> {
+        let recorder = self.recorder.clone();
+        let entity_id = entity_id.clone();
+        off_the_runtime(move || recorder.last(&entity_id))
+            .filter(|state| !state.attributes.keys().any(|key| key.as_str() == PRESSED))
     }
 }
 
@@ -193,7 +341,7 @@ fn class_in(core: &Core, entity_id: &EntityId) -> Option<StateClass> {
     core.entity(entity_id).as_ref().and_then(class_of)
 }
 
-fn day_ago() -> Timestamp {
+pub(crate) fn day_ago() -> Timestamp {
     Timestamp::from_jiff(
         jiff::Timestamp::now()
             .checked_sub(PAGE_WINDOW_HOURS.hours())
@@ -226,7 +374,9 @@ fn pressed(entity_id: EntityId, context: irori_types::Context) -> EntityState {
 
 /// Feeds [`History`] from the core's events, for the life of the server. The channel closing is
 /// the runtime shutting down. A listener that falls behind skips ahead to now: a missed change
-/// is a gap, which is better than grinding through the backlog. Falling behind never deletes
+/// is a gap, which is better than grinding through the backlog. Either way a change that
+/// won't be in history is told to the core, for the home page, and kept as a hole in the
+/// history it's missing from (issue #97). Falling behind never deletes
 /// anything: at startup the home is still filling in, so "not in the home right now" is not
 /// "removed". A removal does not depend on this task: the core tells history directly as the
 /// entity leaves (`HistorySource::forget`). The `EntityRemoved` here is a second pass, which
@@ -235,6 +385,8 @@ pub async fn record(core: Core, history: History, mut events: broadcast::Receive
     // Entities whose stored readings have been asked to be converted since Irori started. The
     // recorder remembers for good; this only saves asking it with every reading.
     let mut converted: HashSet<EntityId> = HashSet::new();
+    // When the last change that arrived happened: where a hole from falling behind starts.
+    let mut last_seen: Option<Timestamp> = None;
     loop {
         match events.recv().await {
             Ok(Event::StateChanged {
@@ -242,6 +394,8 @@ pub async fn record(core: Core, history: History, mut events: broadcast::Receive
                 new_state,
                 ..
             }) => {
+                let at = new_state.last_updated;
+                last_seen = Some(at);
                 // Readings kept before Irori converted this sensor are in its device's unit.
                 // They're converted before the first reading in the model's unit joins them.
                 if !converted.contains(&entity_id)
@@ -250,9 +404,12 @@ pub async fn record(core: Core, history: History, mut events: broadcast::Receive
                     history.convert_once(&entity_id, conversion, new_state.last_updated);
                     converted.insert(entity_id.clone());
                 }
-                match class_in(&core, &entity_id) {
+                let taken = match class_in(&core, &entity_id) {
                     Some(class) => history.record_with(entity_id, *new_state, Some(class)),
                     None => history.record(entity_id, *new_state),
+                };
+                if !taken {
+                    core.fell_behind(Lost::History, 1, at, at);
                 }
             }
             Ok(Event::EntityAdded { entity } | Event::EntityUpdated { entity }) => {
@@ -260,7 +417,15 @@ pub async fn record(core: Core, history: History, mut events: broadcast::Receive
                     history.notice(&entity.id, class);
                 }
             }
-            Ok(Event::EntityRemoved { entity_id }) => history.forget(&entity_id),
+            // Not one whose history is kept (a handed-over device's, or one its protocol took
+            // away on its own), nor one that is back in the home already (a broker clearing a
+            // config and publishing it again).
+            Ok(Event::EntityRemoved { entity_id })
+                if !core.keeps_history(&entity_id) && core.entity(&entity_id).is_none() =>
+            {
+                history.forget(&entity_id);
+            }
+            Ok(Event::EntityRemoved { .. }) => {}
             // A button has no state to keep, so each press is kept as a row of its own: when,
             // and who asked (its context). Pages draw its day from these.
             Ok(Event::ServiceCalled {
@@ -268,10 +433,20 @@ pub async fn record(core: Core, history: History, mut events: broadcast::Receive
                 service:
                     irori_types::ServiceName::ButtonPress | irori_types::ServiceName::SceneTurnOn,
                 context,
-            }) => history.record(entity_id.clone(), pressed(entity_id, context)),
+            }) => {
+                let pressed = pressed(entity_id.clone(), context);
+                let at = pressed.last_updated;
+                if !history.record(entity_id, pressed) {
+                    core.fell_behind(Lost::History, 1, at, at);
+                }
+            }
             Ok(_) => {}
             Err(broadcast::error::RecvError::Lagged(missed)) => {
                 tracing::warn!(missed, "history fell behind; {missed} events missed");
+                let now = core.now();
+                let from = last_seen.unwrap_or(now);
+                history.missed(from, now, missed);
+                core.fell_behind(Lost::History, missed, from, now);
             }
             Err(broadcast::error::RecvError::Closed) => return,
         }
@@ -291,6 +466,16 @@ mod tests {
 
     fn now() -> Timestamp {
         Timestamp::from_jiff(jiff::Timestamp::now())
+    }
+
+    /// The core tells Irori's own history was cut by its length: the recorder's cut and the
+    /// most a joined answer holds must be the same number.
+    #[test]
+    fn the_recorder_cuts_where_borrowed_history_does() {
+        assert_eq!(
+            irori_recorder::MAX_RETURNED,
+            irori_protocol::history::MAX_PAST_CHANGES
+        );
     }
 
     fn later(base: Timestamp, millis: i64) -> Timestamp {
@@ -435,5 +620,124 @@ mod tests {
         let after = history.changes(&other, at("1970-01-01T00:00:00Z"));
         assert_eq!(after.len(), 2, "the changes after the lag are recorded");
         assert_eq!(after[0].last_updated, later(earlier, 4));
+    }
+
+    /// A flood of the home's events, more than the bus keeps, reaches the listener that feeds
+    /// history after it fell behind: what it never got is a hole in every entity's history,
+    /// counted, and told to the core for the home page (issue #97).
+    #[tokio::test]
+    async fn a_flood_that_outruns_history_leaves_a_hole_a_person_can_see() {
+        let history = History::temporary();
+        let core = Core::new(Arc::new(irori_core::SystemClock));
+        let (sender, events) = broadcast::channel(1024);
+        let start = now();
+        for index in 0..3000 {
+            let new_state = state("switch.other", index % 2 == 0, later(start, index));
+            sender
+                .send(Event::StateChanged {
+                    entity_id: new_state.entity_id.clone(),
+                    old_state: None,
+                    new_state: Box::new(new_state),
+                })
+                .expect("the receiver is still open");
+        }
+        drop(sender);
+        record(core.clone(), history.clone(), events).await;
+
+        assert_eq!(history.missed_events(), 1976, "3,000 sent, 1,024 kept");
+        // Every entity's chart shows it: which ones changed in the lost events isn't known.
+        let holes = history.holes(&plug());
+        assert_eq!(holes.len(), 1, "{holes:?}");
+        assert_eq!(holes[0].count, 1976);
+        let told = core.fell_behind_since(at("1970-01-01T00:00:00Z"));
+        assert!(
+            told.iter()
+                .any(|episode| episode.lost == Lost::History && episode.spell.count >= 1976),
+            "{told:?}"
+        );
+    }
+
+    /// A change the recorder couldn't take is a hole in that entity's history only, and a
+    /// burst of them is one hole.
+    #[test]
+    fn a_dropped_change_is_a_hole_in_its_own_history() {
+        let history = History::temporary();
+        let when = now();
+        history.holed(plug(), when);
+        history.holed(plug(), later(when, 2_000));
+        let holes = history.holes(&plug());
+        assert_eq!(holes.len(), 1, "{holes:?}");
+        assert_eq!(
+            (holes[0].from, holes[0].to, holes[0].count),
+            (when, later(when, 2_000), 2)
+        );
+        let other: EntityId = "switch.other".parse().expect("a valid entity id");
+        assert!(history.holes(&other).is_empty());
+        // A hole in everyone's history at the same moment is the same hole on this chart.
+        history.missed(later(when, 3_000), later(when, 3_000), 5);
+        let holes = history.holes(&plug());
+        assert_eq!(holes.len(), 1, "{holes:?}");
+        assert_eq!(holes[0].count, 7);
+        assert_eq!(history.holes(&other).len(), 1);
+        // An entity that leaves the home takes its own holes with it; everyone's stays.
+        history.forget(&plug());
+        assert_eq!(
+            history.holes(&plug()).iter().map(|h| h.count).sum::<u64>(),
+            5
+        );
+    }
+
+    /// A table full of holes too old to show makes room for a new one; a table full of today's
+    /// keeps them and lets the new one go to the notice alone.
+    #[test]
+    fn a_full_table_of_holes_lets_old_ones_go() {
+        let history = History::temporary();
+        let two_days_ago = Timestamp::from_jiff(
+            jiff::Timestamp::now()
+                .checked_sub(48.hours())
+                .expect("a representable time"),
+        );
+        for n in 0..HOLED_ENTITIES {
+            let id: EntityId = format!("sensor.old_{n}")
+                .parse()
+                .expect("a valid entity id");
+            history.holed(id, two_days_ago);
+        }
+        history.holed(plug(), now());
+        assert_eq!(history.holes(&plug()).len(), 1, "the old ones made room");
+
+        let today = History::temporary();
+        for n in 0..HOLED_ENTITIES {
+            let id: EntityId = format!("sensor.new_{n}")
+                .parse()
+                .expect("a valid entity id");
+            today.holed(id, now());
+        }
+        today.holed(plug(), now());
+        assert!(today.holes(&plug()).is_empty(), "nothing old to let go");
+    }
+
+    /// A home that kept up has no holes, and nothing is told.
+    #[tokio::test]
+    async fn a_home_that_keeps_up_has_no_holes() {
+        let history = History::temporary();
+        let core = Core::new(Arc::new(irori_core::SystemClock));
+        let (sender, events) = broadcast::channel(1024);
+        let new_state = state("switch.plug", true, now());
+        sender
+            .send(Event::StateChanged {
+                entity_id: plug(),
+                old_state: None,
+                new_state: Box::new(new_state),
+            })
+            .expect("the receiver is still open");
+        drop(sender);
+        record(core.clone(), history.clone(), events).await;
+        assert!(history.holes(&plug()).is_empty());
+        assert_eq!(history.missed_events(), 0);
+        assert!(
+            core.fell_behind_since(at("1970-01-01T00:00:00Z"))
+                .is_empty()
+        );
     }
 }

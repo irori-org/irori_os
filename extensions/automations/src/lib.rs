@@ -6,16 +6,17 @@
 //! next timer, for a call's answer, and every couple of seconds to notice edited flow files.
 
 pub mod brief;
+pub mod home_assistant;
 pub mod people;
 pub mod rpc;
 pub mod store;
+pub mod twin;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use irori_flow_types::Flow;
-use irori_flow_types::trace::{AbortReason, Outcome};
 use irori_flows::{Arm, Effect, Engine, IdGen, ulid, validate};
 use irori_protocol::WireCommand;
 use irori_protocol::engine::{EngineClient, Incoming, Registry};
@@ -29,6 +30,8 @@ use crate::store::Store;
 
 /// How often flow files are checked for edits made outside the page.
 const POLL: Duration = Duration::from_secs(2);
+/// How many polls apart the Home Assistant extension is looked for: about every 30 seconds.
+const LOOK_EVERY: u32 = 15;
 
 /// The wall clock. The engine itself never reads it (it's handed "now"); this process does.
 pub fn now() -> Timestamp {
@@ -65,11 +68,48 @@ pub struct Service {
     /// on an old reading of the home: what they are missing may just have arrived.
     waiting: BTreeSet<irori_types::EntityId>,
     calls: mpsc::UnboundedSender<(u64, Result<(), String>)>,
-    /// The runs in progress when they were last kept on disk.
-    kept_running: BTreeSet<ContextId>,
+    /// The engine's [`Engine::progress`] when the runs in progress were last kept on disk:
+    /// `None` until they first are.
+    kept: Option<u64>,
+    /// Whether the runs kept at the last stop have been taken back. Nothing is kept before:
+    /// that would replace the file still to be read.
+    taken_back: bool,
+    /// The runs in progress that have been kept waiting: what a restart could resume, so what
+    /// has to reach the disk before their next call goes out.
+    kept_waiting: BTreeSet<ContextId>,
+    /// What Home Assistant answered about its automations, read beside the loop
+    /// ([`home_assistant`]); the loop finishes with it.
+    fetched_tx: mpsc::UnboundedSender<home_assistant::Fetched>,
+    fetched: Option<mpsc::UnboundedReceiver<home_assistant::Fetched>>,
+    /// Flows whose Home Assistant twin is being switched off right now ([`twin`]).
+    pub twins_underway: BTreeSet<RuleId>,
+    /// Whether what Irori switched off in Home Assistant was put right since starting
+    /// ([`twin::reconcile`]), once the Home Assistant extension is seen.
+    pub twins_reconciled: bool,
+    /// Whether the Home Assistant extension answered when last looked for ([`twin::look`]):
+    /// its automations can be brought over before any of its devices are in the home.
+    pub home_assistant_here: bool,
 }
 
 impl Service {
+    /// Waits for one of Home Assistant's answers about its automations and finishes with it, as
+    /// the service's loop does. For tests, which have no loop; false when there will be none.
+    #[doc(hidden)]
+    pub async fn finish_one_fetched(&mut self) -> bool {
+        let Some(mut fetched) = self.fetched.take() else {
+            return false;
+        };
+        let got = fetched.recv().await;
+        self.fetched = Some(fetched);
+        match got {
+            Some(answered) => {
+                rpc::finish_fetched(self, answered);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// What a flow of `owner`'s is checked against: the home itself for the home's own, else
     /// the home as that person has it. Why not, when it can't be told.
     pub fn view(&self, owner: Option<&UserId>) -> Result<View<'_>, String> {
@@ -87,9 +127,11 @@ impl Service {
                 seen: standing.seen.as_ref(),
             }),
             Some(_) => Err(format!(
-                "{user} is not in the home any more, so what their flow may touch can't be told"
+                "{user} no longer exists, so the entities that their flow can access cannot be determined"
             )),
-            None => Err("what the owner of this flow can reach could not be told yet".to_owned()),
+            None => Err(
+                "the entities that the owner of this flow can access are not known yet".to_owned(),
+            ),
         }
     }
 
@@ -160,7 +202,7 @@ pub fn flows_dir() -> (PathBuf, PathBuf) {
         Some(config) => PathBuf::from(config).join("flows"),
         None => {
             tracing::warn!(
-                "the core didn't say where the config directory is; keeping flows in this \
+                "the core did not say where the config directory is; keeping flows in this \
                  extension's own data instead"
             );
             data.join("flows")
@@ -176,7 +218,7 @@ fn place_of(registry: &Registry) -> Option<Place> {
     match Place::new(zone, said.latitude.zip(said.longitude)) {
         Ok(place) => Some(place),
         Err(error) => {
-            tracing::warn!(%error, "the home's time zone can't be used; time triggers stay off");
+            tracing::warn!(%error, "the home's time zone cannot be used; time triggers stay off");
             None
         }
     }
@@ -205,8 +247,19 @@ impl Service {
         client: EngineClient,
         store: Store,
     ) -> Result<(Self, mpsc::UnboundedReceiver<(u64, Result<(), String>)>), String> {
+        Self::start_with_codes(client, store, BTreeMap::new()).await
+    }
+
+    /// Connects to the core with `codes` already in place before any resumed or startup call runs.
+    pub async fn start_with_codes(
+        client: EngineClient,
+        store: Store,
+        codes: BTreeMap<String, String>,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<(u64, Result<(), String>)>), String> {
         let (calls, answers) = mpsc::unbounded_channel();
+        let (fetched_tx, fetched) = mpsc::unbounded_channel();
         let mut engine = Engine::new(Box::new(RandomIds));
+        engine.set_codes(codes);
         // Subscribed before reading, so nothing that happens in between is missed.
         client
             .subscribe(true, true)
@@ -226,21 +279,46 @@ impl Service {
             started: false,
             waiting: BTreeSet::new(),
             calls,
-            kept_running: BTreeSet::new(),
+            kept: None,
+            taken_back: false,
+            kept_waiting: BTreeSet::new(),
+            twins_underway: BTreeSet::new(),
+            twins_reconciled: false,
+            home_assistant_here: false,
+            fetched_tx,
+            fetched: Some(fetched),
         };
-        // Runs a stop with no warning cut off last time: recorded, so the run's page says what
-        // happened instead of the run never having been.
-        for mut run in service.store.take_running() {
-            tracing::warn!(flow = %run.flow_id, run = %run.run_id, "a run was cut off when Irori stopped");
-            run.outcome = Some(Outcome::Aborted {
-                reason: AbortReason::Interrupted,
-            });
-            run.finished_at = Some(now());
-            service.store.add_run(&run);
-        }
+        // The runs going when Irori last stopped. Read, not taken: nothing is kept until they
+        // are taken back (`taken_back`), so a stop in between loses none of them.
+        // One already on the record ended after it was last kept (a stop between the two
+        // writes): it isn't taken back a second time.
+        let kept: Vec<_> = service
+            .store
+            .running()
+            .into_iter()
+            .filter(|run| {
+                !service
+                    .store
+                    .runs(&run.record.flow_id)
+                    .iter()
+                    .any(|done| done.run_id == run.record.run_id)
+            })
+            .collect();
         service.refresh_people().await;
         service.arm();
         service.started = true;
+        // After arming, to check each against its flow; before `start`, so a `single` flow's
+        // startup trigger sees the run that's going on (`docs/specs/flows.md` §6.1).
+        if !kept.is_empty() {
+            let resumable = kept.iter().filter(|run| run.resumable()).count();
+            tracing::info!(
+                runs = kept.len(),
+                resumable,
+                "taking back the runs in progress at the last stop"
+            );
+        }
+        service.engine.resume(kept, now());
+        service.taken_back = true;
         service.engine.start(now());
         service.apply_effects();
         Ok((service, answers))
@@ -281,7 +359,7 @@ impl Service {
                 self.people.insert(user.clone(), standing);
             }
             Err(error) => {
-                tracing::warn!(%user, %error, "couldn't ask what this person can reach");
+                tracing::warn!(%user, %error, "could not ask what this person can reach");
                 self.people.remove(user);
             }
         }
@@ -312,7 +390,7 @@ impl Service {
                     &format!("{owner} was removed; it is kept, turned off, and the home's own"),
                 ),
                 Err(error) => {
-                    tracing::warn!(flow = %id, %error, "couldn't hand over a removed person's flow");
+                    tracing::warn!(flow = %id, %error, "could not hand over a removed person's flow");
                 }
             }
         }
@@ -330,7 +408,7 @@ impl Service {
         let at = now();
         for flow in self.store.flows() {
             if let Err(error) = self.store.keep_version(flow, at, None) {
-                tracing::warn!(flow = %flow.id, %error, "couldn't keep this version");
+                tracing::warn!(flow = %flow.id, %error, "could not keep this version");
             }
         }
         let before = self.engine.armed();
@@ -405,14 +483,17 @@ impl Service {
                     .client
                     .note("flow_turned_off", flow.id.as_str(), &reason),
                 Err(error) => {
-                    tracing::warn!(flow = %flow.id, %error, "couldn't turn off a flow that can't run");
+                    tracing::warn!(flow = %flow.id, %error, "could not turn off a flow that cannot run");
                 }
             }
         }
     }
 
-    /// Does what the engine asked: makes its calls, keeps its records.
+    /// Does what the engine asked: keeps its records, keeps the runs in progress, then makes
+    /// its calls. In that order: a run is on disk as calling before its call goes out, so a stop
+    /// right after can't have it resumed from before the call and make it twice.
     pub fn apply_effects(&mut self) {
+        let mut calls = Vec::new();
         for effect in self.engine.take_effects() {
             match effect {
                 Effect::Call {
@@ -422,18 +503,7 @@ impl Service {
                     entity,
                     service,
                     data,
-                } => {
-                    let client = self.client.clone();
-                    let answers = self.calls.clone();
-                    let (command, data) = command(service, data.as_ref());
-                    tokio::spawn(async move {
-                        let result = client
-                            .call_service(entity, command, data, run_id, parent_id)
-                            .await
-                            .map_err(|e| e.to_string());
-                        let _ = answers.send((call_id, result));
-                    });
-                }
+                } => calls.push((call_id, run_id, parent_id, entity, service, data)),
                 Effect::Finished(record) => {
                     tracing::info!(
                         flow = %record.flow_id,
@@ -449,12 +519,62 @@ impl Service {
                 }
             }
         }
-        // Written when a run starts or ends, not on every step: enough to say it was cut off.
-        let running = self.engine.in_progress();
-        let ids: BTreeSet<ContextId> = running.iter().map(|run| run.run_id.clone()).collect();
-        if ids != self.kept_running {
-            self.store.keep_running(&running);
-            self.kept_running = ids;
+        // Kept on each step a run takes, not each time a wait reads the home again.
+        let progress = self.engine.progress();
+        let mut held = Vec::new();
+        if self.taken_back && self.kept != Some(progress) {
+            let saved = self.engine.saved();
+            // Synced only when it protects something: a run that is waiting (the power going
+            // mustn't lose it), or one that waited and is now calling (an older copy would make
+            // the call again). A home whose flows never wait never syncs.
+            let ids: BTreeSet<&ContextId> = saved.iter().map(|run| &run.record.run_id).collect();
+            self.kept_waiting.retain(|id| ids.contains(id));
+            let sync = saved
+                .iter()
+                .any(|run| run.waiting() || self.kept_waiting.contains(&run.record.run_id));
+            self.kept_waiting.extend(
+                saved
+                    .iter()
+                    .filter(|run| run.waiting())
+                    .map(|run| run.record.run_id.clone()),
+            );
+            if self.store.keep_running(&saved, sync) {
+                self.kept = Some(progress);
+            } else {
+                // Not kept: the file may still show a run that has been kept waiting as it was,
+                // so its call must not go out, or a restart would make it again. It fails
+                // instead, and the write is tried again at the next step.
+                let (stale, sent): (Vec<_>, Vec<_>) = calls
+                    .into_iter()
+                    .partition(|call| self.kept_waiting.contains(&call.1));
+                held = stale;
+                calls = sent;
+            }
+        }
+        for (call_id, ..) in &held {
+            self.engine.call_finished(
+                *call_id,
+                Err(
+                    "Irori could not save the run's progress to disk, so the call was not sent."
+                        .to_owned(),
+                ),
+                now(),
+            );
+        }
+        for (call_id, run_id, parent_id, entity, service, data) in calls {
+            let client = self.client.clone();
+            let answers = self.calls.clone();
+            let (command, data) = command(service, data.as_ref());
+            tokio::spawn(async move {
+                let result = client
+                    .call_service(entity, command, data, run_id, parent_id)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = answers.send((call_id, result));
+            });
+        }
+        if !held.is_empty() {
+            self.apply_effects();
         }
     }
 
@@ -477,6 +597,26 @@ impl Service {
                 self.apply_effects();
             }
             Incoming::RegistryChanged => self.read_again().await,
+            // Bringing a Home Assistant automation over: Home Assistant is read beside the
+            // loop, and `finish_fetched` takes it from there.
+            // A flow brought over from Home Assistant turned on or off, or deleted: its twin
+            // there is switched too (`twin`).
+            Incoming::App(request) if twin::takes(self, &request) => twin::start(self, request),
+            Incoming::App(request)
+                if request.caller.owner
+                    && (request.method == home_assistant::RESTORE
+                        || request.method == home_assistant::FORGET) =>
+            {
+                rpc::restore_or_forget(self, request);
+            }
+            Incoming::App(request) if home_assistant::asks(&request.method) => {
+                home_assistant::start(
+                    request,
+                    &self.client,
+                    rpc::home_assistant(self),
+                    &self.fetched_tx,
+                );
+            }
             Incoming::App(request) => {
                 let result = rpc::handle(
                     self,
@@ -509,14 +649,14 @@ impl Service {
                 // A time that was due as the home changed has just fired.
                 self.apply_effects();
             }
-            Err(error) => tracing::warn!(%error, "couldn't read the registry again"),
+            Err(error) => tracing::warn!(%error, "could not read the registry again"),
         }
         match self.client.get_states().await {
             Ok(states) => {
                 self.engine.resync(states, now());
                 self.apply_effects();
             }
-            Err(error) => tracing::warn!(%error, "couldn't read the states again"),
+            Err(error) => tracing::warn!(%error, "could not read the states again"),
         }
     }
 
@@ -538,7 +678,7 @@ impl Service {
                 .store
                 .flow(id)
                 .cloned()
-                .ok_or_else(|| format!("there's no flow `{id}`")),
+                .ok_or_else(|| format!("there is no flow `{id}`")),
         }
     }
 }
@@ -562,17 +702,37 @@ pub fn command(
     (service.action().to_owned(), data)
 }
 
+/// The lock and alarm codes a flow can name, from this extension's table in `secrets.toml`:
+/// `[automations.codes]`, a name and its code on each line. One that isn't text is left out and
+/// said by its name only. A change to the table restarts the extension, which reads it again.
+fn codes(settings: &serde_json::Value) -> BTreeMap<String, String> {
+    let Some(table) = settings.get("codes").and_then(serde_json::Value::as_object) else {
+        return BTreeMap::new();
+    };
+    table
+        .iter()
+        .filter_map(|(name, code)| match code.as_str() {
+            Some(code) => Some((name.clone(), code.to_owned())),
+            None => {
+                tracing::warn!(%name, "a code in [automations.codes] isn't text; it's left out");
+                None
+            }
+        })
+        .collect()
+}
+
 /// Runs the extension until the core says stop.
 pub async fn run() -> Result<(), String> {
-    let (_settings, client, incoming) = irori_protocol::engine::connect_stdio()
+    let (settings, client, incoming) = irori_protocol::engine::connect_stdio()
         .await
         .map_err(|e| e.to_string())?;
+    let codes = codes(&settings);
     let (flows, data) = flows_dir();
     let store = Store::open(flows, data);
     for problem in store.problems() {
         tracing::warn!(file = %problem.file, "{}", problem.reason);
     }
-    let (service, answers) = Service::start(client, store).await?;
+    let (service, answers) = Service::start_with_codes(client, store, codes).await?;
     tracing::info!(flows = service.store.flows().count(), "automations started");
     serve(service, incoming, answers).await;
     Ok(())
@@ -663,7 +823,12 @@ pub async fn serve(
     mut answers: mpsc::UnboundedReceiver<(u64, Result<(), String>)>,
 ) {
     let mut poll = tokio::time::interval(POLL);
+    let mut ticks: u32 = 0;
     let mut reading = Reading::default();
+    let mut fetched = service
+        .fetched
+        .take()
+        .expect("served once, with what Home Assistant answers");
     loop {
         let wake = service.engine.next_deadline().map(|at| {
             let wait = at.as_jiff().duration_since(now().as_jiff());
@@ -704,6 +869,9 @@ pub async fn serve(
                     }
                 }
             }
+            Some(answered) = fetched.recv() => {
+                rpc::finish_fetched(&mut service, answered);
+            }
             Some((call_id, result)) = answers.recv() => {
                 service.engine.call_finished(call_id, result, now());
                 service.apply_effects();
@@ -716,6 +884,12 @@ pub async fn serve(
                 reading.read(&mut service, &mut incoming).await;
             }
             _ = poll.tick() => {
+                // Whether the Home Assistant extension is here is looked at now and then, not
+                // on every question the page asks.
+                if ticks.is_multiple_of(LOOK_EVERY) {
+                    twin::look(&service);
+                }
+                ticks = ticks.wrapping_add(1);
                 if service.store.poll() {
                     for problem in service.store.problems() {
                         tracing::warn!(file = %problem.file, "{}", problem.reason);
@@ -770,4 +944,26 @@ pub(crate) async fn history(
         .get_history(entities, since)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_read_from_the_codes_table_and_anything_but_text_is_left_out() {
+        let settings = serde_json::json!({
+            "codes": { "front_door": "4321", "alarm": 1234, "garage": "0007" },
+            "other": "kept for something else"
+        });
+        assert_eq!(
+            codes(&settings),
+            BTreeMap::from([
+                ("front_door".to_owned(), "4321".to_owned()),
+                ("garage".to_owned(), "0007".to_owned()),
+            ])
+        );
+        assert!(codes(&serde_json::json!({})).is_empty());
+        assert!(codes(&serde_json::json!({ "codes": "not a table" })).is_empty());
+    }
 }

@@ -76,7 +76,7 @@ pub fn start(settings: &Settings, events: mpsc::Sender<Discovery>) -> tokio::tas
                         }
                     }
                 }
-                Err(error) => tracing::warn!("TP-Link discovery couldn't run: {error}"),
+                Err(error) => tracing::warn!("TP-Link discovery could not run: {error}"),
             }
             tokio::time::sleep(ROUND).await;
         }
@@ -88,7 +88,7 @@ async fn round(hosts: &[String]) -> std::io::Result<Vec<Discovery>> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
     socket.set_broadcast(true)?;
     if let Err(error) = socket.send_to(&PROBE, (Ipv4Addr::BROADCAST, PORT)).await {
-        tracing::debug!("the discovery broadcast couldn't be sent: {error}");
+        tracing::debug!("the discovery broadcast could not be sent: {error}");
     }
 
     let mut asked: BTreeMap<IpAddr, String> = BTreeMap::new();
@@ -104,7 +104,7 @@ async fn round(hosts: &[String]) -> std::io::Result<Vec<Discovery>> {
         };
         asked.insert(address.ip(), host.clone());
         if socket.send_to(&PROBE, address).await.is_err() {
-            tracing::debug!("a discovery probe couldn't be sent");
+            tracing::debug!("a discovery probe could not be sent");
         }
     }
 

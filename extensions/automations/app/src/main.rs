@@ -128,6 +128,8 @@ pub fn go(route: Route) {
 pub struct Home {
     pub entities: RwSignal<Vec<Entity>>,
     pub devices: RwSignal<Vec<Device>>,
+    /// Each extension's name by its id.
+    pub extensions: RwSignal<BTreeMap<String, String>>,
     pub states: RwSignal<BTreeMap<EntityId, EntityState>>,
     /// The texts each text sensor has reported over the last day, as they're asked for.
     pub seen: RwSignal<BTreeMap<EntityId, Vec<String>>>,
@@ -153,6 +155,26 @@ impl Home {
             .unwrap_or_default()
     }
 
+    /// The extension that brought in an entity's device, by name ("Home Assistant"): what
+    /// tells apart a device reached two ways. Empty for an entity with no device.
+    pub fn brought_in_by(&self, entity: &Entity) -> String {
+        let Some(device_id) = &entity.device_id else {
+            return String::new();
+        };
+        let protocol = self.devices.with(|devices| {
+            devices
+                .iter()
+                .find(|device| &device.id == device_id)
+                .map(|device| device.protocol.to_string())
+        });
+        let Some(protocol) = protocol else {
+            return String::new();
+        };
+        self.extensions
+            .with(|names| names.get(&protocol).cloned())
+            .unwrap_or(protocol)
+    }
+
     /// A person's name for an entity: its own, or its id.
     pub fn name(&self, id: &EntityId) -> String {
         self.entities.with_untracked(|entities| {
@@ -170,10 +192,11 @@ impl Home {
     pub fn texts(&self, entity: &EntityId) -> Vec<String> {
         // A sensor that lists what it can say needs no guessing from its history.
         let declared = self.entities.with_untracked(|entities| {
-            entities
-                .iter()
-                .find(|e| &e.id == entity)
-                .and_then(|e| e.capabilities.text_options().map(<[String]>::to_vec))
+            entities.iter().find(|e| &e.id == entity).and_then(|e| {
+                e.capabilities
+                    .text_options()
+                    .map(|options| options.to_vec())
+            })
         });
         if let Some(mut options) = declared {
             // A new "changes to" or "is" starts on the first of these. Playing is the one
@@ -236,6 +259,9 @@ struct Registry {
     entities: Vec<Entity>,
     #[serde(default)]
     devices: Vec<Device>,
+    /// Each extension's name by its id. Absent from an older Irori.
+    #[serde(default)]
+    extensions: BTreeMap<String, String>,
 }
 
 fn main() {
@@ -258,7 +284,7 @@ fn main() {
                      color:var(--error);font-size:.85rem",
                 );
                 note.set_text_content(Some(&format!(
-                    "Something went wrong on this page; reload it to carry on. ({info})"
+                    "An error occurred on this page. Reload the page to continue. ({info})"
                 )));
                 let _ = body.append_child(&note);
             }
@@ -293,6 +319,7 @@ fn App() -> impl IntoView {
     let home = Home {
         entities: RwSignal::new(Vec::new()),
         devices: RwSignal::new(Vec::new()),
+        extensions: RwSignal::new(BTreeMap::new()),
         states: RwSignal::new(BTreeMap::new()),
         seen: RwSignal::new(BTreeMap::new()),
     };
@@ -318,6 +345,9 @@ fn App() -> impl IntoView {
                 if registry.devices != home.devices.get_untracked() {
                     home.devices.set(registry.devices);
                 }
+                if registry.extensions != home.extensions.get_untracked() {
+                    home.extensions.set(registry.extensions);
+                }
             }
             if let Ok(states) = bridge().states::<Vec<EntityState>>().await {
                 let states: BTreeMap<EntityId, EntityState> = states
@@ -335,7 +365,7 @@ fn App() -> impl IntoView {
     view! {
         {move || trouble.get().map(|why| view! {
             <div class="list"><div class="problems-box">
-                "This page has to be opened from Irori's sidebar: " {why}
+                "Open this page from Irori's sidebar: " {why}
             </div></div>
         })}
         {move || match route.get() {

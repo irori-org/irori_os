@@ -269,9 +269,9 @@ fn decode_light_default_brightness(
     let raw: f64 = text
         .trim()
         .parse()
-        .map_err(|_| format!("`{}` isn't a brightness number", text.trim()))?;
+        .map_err(|_| format!("`{}` is not a brightness number", text.trim()))?;
     if raw <= 0.0 {
-        return Err(format!("brightness {raw} isn't positive"));
+        return Err(format!("brightness {raw} is not positive"));
     }
     let scaled = ((raw / f64::from(scale)) * 255.0).round().clamp(1.0, 255.0) as u8;
     Ok(State::Light(LightState {
@@ -285,11 +285,11 @@ fn decode_light_default_brightness(
 
 fn decode_light_json(payload: &[u8]) -> Result<State, String> {
     let body: serde_json::Value =
-        serde_json::from_slice(payload).map_err(|e| format!("light payload isn't JSON: {e}"))?;
+        serde_json::from_slice(payload).map_err(|e| format!("light payload is not JSON: {e}"))?;
     let on = match body.get("state").and_then(serde_json::Value::as_str) {
         Some("ON") => true,
         Some("OFF") => false,
-        Some(other) => return Err(format!("`{other}` isn't a light state (ON/OFF)")),
+        Some(other) => return Err(format!("`{other}` is not a light state (ON/OFF)")),
         None => return Err("light payload has no `state`".to_owned()),
     };
     let brightness = body

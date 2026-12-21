@@ -83,6 +83,28 @@ fn across(readings: &[Reading], now_ms: f64) -> Vec<f64> {
         .collect()
 }
 
+/// The narrowest a hole is drawn, in the drawing's units: a hole of one moment is still a mark
+/// a person can see and point at.
+const NARROWEST_HOLE: f64 = 4.0;
+
+/// Where each hole goes across, as a start and a width, on the same scale as [`across`]. A
+/// hole is a stretch when Irori fell behind and changes may be missing (issue #97). One that
+/// ended before the first reading isn't drawn: the line doesn't reach that far back.
+pub fn hole_bands(readings: &[Reading], holes: &[(f64, f64)], now_ms: f64) -> Vec<(f64, f64)> {
+    let start = readings.first().map_or(now_ms, |first| first.at_ms);
+    let span = (now_ms - start).max(1.0);
+    let x = |ms: f64| ((ms - start) / span * WIDTH).clamp(0.0, WIDTH);
+    holes
+        .iter()
+        .filter(|(_, to)| *to >= start)
+        .map(|&(from, to)| {
+            let (left, right) = (x(from), x(to));
+            let width = (right - left).max(NARROWEST_HOLE);
+            ((left.min(WIDTH - width)).max(0.0), width)
+        })
+        .collect()
+}
+
 fn down(value: f64, (lo, hi): (f64, f64)) -> f64 {
     BOTTOM - (value - lo) / (hi - lo) * (BOTTOM - TOP)
 }
@@ -161,6 +183,10 @@ pub fn StepChart(
     name: String,
     /// What the series covers, in the screen-reader summary: "last 24 hours", "hourly summaries".
     span: &'static str,
+    /// Stretches, as milliseconds from and to, when Irori fell behind and changes may be
+    /// missing. Drawn as a hatched band; none in a home that kept up.
+    #[prop(optional)]
+    holes: Vec<(f64, f64)>,
 ) -> impl IntoView {
     let series = RwSignal::new(readings);
     // A reading joins the day if it's newer than the last one and says something different —
@@ -200,6 +226,7 @@ pub fn StepChart(
             drawn_at.set_value(now);
             let layout = layout(&readings, now);
             let (line, area) = step_paths(&layout.xs, &layout.ys);
+            let bands = hole_bands(&readings, &holes, now);
             let last_y = layout.ys.last().copied().unwrap_or(f64::NAN);
             let latest = readings
                 .last()
@@ -214,6 +241,7 @@ pub fn StepChart(
                 last_y,
                 &latest,
                 first,
+                &bands,
             )
         }
     };
@@ -227,7 +255,7 @@ pub fn StepChart(
                 .map(|reading| with_unit(reading.value))
                 .unwrap_or_default();
             format!(
-                "{name}, {span}: between {} and {}, now {latest}. Arrow keys step \
+                "{name}, {span}: between {} and {}, now {latest}. Use the arrow keys to move \
                  through the readings.",
                 with_unit(layout.min),
                 with_unit(layout.max),
@@ -351,10 +379,20 @@ fn drawing(
     last_y: f64,
     latest: &str,
     first: bool,
+    holes: &[(f64, f64)],
 ) -> String {
     let arriving = if first { "arriving" } else { "grown" };
+    // Behind the line: a hole says changes may be missing there, not that the line is wrong.
+    let holes: String = holes
+        .iter()
+        .map(|(x, width)| {
+            format!(
+                r#"<rect class="chart-hole" x="{x:.1}" y="0" width="{width:.1}" height="100"/>"#
+            )
+        })
+        .collect();
     let mut markup = format!(
-        r#"<svg class="{arriving}" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true"><g class="chart-grid"><line x1="0" x2="1000" y1="{TOP}" y2="{TOP}"/><line x1="0" x2="1000" y1="50" y2="50"/><line x1="0" x2="1000" y1="{BOTTOM}" y2="{BOTTOM}"/></g><path class="chart-area" d="{area}"/><path class="chart-line" d="{line}" vector-effect="non-scaling-stroke"/></svg><span class="chart-tick top">{}</span><span class="chart-tick bottom">{}</span>"#,
+        r#"<svg class="{arriving}" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true"><defs><pattern id="chart-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6"/></pattern></defs><g class="chart-grid"><line x1="0" x2="1000" y1="{TOP}" y2="{TOP}"/><line x1="0" x2="1000" y1="50" y2="50"/><line x1="0" x2="1000" y1="{BOTTOM}" y2="{BOTTOM}"/></g>{holes}<path class="chart-area" d="{area}"/><path class="chart-line" d="{line}" vector-effect="non-scaling-stroke"/></svg><span class="chart-tick top">{}</span><span class="chart-tick bottom">{}</span>"#,
         escape(top),
         escape(bottom),
     );
@@ -431,10 +469,35 @@ mod tests {
     /// A unit comes from an extension, so it goes into the drawing as text, never as markup.
     #[test]
     fn a_unit_cant_become_markup() {
-        let markup = drawing(("M0 0", "M0 0Z"), ("<b>5</b> °C", "0"), 50.0, "x\"y", true);
+        let markup = drawing(
+            ("M0 0", "M0 0Z"),
+            ("<b>5</b> °C", "0"),
+            50.0,
+            "x\"y",
+            true,
+            &[],
+        );
         assert!(markup.contains("&lt;b&gt;5&lt;/b&gt; °C"));
         assert!(markup.contains("x&quot;y"));
         assert!(!markup.contains("<b>"));
+    }
+
+    /// A hole lands where its time does, a moment's hole is still wide enough to see, one before
+    /// the line starts isn't drawn, and a home with none draws none.
+    #[test]
+    fn a_hole_is_drawn_where_it_happened() {
+        let readings = [reading(0.0, 1.0), reading(500.0, 2.0)];
+        assert_eq!(
+            hole_bands(&readings, &[(200.0, 300.0), (700.0, 700.0)], 1000.0),
+            vec![(200.0, 100.0), (700.0, NARROWEST_HOLE)]
+        );
+        assert_eq!(
+            hole_bands(&readings, &[(1000.0, 1000.0)], 1000.0),
+            vec![(996.0, 4.0)]
+        );
+        let later = [reading(100.0, 1.0)];
+        assert!(hole_bands(&later, &[(0.0, 50.0)], 1000.0).is_empty());
+        assert!(!drawing(("", ""), ("", ""), 0.0, "", true, &[]).contains("chart-hole"));
     }
 
     /// Pointing anywhere between two readings is pointing at the earlier one — it was in effect.

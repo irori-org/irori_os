@@ -72,6 +72,7 @@ same file the canvas saves (rules.md D18).
 | `wires` | array of `[from, to]`, 0–512 | no | `[]` | `from` is `node` or `node:port`; `to` is a node id |
 | `layout` | map of node id → `[x, y]` | no | `{}` | Canvas position, finite numbers. Not part of the version |
 | `groups` | map of node id → `Name` | no | `{}` | Names given to the canvas's branch backgrounds, by the node each starts at (a branch by its first trigger, a part of one by its first node). Not part of the version |
+| `home_assistant` | `{ entity_id, id }` | no | | The Home Assistant automation the flow was brought over from: its twin (§8). Home Assistant goes on running it while the flow is off; turning the flow on switches it off there. Set only by bringing one over; a save keeps what the saved flow had, whatever the page sends, and so does `enabled` for such a flow: it's turned on only by `flows.enable` with `hand_over`. Absent for a flow made in Irori. Not part of the version |
 
 Unknown fields are rejected everywhere.
 
@@ -120,6 +121,31 @@ made earlier in the run:
 - A number written down is stored as it always was, so flows saved before this keep their
   version.
 
+A lock's or an alarm panel's `code` is never written down: a flow is a file people share and
+keep in git. It names a code kept in `secrets.toml`, under the automations extension's own
+table ([config.md](config.md) §3.4):
+
+```json
+"unlock": { "type": "call", "service": "lock.unlock", "entity": "lock.front_door",
+            "data": { "code": { "secret": "front_door" } } }
+```
+
+```toml
+[automations.codes]
+front_door = "4321"
+```
+
+- Only `code` can come from a secret, and only on a service that takes one. A code written down
+  is refused when the flow is saved.
+- It's read when the call runs. The flow, its versions, the step's call detail and anything kept
+  across a restart hold the name, never the code; the step's note says "code from secret
+  front_door". A backup holds the code only in its copy of `secrets.toml`, like every other
+  secret ([backup.md](backup.md) §2).
+- A name with no code in the table fails the call and nothing is sent: `error` if that's wired,
+  the run ends with `error` if not.
+- A dry run or a backtest never reads it: nothing it does is sent.
+- A change to the table restarts the extension, which reads it again.
+
 ### 2.3 How a run goes
 
 1. A trigger fires (§3). The mode decides whether a run starts; if not, that's a near-miss
@@ -138,7 +164,7 @@ made earlier in the run:
    it with `error` ("too many steps"), a guard against fan-out, since cycles can't exist.
 6. `restart` supersedes a run (outcome `superseded`); disabling, editing or removing the flow
    aborts it (`aborted`, with `disabled`, `changed` or `removed`); `cancel` from the page aborts it
-   with `cancelled`.
+   with `cancelled`. A run that is waiting carries on across a restart (§6.1).
 
 Tokens run in a deterministic order: by time, then by the order they were created.
 
@@ -157,7 +183,13 @@ Same meaning as rules.md §5, restated for what the engine watches:
 - `state`: fires when the entity's typed value changes and matches `from`/`to` (either may be
   left out, and either may list several values: any one matches), only while available; `for`
   holds the match for that long before firing, resetting if the value leaves what `to` wants (or,
-  with `from` alone, goes back to it) or the entity becomes unavailable. On a numeric
+  with `from` alone, goes back to it) or the entity becomes unavailable. An entity that comes
+  back available with the value it had (a device reconnecting, or every entity after Irori
+  restarts, entities.md §4.6) starts a `for` again as if its value were new, so "no motion for
+  15 minutes" still counts across a restart; a trigger without `for` doesn't fire. When the
+  engine starts, a `for` whose entity already has the value it wants counts from that value's
+  `last_changed`, since a device can come back before the engine is listening; a value that
+  already lasted the whole `for` before then doesn't fire. On a numeric
   sensor, `above`/`below` fire instead when the reading crosses into that range (rules.md §5.1);
   with `for`, it has to stay in the range, and moving about inside it doesn't reset the timer.
 - `startup`: fires once when the flow is armed after the engine starts.
@@ -257,12 +289,61 @@ Ordinary non-matching changes (`on → off` for a `to: true` trigger) aren't nea
 the "why didn't it fire?" timeline, which the page builds from the watched entities' history.
 
 The extension keeps the last **200 runs** and **100 near-misses** per flow, as JSON Lines in its
-private state directory, plus the runs in progress in memory. A run still going when the extension
-stops is recorded as `aborted` with reason `shutdown`. The runs in progress are also kept in
-`running.json` there, rewritten whenever one starts or ends, so a stop that gives no warning (a
-crash, a kill, the power going) doesn't lose them: at the next start each is recorded as `aborted`
-with reason `interrupted`, as far as it had got when last kept. Neither kind is resumed; a run's
-waits and delays end with it.
+private state directory. The runs in progress are kept there too, in `running.json` (§6.1).
+
+### 6.1 Across a restart
+
+A run that is waiting (at a `delay`, a `wait` or a `join`) carries on after Irori or
+the extension restarts: an update, Settings → Restart, the supervisor bringing a crashed
+extension back, or the power coming back.
+
+- **Kept as it goes.** `running.json` holds each run in progress: its record so far, where each
+  path is, its variables, and the moments it waits for, as wall-clock times. It's rewritten
+  whenever a run starts, ends or takes a step, not when a wait only reads the home again, and
+  before a call goes out. It's synced to the disk (the file, then its folder) only when a run
+  in it is waiting, or waited and is now calling, so flows that never wait never sync; each
+  sync costs a write to an SD card, so a home whose waits take a step every few seconds writes
+  that often. If the file can't be written, a call from a run kept waiting isn't sent: the step
+  fails, saying the progress couldn't be saved, since the file still shows the run before the
+  call and a restart would make it again. No run in progress, no file. Nothing is written to
+  `irori.db`, and nothing is written at a start until the runs kept are taken back.
+- **A stop.** A stop with warning ends only the runs with a call under way (`aborted`,
+  `shutdown`); the rest stay in the file. A stop without warning leaves the file as last kept.
+- **The next start** takes the runs back after arming the flows and before `startup` triggers
+  fire. In this order:
+  1. The flow has to be there, on and at the same version. Otherwise the run ends `aborted` as
+     `removed`, `disabled` or `changed`, and the step it was on says the flow changed while
+     Irori was stopped. A flow that is the same but can't arm yet (an owner's access or the
+     home not read yet) is waited for with the home, below; if it still can't arm after 2
+     minutes, the run ends `interrupted`, naming why.
+  2. A run caught with a call under way ends `interrupted`. Whether the call happened can't be
+     known, and **a step that ran is never run again**.
+  3. A run whose earliest deadline passed more than **1 hour** before the start ends `aborted`
+     as `overdue`. Its step says what was due, when, and how late it would have been.
+  4. Every other run goes on with the same run id and record. Each step it was on says
+     "resumed after a restart". A delay ends at the moment it always would have. A `wait`'s
+     `for` counts again from the start, as a trigger's `for` does (§3): whether it held while
+     Irori was stopped can't be known.
+- **Late, but not into an empty home.** Irori brings the home back unavailable and the
+  extensions describe it again one by one (entities.md §4.6). A resumed run waits, at most
+  **2 minutes**, for every entity its flow names to be available. Then a `wait` looks at the
+  home once more, so what it waits for wins over a timeout that ran out while Irori was stopped,
+  and whatever fell due goes on, its step stamped with when it really did. The 1-hour limit is
+  checked again when a resumed step falls due: a board with no battery clock can start with
+  the wrong time and only learn the right one later, and a step that turns out more than an
+  hour late then ends the run `overdue` too.
+- **One run per restart.** A firing that only the restart caused doesn't start a new run while
+  a resumed run of the same flow is in progress, whatever the flow's mode: a `startup` trigger,
+  and a trigger's `for` that counted again because its entity came back with the value it had
+  (§3). It's recorded as a near miss instead. Otherwise "the door open for 5 minutes turns the
+  light on, and off when it closes" would, in `restart` mode, replace the resumed run with one
+  that turns the light on again, and in `parallel` or `queued` mode run twice. A real change
+  of value starts a run as usual.
+- A file from before runs could be resumed holds the records alone: those runs end `interrupted`.
+  A file that doesn't read is set aside as `running.json.unreadable`, and the extension starts
+  without it.
+- Not kept: firings waiting their turn in a `queued` flow, and a trigger's `for` (it starts again
+  when its entity comes back, §3).
 
 ---
 
@@ -283,7 +364,9 @@ watches through a throw-away engine, in the order of the states' own timestamps,
 runs it would have made. Next to them, the runs the saved flow actually made in that window. The
 answer names the window it really covered: the core keeps at most 2,000 changes per entity, so a
 chatty sensor may cover less than a day. Calls in a backtest don't feed back into state (the
-history already holds what really happened).
+history already holds what really happened). A backtest that finds more runs than one answer can
+carry (8 MiB, `docs/specs/protocols.md` Framing; thousands of runs) answers with an error saying
+it was too large, and the engine and its flows carry on; the timeline does the same.
 
 ---
 
@@ -298,14 +381,14 @@ says what it is about, and a test fails for one that does not. The assistant cal
 
 | Method | Params | Answer |
 |---|---|---|
-| `flows.list` | — | Each flow: id, name, enabled, armed, problems count, last run, near-miss count, and for an owner whose each is (`owner`) |
+| `flows.list` | — | Each flow: id, name, enabled, armed, problems count, last run, near-miss count, and for an owner whose each is (`owner`). In a home with Home Assistant (as `home_assistant.automations` says), `home_assistant: true`, so the page offers its automations and lists flows by who runs them; a home without it is answered as before |
 | `flows.get` | `id` | Definition, version, problems |
 | `flows.validate` | `flow` | Problems |
 | `flow.source` | `id` | The saved flow for the assistant to read and rewrite: the definition without `layout`, `groups` or `enabled`. Missing flow is an error. The core never opens the file |
 | `flows.propose` | `id` (optional), `flow` | Checks a suggestion and hands back the flow to draw (`ok`, `flow`, `problems`), or `ok: false` and `problems` with no flow. `id` is this chat's flow. Without `id` the flow is a new one the editor has not saved: nothing is kept from a saved flow, nodes are laid out left to right along their wires, and the editor names it on Save. It is filled in when the suggestion omits it, and a different id is refused. `layout`, `groups` and `enabled` on the suggestion are ignored: the saved on/off switch is kept, positions of nodes that remain are kept, a new node is placed to the right of the rightmost, and group names whose nodes remain are kept. An error refuses it. A warning comes back with the flow. Nothing is written and nothing is armed |
 | `flows.save` | `flow` | Version, problems. Writes the file atomically. The flow's `owner` is the asking regular user's if it is new; a flow that is there keeps its owner whoever saves it |
-| `flows.enable` | `id`, `enabled` | |
-| `flows.delete` | `id` | |
+| `flows.enable` | `id`, `enabled`, `hand_over`? | For a flow brought over from Home Assistant (owner only): turning it on needs `hand_over: true`, sent once the page has warned the owner; its twin is switched off in Home Assistant first (`{ switched_off }`, or `{ already_off: true }` for one the owner had switched off there, which is left alone), and if Home Assistant refuses or can't be reached the flow stays off and the error says why. Turning it off saves it off, then asks for the twin back: `{ home_assistant_waiting }` says why that is still to happen, when it is |
+| `flows.delete` | `id` | For a flow brought over from Home Assistant, as turning it off: deleted, then its twin asked back |
 | `versions.list` / `versions.get` / `versions.restore` | `id`, `version` | |
 | `runs.list` | `id` | Run summaries, newest first |
 | `runs.get` | `run_id` | The run record |
@@ -319,6 +402,66 @@ says what it is about, and a test fails for one that does not. The assistant cal
 | `clock.holds` | `conditions`: `time` and `sun` conditions | For each, whether it holds right now (`holds`), or `why` that can't be told (no time zone, no location, no sunset at home today, or a window that isn't well formed). With the home's `time_zone`, `location`, `now` and today's `sun`, as `clock.next`. Read-only. It is what colours a window's dot on the canvas, so the dot and a run read the same clock |
 | `live` | `id`, `after?` | What the canvas plays while the flow is open: runs finished and near-misses since `after` (none without it; at most 5 each, oldest first), the triggers holding a `for` and when they'd fire, and `now` to ask with next time |
 | `tests.get` / `tests.save` | `id`, `settings` | How the page last set up a test of this flow (up to 16 KB, kept as given), so it runs again the same way. Deleted with the flow |
+| `home_assistant.automations` | — | Owner only, and only in a home with Home Assistant: its extension answered when last looked for (about every 30 seconds, without asking Home Assistant), or its devices are in the home. Its devices needn't be added first. Home Assistant's own automations, read through the Home Assistant extension ([protocols.md](protocols.md) §5.5): each `entity_id`, `name`, `on` (in Home Assistant), `readable` (whether Home Assistant keeps a setup of it to read; one written in YAML without an `id` has none), and `flow` when one was brought over from it; and `switched_off`, what Irori switched off there (each `entity_id`, `name`, `flow` while its flow is on, and `waiting` while it's waiting to be switched back on). Read beside the engine's loop, so flows keep running meanwhile. Reading changes nothing; a twin on the list whose flow is off or gone is asked back |
+| `home_assistant.restore` | `entity_id` | Owner only. Turns off every flow that is that automation's twin, then asks for the automation back on in Home Assistant. `{ turned_off, home_assistant_waiting? }` |
+| `home_assistant.forget` | `entity_id` | Owner only. Takes it off the Home Assistant extension's list without touching Home Assistant: for one the owner switched back on there themselves |
+| `home_assistant.bring_over` | `entity_id` | Owner only, as above. Reads that automation's setup and translates it into a flow (below), switched off, with `home_assistant` set: `{ flow }`, or `{ flow, already: true }` when one was brought over before. When any part can't be said as a flow, or the flow couldn't run in this home, nothing is written: `{ untranslatable: [why, …] }`. When the only thing in the way is that devices it uses aren't added yet (found by the Home Assistant extension, and held), nothing is written either, and the answer says which: `{ needs_devices: { protocol: "homeassistant", entities: [unique_id, …] } }`. The page asks the shell to add them (`add_devices`, [automations.md](automations.md) §B4), which asks the owner, then asks again. "Add all" asks about every one's devices once. Nothing in Home Assistant changes: its automation keeps running |
+
+**Handing an automation over** (issue #199). The one thing Irori changes in Home Assistant, by
+the owner's choice: when they turn on a flow brought over, after a warning that names the
+automation, the Home Assistant extension switches that one automation off
+(`automation.turn_off`), so the two don't both run. Turning the flow off, deleting it, Restore,
+or removing the Home Assistant extension switches it back on (`automation.turn_on`); one the
+owner had switched off in Home Assistant before is never touched. The Home Assistant extension
+keeps the list of what it switched off in its store, so it survives restarts, and switches back
+on what it still owes each time it connects. **If Irori is stopped while a flow is on, its
+automation stays off in Home Assistant until Irori is back.** A flow file edited by hand to turn
+such a flow on isn't handed over: it runs beside Home Assistant's until turned off and on again.
+Turning a flow on always reads the automation's state first, even one already on the list, and
+the Home Assistant extension finishes reading and switching well inside the core's 20 s for an
+answer (a read slower than 8 s switches nothing), so the page is never told "not switched off"
+about one that then goes off. When Automations first sees the Home Assistant extension, after a
+failed hand-over, and when the list is opened, any twin on the list whose flow is off or gone is
+asked back. A removal that can't switch every twin back on is refused, and the ones switched on
+for flows still on are switched off again; the owner can uninstall it anyway, and the ones named
+stay off in Home Assistant. A stored list that can't be read is left as it is: nothing is
+switched off, and the extension is removed only if the owner uninstalls it anyway.
+
+**Bringing a Home Assistant automation over** (issue #198). All or nothing: half an automation
+would run differently from the whole one Home Assistant keeps running. What translates:
+
+- **Triggers**, each its own trigger node: `state` (with `to`, `from`, `for`; on/off and
+  home/not_home become `true`/`false`), `numeric_state` (`above`, `below`, `for`), `time` (`at` a
+  time of day, `weekday`), `sun` (sunrise, sunset, `offset`), `time_pattern` on whole minutes (as a
+  cron), Home Assistant starting (`startup`), and device triggers that say an entity turned on or
+  off. A binary sensor's types are read from Home Assistant's own pairs, not guessed from their
+  names: a lock sensor is on when *unlocked*, so `locked` is its turned-off type. A type not in
+  them is refused.
+- **Conditions**, gates one after another: `state`, `numeric_state` (as `num()` expressions),
+  `time`, `sun`, `and`/`or`/`not`, and device conditions `is_on`/`is_off`. A `sun` condition with
+  both `after` and `before` becomes both, as in Home Assistant (`after: sunset, before: sunrise`
+  never holds there, so it doesn't here either), not one window over the night.
+- **Actions**, in order: a service call on named entities (`homeassistant.turn_on` and the like
+  take the entity's own kind), each entity its own call, with its settings checked as a flow's
+  are; `continue_on_error` wires a call's `error` port on too; device actions `turn_on`,
+  `turn_off` and `toggle`; `scene`; `delay`; a `condition` step; `stop`. A setting the import
+  doesn't know beside an action (a device action's brightness, say) refuses the automation rather
+  than being left out; `data` and the older `data_template` are merged as Home Assistant does,
+  and one setting given in both is refused.
+- **Its mode**: `single`, `restart`, and `queued`/`parallel` up to 32.
+- Both questions to Home Assistant together have 25 seconds, and nothing is saved later than 28
+  seconds after the page asked: the page waits 30, so a flow isn't made after the page was told it
+  wasn't.
+- `not_home` is refused: it means outside every one of Home Assistant's zones, and Irori only
+  knows home or away, so it would match more. `home` comes over.
+- Entities are found through what the Home Assistant extension brought over. One it didn't bring
+  is said as such. One whose device isn't added yet is said as such when something else is in the
+  way too; when it's all that is, the answer is `needs_devices` (above).
+
+Not yet: automations made from a blueprint, templates, `choose`/`if`, `repeat`, `wait_for_trigger`, `wait_template`, `parallel`,
+`variables`, events, calls on a whole area or device, triggers and conditions on attributes, and a
+state condition's `for`. Parts switched off in Home Assistant are left out, as they do nothing
+there either.
 
 ---
 

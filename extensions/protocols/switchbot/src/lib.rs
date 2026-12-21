@@ -693,10 +693,10 @@ impl World {
                 if noted(
                     &mut self.strangers,
                     &mac,
-                    "SwitchBot devices the account doesn't list",
+                    "SwitchBot devices the account does not list",
                 ) {
                     tracing::info!(
-                        "heard a SwitchBot {} ({mac}) over Bluetooth that the account doesn't list; leaving it be",
+                        "heard a SwitchBot {} ({mac}) over Bluetooth that the account does not list; leaving it be",
                         crate::model::readable(heard.device_type)
                     );
                 }
@@ -888,7 +888,7 @@ impl World {
             connections: Vec::new(),
         };
         if self.ctx.describe_device(device).await.is_err() {
-            tracing::warn!("a SwitchBot device couldn't be added");
+            tracing::warn!("a SwitchBot device could not be added");
             return Err(());
         }
         known.version = known.reading.version.clone();
@@ -899,6 +899,8 @@ impl World {
                 continue;
             }
             let description = EntityDescription {
+                table: None,
+                description: None,
                 unique_id: entity_id(&known.listed.id, entity.key)?,
                 name: entity.name.and_then(|name| Name::try_from(name).ok()),
                 device_unique_id: Some(device_id.clone()),
@@ -907,7 +909,7 @@ impl World {
                 entity_category: entity.category,
             };
             if self.ctx.describe_entity(description).await.is_err() {
-                tracing::warn!("a SwitchBot entity couldn't be added");
+                tracing::warn!("a SwitchBot entity could not be added");
             }
         }
         for stale in known.described.difference(&keys) {
@@ -1232,7 +1234,7 @@ impl World {
                             ServiceError::unavailable(error.describe())
                         }
                         CloudError::Unauthorized => ServiceError::unavailable(
-                            "SwitchBot isn't taking calls: the token is wrong, or the day's calls are used up",
+                            "SwitchBot is not taking calls: the token is wrong, or the day's calls are used up",
                         ),
                         _ => ServiceError::failed(error.describe()),
                     };
@@ -1265,7 +1267,7 @@ impl World {
                     "Add the SwitchBot token and secret key in this extension's settings, or turn on Bluetooth, to see your devices.".into(),
                 ),
                 RadioState::Failed(why) => Health::Degraded(format!(
-                    "Bluetooth isn't working ({why}). Add the SwitchBot token and secret key in this extension's settings to reach your devices through SwitchBot's cloud."
+                    "Bluetooth is not working ({why}). Add the SwitchBot token and secret key in this extension's settings to reach your devices through SwitchBot's cloud."
                 )),
             },
             Some(Trouble::Refused) => Health::Degraded(
@@ -1275,15 +1277,15 @@ impl World {
                 "SwitchBot's calls for today are used up (another app on the account, such as Home Assistant, may share them). Readings resume after midnight UTC.".into(),
             ),
             Some(Trouble::Unreachable(why)) => {
-                Health::Degraded(format!("Can't reach SwitchBot's cloud: {why}."))
+                Health::Degraded(format!("Cannot reach SwitchBot's cloud: {why}."))
             }
             None => match hubs.as_slice() {
                 [] => Health::Running,
                 [hub] => Health::Degraded(format!(
-                    "The hub {hub} is offline, so the devices it reaches can't be read. Check its power and Wi-Fi."
+                    "The hub {hub} is offline, so the devices it reaches cannot be read. Check its power and Wi-Fi."
                 )),
                 _ => Health::Degraded(format!(
-                    "{} SwitchBot hubs are offline, so the devices they reach can't be read. Check their power and Wi-Fi.",
+                    "{} SwitchBot hubs are offline, so the devices they reach cannot be read. Check their power and Wi-Fi.",
                     hubs.len()
                 )),
             },

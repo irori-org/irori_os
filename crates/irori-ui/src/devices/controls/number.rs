@@ -6,6 +6,15 @@ use leptos::prelude::*;
 use super::{UNKNOWN, fill, number};
 use crate::devices::Controls;
 
+/// Whether `value` is a whole number of `step`s from `min`.
+fn on_step(value: f64, min: f64, step: f64) -> bool {
+    if step <= 0.0 {
+        return true;
+    }
+    let steps = (value - min) / step;
+    (steps - steps.round()).abs() < 1e-6
+}
+
 /// The unit a reading or a setting is in, for labels: `°C`, `s`. Empty when it has none.
 pub(crate) fn unit_of(capabilities: &Capabilities) -> String {
     match capabilities {
@@ -48,18 +57,37 @@ pub(crate) fn number_control(
         let entity_id = entity_id.clone();
         move || offline || controls.busy.get().contains(&entity_id)
     };
-    // Anything outside the range, or not a number at all, isn't sent: the box goes back to what
-    // the device last said when the page next draws it.
-    let send = move |text: String| {
-        if let Ok(value) = text.trim().parse::<f64>()
-            && (min..=max).contains(&value)
-        {
+    // Anything outside the range, off its steps, or not a number at all, isn't sent: the box
+    // goes back to what the device last said, and says what it takes.
+    let refused = RwSignal::new(false);
+    let send = move |text: String| -> bool {
+        let taken = text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| (min..=max).contains(value) && on_step(*value, min, step));
+        refused.set(taken.is_none());
+        if let Some(value) = taken {
             controls.act.run((
                 entity_id.clone(),
                 "set_value",
                 Some(serde_json::json!({ "value": value })),
             ));
         }
+        taken.is_some()
+    };
+    let takes = {
+        let unit = if unit.is_empty() {
+            String::new()
+        } else {
+            format!(" {unit}")
+        };
+        let steps = if step == 1.0 {
+            String::new()
+        } else {
+            format!(", in steps of {}", number(step))
+        };
+        format!("Takes {} to {}{unit}{steps}.", number(min), number(max))
     };
     if slider {
         let dragged = RwSignal::new(current.unwrap_or(min));
@@ -86,7 +114,9 @@ pub(crate) fn number_control(
                             dragged.set(value);
                         }
                     }
-                    on:change:target=move |ev| send(ev.target().value())
+                    on:change:target=move |ev| {
+                        send(ev.target().value());
+                    }
                 />
             </label>
             </span>
@@ -104,12 +134,35 @@ pub(crate) fn number_control(
                     aria-label=label
                     prop:value=current.map(number).unwrap_or_default()
                     placeholder=UNKNOWN
+                    title=takes.clone()
+                    aria-invalid=move || refused.get().to_string()
                     disabled=disable
-                    on:change:target=move |ev| send(ev.target().value())
+                    on:change:target=move |ev| {
+                        let input = ev.target();
+                        if !send(input.value()) {
+                            input.set_value(&current.map(number).unwrap_or_default());
+                        }
+                    }
                 />
                 {(!unit.is_empty()).then(|| view! { <span class="unit">{unit}</span> })}
+                {move || refused.get().then(|| view! {
+                    <span class="muted small" role="status">{takes.clone()}</span>
+                })}
             </label>
         }
         .into_any()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_step;
+
+    #[test]
+    fn a_value_off_its_steps_is_refused() {
+        assert!(on_step(160.0, 100.0, 20.0));
+        assert!(!on_step(150.0, 100.0, 20.0));
+        assert!(on_step(0.3, 0.0, 0.1));
+        assert!(!on_step(0.35, 0.0, 0.1));
     }
 }

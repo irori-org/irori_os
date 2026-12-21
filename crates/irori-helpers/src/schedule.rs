@@ -236,7 +236,7 @@ mod tests {
         };
         assert!(bad(r#"mon = [["22:00", "02:00"]]"#).contains("ends before it starts"));
         assert!(bad(r#"mon = [["07:00", "09:00"], ["08:00", "10:00"]]"#).contains("overlap"));
-        assert!(bad(r#"mon = [["07:00", "25:00"]]"#).contains("isn't a time of day"));
+        assert!(bad(r#"mon = [["07:00", "25:00"]]"#).contains("is not a time of day"));
     }
 
     #[test]

@@ -6,7 +6,15 @@
 //!     --port 18123 --devices 200 --per-device 10 --rate 300 --token load-token
 //! ```
 //!
+//! `--not-admin` makes the token a non-administrator's, to see what an Irori says about it.
+//! `--automations` adds three automations on the first device: one that can be brought over as
+//! a flow, one that can't yet (it uses a template), and one written in YAML without an `id`.
+//!
 //! Prints `listening <url>` once it serves, then once a second how many changes it has sent.
+//!
+//! `--twin` adds a Zigbee plug in the kitchen (IEEE address `0x00158d0001a2b3c4`), with a switch,
+//! a power sensor and a signal sensor: the same plug Irori's own MQTT extension reaches through
+//! Zigbee2MQTT, for trying a handover (`docs/specs/config.md` §3.11) by hand.
 
 use std::time::Duration;
 
@@ -38,7 +46,15 @@ async fn main() -> std::io::Result<()> {
     let per_device = usize::try_from(arg("--per-device", 10)).unwrap_or(10);
     let rate = arg("--rate", 300);
     let token = text_arg("--token", "load-token");
-    let world = World::home(&token, devices, per_device);
+    let mut world = World::home(&token, devices, per_device);
+    // `--not-admin`: the token's user can sign in but not read the registries.
+    world.admin = !std::env::args().any(|a| a == "--not-admin");
+    if std::env::args().any(|a| a == "--automations") && devices > 0 {
+        automations(&mut world);
+    }
+    if std::env::args().any(|a| a == "--twin") {
+        twin(&mut world);
+    }
     let sensors: Vec<String> = world
         .states
         .keys()
@@ -70,6 +86,91 @@ async fn main() -> std::io::Result<()> {
             println!("sent {sent} connections {}", fake.connections());
         }
     }
+}
+
+/// A Zigbee plug in the kitchen, as Home Assistant's ZHA would have it.
+fn twin(world: &mut World) {
+    world.device(json!({
+        "id": "kitchenplug",
+        "name": "Kitchen plug",
+        "manufacturer": "TuYa",
+        "model": "TS011F",
+        "area_id": "kitchen",
+        "connections": [["zigbee", "00:15:8d:00:01:a2:b3:c4"]],
+    }));
+    world
+        .entity(
+            "twin1",
+            "switch.kitchen_plug",
+            Some("kitchenplug"),
+            "on",
+            json!({}),
+        )
+        .entity(
+            "twin2",
+            "sensor.kitchen_plug_power",
+            Some("kitchenplug"),
+            "12.5",
+            json!({
+                "device_class": "power",
+                "unit_of_measurement": "W",
+                "state_class": "measurement",
+            }),
+        )
+        .named("Power")
+        .entity(
+            "twin3",
+            "sensor.kitchen_plug_rssi",
+            Some("kitchenplug"),
+            "-61",
+            json!({
+                "device_class": "signal_strength",
+                "unit_of_measurement": "dBm",
+            }),
+        )
+        .named("Signal strength");
+}
+
+/// Three automations on the first device's light and motion sensor.
+fn automations(world: &mut World) {
+    world
+        .automation(
+            "automation.hall_light_on_motion",
+            "Hall light on motion",
+            true,
+            Some("1700000000001"),
+            json!({
+                "id": "1700000000001",
+                "alias": "Hall light on motion",
+                "mode": "restart",
+                "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.d0_motion", "to": "on" }],
+                "conditions": [{ "condition": "sun", "after": "sunset" }],
+                "actions": [
+                    { "action": "light.turn_on", "target": { "entity_id": "light.d0" } },
+                    { "delay": { "minutes": 5 } },
+                    { "action": "light.turn_off", "target": { "entity_id": "light.d0" } }
+                ]
+            }),
+        )
+        .automation(
+            "automation.warm_evening",
+            "Warm evening",
+            true,
+            Some("1700000000002"),
+            json!({
+                "id": "1700000000002",
+                "alias": "Warm evening",
+                "triggers": [{ "trigger": "template", "value_template": "{{ states('sensor.d0_temperature_2') | float > 25 }}" }],
+                "actions": [{ "action": "light.turn_on", "target": { "entity_id": "light.d0" }, "data": { "brightness_pct": 40 } }]
+            }),
+        )
+        .automation(
+            "automation.from_yaml",
+            "Written in YAML",
+            false,
+            None,
+            json!({}),
+        );
 }
 
 /// The next number of a xorshift sequence.

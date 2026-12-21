@@ -128,7 +128,7 @@ pub(crate) fn supports_service(
     if can {
         Ok(())
     } else {
-        Err(format!("can't {what}"))
+        Err(format!("cannot {what}"))
     }
 }
 
@@ -149,7 +149,7 @@ mod tests {
         );
         assert_eq!(
             supports_service(&caps, &Service::LawnMowerPause),
-            Err("can't be paused".to_owned())
+            Err("cannot be paused".to_owned())
         );
         assert_eq!(
             asks_for(&Service::LawnMowerDock),

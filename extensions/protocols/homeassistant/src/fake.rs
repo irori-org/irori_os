@@ -2,8 +2,9 @@
 //! For the tests, and for the load gate (`dev/ha-load`, through `examples/fake_ha.rs`).
 //!
 //! It serves a [`World`] of floors, areas, devices, entities and states; sends changes to whoever
-//! subscribed; carries out `call_service` on lights and switches; and records every message it
-//! receives, so a test can check what this extension sent.
+//! subscribed; carries out `call_service` on lights and switches; answers the recorder's reads
+//! with a made-up past ([`past_value`]); and records every message it receives, so a test can
+//! check what this extension sent.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +30,12 @@ pub struct World {
     pub entities: Vec<Value>,
     /// State and attributes, by `entity_id`.
     pub states: BTreeMap<String, (String, Map<String, Value>)>,
+    /// Automations' setups, by their `id`, as `GET /api/config/automation/config/<id>` gives
+    /// them.
+    pub automation_setups: BTreeMap<String, Value>,
+    /// Service calls refused with this message, as Home Assistant refuses one it can't carry
+    /// out: none when `None`.
+    pub refuse_calls: Option<String>,
 }
 
 impl World {
@@ -90,6 +97,40 @@ impl World {
         self
     }
 
+    /// Gives the entity added last the name its integration gave it, as a real one has
+    /// ("Power"), in place of its entity id.
+    pub fn named(&mut self, original_name: &str) -> &mut Self {
+        if let Some(entity) = self.entities.last_mut() {
+            entity["original_name"] = json!(original_name);
+        }
+        self
+    }
+
+    /// An automation: its state (`on` or `off`), and its setup under `id` when it has one (one
+    /// written in YAML without an `id` has none to read).
+    pub fn automation(
+        &mut self,
+        entity_id: &str,
+        name: &str,
+        on: bool,
+        id: Option<&str>,
+        setup: Value,
+    ) -> &mut Self {
+        let mut attributes = json!({ "friendly_name": name, "mode": "single" });
+        if let Some(id) = id {
+            attributes["id"] = json!(id);
+            self.automation_setups.insert(id.to_owned(), setup);
+        }
+        self.states.insert(
+            entity_id.to_owned(),
+            (
+                if on { "on" } else { "off" }.to_owned(),
+                attributes.as_object().cloned().unwrap_or_default(),
+            ),
+        );
+        self
+    }
+
     /// A home of `devices` devices with `per_device` entities each, spread over three areas on
     /// two floors: on each device a light, a motion sensor, then temperature and power sensors.
     /// For the load gate.
@@ -142,6 +183,8 @@ type Open = (mpsc::UnboundedSender<String>, BTreeMap<u64, Subscription>);
 struct Shared {
     world: Mutex<World>,
     received: Mutex<Vec<Value>>,
+    /// Each plain HTTP request's first line (`GET /api/… HTTP/1.1`), in order.
+    http: Mutex<Vec<String>>,
     /// Each open connection's outbox and subscriptions, by connection number.
     connections: Mutex<BTreeMap<u64, Open>>,
     contexts: AtomicU64,
@@ -348,6 +391,15 @@ impl FakeHa {
             .collect()
     }
 
+    /// Each plain HTTP request's first line, in order: `GET /api/… HTTP/1.1`.
+    pub fn http_requests(&self) -> Vec<String> {
+        self.shared
+            .http
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// The `call_service` messages received.
     pub fn calls(&self) -> Vec<Value> {
         self.received()
@@ -362,7 +414,129 @@ impl FakeHa {
     }
 }
 
-async fn serve<S>(stream: S, shared: Arc<Shared>, mut closing: watch::Receiver<u64>)
+/// A stream whose first bytes were already read: they're read again first.
+struct Rewound<S> {
+    head: Vec<u8>,
+    at: usize,
+    inner: S,
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Rewound<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.at < self.head.len() {
+            let n = buf.remaining().min(self.head.len() - self.at);
+            let at = self.at;
+            buf.put_slice(&self.head[at..at + n]);
+            self.at += n;
+            return std::task::Poll::Ready(Ok(()));
+        }
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Rewound<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Reads a request's head: a WebSocket upgrade goes on to the WebSocket API, anything else is
+/// answered as a plain HTTP request.
+async fn serve<S>(mut stream: S, shared: Arc<Shared>, closing: watch::Receiver<u64>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncReadExt as _;
+    let mut head = Vec::new();
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        let mut buffer = [0u8; 4096];
+        match stream.read(&mut buffer).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => head.extend_from_slice(&buffer[..n]),
+        }
+        if head.len() > 64 * 1024 {
+            return;
+        }
+    }
+    let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+    if text.contains("upgrade: websocket") {
+        let stream = Rewound {
+            head,
+            at: 0,
+            inner: stream,
+        };
+        serve_websocket(stream, shared, closing).await;
+    } else {
+        serve_http(stream, &head, &shared).await;
+    }
+}
+
+/// One plain HTTP request: an automation's setup, with the token. Nothing else is served.
+async fn serve_http<S>(mut stream: S, head: &[u8], shared: &Shared)
+where
+    S: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt as _;
+    let head = String::from_utf8_lossy(head).into_owned();
+    let first = head.lines().next().unwrap_or("").to_owned();
+    shared
+        .http
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(first.clone());
+    let mut words = first.split_whitespace();
+    let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+    let (token, setups) = {
+        let world = shared.lock_world();
+        (world.token.clone(), world.automation_setups.clone())
+    };
+    let authorized = head
+        .lines()
+        .any(|line| line.eq_ignore_ascii_case(&format!("authorization: bearer {token}")));
+    let (status, body) = if !authorized {
+        ("401 Unauthorized", json!({ "message": "Unauthorized" }))
+    } else if method != "GET" {
+        ("405 Method Not Allowed", json!({ "message": "not here" }))
+    } else if let Some(setup) = path
+        .strip_prefix("/api/config/automation/config/")
+        .and_then(|id| setups.get(id))
+    {
+        ("200 OK", setup.clone())
+    } else {
+        ("404 Not Found", json!({ "message": "Resource not found" }))
+    };
+    let body = body.to_string();
+    let answer = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(answer.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+async fn serve_websocket<S>(stream: S, shared: Arc<Shared>, mut closing: watch::Receiver<u64>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -452,6 +626,39 @@ fn compact(state: &str, attributes: &Map<String, Value>) -> Value {
 }
 
 /// What the fake answers `asked` with, in order.
+/// What an entity was at `at` (seconds since the epoch), made up from what it is now: a number
+/// swings a fifth either way over each day, anything with `on` and `off` takes turns every three
+/// hours, and anything else stays as it is. The same moment always gives the same answer.
+pub fn past_value(now: &str, at: f64) -> String {
+    if let Ok(number) = now.parse::<f64>() {
+        let swing = (number.abs() * 0.2).max(1.0);
+        let value = number + swing * (at / 86_400.0 * std::f64::consts::TAU).sin();
+        return format!("{:.1}", value);
+    }
+    match now {
+        "on" | "off" => {
+            if ((at / 10_800.0).floor() as i64) % 2 == 0 {
+                "on".to_owned()
+            } else {
+                "off".to_owned()
+            }
+        }
+        other => other.to_owned(),
+    }
+}
+
+/// A read's `start_time` and `end_time`, in seconds since the epoch. No end is now.
+fn period(asked: &Value) -> Option<(f64, f64)> {
+    let seconds = |text: &Value| {
+        let parsed: jiff::Timestamp = text.as_str()?.parse().ok()?;
+        Some(parsed.as_millisecond() as f64 / 1000.0)
+    };
+    let start = seconds(&asked["start_time"])?;
+    let end = seconds(&asked["end_time"])
+        .unwrap_or_else(|| jiff::Timestamp::now().as_millisecond() as f64 / 1000.0);
+    Some((start, end))
+}
+
 fn answer_to(shared: &Shared, connection: u64, asked: &Value) -> Vec<Value> {
     let id = &asked["id"];
     let kind = asked["type"].as_str().unwrap_or("");
@@ -539,14 +746,82 @@ fn answer_to(shared: &Shared, connection: u64, asked: &Value) -> Vec<Value> {
             }
             vec![result(id, Value::Null)]
         }
+        "history/history_during_period" => {
+            let Some((start, end)) = period(asked) else {
+                return vec![error(id, "invalid_start_time", "Invalid start_time")];
+            };
+            let mut answer = Map::new();
+            for entity_id in asked["entity_ids"].as_array().into_iter().flatten() {
+                let Some(entity_id) = entity_id.as_str() else {
+                    continue;
+                };
+                let Some((state, attributes)) = world.states.get(entity_id) else {
+                    continue;
+                };
+                let numeric = state.parse::<f64>().ok();
+                // A reading every quarter hour; a switch's change every three hours.
+                let step = if numeric.is_some() { 900.0 } else { 10_800.0 };
+                let mut rows = Vec::new();
+                let mut at = start;
+                while at < end {
+                    let s = past_value(state, at);
+                    // A minimal answer has attributes on its first row only.
+                    let minimal = asked["minimal_response"].as_bool().unwrap_or(false);
+                    let row = if rows.is_empty() || !minimal {
+                        json!({ "s": s, "a": attributes, "lu": at })
+                    } else {
+                        json!({ "s": s, "lu": at })
+                    };
+                    rows.push(row);
+                    at = (at / step).floor() * step + step;
+                }
+                answer.insert(entity_id.to_owned(), Value::Array(rows));
+            }
+            vec![result(id, Value::Object(answer))]
+        }
+        "recorder/statistics_during_period" => {
+            let Some((start, end)) = period(asked) else {
+                return vec![error(id, "invalid_start_time", "Invalid start_time")];
+            };
+            let mut answer = Map::new();
+            for entity_id in asked["statistic_ids"].as_array().into_iter().flatten() {
+                let Some(entity_id) = entity_id.as_str() else {
+                    continue;
+                };
+                let Some((state, attributes)) = world.states.get(entity_id) else {
+                    continue;
+                };
+                if attributes.get("state_class").is_none() || state.parse::<f64>().is_err() {
+                    continue;
+                }
+                let mut rows = Vec::new();
+                let mut hour = (start / 3600.0).ceil() * 3600.0;
+                while hour + 3600.0 <= end {
+                    let mean: f64 = past_value(state, hour + 1800.0).parse().unwrap_or(0.0);
+                    let spread = (mean.abs() * 0.05).max(0.5);
+                    rows.push(json!({
+                        "start": (hour * 1000.0) as i64, "end": ((hour + 3600.0) * 1000.0) as i64,
+                        "mean": mean, "min": mean - spread, "max": mean + spread,
+                        "change": spread,
+                    }));
+                    hour += 3600.0;
+                }
+                answer.insert(entity_id.to_owned(), Value::Array(rows));
+            }
+            vec![result(id, Value::Object(answer))]
+        }
         "call_service" => {
+            let refused = shared.lock_world().refuse_calls.clone();
+            if let Some(why) = refused {
+                return vec![error(id, "home_assistant_error", &why)];
+            }
             let context = shared.context();
             let domain = asked["domain"].as_str().unwrap_or("");
             let service = asked["service"].as_str().unwrap_or("");
             let entity_id = asked["target"]["entity_id"].as_str().unwrap_or("");
             let state = match (domain, service) {
-                ("light" | "switch", "turn_on") => Some("on"),
-                ("light" | "switch", "turn_off") => Some("off"),
+                ("light" | "switch" | "automation", "turn_on") => Some("on"),
+                ("light" | "switch" | "automation", "turn_off") => Some("off"),
                 _ => None,
             };
             let mut plus = json!({ "c": context });

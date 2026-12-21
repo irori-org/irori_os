@@ -283,7 +283,7 @@ impl Network {
         for link in &self.links {
             for end in [&link.from, &link.to] {
                 if !ids.contains(end.as_str()) {
-                    return fail(format!("a link names {end:?}, which isn't a node"));
+                    return fail(format!("a link names {end:?}, which is not a node"));
                 }
             }
             if link.from == link.to {

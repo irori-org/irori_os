@@ -24,6 +24,11 @@ const LATER_KEPT: usize = 2000;
 #[derive(Debug, Clone)]
 pub struct Kept {
     pub day: ArcRwSignal<Day>,
+    /// Where the start of the day came from, when Irori wasn't recording the entity yet.
+    pub borrowed: ArcRwSignal<Option<crate::api::Borrowed>>,
+    /// Where the day has holes because Irori fell behind, and whether it was cut short. Set
+    /// with the day; empty in a home that kept up.
+    pub holes: ArcRwSignal<crate::behind::Holes>,
     later: Arc<Mutex<VecDeque<EntityState>>>,
 }
 
@@ -31,6 +36,8 @@ impl Kept {
     fn new() -> Self {
         Self {
             day: ArcRwSignal::new(None),
+            borrowed: ArcRwSignal::new(None),
+            holes: ArcRwSignal::new(crate::behind::Holes::default()),
             later: Arc::new(Mutex::new(VecDeque::new())),
         }
     }
@@ -117,9 +124,20 @@ impl Histories {
         self.asked.update_value(|asked| {
             asked.insert(id.clone());
         });
-        let (id, day) = (id.clone(), self.day(id).day);
+        let kept = self.day(id);
+        let (id, day, holes, borrowed) = (id.clone(), kept.day, kept.holes, kept.borrowed);
         spawn_local(async move {
-            day.set(Some(crate::api::entity_history(&id).await));
+            match crate::api::entity_history(&id).await {
+                Ok(history) => {
+                    holes.set(crate::behind::Holes {
+                        gaps: history.gaps,
+                        truncated: history.truncated,
+                    });
+                    borrowed.set(history.borrowed);
+                    day.set(Some(Ok(history.states)));
+                }
+                Err(why) => day.set(Some(Err(why))),
+            }
         });
     }
 

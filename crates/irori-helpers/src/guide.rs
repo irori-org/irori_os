@@ -71,7 +71,7 @@ pub const GUIDE: &[Guide] = &[
     },
     Guide {
         table: "timers",
-        what: "Counts down and says when it's done: timer.<id> (idle, active, paused), and event.<id> saying started, paused, cancelled, finished.",
+        what: "Counts down and says when it is done: timer.<id> (idle, active, paused), and event.<id> saying started, paused, cancelled, finished.",
         settings: "duration (seconds; 0 means each start says how long), restore (default true: finishes at startup if it ran out while Irori was down)",
         example: r#"{"name": "Lights stay on", "duration": 600}"#,
     },
@@ -95,7 +95,7 @@ pub const GUIDE: &[Guide] = &[
     },
     Guide {
         table: "switch_as",
-        what: "A switch shown as what it powers: a lamp's smart plug as a light, a fan's as a fan: <as>.<id>. On is on, open, sounding or locked; what it's told, the switch is.",
+        what: "A switch shown as what it powers: a lamp's smart plug as a light, a fan's as a fan: <as>.<id>. On is on, open, sounding or locked; what it is told, the switch is.",
         settings: "switch (a switch's entity id), as (light, fan, cover, valve, lock or siren), invert (true makes off the on, open or locked one; default false)",
         example: r#"{"name": "Reading lamp", "switch": "switch.lamp_plug", "as": "light"}"#,
     },
@@ -141,6 +141,12 @@ pub const GUIDE: &[Guide] = &[
         settings: "source (any entity), is (true, false, or a text like \"heat\"), measure (time, count or ratio), over (seconds, optional)",
         example: r#"{"name": "Heating hours today", "source": "climate.hall", "is": "heat", "measure": "time"}"#,
     },
+    Guide {
+        table: "mould_risk",
+        what: "How damp the coldest spot of an outside wall is, in %, from the room's temperature and humidity and the temperature outside: sensor.<id>. From about 70 % mould can grow; at 100 % water condenses. Home Assistant's mould indicator.",
+        settings: "indoor_temperature, indoor_humidity, outdoor_temperature (entity ids of sensors or numbers, temperatures in °C), calibration_factor (1 or more: the room's difference from outside divided by the coldest spot's, measured once on a cold day)",
+        example: r#"{"name": "Bedroom wall mould risk", "indoor_temperature": "sensor.bedroom_temperature", "indoor_humidity": "sensor.bedroom_humidity", "outdoor_temperature": "sensor.outside_temperature", "calibration_factor": 2.0}"#,
+    },
 ];
 
 /// The whole guide as text, a kind to a paragraph.
@@ -168,7 +174,7 @@ mod tests {
             let said = GUIDE
                 .iter()
                 .find(|guide| guide.table == kind.table)
-                .unwrap_or_else(|| panic!("{} isn't in the guide", kind.table));
+                .unwrap_or_else(|| panic!("{} is not in the guide", kind.table));
             let example: serde_json::Value = serde_json::from_str(said.example).expect("JSON");
             let id = irori_protocol::types::ObjectId::try_from("example").expect("an id");
             kind.check(&id, &example)

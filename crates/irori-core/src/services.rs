@@ -71,15 +71,15 @@ pub enum CallError {
 impl fmt::Display for CallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownEntity(id) => write!(f, "there's no entity `{id}`"),
+            Self::UnknownEntity(id) => write!(f, "there is no entity `{id}`"),
             Self::NotSupported(why) => f.write_str(why),
             Self::NotRunning(protocol) => {
-                write!(f, "the `{protocol}` protocol isn't running")
+                write!(f, "the `{protocol}` protocol is not running")
             }
             Self::Unavailable(why) => write!(f, "device unavailable: {why}"),
             Self::Failed(why) => write!(f, "failed: {why}"),
             Self::Timeout => {
-                f.write_str("the call didn't finish within 10 seconds (waiting for other calls on the same entity, or for the protocol to answer)")
+                f.write_str("the call did not complete within 10 seconds (waiting for other calls on the same entity, or for the protocol to respond)")
             }
         }
     }

@@ -111,7 +111,7 @@ fn at(picture: &Picture<'_>, tight: u8) -> String {
 
     out.push_str(
         "\nLogic. Each step is written as its id, what it is, its settings, and where each way \
-         out of it leads. A way out that isn't listed leads nowhere: the path ends there.\n",
+         out of it leads. A way out that is not listed leads nowhere: the path ends there.\n",
     );
     let mut ways: BTreeMap<&NodeId, Vec<String>> = BTreeMap::new();
     for wire in &flow.wires {
@@ -170,7 +170,7 @@ fn at(picture: &Picture<'_>, tight: u8) -> String {
     }
     match picture.last {
         Some(run) => {
-            out.push_str("The last run that wasn't a test: ");
+            out.push_str("The last run that was not a test: ");
             told(&mut out, picture, run, tight);
         }
         None if picture.ran_as_test => {
@@ -185,7 +185,7 @@ fn at(picture: &Picture<'_>, tight: u8) -> String {
     if tight == 0 && !picture.near_misses.is_empty() {
         out.push_str(
             "\nNear-misses, newest first: times a trigger was close to starting a run and \
-             didn't.\n",
+             did not.\n",
         );
         for miss in picture.near_misses.iter().take(NEAR_MISSES) {
             out.push_str(&format!(
@@ -404,7 +404,7 @@ mod tests {
             "finished_at": "2026-09-29T20:00:01Z",
             "outcome": "error",
             "node": "on",
-            "message": "the light didn't answer",
+            "message": "the light did not answer",
             "ended_at": [{ "node": "on", "port": "error" }],
             "steps": [
                 { "seq": 0, "node": "motion", "token": 0, "at": "2026-09-29T20:00:00Z",
@@ -418,7 +418,7 @@ mod tests {
                   "finished_at": "2026-09-29T20:00:01Z", "port": "error",
                   "call": { "service": "light.turn_on", "entity_id": "light.demo_hall_light",
                             "data": { "brightness_pct": 60 },
-                            "result": { "Err": "the light didn't answer" } } }
+                            "result": { "Err": "the light did not answer" } } }
             ]
         }))
         .expect("a run record")
@@ -465,11 +465,11 @@ mod tests {
         let run = failed();
         let text = brief(Some(&run), true, 20_000);
         for said in [
-            "FAILED at step `on`: the light didn't answer",
+            "FAILED at step `on`: the light did not answer",
             "`dark` (check) left by `yes`: num('sensor.demo_luminosity_illuminance') < 30 → true",
             "it read: `sensor.demo_luminosity_illuminance` was 8.0",
             "called light.turn_on on `light.demo_hall_light` with {\"brightness_pct\":60} — it \
-             FAILED: the light didn't answer",
+             FAILED: the light did not answer",
             "`on` (left by `error`, which leads nowhere)",
             "Near-misses, newest first",
             "motion went on, but a run was already going",

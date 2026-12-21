@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use irori_protocol::{FromExt, ToExt};
-use irori_types::{ApiScope, Context, ExtensionId, ExtensionManifest, Origin, format};
+use irori_types::{
+    ApiScope, Context, EntityId, EntityState, ExtensionId, ExtensionManifest, Origin, format,
+};
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -34,6 +36,9 @@ pub(crate) struct EngineLink {
     registry: bool,
 }
 
+/// Where the ids of a page's requests start, clear of the questions the host numbers from 0.
+const PAGE_IDS: u64 = 1 << 62;
+
 impl EngineLink {
     pub(crate) fn new(manifest: &ExtensionManifest) -> Self {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
@@ -47,7 +52,13 @@ impl EngineLink {
             app_tx,
             app_rx,
             pending_app: HashMap::new(),
-            next_app: 0,
+            // An extension that is also a protocol answers other extensions' questions with
+            // `app_answer` too, numbered from 0 by the host: its page's are numbered apart.
+            next_app: if manifest.contributes.protocol.is_empty() {
+                0
+            } else {
+                PAGE_IDS
+            },
             events: None,
             states: false,
             registry: false,
@@ -61,7 +72,7 @@ impl EngineLink {
 
     /// The next message for the process: an answer, a subscribed event, or a page's question.
     /// Cancel-safe, so the host can `select!` on it.
-    pub(crate) async fn next_outgoing(&mut self, _core: &Core) -> Option<ToExt> {
+    pub(crate) async fn next_outgoing(&mut self, core: &Core) -> Option<ToExt> {
         loop {
             tokio::select! {
                 biased;
@@ -78,11 +89,12 @@ impl EngineLink {
                         method: call.method,
                         params: call.params,
                         caller: call.caller,
+                        from: None,
                     });
                 }
                 event = next_event(&mut self.events) => match event {
                     Ok(event) => {
-                        if let Some(message) = self.forward(event) {
+                        if let Some(message) = self.forward(core, event) {
                             return Some(message);
                         }
                     }
@@ -91,6 +103,9 @@ impl EngineLink {
                         // What it knows is out of date: the nudge makes it ask again for the
                         // registry and the states (`docs/specs/automations.md` §B2).
                         if self.states || self.registry {
+                            // Kept for the home page too: a flow may not have run (issue #97).
+                            let now = core.now();
+                            core.fell_behind(crate::behind::Lost::Automations, missed, now, now);
                             return Some(ToExt::RegistryChanged { missed: Some(missed) });
                         }
                     }
@@ -102,13 +117,33 @@ impl EngineLink {
         }
     }
 
-    fn forward(&self, event: Event) -> Option<ToExt> {
+    /// Whether this engine is never sent the entity or its states (`format::hides`).
+    fn hidden(&self, core: &Core, entity_id: &EntityId) -> bool {
+        self.format < irori_types::format::ENTITY_FORMAT
+            && core
+                .entity(entity_id)
+                .is_some_and(|entity| format::hides(self.format, &entity.capabilities))
+    }
+
+    /// A state this engine can read: what `GetStates` would send it.
+    fn readable_state(&self, state: &EntityState) -> bool {
+        format::state_for(self.format, state).is_some()
+    }
+
+    fn forward(&self, core: &Core, event: Event) -> Option<ToExt> {
         match event {
             Event::StateChanged {
                 entity_id,
                 old_state,
                 new_state,
-            } if self.states && format::readable(self.format, entity_id.kind()) => {
+            } if self.states
+                && format::readable(self.format, entity_id.kind())
+                // The same gate as `GetStates`: a state in a value the engine's format lacks (a
+                // water heater's own mode, format 29) would stop an older engine's parser.
+                && self.readable_state(&new_state)
+                && old_state.as_deref().is_none_or(|old| self.readable_state(old))
+                && !self.hidden(core, &entity_id) =>
+            {
                 Some(ToExt::StateChanged {
                     entity_id,
                     old_state,
@@ -143,7 +178,7 @@ impl EngineLink {
         if self.scopes.contains(&scope) {
             Ok(())
         } else {
-            Err(format!("this extension didn't ask for {scope}"))
+            Err(format!("this extension did not request {scope}"))
         }
     }
 
@@ -180,6 +215,7 @@ impl EngineLink {
                     json!(
                         core.states()
                             .iter()
+                            .filter(|state| !self.hidden(core, &state.entity_id))
                             .filter_map(|state| format::state_for(self.format, state))
                             .collect::<Vec<_>>()
                     )
@@ -191,23 +227,65 @@ impl EngineLink {
                 entities,
                 since,
             } => {
-                let result = self.allowed(ApiScope::HistoryRead).map(|()| {
-                    let history: serde_json::Map<String, serde_json::Value> = entities
-                        .iter()
-                        // An entity the engine can't read has no history it could read either.
-                        .filter(|entity| format::readable(self.format, entity.kind()))
-                        .map(|entity| {
-                            let states: Vec<serde_json::Value> = core
-                                .history(entity, since)
-                                .iter()
-                                .filter_map(|state| format::state_for(self.format, state))
-                                .collect();
-                            (entity.as_str().to_owned(), json!(states))
-                        })
-                        .collect();
-                    serde_json::Value::Object(history)
+                if let Err(why) = self.allowed(ApiScope::HistoryRead) {
+                    self.answer(id, Err(why));
+                    return None;
+                }
+                // An entity the engine can't read has no history it could read either.
+                let entities: Vec<EntityId> = entities
+                    .into_iter()
+                    .filter(|entity| {
+                        format::readable(self.format, entity.kind()) && !self.hidden(core, entity)
+                    })
+                    .collect();
+                // A bridged entity's history from before Irori recorded it is asked of its
+                // protocol, which takes a moment: the answer goes out when it's in, and this
+                // engine's other messages are read meanwhile. Nothing is asked in a home
+                // without such a protocol, and the answer is made here as it always was.
+                let lending: Vec<bool> = entities
+                    .iter()
+                    .map(|entity| core.lends_history(entity))
+                    .collect();
+                let format = self.format;
+                if !lending.contains(&true) {
+                    let history = own_history(core, format, &entities, since);
+                    self.answer(id, Ok(history));
+                    return None;
+                }
+                let core = core.clone();
+                let out = self.out_tx.clone();
+                tokio::spawn(async move {
+                    let mut history = serde_json::Map::new();
+                    let mut asked = 0;
+                    // One wait for the whole question, not one per entity: a bridged system that
+                    // hangs costs a backtest seconds, not minutes. What's left past it gets
+                    // Irori's own history alone.
+                    let deadline = tokio::time::Instant::now() + crate::PAST_TIMEOUT;
+                    for (entity, lends) in entities.iter().zip(lending) {
+                        let own = core.history(entity, since);
+                        // Irori's own were cut to the newest: nothing is borrowed, so there's no
+                        // stretch between the two that neither covers, nor a question wasted.
+                        let own_cut = own.len() >= irori_protocol::history::MAX_PAST_CHANGES;
+                        let states = if lends && !own_cut && asked < crate::PAST_ENTITIES_PER_ASK {
+                            asked += 1;
+                            core.with_past_changes(entity, since, own, false, deadline)
+                                .await
+                                .states
+                        } else {
+                            own
+                        };
+                        let states: Vec<serde_json::Value> = states
+                            .iter()
+                            .filter_map(|state| format::state_for(format, state))
+                            .collect();
+                        history.insert(entity.as_str().to_owned(), json!(states));
+                    }
+                    let _ = out.send(ToExt::Answer {
+                        id,
+                        value: Some(serde_json::Value::Object(history)),
+                        error: None,
+                    });
                 });
-                self.answer(id, result);
             }
             FromExt::Subscribe {
                 id,
@@ -230,7 +308,7 @@ impl EngineLink {
                 let result = if core.limits_people(extension) {
                     serde_json::to_value(core.person_reach(&user)).map_err(|e| e.to_string())
                 } else {
-                    Err("this extension isn't one that limits what people can do".to_owned())
+                    Err("this extension does not provide access control".to_owned())
                 };
                 self.answer(id, result);
             }
@@ -277,6 +355,32 @@ impl EngineLink {
                     });
                 });
             }
+            FromExt::AskExtension {
+                id,
+                extension: asked,
+                method,
+                params,
+            } => {
+                // Who may ask is the asked extension's to say (its manifest's `answers`), so no
+                // scope is needed; the core vouches for who is asking.
+                let core = core.clone();
+                let asker = extension.clone();
+                let out = self.out_tx.clone();
+                tokio::spawn(async move {
+                    let (value, error) =
+                        match core.ask_extension(&asker, &asked, method, params).await {
+                            Ok(value) => (Some(value), None),
+                            Err(error) => (None, Some(error)),
+                        };
+                    let _ = out.send(ToExt::Answer { id, value, error });
+                });
+            }
+            // A protocol's answers to another extension's questions go to the protocol path.
+            FromExt::AppAnswer { id, .. }
+                if self.is_protocol && !self.pending_app.contains_key(&id) =>
+            {
+                return Some(from);
+            }
             FromExt::AppAnswer { id, value, error } => {
                 if let Some(reply) = self.pending_app.remove(&id) {
                     let _ = reply.send(match error {
@@ -310,6 +414,27 @@ impl EngineLink {
         }
         None
     }
+}
+
+/// Every entity's states since `since`, from Irori's own history, as the engine reads them.
+fn own_history(
+    core: &Core,
+    format: u32,
+    entities: &[EntityId],
+    since: irori_types::Timestamp,
+) -> serde_json::Value {
+    let history: serde_json::Map<String, serde_json::Value> = entities
+        .iter()
+        .map(|entity| {
+            let states: Vec<serde_json::Value> = core
+                .history(entity, since)
+                .iter()
+                .filter_map(|state| format::state_for(format, state))
+                .collect();
+            (entity.as_str().to_owned(), json!(states))
+        })
+        .collect();
+    serde_json::Value::Object(history)
 }
 
 async fn next_event(
@@ -375,17 +500,73 @@ mod tests {
     use super::*;
 
     fn engine() -> EngineLink {
-        let manifest = irori_protocol::parse_manifest(
+        engine_reading(1)
+    }
+
+    fn engine_reading(entity_format: u32) -> EngineLink {
+        let manifest = irori_protocol::parse_manifest(&format!(
             r#"
             [extension]
             id = "rules"
             name = "Rules"
             version = "0.1.0"
             irori = ">=0.0.0"
-            "#,
-        )
+            entity_format = {entity_format}
+            "#
+        ))
         .expect("a manifest");
         EngineLink::new(&manifest)
+    }
+
+    fn heater_state(mode: &str) -> Box<EntityState> {
+        Box::new(
+            serde_json::from_value(json!({
+                "entity_id": "water_heater.tank", "availability": "available",
+                "state": {"kind": "water_heater", "operation_mode": mode},
+                "last_changed": "2026-11-01T08:21:54Z", "last_updated": "2026-11-01T08:21:54Z",
+                "last_reported": "2026-11-01T08:21:54Z",
+                "context": {"id": "01K5B2Q7M0N1P2Q3R4S5T6V7W8",
+                            "origin": {"type": "device", "protocol": "echonet"}}
+            }))
+            .expect("a state"),
+        )
+    }
+
+    /// A water heater in a mode of its own (format 29) is never pushed to an engine that reads an
+    /// older format: its parser would fail on the mode and stop the engine.
+    #[test]
+    fn a_heater_in_its_own_mode_is_not_pushed_to_an_older_engine() {
+        let core = Core::new(std::sync::Arc::new(crate::SystemClock));
+        let change = |old: Option<&str>, new: &str| Event::StateChanged {
+            entity_id: EntityId::try_from("water_heater.tank").expect("id"),
+            old_state: old.map(heater_state),
+            new_state: heater_state(new),
+        };
+        let mut older = engine_reading(28);
+        older.states = true;
+        assert!(
+            older
+                .forward(&core, change(None, "manual_heating"))
+                .is_none()
+        );
+        assert!(
+            older
+                .forward(&core, change(Some("manual_heating"), "eco"))
+                .is_none(),
+            "nor one leaving it"
+        );
+        assert!(
+            older
+                .forward(&core, change(Some("eco"), "electric"))
+                .is_some()
+        );
+
+        let mut current = engine_reading(format::ENTITY_FORMAT);
+        current.states = true;
+        assert!(matches!(
+            current.forward(&core, change(None, "manual_heating")),
+            Some(ToExt::StateChanged { .. })
+        ));
     }
 
     /// An engine that fell behind the home's events is told to read the home again, and how
@@ -404,5 +585,10 @@ mod tests {
             link.next_outgoing(&core).await,
             Some(ToExt::RegistryChanged { missed: Some(3) })
         ));
+        // And the home page is told, so a person knows a flow may not have run.
+        let told = core.fell_behind_since(irori_types::Timestamp::from_second(0).expect("epoch"));
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].lost, crate::behind::Lost::Automations);
+        assert_eq!(told[0].spell.count, 3);
     }
 }

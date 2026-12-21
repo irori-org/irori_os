@@ -170,6 +170,7 @@ pub fn helper(table: &str) -> &'static str {
         "derivatives" => SLOPE,
         "statistics" => BARS,
         "history" => LOOKBACK,
+        "mould_risk" => DROPLET,
         _ => DOT,
     }
 }

@@ -69,6 +69,10 @@ fn extension_config_schemas() -> Vec<(&'static str, schemars::Schema)> {
             schemars::schema_for!(irori_protocol_onvif::settings::Settings),
         ),
         (
+            "extensions/protocols/bambu",
+            schemars::schema_for!(irori_protocol_bambu::settings::Settings),
+        ),
+        (
             "extensions/protocols/cast",
             schemars::schema_for!(irori_protocol_cast::settings::Settings),
         ),
@@ -89,8 +93,16 @@ fn extension_config_schemas() -> Vec<(&'static str, schemars::Schema)> {
             schemars::schema_for!(irori_protocol_switchbot::settings::Settings),
         ),
         (
+            "extensions/protocols/petkit",
+            schemars::schema_for!(irori_protocol_petkit::settings::Settings),
+        ),
+        (
             "extensions/protocols/airgradient",
             schemars::schema_for!(irori_protocol_airgradient::settings::Settings),
+        ),
+        (
+            "extensions/protocols/echonet",
+            schemars::schema_for!(irori_protocol_echonet::settings::Settings),
         ),
         (
             "extensions/protocols/tplink",

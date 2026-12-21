@@ -110,6 +110,8 @@ fn Frame(id: String) -> impl IntoView {
     // and its own moves aren't echoed back to it.
     let said_path = RwSignal::new(rest_of(&location.pathname.get_untracked(), &id));
     let greeted = RwSignal::new(false);
+    // Devices the page asked to add, waiting on the owner's yes in the shell's own window.
+    let adding = RwSignal::new(None::<Adding>);
 
     let post = move |reply: &Reply| {
         let Some(frame) = frame.get_untracked() else {
@@ -217,7 +219,7 @@ fn Frame(id: String) -> impl IntoView {
             {
                 post(&Reply::answer(
                     request.id,
-                    Err(format!("this extension didn't ask for {scope}")),
+                    Err(format!("this extension did not request {scope}")),
                 ));
                 return;
             }
@@ -241,10 +243,18 @@ fn Frame(id: String) -> impl IntoView {
                             .iter()
                             .filter_map(|entity| format::entity_for(entity_format, entity))
                             .collect();
+                        // Each extension's name by its id: a device's `protocol` says which
+                        // extension brought it in, and an app can say so in words.
+                        let extensions: std::collections::BTreeMap<_, _> = home
+                            .extensions
+                            .iter()
+                            .map(|(id, extension)| (id.clone(), extension.name.clone()))
+                            .collect();
                         serde_json::json!({
                             "entities": entities,
                             "devices": home.devices,
                             "areas": home.areas,
+                            "extensions": extensions,
                         })
                     });
                     post(&Reply::answer(request.id, Ok(value)));
@@ -267,9 +277,10 @@ fn Frame(id: String) -> impl IntoView {
                         Ok(entity) if !format::readable(entity_format, entity.kind()) => {
                             Ok(serde_json::Value::Array(Vec::new()))
                         }
-                        Ok(entity) => api::entity_history(&entity).await.map(|states| {
+                        Ok(entity) => api::entity_history(&entity).await.map(|history| {
                             serde_json::Value::Array(
-                                states
+                                history
+                                    .states
                                     .iter()
                                     .filter_map(|state| format::state_for(entity_format, state))
                                     .collect(),
@@ -351,6 +362,60 @@ fn Frame(id: String) -> impl IntoView {
                     }
                     post(&Reply::answer(request.id, Ok(serde_json::Value::Null)));
                 }
+                // Devices the page needs (something it brings over uses them): the shell names
+                // them in its own window, which the page can't draw or answer for, and adds
+                // them only on the owner's yes. The page hears how many were added, or why none.
+                "add_devices" => {
+                    let owner = session.with_untracked(|s| s.as_ref().is_none_or(|s| s.owner));
+                    let protocol = request.args["protocol"]
+                        .as_str()
+                        .and_then(|p| irori_types::ExtensionId::try_from(p).ok());
+                    let entities: Vec<String> = request.args["entities"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|e| e.as_str().map(str::to_owned))
+                        .collect();
+                    let refused = if !owner {
+                        Some("only the home's owner can add devices")
+                    } else if adding.with_untracked(Option::is_some) {
+                        Some("a request to add devices is already open")
+                    } else if protocol.is_none() || entities.is_empty() {
+                        Some("specify the devices: `protocol` and `entities`")
+                    } else {
+                        None
+                    };
+                    if let Some(why) = refused {
+                        post(&Reply::answer(request.id, Err(why.to_owned())));
+                        return;
+                    }
+                    let protocol = protocol.expect("checked");
+                    spawn_local(async move {
+                        match api::found_bringing(&protocol, &entities).await {
+                            Ok(devices) if devices.is_empty() => post(&Reply::answer(
+                                request.id,
+                                Ok(serde_json::json!({ "added": 0 })),
+                            )),
+                            Ok(devices) => adding.set(Some(Adding {
+                                reply: request.id,
+                                finder: live.home.with_untracked(|home| {
+                                    home.extensions
+                                        .get(&protocol)
+                                        .map(|extension| extension.name.clone())
+                                        .filter(|name| !name.is_empty())
+                                        .unwrap_or_else(|| protocol.to_string())
+                                }),
+                                asker: app
+                                    .get_untracked()
+                                    .map(|(app, _, _)| app.label)
+                                    .unwrap_or_default(),
+                                protocol,
+                                devices,
+                            })),
+                            Err(why) => post(&Reply::answer(request.id, Err(why))),
+                        }
+                    });
+                }
                 // What went wrong inside the page, where its own console is out of sight.
                 "log" => leptos::logging::error!("{id}'s page: {}", request.args),
                 other => post(&Reply::answer(
@@ -361,12 +426,22 @@ fn Frame(id: String) -> impl IntoView {
         })
     };
     on_cleanup(move || listening.remove());
+    // The page goes with the window still open: nobody is waiting for the answer.
+    on_cleanup(move || adding.set(None));
+    let answered = Callback::new(move |(reply, result): (u64, Result<usize, String>)| {
+        adding.set(None);
+        post(&Reply::answer(
+            reply,
+            result.map(|added| serde_json::json!({ "added": added })),
+        ));
+    });
 
     view! {
+        {move || adding.get().map(|asked| view! { <AddDevices asked answered /> })}
         {move || match (app.get(), built.get()) {
             (None, _) => view! {
                 <section class="card">
-                    <h1>"There's no page here"</h1>
+                    <h1>"Page not found"</h1>
                     <p class="muted">"No running extension has a page at this address."</p>
                 </section>
             }
@@ -375,10 +450,9 @@ fn Frame(id: String) -> impl IntoView {
                 <section class="card">
                     <h1>{label()}</h1>
                     <p class="muted">
-                        "This extension's page wasn't built, so there's nothing to show yet. "
-                        "From a checkout of Irori, "
+                        "This extension's page was not built. From a checkout of Irori, "
                         <code>"cargo xtask ui"</code>
-                        " builds it; then install the extension again."
+                        " builds it. Then reinstall the extension."
                     </p>
                 </section>
             }
@@ -386,7 +460,7 @@ fn Frame(id: String) -> impl IntoView {
             (Some((_, state, _)), _) if state != "running" && state != "degraded" => view! {
                 <section class="card">
                     <h1>{label()}</h1>
-                    <p class="muted">"It isn't running right now; see the Extensions page."</p>
+                    <p class="muted">"This extension is not running. See the Extensions page."</p>
                 </section>
             }
             .into_any(),
@@ -435,4 +509,93 @@ fn tokens() -> std::collections::BTreeMap<String, String> {
             (!value.is_empty()).then(|| ((*name).to_owned(), value.to_owned()))
         })
         .collect()
+}
+
+/// Devices a page asked to add, waiting on the owner.
+#[derive(Debug, Clone)]
+struct Adding {
+    reply: u64,
+    /// The page's name, for saying who asks.
+    asker: String,
+    /// The name of the extension that found them.
+    finder: String,
+    protocol: irori_types::ExtensionId,
+    devices: Vec<api::FoundName>,
+}
+
+/// Asks the owner whether to add the devices a page needs, naming each one.
+#[component]
+fn AddDevices(asked: Adding, answered: Callback<(u64, Result<usize, String>)>) -> impl IntoView {
+    let busy = RwSignal::new(false);
+    let trouble = RwSignal::new(None::<String>);
+    let reply = asked.reply;
+    let count = asked.devices.len();
+    let title = if count == 1 {
+        "Add a device to Irori?".to_owned()
+    } else {
+        format!("Add {count} devices to Irori?")
+    };
+    let add = {
+        let protocol = asked.protocol.clone();
+        let ids: Vec<irori_types::DeviceId> = asked
+            .devices
+            .iter()
+            .map(|device| device.id.clone())
+            .collect();
+        move |_| {
+            let protocol = protocol.clone();
+            let ids = ids.clone();
+            busy.set(true);
+            trouble.set(None);
+            spawn_local(async move {
+                match api::add_found_devices(&protocol, Some(&ids)).await {
+                    Ok(added) => answered.run((reply, Ok(added))),
+                    Err(why) => {
+                        busy.set(false);
+                        trouble.set(Some(why));
+                    }
+                }
+            });
+        }
+    };
+    let cancel = move || answered.run((reply, Err("the devices were not added".to_owned())));
+    view! {
+        <crate::modal::Modal title=title on_close=move || cancel()>
+            <div class="confirm">
+                <p>
+                    {if count == 1 {
+                        format!("{} needs a device that {} found but that is not in the home yet:",
+                            asked.asker, asked.finder)
+                    } else {
+                        format!("{} needs devices that {} found but that are not in the home yet:",
+                            asked.asker, asked.finder)
+                    }}
+                </p>
+                <ul>
+                    {asked.devices.iter().map(|device| view! { <li>{device.name.clone()}</li> })
+                        .collect_view()}
+                </ul>
+                <p class="muted small">
+                    "They are added like any other device: listed on Devices, recorded and "
+                    "controllable. Remove a device on the Devices page."
+                </p>
+                {move || trouble.get().map(|why| view! { <p class="why" role="alert">{why}</p> })}
+                <div class="confirm-actions">
+                    <button type="button" on:click=move |_| cancel()>"Cancel"</button>
+                    <button
+                        type="button"
+                        class="primary"
+                        disabled=move || busy.get()
+                        on:click=add
+                    >
+                        {move || match (busy.get(), count) {
+                            (true, _) => "Adding…".to_owned(),
+                            (false, 1) => "Add it".to_owned(),
+                            (false, n) => format!("Add {n} devices"),
+                        }}
+                    </button>
+                </div>
+            </div>
+        </crate::modal::Modal>
+    }
 }

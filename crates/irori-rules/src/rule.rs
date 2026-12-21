@@ -677,6 +677,18 @@ impl RuleService {
         }
     }
 
+    /// Whether this service takes a `code`: a lock's and an alarm panel's. A flow names it from
+    /// `secrets.toml` (`docs/specs/flows.md` §2.2.1); a rule can't carry one yet.
+    pub fn takes_code(self) -> bool {
+        matches!(
+            self,
+            Self::Named(name) if matches!(
+                name.kind(),
+                irori_types::EntityKind::Lock | irori_types::EntityKind::AlarmControlPanel
+            ) && name.takes_data()
+        )
+    }
+
     pub fn validate_data(self, data: Option<&CallData>) -> Result<(), InvariantError> {
         if data.is_some() && !self.takes_data() {
             return Err(inv(format!("{self} does not take data")));
@@ -685,7 +697,7 @@ impl RuleService {
             // `docs/specs/automations.md` §B6.7: a code belongs in `secrets.toml`, and a rule
             // file is something people put in git.
             return Err(inv(format!(
-                "{self} can't carry a `code` yet: a rule file is no place to keep one"
+                "{self} cannot carry a `code` yet: a rule file is no place to keep one"
             )));
         }
         self.service(data).map(|_| ())
@@ -796,12 +808,12 @@ impl std::str::FromStr for RuleService {
     type Err = InvariantError;
 
     fn from_str(text: &str) -> Result<Self, InvariantError> {
-        let unknown = || inv(format!("there's no service `{text}`"));
+        let unknown = || inv(format!("there is no service `{text}`"));
         let (domain, action) = text.split_once('.').ok_or_else(unknown)?;
         let kind = irori_types::EntityKind::from_domain(domain).ok_or_else(unknown)?;
         Self::of(kind, action).ok_or_else(|| {
             if action == TOGGLE {
-                inv(format!("a {kind} can't be toggled"))
+                inv(format!("a {kind} cannot be toggled"))
             } else {
                 unknown()
             }

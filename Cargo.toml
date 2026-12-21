@@ -18,14 +18,17 @@ members = [
     "extensions/demo",
     "extensions/automations",
     "extensions/protocols/onvif",
+    "extensions/protocols/bambu",
     "extensions/protocols/cast",
     "extensions/protocols/esphome",
     "extensions/protocols/matter",
     "extensions/protocols/mqtt",
     "extensions/protocols/switchbot",
+    "extensions/protocols/petkit",
     "extensions/protocols/homeassistant",
     "extensions/protocols/tplink",
     "extensions/protocols/airgradient",
+    "extensions/protocols/echonet",
     "extensions/protocols/zigbee",
     "extras/irori-assist",
     "xtask",
@@ -67,8 +70,11 @@ irori-protocol-esphome = { path = "extensions/protocols/esphome" }
 irori-protocol-zigbee = { path = "extensions/protocols/zigbee" }
 irori-protocol-tplink = { path = "extensions/protocols/tplink" }
 irori-protocol-airgradient = { path = "extensions/protocols/airgradient" }
+irori-protocol-echonet = { path = "extensions/protocols/echonet" }
 irori-protocol-matter = { path = "extensions/protocols/matter" }
+irori-protocol-bambu = { path = "extensions/protocols/bambu" }
 irori-protocol-switchbot = { path = "extensions/protocols/switchbot" }
+irori-protocol-petkit = { path = "extensions/protocols/petkit" }
 irori-protocol-homeassistant = { path = "extensions/protocols/homeassistant" }
 irori-assist = { path = "extras/irori-assist" }
 

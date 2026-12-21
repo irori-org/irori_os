@@ -184,7 +184,7 @@ impl OpeningCommand {
 /// Whether something with `abilities` can do `command`. `Err` follows the entity's name.
 pub(crate) fn supports(abilities: OpeningAbilities, command: OpeningCommand) -> Result<(), String> {
     match command {
-        OpeningCommand::Stop if !abilities.stop => Err("can't be stopped while it moves".into()),
+        OpeningCommand::Stop if !abilities.stop => Err("cannot be stopped while it moves".into()),
         OpeningCommand::SetPosition(_) if !abilities.position => {
             Err("can only open and close, not go part of the way".into())
         }
@@ -198,7 +198,7 @@ pub(crate) fn supports(abilities: OpeningAbilities, command: OpeningCommand) -> 
 /// Whether a reported state is one something with `abilities` can be in.
 pub(crate) fn fits(abilities: OpeningAbilities, opening: OpeningState) -> Result<(), String> {
     if opening.position.is_some() && !abilities.position {
-        return Err("it reports a position, but said it can't go part of the way".into());
+        return Err("it reports a position, but said it cannot go part of the way".into());
     }
     Ok(())
 }
@@ -221,7 +221,7 @@ mod tests {
         assert!(supports(shutoff, OpeningCommand::Open).is_ok());
         assert_eq!(
             supports(shutoff, OpeningCommand::Stop),
-            Err("can't be stopped while it moves".to_owned())
+            Err("cannot be stopped while it moves".to_owned())
         );
         assert!(supports(shutoff, OpeningCommand::SetPosition(40)).is_err());
         let zone = OpeningAbilities {

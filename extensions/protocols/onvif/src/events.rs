@@ -216,7 +216,7 @@ pub async fn follow(
             }
             Err(HttpError::Refused) => return Err(HttpError::Refused),
             Err(error) => {
-                tracing::info!(ip = %soap.camera.ip, "a camera's events couldn't be followed: {error}")
+                tracing::info!(ip = %soap.camera.ip, "a camera's events could not be followed: {error}")
             }
         }
         let wait = BACKOFF[attempt.min(BACKOFF.len() - 1)];
@@ -245,7 +245,7 @@ async fn subscribe(soap: &Soap, events: &Target) -> Result<Subscription, HttpErr
         )
         .await?;
     let doc = roxmltree::Document::parse(&answer)
-        .map_err(|_| HttpError::Failed("the camera's subscription can't be read".into()))?;
+        .map_err(|_| HttpError::Failed("the camera's subscription cannot be read".into()))?;
     let address = find(doc.root(), "SubscriptionReference")
         .and_then(|reference| text(reference, &["Address"]))
         .ok_or_else(|| HttpError::Failed("the camera gave no subscription".into()))?;
@@ -313,7 +313,7 @@ async fn pull(
             Err(HttpError::Refused) => return Err(HttpError::Refused),
             Err(error) if failures + 1 < PULL_TRIES => {
                 failures += 1;
-                tracing::debug!("a camera's events didn't come this time: {error}");
+                tracing::debug!("a camera's events did not come this time: {error}");
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             }

@@ -164,7 +164,7 @@ mod tests {
             assert_eq!(
                 changed.len(),
                 2,
-                "the distance is said even when it's unknown"
+                "the distance is said even when it is unknown"
             );
             super::super::assert_fits(&table, &states);
             if let Some((_, State::Sensor(distance))) = states.get(1) {

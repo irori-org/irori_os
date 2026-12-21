@@ -60,7 +60,7 @@ impl std::fmt::Display for KlapError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Io(error) => write!(f, "{error}"),
-            Self::Account => f.write_str("the device doesn't accept this TP-Link account"),
+            Self::Account => f.write_str("the device does not accept this TP-Link account"),
             Self::Expired => f.write_str("the session expired"),
             Self::Device(message) => f.write_str(message),
         }
@@ -135,16 +135,16 @@ impl Keys {
     /// The plaintext of a signed message under `seq`, either end's.
     pub(crate) fn open(&self, seq: i32, message: &[u8]) -> Result<Vec<u8>, KlapError> {
         if message.len() < 32 + 16 || !(message.len() - 32).is_multiple_of(16) {
-            return Err(KlapError::Device("the device's answer isn't KLAP".into()));
+            return Err(KlapError::Device("the device's answer is not KLAP".into()));
         }
         let (signature, ciphertext) = message.split_at(32);
         if signature != self.sign(seq, ciphertext) {
             return Err(KlapError::Device(
-                "the device's answer isn't signed with this session".into(),
+                "the device's response is not signed with this session key".into(),
             ));
         }
         cbc_decrypt(&self.cipher, self.iv_for(seq), ciphertext)
-            .ok_or_else(|| KlapError::Device("the device's answer doesn't decrypt".into()))
+            .ok_or_else(|| KlapError::Device("the device's answer does not decrypt".into()))
     }
 
     #[cfg(test)]
@@ -252,7 +252,7 @@ impl Session {
         let auth = &auth;
         let cookie = first
             .session
-            .ok_or_else(|| KlapError::Device("the device didn't start a session".into()))?;
+            .ok_or_else(|| KlapError::Device("the device did not start a session".into()))?;
 
         let proof = client_proof(&local, &remote, auth);
         let second = http::post(address, "/app/handshake2", Some(&cookie), &proof).await?;
@@ -282,7 +282,7 @@ impl Session {
         request: &serde_json::Value,
     ) -> Result<serde_json::Value, KlapError> {
         let plain = serde_json::to_vec(request)
-            .map_err(|error| KlapError::Device(format!("a request didn't encode: {error}")))?;
+            .map_err(|error| KlapError::Device(format!("a request did not encode: {error}")))?;
         let (seq, sealed) = self.keys.seal(&plain);
         let path = format!("/app/request?seq={seq}");
         let response = http::post(self.address, &path, Some(&self.cookie), &sealed).await?;
@@ -297,7 +297,7 @@ impl Session {
         }
         let plain = self.keys.open(seq, &response.body)?;
         serde_json::from_slice(&plain)
-            .map_err(|_| KlapError::Device("the device's answer isn't JSON".into()))
+            .map_err(|_| KlapError::Device("the device's answer is not JSON".into()))
     }
 }
 

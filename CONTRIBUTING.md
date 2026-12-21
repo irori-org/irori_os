@@ -11,10 +11,80 @@ what that takes. Vulnerabilities go through [SECURITY.md](SECURITY.md), not a pu
   "Part of #N" when it fixes only part).
 - A bug fix comes with a test that fails without the fix. Say so in the description.
 
+## Build from source
+
+Needs stable Rust (pinned in `rust-toolchain.toml`):
+
+```sh
+rustup target add wasm32-unknown-unknown   # once: what the UI compiles to
+cargo install trunk --locked               # once: builds the UI
+cargo xtask install                        # build the UI and install `irori`
+```
+
+`cargo xtask install` copies the binary rather than linking to the checkout, so **run it again
+after pulling or changing anything**. `irori version` and the Settings page show the commit it
+was built from, with `-modified` if the tree had uncommitted changes. A build at a release tag
+reports that version; any other build is the next release's development build, such as
+`0.7.0-dev`.
+
+To run from the checkout without installing, put the same commands after `cargo run --`:
+
+```sh
+cargo run -- run                                # http://127.0.0.1:8480
+cargo run -- run --log-level debug              # log every device and state change
+cargo run --no-default-features -- run          # barebones: no web UI, no assistant
+```
+
+The web UI is a separate wasm crate, so `cargo build` alone needs no wasm toolchain and serves a
+placeholder page at `/`. `cargo xtask ui` builds the UI without installing. To work on the UI
+with live reload, see [crates/irori-ui/README.md](crates/irori-ui/README.md). Release binaries
+always include it.
+
+### Try it in a Pi-like container
+
+`dev/pi` runs Irori in a Raspberry Pi-like `linux/arm64` Debian container. It is the way to try a
+pull request on a Mac before approving it:
+
+```sh
+dev/pi up                             # http://127.0.0.1:8480
+dev/pi review <pr-number>             # check out, check, run, smoke test
+```
+
+See [dev/README.md](dev/README.md).
+
+### Static binary for a Raspberry Pi
+
+```sh
+cargo install cargo-zigbuild          # also needs zig on PATH
+rustup target add aarch64-unknown-linux-musl
+cargo zigbuild --release -p irori --target aarch64-unknown-linux-musl
+scp target/aarch64-unknown-linux-musl/release/irori pi@raspberrypi.local:
+ssh pi@raspberrypi.local ./irori serve --bind 0.0.0.0:8480 --allow-unauthenticated-lan
+```
+
 ## Checks
 
-Run the list under [Checks (same as CI)](README.md#checks-same-as-ci) before asking for a review,
-and `cargo xtask ui` if you changed the web page. CI runs the same checks on every pull request.
+Run this list before asking for a review, and `cargo xtask ui` if you changed the web page. CI
+runs the same checks on every pull request.
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo clippy --locked -p irori --no-default-features --all-targets -- -D warnings
+cargo test --locked --workspace --all-features
+cargo test --locked -p irori --no-default-features
+cargo xtask check-deps                # crate dependency rules, ROADMAP §2.1
+cargo xtask check-docs                # the docs' default-feature claims match the manifest
+cargo xtask schemas --check           # schemas/ matches irori-types (run without --check to update)
+```
+
+`dev/pi check` runs exactly this list on Linux arm64 in Docker. CI also checks the shell scripts
+with `bash -n`, and in a job of its own formats, lints, tests and builds the web UI
+(`cargo xtask ui`) and checks its download size against a budget. That job needs `trunk`, which
+the Pi container doesn't carry, so run `cargo xtask ui` on the host after changing the UI.
+
+CI runs on every pull request and every push to `main`. It also builds `x86_64` and `aarch64`
+musl binaries, smoke-tests the `aarch64` one under QEMU, and uploads them as workflow artifacts.
 
 Never weaken a check to make a change pass:
 
@@ -24,6 +94,25 @@ Never weaken a check to make a change pass:
 
 If a test or budget really is wrong, change it in its own commit and say why in the
 description, so the reviewer decides on it separately.
+
+## Layout
+
+```
+assets/        brand: logo marks, banner, favicon, social card (see assets/README.md)
+docs/specs/    specifications: entities, extensions, protocols, config, flows, access, api, cli, …
+schemas/       JSON Schemas generated from irori-types (`cargo xtask schemas`)
+fixtures/      golden examples, valid and invalid, checked by the tests
+crates/        irori-types, irori-core, irori-protocol, irori-rules, irori-recorder,
+               irori-config, irori-client, irori-cloud, irori-flow-types, irori-flows,
+               irori-ha-discovery, irori-helpers, irori-node-runtime, irori-ui-kit,
+               irori (the binary), and irori-ui
+               (the Leptos web UI: wasm, built by `cargo xtask ui`, outside the workspace)
+extensions/    first-party extensions: automations, demo, and protocols/{airgradient, bambu,
+               cast, echonet, esphome, homeassistant, matter, mqtt, onvif, switchbot, tplink,
+               zigbee}
+extras/        irori-assist (providers and prompts; the control plane is in the default build, weights are not)
+xtask/         repository automation (`cargo xtask …`)
+```
 
 ## AI-assisted work
 

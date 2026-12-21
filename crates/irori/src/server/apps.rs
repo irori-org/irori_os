@@ -117,6 +117,8 @@ pub(super) fn change_of(
             ))
         }
         "flows.delete" => Some(("flow_deleted", named(params.get("id")))),
+        // A flow made from a Home Assistant automation: its name is the engine's to choose.
+        "home_assistant.bring_over" => Some(("flow_saved", None)),
         "versions.restore" => Some(("flow_restored", named(params.get("id")))),
         // Stopping a run that is going: it may be in the middle of switching things.
         "runs.cancel" => Some((
@@ -233,7 +235,7 @@ fn serve(
     let Some(file) = locate(&package, &entry, &path) else {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("`{path}` isn't part of `{id}`'s page"),
+            format!("`{path}` is not part of `{id}`'s page"),
         );
     };
     let request_headers = headers;
@@ -262,7 +264,7 @@ fn serve(
         }
         Err(_) => refused(
             StatusCode::NOT_FOUND,
-            format!("`{path}` isn't part of `{id}`'s page"),
+            format!("`{path}` is not part of `{id}`'s page"),
         ),
     }
 }
@@ -366,7 +368,7 @@ mod tests {
         request.insert(header::HOST, HeaderValue::from_static("evil; script-src *"));
         assert!(
             !page_csp(&request).contains("evil"),
-            "a Host that isn't a host is left out"
+            "a Host that is not a host is left out"
         );
     }
 

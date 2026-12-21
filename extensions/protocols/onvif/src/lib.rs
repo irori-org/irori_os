@@ -451,7 +451,7 @@ fn claimed(
             log_in(cam, settings, refusals, trust, generations, events);
         }
         Verdict::Untrusted(why) => {
-            tracing::warn!(camera = %id, ip = %found.ip, "something answered as a camera and couldn't show it's that camera, so it got no login: {why}");
+            tracing::warn!(camera = %id, ip = %found.ip, "something answered as a camera and could not show it is that camera, so it got no login: {why}");
             cam.doubt = Some(Doubt {
                 ip: found.ip,
                 why,
@@ -538,7 +538,7 @@ fn connect(attempt: Attempt, events: mpsc::Sender<Event>) {
             }
             Verdict::NoAnswer => {
                 let why =
-                    "its HTTPS didn't answer, so it couldn't show it's the same camera".into();
+                    "its HTTPS did not answer, so it could not show it is the same camera".into();
                 let _ = events
                     .send(Event::Unreachable {
                         id,
@@ -641,9 +641,9 @@ async fn apply(
                 added = added && ctx.describe_entity(entity).await.is_ok();
             }
             if !added {
-                tracing::warn!(camera = %id, "a camera couldn't be added");
+                tracing::warn!(camera = %id, "a camera could not be added");
                 cam.stage = Stage::Unreachable {
-                    why: "it couldn't be added".into(),
+                    why: "it could not be added".into(),
                     retry: Instant::now() + RETRY,
                 };
                 return Ok(());
@@ -671,7 +671,7 @@ async fn apply(
             cam.stage = Stage::Ready(ready);
         }
         Event::Untrusted { doubt, .. } => {
-            tracing::warn!(camera = %id, ip = %doubt.ip, "something answered as a camera and couldn't show it's that camera, so it got no login: {}", doubt.why);
+            tracing::warn!(camera = %id, ip = %doubt.ip, "something answered as a camera and could not show it is that camera, so it got no login: {}", doubt.why);
             cam.stop_tasks();
             if cam.described {
                 available(ctx, &id, Availability::Unavailable).await;
@@ -684,7 +684,7 @@ async fn apply(
         }
         Event::Claimed { .. } => {}
         Event::Refused { .. } => {
-            tracing::warn!(camera = %id, "a camera refused its login; it won't be tried again until it's given a different one");
+            tracing::warn!(camera = %id, "a camera refused its login; it will not be tried again until it is given a different one");
             if let Some(Ok(login)) = settings.cameras.get(&id).map(|given| &given.0) {
                 refusals.refuse(ctx, &id, login).await;
             }
@@ -695,7 +695,7 @@ async fn apply(
             cam.stage = Stage::Refused;
         }
         Event::Unreachable { why, .. } => {
-            tracing::warn!(camera = %id, "a camera couldn't be set up: {why}");
+            tracing::warn!(camera = %id, "a camera could not be set up: {why}");
             cam.stop_tasks();
             if cam.described {
                 available(ctx, &id, Availability::Unavailable).await;
@@ -917,13 +917,16 @@ async fn available(ctx: &ProtocolContext, id: &str, availability: Availability) 
         .await
         .is_err()
     {
-        tracing::warn!(camera = %id, "a camera's availability couldn't be set");
+        tracing::warn!(camera = %id, "a camera's availability could not be set");
     }
 }
 
 /// Handles something from the core.
 fn handle(incoming: Incoming, cams: &BTreeMap<String, Cam>, events: &mpsc::Sender<Event>) {
     match incoming {
+        Incoming::Ask(ask) => ask.reply(Err("cameras answer no questions".into())),
+        // Never sent: its manifest doesn't say `tidies_up`.
+        Incoming::Removing(removing) => removing.reply(Ok(())),
         Incoming::Call(call) => {
             let extra = reolink::Part::ALL.into_iter().find_map(|part| {
                 let id = call
@@ -948,7 +951,7 @@ fn handle(incoming: Incoming, cams: &BTreeMap<String, Cam>, events: &mpsc::Sende
                         }
                     }
                     None => call.reply(Err(ServiceError::unavailable(
-                        "the camera can't be reached",
+                        "the camera cannot be reached",
                     ))),
                 }
                 return;
@@ -977,13 +980,13 @@ fn handle(incoming: Incoming, cams: &BTreeMap<String, Cam>, events: &mpsc::Sende
                     }
                 }
                 (true, None) => call.reply(Err(ServiceError::unavailable(
-                    "the camera can't be reached",
+                    "the camera cannot be reached",
                 ))),
-                (false, _) => call.reply(Err(ServiceError::failed("this camera can't do that"))),
+                (false, _) => call.reply(Err(ServiceError::failed("this camera cannot do that"))),
             }
         }
         Incoming::Action(action) => action.reply(Err("this extension has no actions".into())),
-        Incoming::Unpair(unpair) => unpair.reply(Err("cameras aren't paired".into())),
+        Incoming::Unpair(unpair) => unpair.reply(Err("cameras are not paired".into())),
         Incoming::Picture(picture) => {
             let ready = ready_for(cams, picture.unique_id.as_str());
             let (id, ready) = match ready {
@@ -1091,6 +1094,9 @@ fn handle(incoming: Incoming, cams: &BTreeMap<String, Cam>, events: &mpsc::Sende
                 }
             });
         }
+        Incoming::History(history) => {
+            history.reply(Err("cameras keep no history of their own".into()));
+        }
     }
 }
 
@@ -1133,7 +1139,7 @@ async fn login_really_refused(
             false
         }
         Err(error) => {
-            tracing::info!(%ip, "a camera turned its login down for one call, and ONVIF couldn't be asked ({error}); not counted");
+            tracing::info!(%ip, "a camera turned its login down for one call, and ONVIF could not be asked ({error}); not counted");
             false
         }
     }
@@ -1150,7 +1156,7 @@ fn ready_for(cams: &BTreeMap<String, Cam>, entity: &str) -> Result<(String, Arc<
     match &cam.stage {
         Stage::Ready(ready) => Ok((id.to_owned(), Arc::clone(ready))),
         Stage::Refused => Err("the camera refused its login".into()),
-        _ => Err("the camera can't be reached".into()),
+        _ => Err("the camera cannot be reached".into()),
     }
 }
 
@@ -1179,6 +1185,8 @@ fn describe(
         connections: Vec::new(),
     };
     let entity = EntityDescription {
+        table: None,
+        description: None,
         unique_id: camera_entity(&found.id)?,
         name: None,
         device_unique_id: Some(device_id),
@@ -1202,6 +1210,8 @@ fn sensor_entity(id: &str, detects: Detects) -> Result<UniqueId, ProtocolError> 
 fn sensor(id: &str, detects: Detects) -> Result<EntityDescription, ProtocolError> {
     let device = UniqueId::try_from(id).map_err(|error| ProtocolError::new(error.to_string()))?;
     Ok(EntityDescription {
+        table: None,
+        description: None,
         unique_id: sensor_entity(id, detects)?,
         name: Some(name_of(detects.name())),
         device_unique_id: Some(device),
@@ -1251,6 +1261,8 @@ fn extra(
         ),
     };
     Ok(EntityDescription {
+        table: None,
+        description: None,
         unique_id: extra_entity(id, part)?,
         name: Some(name_of(part.name())),
         device_unique_id: Some(device),
@@ -1369,8 +1381,8 @@ fn health(cams: &BTreeMap<String, Cam>) -> Health {
         .collect();
     match unreachable.as_slice() {
         [] => Health::Running,
-        [why] => Health::Degraded(format!("a camera can't be set up: {why}")),
-        many => Health::Degraded(format!("{} cameras can't be set up", many.len())),
+        [why] => Health::Degraded(format!("a camera cannot be set up: {why}")),
+        many => Health::Degraded(format!("{} cameras cannot be set up", many.len())),
     }
 }
 
@@ -1382,7 +1394,7 @@ fn moved_here(cam: &Cam, doubt: &Doubt) -> Waiting {
             .unwrap_or_else(|_| UniqueId::try_from("camera").expect("a valid id")),
         name: name_of(cam.found.hardware.as_deref().unwrap_or(&cam.found.name)),
         reason: format!(
-            "something answered as this camera, but {}, so it wasn't sent the login. If you \
+            "something answered as this camera, but {}, so it was not sent the login. If you \
              moved the camera, or reset it, type its new address to trust it there",
             doubt.why
         ),
@@ -1390,7 +1402,7 @@ fn moved_here(cam: &Cam, doubt: &Doubt) -> Waiting {
             path: vec!["moved".to_owned(), doubt.key.clone()],
             label: "Its new address".to_owned(),
             hint: Some(format!(
-                "{}, if that's your camera; otherwise leave this, and nothing gets the login",
+                "{}, if that is your camera; otherwise leave this, and nothing gets the login",
                 doubt.ip
             )),
             username: None,

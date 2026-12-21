@@ -49,11 +49,11 @@ pub async fn list(State(state): State<AppState>, RawQuery(query): RawQuery) -> R
         Ok(Ok(page)) => Json(page).into_response(),
         Ok(Err(why)) => refused(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("couldn't read the activity log: {why}"),
+            format!("could not read the activity log: {why}"),
         ),
         Err(error) => refused(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("couldn't read the activity log: {error}"),
+            format!("could not read the activity log: {error}"),
         ),
     }
 }

@@ -1,5 +1,6 @@
-//! The one HTTP exchange a reading needs: a GET, answered with a status and a body. One
-//! connection per reading, closed after it, so nothing waits on a half-closed socket.
+//! The HTTP exchanges a monitor is asked: a GET for its readings or settings, and a PUT to change
+//! a setting, each answered with a status and a body. One connection per exchange, closed after
+//! it, so nothing waits on a half-closed socket.
 //!
 //! Everything a monitor sends is bounded: the whole exchange in time, the answer in size. A
 //! redirect is never followed, so a monitor can't point this at anything else.
@@ -13,7 +14,7 @@ use tokio::net::TcpStream;
 
 /// Connect, send and read, all within this.
 pub const EXCHANGE: Duration = Duration::from_secs(10);
-/// A reading is under 1 KB. Anything past this isn't one.
+/// A reading or a monitor's settings is a few KB. Anything past this is neither.
 pub const RESPONSE_CAP: usize = 64 * 1024;
 
 #[derive(Debug)]
@@ -30,16 +31,41 @@ pub async fn get(
     path: &str,
     limit: Duration,
 ) -> io::Result<Response> {
-    tokio::time::timeout(limit, exchange(address, host, path))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the monitor didn't answer in time"))?
-}
-
-async fn exchange(address: SocketAddr, host: &str, path: &str) -> io::Result<Response> {
-    let mut stream = TcpStream::connect(address).await?;
     let request = format!(
         "GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
     );
+    within(limit, exchange(address, request)).await
+}
+
+/// Sends `body`, a JSON object, to `path` on `address` with a PUT, giving up after `limit`.
+pub async fn put(
+    address: SocketAddr,
+    host: &str,
+    path: &str,
+    body: &str,
+    limit: Duration,
+) -> io::Result<Response> {
+    let request = format!(
+        "PUT {path} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    within(limit, exchange(address, request)).await
+}
+
+async fn within(
+    limit: Duration,
+    exchange: impl Future<Output = io::Result<Response>>,
+) -> io::Result<Response> {
+    tokio::time::timeout(limit, exchange).await.map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the monitor did not answer in time",
+        )
+    })?
+}
+
+async fn exchange(address: SocketAddr, request: String) -> io::Result<Response> {
+    let mut stream = TcpStream::connect(address).await?;
     stream.write_all(request.as_bytes()).await?;
     stream.flush().await?;
 
@@ -89,7 +115,7 @@ fn complete_length(raw: &[u8]) -> Option<usize> {
 pub(crate) fn parse(raw: &[u8]) -> io::Result<Response> {
     let end = header_end(raw).ok_or_else(|| invalid("the monitor's answer has no headers"))?;
     let head = std::str::from_utf8(&raw[..end])
-        .map_err(|_| invalid("the monitor's headers aren't text"))?;
+        .map_err(|_| invalid("the monitor's headers are not text"))?;
     let mut lines = head.split("\r\n");
     let status = lines
         .next()

@@ -60,8 +60,12 @@ pub enum AbortReason {
     Cancelled,
     Shutdown,
     /// Irori or the extension stopped without the chance to say so (a crash, a kill, the power
-    /// going): found still in progress at the next start (issue #93).
+    /// going), or the run couldn't go on when Irori came back: found still in progress at the
+    /// next start (issue #93). Its record says why.
     Interrupted,
+    /// What the run waited for fell due while Irori was stopped, longer ago than a resumed run
+    /// may still act (`docs/specs/flows.md` §6.1).
+    Overdue,
 }
 
 /// Where a path ended: the node, and the port it left by (none for a `stop`, or a path that

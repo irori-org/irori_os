@@ -67,7 +67,7 @@ pub async fn update(id: &ExtensionId) -> Result<(), String> {
         .get()
         .ok_or("Irori is still starting; try again in a moment")?;
     let item = crate::packages::official_by_id(id)
-        .ok_or_else(|| format!("`{id}` isn't an official extension"))?;
+        .ok_or_else(|| format!("`{id}` is not an official extension"))?;
     // What was fetched is what would run. If it asks for full access, a person approves that.
     crate::server::place_official(host.clone(), item, false, true)
         .await

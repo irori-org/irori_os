@@ -9,8 +9,9 @@ use irori_protocol::engine::{Caller, Incoming};
 use irori_protocol::{FromExt, ToExt};
 use irori_types::{
     Availability, BinarySensorCapabilities, BinarySensorState, Capabilities, Context, ContextId,
-    Entity, EntityId, EntityState, LightCapabilities, LightState, Name, Origin, SensorCapabilities,
-    SensorState, SensorValue, SensorValueType, State, Timestamp, UniqueId,
+    Entity, EntityId, EntityState, LightCapabilities, LightState, LockCapabilities, LockState,
+    LockStatus, Name, Origin, SensorCapabilities, SensorState, SensorValue, SensorValueType, State,
+    Timestamp, UniqueId,
 };
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
@@ -19,6 +20,7 @@ const MOTION: &str = "binary_sensor.demo_movement_motion";
 const LUX: &str = "sensor.demo_luminosity_illuminance";
 const OCCUPANCY: &str = "binary_sensor.demo_mmwave_occupancy";
 const LIGHT: &str = "light.demo_hall_light";
+const LOCK: &str = "lock.demo_front_door";
 
 fn id(s: &str) -> EntityId {
     s.parse().expect("an entity id")
@@ -51,6 +53,8 @@ fn binary(entity: &str, on: bool) -> EntityState {
 
 fn entity(entity: &str, capabilities: Capabilities) -> Entity {
     Entity {
+        table: None,
+        description: None,
         id: id(entity),
         protocol: "demo".parse().expect("valid"),
         unique_id: UniqueId::try_from(entity.replace('.', "-")).expect("valid"),
@@ -86,6 +90,14 @@ fn home() -> (Vec<Entity>, Vec<EntityState>) {
                     rgb: false,
                 }),
             ),
+            entity(
+                LOCK,
+                Capabilities::Lock(LockCapabilities {
+                    open: false,
+                    requires_code: true,
+                    code_format: Some("^\\d{4}$".into()),
+                }),
+            ),
         ],
         vec![
             binary(MOTION, false),
@@ -104,6 +116,12 @@ fn home() -> (Vec<Entity>, Vec<EntityState>) {
                     color_mode: None,
                     color_temp_kelvin: None,
                     rgb: None,
+                }),
+            ),
+            state(
+                LOCK,
+                State::Lock(LockState {
+                    state: LockStatus::Locked,
                 }),
             ),
         ],
@@ -164,7 +182,7 @@ async fn fake_core_with(
                     let reply = ToExt::Answer {
                         id: *id,
                         value: None,
-                        error: Some("the core couldn't tell".to_owned()),
+                        error: Some("the core could not tell".to_owned()),
                     };
                     let mut text = serde_json::to_string(&reply).expect("serializes");
                     text.push('\n');
@@ -258,7 +276,7 @@ async fn a_run_cut_off_without_warning_is_recorded_at_the_next_start() {
         })
     );
     assert!(cut.finished_at.is_some());
-    assert!(!running.exists(), "it's answered once");
+    assert!(!running.exists(), "it is answered once");
     drop(service);
 
     // A stop with warning records the run itself, and leaves nothing to answer again.
@@ -281,6 +299,161 @@ async fn a_run_cut_off_without_warning_is_recorded_at_the_next_start() {
     service.engine.shutdown(irori_engine_automations::now());
     service.apply_effects();
     assert!(!running.exists(), "nothing left in progress");
+}
+
+/// A run that is only waiting carries on across a stop, with warning or without: it's kept on
+/// disk as it goes, and taken back at the next start (issue #93).
+#[tokio::test]
+async fn a_waiting_run_carries_on_across_a_stop() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    std::fs::create_dir_all(dir.path().join("flows")).expect("mkdir");
+    std::fs::write(
+        dir.path().join("flows/hallway_motion_light.json"),
+        include_str!("../../../fixtures/types/flow/valid/hallway.json"),
+    )
+    .expect("wrote the flow");
+    let flow: irori_types::RuleId = "hallway_motion_light".parse().expect("an id");
+    let running = dir.path().join("data/running.json");
+
+    let start = || async {
+        let (core_end, engine_end) = tokio::io::duplex(1 << 20);
+        let (calls_tx, calls) = mpsc::unbounded_channel();
+        tokio::spawn(fake_core(core_end, calls_tx));
+        let (read, write) = tokio::io::split(engine_end);
+        let (_, client, _incoming) = irori_protocol::engine::connect(read, write)
+            .await
+            .expect("connects");
+        let store = Store::open(dir.path().join("flows"), dir.path().join("data"));
+        let (service, answers) = Service::start(client, store).await.expect("starts");
+        (service, answers, calls)
+    };
+
+    let (mut service, mut answers, mut calls) = start().await;
+    let mut moved = binary(MOTION, true);
+    moved.last_updated =
+        Timestamp::from_jiff(stamp().as_jiff() + jiff::SignedDuration::from_secs(1));
+    moved.last_changed = moved.last_updated;
+    assert!(
+        service
+            .incoming(Incoming::StateChanged {
+                entity_id: id(MOTION),
+                old_state: Some(Box::new(binary(MOTION, false))),
+                new_state: Box::new(moved),
+            })
+            .await
+    );
+    calls.recv().await.expect("the light is asked to come on");
+    // On disk as calling by the time the call reaches the core.
+    let kept = std::fs::read_to_string(&running).expect("kept on disk");
+    assert!(kept.contains("\"doing\":\"call\""), "{kept}");
+    let (call_id, result) = answers.recv().await.expect("the call's answer");
+    service
+        .engine
+        .call_finished(call_id, result, irori_engine_automations::now());
+    service.apply_effects();
+    // The hall is still occupied: waiting for it to clear.
+    let run_id = service.engine.in_progress()[0].run_id.clone();
+    let kept = std::fs::read_to_string(&running).expect("kept on disk");
+    assert!(kept.contains("\"resume\""), "{kept}");
+
+    // Gone without warning, then back: the run goes on, and isn't on the record as ended.
+    drop(service);
+    let (mut service, _answers, mut calls) = start().await;
+    let active = service.engine.active(None);
+    assert_eq!(active.len(), 1, "{active:?}");
+    assert_eq!(active[0].record.run_id, run_id);
+    assert_eq!(active[0].at[0].node.as_str(), "clear");
+    assert_eq!(active[0].at[0].doing, "waiting");
+    assert!(service.store.runs(&flow).is_empty());
+    assert!(calls.try_recv().is_err(), "the light isn't asked again");
+
+    // A stop with warning keeps it too.
+    service.engine.shutdown(irori_engine_automations::now());
+    service.apply_effects();
+    assert!(running.exists());
+    drop(service);
+    let (service, _answers, _calls) = start().await;
+    assert_eq!(service.engine.in_progress()[0].run_id, run_id);
+    assert!(service.store.runs(&flow).is_empty());
+
+    // Stopped after its end was recorded and before the file was written again: it isn't
+    // taken back a second time.
+    let mut ended = service.engine.in_progress()[0].clone();
+    ended.outcome = Some(irori_flow_types::trace::Outcome::Completed);
+    service.store.add_run(&ended);
+    drop(service);
+    let (service, _answers, _calls) = start().await;
+    assert!(service.engine.idle());
+    assert_eq!(service.store.runs(&flow).len(), 1);
+    assert!(!running.exists());
+}
+
+/// A run kept waiting whose next save fails doesn't send its call: the file still shows it
+/// waiting, and a restart would make the call again (issue #93).
+#[tokio::test]
+async fn a_call_isnt_sent_when_its_runs_progress_couldnt_be_saved() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    std::fs::create_dir_all(dir.path().join("flows")).expect("mkdir");
+    std::fs::write(
+        dir.path().join("flows/soon.json"),
+        serde_json::json!({
+            "id": "soon", "name": "Soon",
+            "nodes": {
+                "motion": { "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } },
+                "later": { "type": "delay", "for": "1s" },
+                "on": { "type": "call", "service": "light.turn_on", "entity": LIGHT }
+            },
+            "wires": [["motion", "later"], ["later", "on"]]
+        })
+        .to_string(),
+    )
+    .expect("wrote the flow");
+    let flow: irori_types::RuleId = "soon".parse().expect("an id");
+    let running = dir.path().join("data/running.json");
+
+    let (core_end, engine_end) = tokio::io::duplex(1 << 20);
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    tokio::spawn(fake_core(core_end, calls_tx));
+    let (read, write) = tokio::io::split(engine_end);
+    let (_, client, _incoming) = irori_protocol::engine::connect(read, write)
+        .await
+        .expect("connects");
+    let store = Store::open(dir.path().join("flows"), dir.path().join("data"));
+    let (mut service, _answers) = Service::start(client, store).await.expect("starts");
+
+    let mut moved = binary(MOTION, true);
+    moved.last_updated =
+        Timestamp::from_jiff(stamp().as_jiff() + jiff::SignedDuration::from_secs(1));
+    moved.last_changed = moved.last_updated;
+    assert!(
+        service
+            .incoming(Incoming::StateChanged {
+                entity_id: id(MOTION),
+                old_state: Some(Box::new(binary(MOTION, false))),
+                new_state: Box::new(moved),
+            })
+            .await
+    );
+    assert!(running.is_file(), "kept waiting at the delay");
+
+    // The disk stops taking the file: a folder where it goes refuses the rename.
+    std::fs::remove_file(&running).expect("removed");
+    std::fs::create_dir_all(running.join("in_the_way")).expect("a folder in the way");
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    service.engine.advance(irori_engine_automations::now());
+    service.apply_effects();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(calls.try_recv().is_err(), "the light isn't asked");
+    let runs = service.store.runs(&flow);
+    let call = runs[0]
+        .steps
+        .iter()
+        .find_map(|step| step.call.as_ref())
+        .expect("the call's step");
+    assert!(
+        matches!(&call.result, Some(Err(e)) if e.contains("could not save")),
+        "{call:?}"
+    );
 }
 
 #[tokio::test]
@@ -462,7 +635,7 @@ async fn it_arms_what_it_finds_calls_as_its_runs_and_answers_its_page() {
         "It is NOT armed and cannot run until this is fixed",
         "- Error (stops it running), at step `off`",
         "`light.nope` = no such entity in the home",
-        "The last run that wasn't a test: started",
+        "The last run that was not a test: started",
         "was aborted from outside (\"changed\")",
     ] {
         assert!(text.contains(said), "no {said:?} in:\n{text}");
@@ -553,7 +726,7 @@ async fn it_arms_what_it_finds_calls_as_its_runs_and_answers_its_page() {
         )
         .await
         .is_err(),
-        "no settings for a flow that isn't there"
+        "no settings for a flow that is not there"
     );
     let gone = rpc::handle(&mut service, &Caller::owner(), "tests.get", id)
         .await
@@ -909,7 +1082,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
         )
         .await
         .expect_err(method);
-        assert_eq!(said, "there's no flow `hallway_motion_light`", "{method}");
+        assert_eq!(said, "there is no flow `hallway_motion_light`", "{method}");
     }
     let missing = rpc::handle(
         &mut service,
@@ -918,10 +1091,10 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
         serde_json::json!({ "id": "zq_nothing_here" }),
     )
     .await
-    .expect_err("there's none");
+    .expect_err("there is none");
     assert_eq!(
         missing.replace("zq_nothing_here", "ID"),
-        "there's no flow `ID`",
+        "there is no flow `ID`",
         "a flow of someone else's answers as one that was never there"
     );
     let overwritten = rpc::handle(
@@ -932,7 +1105,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
     )
     .await
     .expect_err("not his to write over");
-    assert!(overwritten.contains("exists already"), "{overwritten}");
+    assert!(overwritten.contains("already exists"), "{overwritten}");
     assert!(
         service
             .store
@@ -1075,7 +1248,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
         )
         .await
         .expect_err(method);
-        assert!(taken.contains("exists already"), "{method}: {taken}");
+        assert!(taken.contains("already exists"), "{method}: {taken}");
     }
 
     // His motion sensor leaves his rooms: the flow is turned off, and the log is told once.
@@ -1175,7 +1348,7 @@ async fn a_regular_user_has_their_own_flows_and_only_what_they_can_reach() {
     );
     let said = rpc::handle(&mut service, &leo(), "flows.list", serde_json::json!({}))
         .await
-        .expect_err("he is told nothing he can't be told");
+        .expect_err("he is told nothing he cannot be told");
     assert!(said.contains("could not be told"), "{said}");
     people
         .lock()
@@ -1298,7 +1471,7 @@ async fn a_regular_user_cannot_take_what_a_deleted_or_unreadable_flow_left() {
     )
     .await
     .expect_err("not free");
-    assert!(taken.contains("exists already"), "{taken}");
+    assert!(taken.contains("already exists"), "{taken}");
     assert!(
         service
             .store
@@ -1334,7 +1507,7 @@ async fn a_regular_user_cannot_take_what_a_deleted_or_unreadable_flow_left() {
         )
         .await
         .expect_err(method);
-        assert!(taken.contains("exists already"), "{method}: {taken}");
+        assert!(taken.contains("already exists"), "{method}: {taken}");
     }
     // A name nothing has used is free, and a dry run of a draft that is not saved yet works.
     rpc::handle(
@@ -1444,4 +1617,409 @@ async fn the_list_says_so_only_in_a_home_with_home_assistant() {
         .insert(bridged.id.clone(), bridged);
     let listed = list_as_owner(&mut service).await;
     assert_eq!(listed["home_assistant"], true, "{listed}");
+}
+
+/// A core in a home Home Assistant's devices came into: its light and motion sensor came through
+/// the Home Assistant extension. It plays that extension too, answering the engine's two
+/// questions about Home Assistant's automations, and passes on what the test sends the engine
+/// (`to_engine`) and the engine's answers to it (`answers`).
+async fn home_assistant_core(
+    stream: tokio::io::DuplexStream,
+    mut to_engine: mpsc::UnboundedReceiver<ToExt>,
+    answers: mpsc::UnboundedSender<FromExt>,
+    asked: mpsc::UnboundedSender<String>,
+) {
+    let (read, mut write) = tokio::io::split(stream);
+    let bridged = |name: &str, unique: &str, capabilities: Capabilities| {
+        let mut entity = entity(name, capabilities);
+        entity.protocol = "homeassistant".parse().expect("valid");
+        entity.unique_id = UniqueId::try_from(unique).expect("valid");
+        entity
+    };
+    let entities = vec![
+        bridged(
+            LIGHT,
+            "r-hall-light",
+            Capabilities::Light(LightCapabilities {
+                brightness: true,
+                color_temp_kelvin: None,
+                rgb: false,
+            }),
+        ),
+        bridged(
+            MOTION,
+            "r-hall-motion",
+            Capabilities::BinarySensor(BinarySensorCapabilities { device_class: None }),
+        ),
+    ];
+    let list = serde_json::json!({
+        "automations": [
+            { "entity_id": "automation.hall_light", "name": "Hall light", "on": true, "id": "1700000000001" },
+        ],
+        "entities": { "light.hall_ceiling": "r-hall-light", "binary_sensor.hall_motion": "r-hall-motion" },
+    });
+    let setup = serde_json::json!({
+        "id": "1700000000001",
+        "alias": "Hall light",
+        "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on" }],
+        "actions": [{ "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } }],
+    });
+    let send = |message: &ToExt| {
+        let mut text = serde_json::to_string(message).expect("serializes");
+        text.push('\n');
+        text
+    };
+    write
+        .write_all(b"{\"type\":\"hello\",\"settings\":{}}\n")
+        .await
+        .expect("hello");
+    let mut lines = tokio::io::BufReader::new(read).lines();
+    loop {
+        let line = tokio::select! {
+            line = lines.next_line() => match line {
+                Ok(Some(line)) => line,
+                _ => return,
+            },
+            Some(message) = to_engine.recv() => {
+                write.write_all(send(&message).as_bytes()).await.expect("write");
+                continue;
+            }
+        };
+        let message: FromExt = serde_json::from_str(&line).expect("a message");
+        let (id, value) = match &message {
+            FromExt::GetRegistry { id } => (
+                *id,
+                serde_json::json!({ "entities": entities, "timezone": false, "location": false }),
+            ),
+            FromExt::GetStates { id } => (*id, serde_json::json!([])),
+            FromExt::AskExtension {
+                id,
+                extension,
+                method,
+                ..
+            } => {
+                assert_eq!(extension.as_str(), "homeassistant");
+                let _ = asked.send(method.clone());
+                match method.as_str() {
+                    "automations.list" => (*id, list.clone()),
+                    "automation.setup" => (*id, setup.clone()),
+                    other => panic!("asked `{other}`"),
+                }
+            }
+            FromExt::AppAnswer { .. } => {
+                let _ = answers.send(message);
+                continue;
+            }
+            FromExt::Subscribe { id, .. }
+            | FromExt::GetHistory { id, .. }
+            | FromExt::CallService { id, .. } => (*id, serde_json::Value::Null),
+            _ => continue,
+        };
+        let reply = ToExt::Answer {
+            id,
+            value: Some(value),
+            error: None,
+        };
+        write
+            .write_all(send(&reply).as_bytes())
+            .await
+            .expect("write");
+    }
+}
+
+/// Bringing a Home Assistant automation over, from the page's request to the flow on disk
+/// (issue #198): only the owner may, it arrives switched off and remembering its twin, a second
+/// time answers `already` and makes nothing, and the twin survives the page saving the flow and
+/// a suggestion leaving it out.
+#[tokio::test]
+async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    std::fs::create_dir_all(dir.path().join("flows")).expect("mkdir");
+    let (core_end, engine_end) = tokio::io::duplex(1 << 20);
+    let (to_engine, to_engine_rx) = mpsc::unbounded_channel();
+    let (answers_tx, mut answers) = mpsc::unbounded_channel();
+    let (asked_tx, mut asked) = mpsc::unbounded_channel();
+    tokio::spawn(home_assistant_core(
+        core_end,
+        to_engine_rx,
+        answers_tx,
+        asked_tx,
+    ));
+    let (read, write) = tokio::io::split(engine_end);
+    let (_, client, mut incoming) = irori_protocol::engine::connect(read, write)
+        .await
+        .expect("connects");
+    let store = Store::open(dir.path().join("flows"), dir.path().join("data"));
+    let (mut service, _answers) = Service::start(client, store).await.expect("starts");
+
+    // The page asks; the request reaches the service as its loop would hand it over.
+    let mut ask = async |service: &mut Service, id: u64, caller: Caller| -> serde_json::Value {
+        to_engine
+            .send(ToExt::AppRequest {
+                id,
+                method: "home_assistant.bring_over".into(),
+                params: serde_json::json!({ "entity_id": "automation.hall_light" }),
+                caller: Some(caller.clone()),
+                from: None,
+            })
+            .expect("sent");
+        let request = incoming.recv().await.expect("the request");
+        assert!(service.incoming(request).await);
+        if caller.owner {
+            assert!(
+                service.finish_one_fetched().await,
+                "Home Assistant answered"
+            );
+        }
+        match answers.recv().await.expect("an answer") {
+            FromExt::AppAnswer {
+                id: answered,
+                value,
+                error,
+            } => {
+                assert_eq!(answered, id);
+                match error {
+                    Some(error) => serde_json::json!({ "error": error }),
+                    None => value.unwrap_or_default(),
+                }
+            }
+            other => panic!("answered with {other:?}"),
+        }
+    };
+
+    // Someone who isn't the owner is turned away, and Home Assistant isn't asked.
+    let refused = ask(&mut service, 1, leo()).await;
+    assert!(
+        refused["error"].as_str().unwrap_or("").contains("owner"),
+        "{refused}"
+    );
+    assert!(
+        asked.try_recv().is_err(),
+        "nothing was asked of Home Assistant"
+    );
+
+    let made = ask(&mut service, 2, Caller::owner()).await;
+    assert_eq!(made, serde_json::json!({ "flow": "hall_light" }));
+    assert_eq!(asked.recv().await.as_deref(), Some("automations.list"));
+    assert_eq!(asked.recv().await.as_deref(), Some("automation.setup"));
+    let flow = rpc::handle(
+        &mut service,
+        &Caller::owner(),
+        "flows.get",
+        serde_json::json!({ "id": "hall_light" }),
+    )
+    .await
+    .expect("the flow");
+    let flow = &flow["flow"];
+    assert_eq!(flow["enabled"], false, "{flow}");
+    assert_eq!(
+        flow["home_assistant"],
+        serde_json::json!({ "entity_id": "automation.hall_light", "id": "1700000000001" })
+    );
+
+    // A second time makes nothing.
+    let again = ask(&mut service, 3, Caller::owner()).await;
+    assert_eq!(
+        again,
+        serde_json::json!({ "flow": "hall_light", "already": true })
+    );
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("flows"))
+            .expect("the flows")
+            .count(),
+        1,
+        "one flow on disk"
+    );
+
+    // The page saves the flow without saying where it came from: the twin is kept.
+    let mut edited = flow.clone();
+    edited
+        .as_object_mut()
+        .expect("an object")
+        .remove("home_assistant");
+    edited["name"] = serde_json::json!("Hall light, from Irori");
+    rpc::handle(
+        &mut service,
+        &Caller::owner(),
+        "flows.save",
+        serde_json::json!({ "flow": edited }),
+    )
+    .await
+    .expect("saves");
+    // A suggestion naming a twin of its own isn't taken: the one kept stays.
+    let mut suggested = edited.clone();
+    suggested["home_assistant"] = serde_json::json!({ "entity_id": "automation.other", "id": "9" });
+    let proposed = rpc::handle(
+        &mut service,
+        &Caller::owner(),
+        "flows.propose",
+        serde_json::json!({ "id": "hall_light", "flow": suggested }),
+    )
+    .await
+    .expect("a suggestion");
+    assert_eq!(
+        proposed["flow"]["home_assistant"]["entity_id"], "automation.hall_light",
+        "{proposed}"
+    );
+    let kept = rpc::handle(
+        &mut service,
+        &Caller::owner(),
+        "flows.get",
+        serde_json::json!({ "id": "hall_light" }),
+    )
+    .await
+    .expect("the flow");
+    assert_eq!(kept["flow"]["name"], "Hall light, from Irori");
+    assert_eq!(
+        kept["flow"]["home_assistant"]["entity_id"],
+        "automation.hall_light"
+    );
+}
+
+/// Access codes from `secrets.toml` must be loaded before `Service::start_with_codes` resumes
+/// waiting runs or fires startup triggers, so neither kind of call fails looking up its code.
+#[tokio::test]
+async fn codes_are_in_place_before_startup_and_resumed_calls_run() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    std::fs::create_dir_all(dir.path().join("flows")).expect("mkdir");
+    let resumed_flow = serde_json::json!({
+        "id": "unlock_when_clear",
+        "name": "Unlock when motion clears",
+        "enabled": true,
+        "mode": "single",
+        "nodes": {
+            "moved": {
+                "type": "trigger",
+                "trigger": { "type": "state", "entity": MOTION, "to": true }
+            },
+            "clear": {
+                "type": "wait",
+                "until": { "type": "state", "entity": MOTION, "is": false },
+                "timeout": "10m"
+            },
+            "unlock": {
+                "type": "call",
+                "service": "lock.unlock",
+                "entity": LOCK,
+                "data": { "code": { "secret": "side_door" } }
+            }
+        },
+        "wires": [
+            ["moved", "clear"],
+            ["clear:matched", "unlock"]
+        ]
+    });
+    std::fs::write(
+        dir.path().join("flows/unlock_when_clear.json"),
+        serde_json::to_string_pretty(&resumed_flow).expect("json"),
+    )
+    .expect("wrote resumed flow");
+
+    let start = |codes: BTreeMap<String, String>| async {
+        let (core_end, engine_end) = tokio::io::duplex(1 << 20);
+        let (calls_tx, calls) = mpsc::unbounded_channel();
+        tokio::spawn(fake_core(core_end, calls_tx));
+        let (read, write) = tokio::io::split(engine_end);
+        let (_, client, _incoming) = irori_protocol::engine::connect(read, write)
+            .await
+            .expect("connects");
+        let store = Store::open(dir.path().join("flows"), dir.path().join("data"));
+        assert!(store.problems().is_empty(), "{:?}", store.problems());
+        let (service, answers) = Service::start_with_codes(client, store, codes)
+            .await
+            .expect("starts");
+        (service, answers, calls)
+    };
+
+    // First start: put `unlock_when_clear` into its waiting state on disk, then stop.
+    let (mut first, _answers, _calls) = start(BTreeMap::new()).await;
+    let mut moved = binary(MOTION, true);
+    moved.last_updated =
+        Timestamp::from_jiff(stamp().as_jiff() + jiff::SignedDuration::from_secs(1));
+    moved.last_changed = moved.last_updated;
+    assert!(
+        first
+            .incoming(Incoming::StateChanged {
+                entity_id: id(MOTION),
+                old_state: Some(Box::new(binary(MOTION, false))),
+                new_state: Box::new(moved),
+            })
+            .await
+    );
+    assert_eq!(first.engine.active(None).len(), 1);
+    drop(first);
+
+    // Add a startup-triggered flow too, then restart with both codes supplied up front.
+    // `home()` reports `MOTION` as off, so the resumed run's wait is met immediately on start.
+    let startup_flow = serde_json::json!({
+        "id": "unlock_on_start",
+        "name": "Unlock on start",
+        "enabled": true,
+        "mode": "single",
+        "nodes": {
+            "boot": { "type": "trigger", "trigger": { "type": "startup" } },
+            "unlock": {
+                "type": "call",
+                "service": "lock.unlock",
+                "entity": LOCK,
+                "data": { "code": { "secret": "front_door" } }
+            }
+        },
+        "wires": [["boot", "unlock"]]
+    });
+    std::fs::write(
+        dir.path().join("flows/unlock_on_start.json"),
+        serde_json::to_string_pretty(&startup_flow).expect("json"),
+    )
+    .expect("wrote startup flow");
+
+    let codes = BTreeMap::from([
+        ("front_door".to_owned(), "4321".to_owned()),
+        ("side_door".to_owned(), "9876".to_owned()),
+    ]);
+    let (mut service, mut answers, mut calls) = start(codes).await;
+
+    // Both calls must have been dispatched during `Service::start_with_codes` with resolved codes.
+    let mut sent_codes = std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        match calls.recv().await.expect("call dispatched during start") {
+            FromExt::CallService {
+                entity_id,
+                command,
+                data,
+                ..
+            } => {
+                assert_eq!(entity_id, id(LOCK));
+                assert_eq!(command, "unlock");
+                let code = data
+                    .as_ref()
+                    .and_then(|d| d.get("code"))
+                    .and_then(serde_json::Value::as_str)
+                    .expect("resolved code on the wire")
+                    .to_owned();
+                sent_codes.insert(code);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+    assert_eq!(
+        sent_codes,
+        std::collections::BTreeSet::from(["4321".to_owned(), "9876".to_owned()])
+    );
+
+    // Finish both calls and verify neither code ever hits disk in traces or running state.
+    for _ in 0..2 {
+        let (call_id, result) = answers.recv().await.expect("call answer");
+        service
+            .engine
+            .call_finished(call_id, result, irori_engine_automations::now());
+        service.apply_effects();
+    }
+    for flow_id in ["unlock_on_start", "unlock_when_clear"] {
+        let runs = service.store.runs(&flow_id.parse().expect("valid flow id"));
+        assert_eq!(runs.len(), 1, "{flow_id} recorded one run");
+        let saved = serde_json::to_string(&runs).expect("json");
+        assert!(!saved.contains("4321"), "{flow_id} leaked front_door code");
+        assert!(!saved.contains("9876"), "{flow_id} leaked side_door code");
+    }
 }

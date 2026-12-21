@@ -660,7 +660,7 @@ async fn a_device_heard_nearby_is_read_from_its_adverts_and_not_polled() {
             .requests()
             .iter()
             .any(|r| r.path.contains("AABBCCDDEE05")),
-        "a device heard nearby isn't polled"
+        "a device heard nearby is not polled"
     );
     let neighbour = world
         .log
@@ -669,7 +669,7 @@ async fn a_device_heard_nearby_is_read_from_its_adverts_and_not_polled() {
         .devices
         .iter()
         .any(|d| d.unique_id.as_str() == "FFEEDDCCBB99");
-    assert!(!neighbour, "a neighbour's device isn't taken");
+    assert!(!neighbour, "a neighbour's device is not taken");
     world.shutdown().await;
 }
 
@@ -706,7 +706,7 @@ async fn without_an_account_bluetooth_alone_finds_and_reads_devices() {
         .await
         .expect("listening");
     world
-        .health("Bluetooth isn't working (no Bluetooth adapter found)")
+        .health("Bluetooth is not working (no Bluetooth adapter found)")
         .await;
 
     // A retry that scans again is working again, before anything is heard.
@@ -742,7 +742,7 @@ async fn devices_heard_over_bluetooth_stop_at_the_most_that_are_kept() {
         .await
         .expect("listening");
     world
-        .health("Bluetooth isn't working (stopped for the test)")
+        .health("Bluetooth is not working (stopped for the test)")
         .await;
     let described: std::collections::BTreeSet<String> = world
         .until("devices described", |log| {
@@ -809,7 +809,7 @@ async fn hear_all(world: &World, radio: &mpsc::Sender<crate::ble::Radio>, macs: 
         .await
         .expect("listening");
     world
-        .health("Bluetooth isn't working (stopped for the test)")
+        .health("Bluetooth is not working (stopped for the test)")
         .await;
     let mut log = world.log.lock().expect("log");
     log.health.clear();
@@ -875,7 +875,7 @@ async fn a_device_forgotten_before_a_restart_is_let_back_in_when_the_list_is_ful
     assert_eq!(
         times_described(&world, "112233445566"),
         0,
-        "a new one isn't"
+        "a new one is not"
     );
     world.shutdown().await;
 }
@@ -897,7 +897,7 @@ async fn forgotten_devices_are_let_back_in_after_a_restart() {
     assert_eq!(
         times_described(&world, "112233445566"),
         0,
-        "a new one isn't"
+        "a new one is not"
     );
     let log = Arc::clone(&world.log);
     world.shutdown().await;
@@ -972,7 +972,7 @@ async fn a_device_only_bluetooth_knew_is_forgotten_after_a_day_unheard() {
     assert_eq!(
         described,
         ["AABBCCDDEE08"],
-        "the one unheard for two days isn't replayed"
+        "the one unheard for two days is not replayed"
     );
     let kept = &log.stored["devices"];
     assert_eq!(kept.as_array().map(Vec::len), Some(1), "{kept:#}");

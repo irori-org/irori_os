@@ -5,7 +5,7 @@
 //! value the engine wouldn't take can't get into the draft; the form says why instead.
 
 use irori_flow_types::api::Severity;
-use irori_flow_types::{Amount, Flow, Node, NodeId, RuleService};
+use irori_flow_types::{Amount, CODE, Flow, Node, NodeId, RuleService};
 use irori_types::{EntityKind, ValueShape};
 use irori_types::{FieldShape, ServiceName};
 use leptos::prelude::*;
@@ -105,7 +105,7 @@ pub fn FlowForm() -> impl IntoView {
     view! {
         <h2>"This flow"</h2>
         <p class="muted" style="font-size:.85rem">
-            "Click a node on the canvas to open it and edit it, or add one from the left. Wire a node's port to another node to say what happens next."
+            "Click a node on the canvas to edit it, or add a node from the left. Connect a node's port to another node to set the next step."
         </p>
         <label>"Description"</label>
         <input type="text"
@@ -115,7 +115,7 @@ pub fn FlowForm() -> impl IntoView {
                 let description = if text.trim().is_empty() { None } else { irori_types::Description::try_from(text.as_str()).ok() };
                 ed.edit(|flow| flow.description = description);
             } />
-        <label>"When it's triggered while already running"</label>
+        <label>"When it is triggered while already running"</label>
         <select on:change=move |e| set_mode(event_target_value(&e), mode_max())
             prop:value=mode_kind>
             <option value="single">"Ignore the new trigger (single)"</option>
@@ -150,7 +150,7 @@ pub fn FlowForm() -> impl IntoView {
         }}
         <h2 style="margin-top:1.2rem">"As JSON"</h2>
         <p class="muted" style="font-size:.85rem">
-            "The same flow, as the file it's kept in: to read, copy, or paste one in."
+            "The flow in its file format, to read, copy or paste."
         </p>
         <FlowJson />
         <DeleteFlow />
@@ -165,7 +165,7 @@ pub fn FlowJson(#[prop(default = "btn small")] class: &'static str) -> impl Into
         <JsonButton
             class=class
             title="This flow as JSON"
-            blurb="The whole flow, as the file it's kept in. Copy it to share it or keep it; paste one in and press Apply to bring it onto the canvas. Nothing is saved until you press Save."
+            blurb="The whole flow in its file format. Copy it to share or store it. Paste a flow and select Apply to load it on the canvas. Nothing is saved until you select Save."
             text=move || ed.draft.get().map(|f| written(&f)).unwrap_or_default()
             apply=move |text: String| {
                 let flow: Flow = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -322,7 +322,7 @@ fn JsonEditor(
             error.set(None);
             draft.set(Some(irori_ui_kit::json::written(&value)));
         }
-        Err(why) => error.set(Some(format!("That isn't JSON yet: {why}"))),
+        Err(why) => error.set(Some(format!("That is not JSON yet: {why}"))),
     };
     view! {
         <div class="json-box">
@@ -367,7 +367,7 @@ fn JsonEditor(
                 </svg>
                 {move || match copied.get() {
                     Some(true) => "Copied",
-                    Some(false) => "Couldn't copy",
+                    Some(false) => "Could not copy",
                     None => "Copy",
                 }}
             </button>
@@ -428,6 +428,7 @@ pub fn EntityPicker(
                     Choice::new(e.id.to_string(), e.name.to_string())
                         .detail(format!("{}{now}", e.id))
                         .group(home.device_before(e))
+                        .tag(home.brought_in_by(e))
                         .icon(irori_ui_kit::entity_icon::drawing(&e.capabilities))
                 })
                 .collect()
@@ -699,11 +700,12 @@ fn SettingFields(
     let RuleService::Named(name) = service else {
         return ().into_any();
     };
-    // A code is a secret, and a flow is a file people share: it isn't asked for here.
+    // A code is a secret, and a flow is a file people share: only the name of one kept in
+    // `secrets.toml` is asked for here.
     let fields: Vec<_> = name
         .fields()
         .iter()
-        .filter(|field| field.name != "code" && field.shape != FieldShape::Other)
+        .filter(|field| field.name == CODE || field.shape != FieldShape::Other)
         .cloned()
         .collect();
     if fields.is_empty() {
@@ -731,6 +733,28 @@ fn SettingFields(
             let hint = field.description.clone();
             let key = field.name.clone();
             let optional = !field.required;
+            if field.name == CODE {
+                let named = now
+                    .get("secret")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let edit = edit.clone();
+                return view! {
+                    <label title=hint>{format!("{label}, by its name in secrets.toml")}</label>
+                    <input type="text" prop:value=named
+                        placeholder=if optional { "none" } else { "front_door" }
+                        on:change=move |e| {
+                            let text = event_target_value(&e).trim().to_owned();
+                            let value = if text.is_empty() { Value::Null } else { json!({ "secret": text }) };
+                            write(&edit, key.clone(), value);
+                        } />
+                    <p class="muted" style="font-size:.8rem">
+                        "The code itself goes in secrets.toml, under [automations.codes]. The flow and its traces keep only this name."
+                    </p>
+                }
+                .into_any();
+            }
             let input = match &field.shape {
                 FieldShape::Number { min, max, integer } => {
                     let (edit_how, edit_number, edit_expr) = (edit.clone(), edit.clone(), edit.clone());
@@ -780,7 +804,7 @@ fn SettingFields(
                         {(!range.is_empty()).then(|| view! {
                             <p class="muted" style="font-size:.8rem">
                                 {if worked.is_some() {
-                                    format!("Worked out when the call runs, and kept {range}.")
+                                    format!("Calculated when the call runs, and limited {range}.")
                                 } else {
                                     format!("From {range}.")
                                 }}
@@ -880,6 +904,7 @@ fn SettingFields(
                 <label title=hint>{label}</label>
                 {input}
             }
+            .into_any()
         })
         .collect_view()
         .into_any()
@@ -955,7 +980,7 @@ fn LightLook(
                         <ExprInput value=expr
                             commit=move |text| put(&edit, json!({ "expr": text }), Value::Null) />
                         <p class="muted" style="font-size:.8rem">
-                            "Worked out in kelvin when the light is turned on."
+                            "Calculated in kelvin when the light is turned on."
                         </p>
                     }
                     .into_any()
@@ -1025,7 +1050,7 @@ fn LightLook(
                     </div>
                 </div>
                 <p class="muted" style="font-size:.8rem">
-                    {format!("{} · how bright it is stays with the brightness above.", hex_from_rgb(now))}
+                    {format!("{} · the brightness setting above still applies.", hex_from_rgb(now))}
                 </p>
             }
             .into_any()
@@ -1129,7 +1154,7 @@ pub fn NodeForm(id: NodeId) -> impl IntoView {
                 let count = cases.len();
                 let edit_add = edit.clone();
                 view! {
-                    <p class="muted" style="font-size:.85rem">"The first case that holds decides the way out; none holding goes to “none”."</p>
+                    <p class="muted" style="font-size:.85rem">"The first case that is true selects the output; if no case is true, the flow continues at “none”."</p>
                     {(0..count).map(|i| {
                         let edit = edit.clone();
                         let edit_remove = edit.clone();
@@ -1246,15 +1271,16 @@ pub fn NodeForm(id: NodeId) -> impl IntoView {
                     </select>
                     {warn.then(|| view! {
                         <p class="call-warning" role="note">
-                            "This lets something or someone in. Whatever starts this flow does it too: "
-                            "a button anyone can press, or a sensor anyone can set off."
+                            "This gives access to the home. Anything that starts this flow also "
+                            "does this, such as a button or a sensor that anyone can trigger."
                         </p>
                     })}
                     {warn_install.then(|| view! {
                         <p class="call-warning" role="note">
-                            "This installs new software on the device. It can't be used while it "
-                            "installs, restarts when it's done, and can't be undone from here. "
-                            "On the same network, updates install one at a time."
+                            "This installs new firmware on the device. The device is unavailable "
+                            "during the update and restarts when it finishes. This cannot be "
+                            "undone from Irori. Devices on the same network update one at a "
+                            "time."
                         </p>
                     })}
                     {(!is_light_on).then(|| view! {
@@ -1343,7 +1369,7 @@ pub fn NodeForm(id: NodeId) -> impl IntoView {
                                                 commit=move |text| edit_expr(Box::new(move |v: &mut Value| {
                                                     set(v, &["data", "brightness_pct"], json!({ "expr": text }));
                                                 })) />
-                                            <p class="muted" style="font-size:.8rem">"Worked out when the light is turned on; rounded, and kept between 1% and 100%."</p>
+                                            <p class="muted" style="font-size:.8rem">"Calculated when the light is turned on, rounded and limited to 1% to 100%."</p>
                                         }.into_any(),
                                     }}
                                 }
@@ -1353,7 +1379,7 @@ pub fn NodeForm(id: NodeId) -> impl IntoView {
                     {light.filter(|_| is_light_on).map(|light| view! {
                         <LightLook light=light data=look_data edit=edit_look />
                     })}
-                    <p class="muted" style="font-size:.8rem">"If the call fails, the run goes out of “failed” — or ends with an error if nothing is wired there."</p>
+                    <p class="muted" style="font-size:.8rem">"If the call fails, the run continues at “failed”, or ends with an error if nothing is connected there."</p>
                 }.into_any()
             }
             Node::Set { .. } => {
@@ -1367,7 +1393,7 @@ pub fn NodeForm(id: NodeId) -> impl IntoView {
                     <ExprInput value=get(&v, &["expr"]).as_str().unwrap_or_default().to_owned()
                         commit=move |text| f2(&["expr"], json!(text)) />
                     <p class="muted" style="font-size:.8rem">
-                        "A “Do” node further on can set a light's brightness from it; an expression reads it as var('name')."
+                        "A later “Do” node can use it to set a light's brightness. An expression reads it as var('name')."
                     </p>
                 }.into_any()
             }
@@ -1424,7 +1450,7 @@ pub fn NodeForm(id: NodeId) -> impl IntoView {
                             let text = event_target_value(&e);
                             f4(&["until", "for"], if text.trim().is_empty() { Value::Null } else { json!(text.trim()) });
                         } />
-                    <label>"Give up after"</label>
+                    <label>"Time out after"</label>
                     <input type="text" prop:value=get(&v, &["timeout"]).as_str().unwrap_or_default().to_owned()
                         on:change=move |e| f5(&["timeout"], json!(event_target_value(&e).trim())) />
                 }.into_any()
@@ -1441,7 +1467,7 @@ pub fn NodeForm(id: NodeId) -> impl IntoView {
                         <option value="all" selected=mode == "all">"every path has arrived"</option>
                         <option value="first" selected=mode == "first">"the first path arrives"</option>
                     </select>
-                    <label>"Give up after (needed when waiting for all)"</label>
+                    <label>"Time out after (required when waiting for all)"</label>
                     <input type="text" prop:value=get(&v, &["timeout"]).as_str().unwrap_or_default().to_owned()
                         on:change=move |e| {
                             let text = event_target_value(&e);
@@ -1495,7 +1521,7 @@ pub fn NodeForm(id: NodeId) -> impl IntoView {
         <div class="row" style="margin-top:1rem">
             <JsonButton
                 title="This node as JSON"
-                blurb="Just this node, as it's written in the flow. Change it and press Apply: it lands in the flow you're editing, and nothing is saved until you press Save."
+                blurb="This node in its file format. Select Apply to update the flow. Nothing is saved until you select Save."
                 text=move || node.get().map(|n| written(&n)).unwrap_or_default()
                 apply=move |text: String| {
                     let parsed: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -1612,7 +1638,7 @@ fn condition_form(
             <option value="checks" selected=shown == "checks">"these checks hold"</option>
             <option value="expr" selected=shown == "expr">"an expression holds"</option>
             {(shown == "other").then(|| view! {
-                <option value="other" selected=true>"something else (JSON)"</option>
+                <option value="other" selected=true>"other (JSON)"</option>
             })}
         </select>
         {body}

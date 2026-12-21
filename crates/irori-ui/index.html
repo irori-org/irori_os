@@ -1186,6 +1186,8 @@
     .room-card h3 { margin: 0 0 .4rem; font-size: .95rem; font-weight: 500; }
     /* A device's settings and diagnostics, after what it's for. */
     .entity-group { margin: 1.1rem 0 .3rem; font-size: .8rem; font-weight: 500; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+    .entity-fold > summary.entity-group { cursor: pointer; width: fit-content; }
+    .entity-fold > summary.entity-group::marker { color: var(--muted); }
     .room-card ul { margin: 0; padding: 0; list-style: none; font-size: .875rem; }
     .room-card li { padding: .1rem 0; overflow-wrap: anywhere; }
     .room-card a { color: inherit; text-decoration: none; }
@@ -1542,6 +1544,41 @@
     /* A light's sliders take their own line: the chevron stays up by the switch. */
     .entity .light-controls { order: 2; }
     .entity .why { order: 3; }
+    /* What an entity is, from its protocol: a small round "?" beside its name, and a bubble
+       that grows out of it, from the "?" upward, with a little overshoot. */
+    .name-line { display: inline-flex; align-items: center; gap: .3rem; min-width: 0; }
+    .about-wrap { position: relative; display: inline-flex; flex: none; }
+    button.about { width: 1.05rem; height: 1.05rem; padding: 0; border-radius: 50%;
+                   border: 1px solid var(--line); background: none; color: var(--muted);
+                   font: inherit; font-size: .7rem; line-height: 1; cursor: pointer;
+                   transition: color var(--dur-base) var(--ease-out),
+                               border-color var(--dur-base) var(--ease-out),
+                               transform var(--dur-base) var(--ease-out); }
+    button.about:hover, button.about[aria-expanded="true"] { color: var(--ember);
+                   border-color: var(--ember); transform: scale(1.12); }
+    .about-pop { position: absolute; left: -.6rem; bottom: calc(100% + .55rem); z-index: 30;
+                 width: max-content; max-width: min(18rem, 70vw); padding: .55rem .7rem;
+                 background: var(--card); color: var(--fg); border: 1px solid var(--line);
+                 border-radius: .6rem; box-shadow: 0 .6rem 1.6rem rgba(0,0,0,.14);
+                 font-size: .8rem; font-weight: normal; line-height: 1.4; text-align: left;
+                 white-space: normal; pointer-events: none; opacity: 0;
+                 transform-origin: .95rem 100%; transform: translateY(.35rem) scale(.85);
+                 transition: opacity 140ms var(--ease-out),
+                             transform 260ms cubic-bezier(.34, 1.56, .64, 1); }
+    /* Its tail, pointing at the "?". */
+    .about-pop::after { content: ""; position: absolute; left: .78rem; top: 100%;
+                        width: .5rem; height: .5rem; margin-top: -.25rem;
+                        background: var(--card); border: solid var(--line);
+                        border-width: 0 1px 1px 0; transform: rotate(45deg); }
+    .about-wrap:hover .about-pop, .about-pop.open {
+                 opacity: 1; transform: none; pointer-events: auto; }
+    @media (prefers-reduced-motion: reduce) {
+      .about-pop, button.about { transition: opacity 120ms linear; transform: none; }
+    }
+    /* Entities that share a table, drawn as one grid. */
+    .entity-table { margin: .5rem 0 .75rem; }
+    .entity-table h4 { margin: 0 0 .35rem; font-size: .85rem; font-weight: 600; }
+    .entity-table td { font-variant-numeric: tabular-nums; }
 
     /* The drawer the history rolls down in. Rows of a grid from nothing to its content's
        height, so it opens to exactly what's inside, and closes as smoothly as it opens. */
@@ -1584,6 +1621,14 @@
     .chart-line { fill: none; stroke: var(--ember); stroke-width: 2; stroke-linejoin: round;
                   stroke-linecap: round; }
     .chart-area { fill: var(--ember); opacity: .12; }
+    .history-holes { margin: .25rem .75rem .5rem; }
+    .history-holes p { margin: 0; }
+    .banner.fell-behind { border-color: var(--warn); }
+    .banner.fell-behind ul { margin: .35rem 0; padding-left: 1.1rem; }
+    .banner.fell-behind p { margin: 0; }
+    /* A stretch when Irori fell behind and changes may be missing (issue #97). */
+    .chart-hole { fill: url(#chart-hatch); }
+    #chart-hatch line { stroke: var(--warn); stroke-width: 2; opacity: .55; }
     .arriving .chart-area { animation: settle 400ms var(--ease-out) 200ms backwards; }
     @keyframes settle { from { opacity: 0; } }
     .chart-tick { position: absolute; left: 0; translate: 0 -120%; color: var(--muted);
@@ -1714,6 +1759,16 @@
         color: var(--card); }
     .inline-form .add.solid:hover { background: #ab4717; border-color: #ab4717; color: var(--card); }
     details.ignored summary { cursor: pointer; font-weight: 500; }
+    /* Devices their extension said were gone, kept until they come back (config.md §3.2). */
+    .gone { margin-top: 1.5rem; }
+    .gone h4 { margin: 0 0 .3rem; font-size: .7rem; font-family: var(--mono); font-weight: 400;
+               letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+    .gone > p { margin: 0 0 .6rem; }
+    .gone-list { display: grid; gap: .4rem; margin: 0; padding: 0; list-style: none; }
+    .gone-list li { display: flex; align-items: center; justify-content: space-between;
+                    gap: .7rem; padding: .6rem .75rem; background: var(--card);
+                    border: 1px dashed var(--line); border-radius: .5rem; }
+    .gone-list li > div { min-width: 0; }
 
     .empty { color: var(--muted); }
     .muted { color: var(--muted); }
@@ -2548,6 +2603,11 @@
     .combo-shown { position: absolute; left: calc(.55rem + 1px); right: 1.9rem; top: 50%;
                    translate: 0 -50%; display: flex; align-items: baseline; gap: .35rem;
                    min-width: 0; pointer-events: none; font-size: .85rem; }
+    /* Where an entity comes from ("Home Assistant"): beside each option, and over the field's
+       right end, on its label's line, once it's picked. */
+    .combo-tag { flex: none; font-size: .7rem; line-height: 1.3; padding: .05rem .45rem;
+      border: 1px solid var(--line); border-radius: 999px; color: var(--muted); white-space: nowrap; }
+    .combo-tag.current { position: absolute; right: 0; bottom: calc(100% + .3rem); pointer-events: none; }
     .combo-option-detail { font-size: .72rem; color: var(--muted); font-family: var(--mono);
                            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .combo-list mark { background: color-mix(in srgb, var(--ember) 25%, transparent);
@@ -3069,6 +3129,9 @@
                        border-radius: .5rem; }
     .listening-empty p { margin: 0; }
     .listening-empty.closed { padding-block: 1rem; }
+    .missing-hint { display: flex; align-items: center; justify-content: space-between; gap: .8rem;
+      margin-block: .5rem; }
+    .missing-hint p { margin: 0; }
     .listening-ring { position: relative; width: .7rem; height: .7rem; margin-bottom: .4rem;
                       border-radius: 50%; background: var(--ember); }
     .listening-ring::after { content: ""; position: absolute; inset: 0; border-radius: 50%;

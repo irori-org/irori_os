@@ -11,7 +11,7 @@
 //! the wire (a new kind, a new field) bumps [`ENTITY_FORMAT`] and teaches [`entity_for`] and
 //! [`state_for`] to leave it out for older readers.
 
-use crate::{Entity, EntityKind, EntityState};
+use crate::{Capabilities, Entity, EntityKind, EntityState, State, WaterHeaterMode};
 
 /// The format this build writes.
 ///
@@ -45,7 +45,21 @@ use crate::{Entity, EntityKind, EntityState};
 /// 27. Adds live video (`live`, `qualities`), turning (`pan_tilt`, `zoom`, `presets`) and
 ///     talking through it (`talk`) to cameras' capabilities, and `presets` to their state.
 /// 28. Adds `image`, `notify`, `remote`, `weather`, `calendar` and `todo`.
-pub const ENTITY_FORMAT: u32 = 28;
+/// 29. Lets a water heater name modes of its own beside Home Assistant's (`manual_heating`).
+///     An older reader isn't sent a water heater that has one, nor its states.
+/// 30. Adds `description` and `table` on entities.
+pub const ENTITY_FORMAT: u32 = 30;
+
+/// A water heater naming a mode of its own, which format 29 added.
+/// Whether a reader of `format` is never sent this entity, nor any of its states, whatever kind
+/// it is: a water heater with modes of its own, before format 29.
+pub fn hides(format: u32, capabilities: &Capabilities) -> bool {
+    format < 29 && has_own_modes(capabilities)
+}
+
+fn has_own_modes(capabilities: &Capabilities) -> bool {
+    matches!(capabilities, Capabilities::WaterHeater(caps) if caps.operation_modes.iter().any(WaterHeaterMode::is_own))
+}
 
 /// The camera capabilities format 27 added, which an older reader is sent without.
 const CAMERA_27_CAPABILITIES: &[&str] =
@@ -174,6 +188,9 @@ pub fn entity_for(format: u32, entity: &Entity) -> Option<serde_json::Value> {
     if !readable(format, entity.id.kind()) {
         return None;
     }
+    if hides(format, &entity.capabilities) {
+        return None;
+    }
     let mut value = serde_json::to_value(entity).ok()?;
     if format < 2
         && let Some(object) = value.as_object_mut()
@@ -206,6 +223,12 @@ pub fn entity_for(format: u32, entity: &Entity) -> Option<serde_json::Value> {
             }
         }
     }
+    if format < 30
+        && let Some(object) = value.as_object_mut()
+    {
+        object.remove("description");
+        object.remove("table");
+    }
     if format < 27
         && entity.id.kind() == EntityKind::Camera
         && let Some(capabilities) = value
@@ -223,6 +246,14 @@ pub fn entity_for(format: u32, entity: &Entity) -> Option<serde_json::Value> {
 /// that. A camera's `presets` came in format 27.
 pub fn state_for(format: u32, state: &EntityState) -> Option<serde_json::Value> {
     if !readable(format, state.entity_id.kind()) {
+        return None;
+    }
+    // An older reader can't parse a mode of the heater's own. Its entity isn't sent either
+    // (`entity_for`); callers that have the entity also drop its other states (`hides`).
+    if format < 29
+        && let Some(State::WaterHeater(heater)) = &state.state
+        && heater.operation_mode.is_own()
+    {
         return None;
     }
     let mut value = serde_json::to_value(state).ok()?;
@@ -380,6 +411,29 @@ mod tests {
         assert!(entity_for(17, &firmware).is_some());
     }
 
+    /// A reader before format 30 gets an entity without its description, which it would fail on.
+    #[test]
+    fn a_description_reaches_only_a_new_reader() {
+        let entity: Entity = serde_json::from_str(
+            r#"{"id": "number.bath", "protocol": "echonet", "unique_id": "b",
+                "name": "Bath water temperature", "description": "Temperature the bath is kept at.",
+                "table": {"title": "Bath", "row": "Now", "column": "Temperature"},
+                "capabilities": {"kind": "number", "min": 35, "max": 48, "step": 1}}"#,
+        )
+        .expect("valid");
+        let old = entity_for(29, &entity).expect("numbers are in format 29");
+        assert!(old.get("description").is_none(), "{old}");
+        assert!(old.get("table").is_none(), "{old}");
+        let now = entity_for(ENTITY_FORMAT, &entity).expect("current");
+        assert_eq!(now["description"], "Temperature the bath is kept at.");
+        assert_eq!(now["table"]["row"], "Now");
+
+        let empty = r#"{"id": "number.bath", "protocol": "echonet", "unique_id": "b",
+            "name": "Bath", "description": "", "capabilities": {"kind": "number", "min": 35,
+            "max": 48, "step": 1}}"#;
+        assert!(serde_json::from_str::<Entity>(empty).is_err());
+    }
+
     /// A format-26 reader (Automations before 1.6.0) still gets cameras, without what came
     /// after: it would fail on the fields it doesn't know.
     #[test]
@@ -418,6 +472,45 @@ mod tests {
         );
         let now = state_for(ENTITY_FORMAT, &state).expect("readable");
         assert_eq!(now["state"]["presets"][0]["name"], "Gate");
+    }
+
+    /// A water heater with modes of its own reaches only a format-29 reader: an older one would
+    /// fail on a mode it doesn't know. One with only Home Assistant's modes still reaches it.
+    #[test]
+    fn a_water_heater_with_its_own_modes_reaches_only_a_new_reader() {
+        let tank: Entity = serde_json::from_str(
+            r#"{"id": "water_heater.tank", "protocol": "echonet", "unique_id": "w",
+                "name": "Tank", "capabilities": {"kind": "water_heater",
+                "operation_modes": ["auto", "manual_heating", "manual_no_heating"],
+                "min_temp": 0, "max_temp": 100, "temp_step": 1}}"#,
+        )
+        .expect("a device can name its own modes");
+        assert_eq!(entity_for(28, &tank), None);
+        let now = entity_for(ENTITY_FORMAT, &tank).expect("current");
+        assert_eq!(now["capabilities"]["operation_modes"][1], "manual_heating");
+
+        let state = |mode: &str| -> EntityState {
+            serde_json::from_value(serde_json::json!({
+                "entity_id": "water_heater.tank", "availability": "available",
+                "state": {"kind": "water_heater", "operation_mode": mode},
+                "last_changed": "2026-11-01T08:21:54Z", "last_updated": "2026-11-01T08:21:54Z",
+                "last_reported": "2026-11-01T08:21:54Z",
+                "context": {"id": "01K5B2Q7M0N1P2Q3R4S5T6V7W8",
+                            "origin": {"type": "device", "protocol": "echonet"}}
+            }))
+            .expect("valid")
+        };
+        assert_eq!(state_for(28, &state("manual_heating")), None);
+        assert!(state_for(28, &state("eco")).is_some());
+        assert!(state_for(ENTITY_FORMAT, &state("manual_heating")).is_some());
+
+        let eco: Entity = serde_json::from_str(
+            r#"{"id": "water_heater.boiler", "protocol": "esphome", "unique_id": "b",
+                "name": "Boiler", "capabilities": {"kind": "water_heater",
+                "operation_modes": ["eco"], "min_temp": 40, "max_temp": 65, "temp_step": 1}}"#,
+        )
+        .expect("valid");
+        assert!(entity_for(28, &eco).is_some());
     }
 
     /// Every `const` and `enum` string in a schema: an enum's names however schemars lays them out.

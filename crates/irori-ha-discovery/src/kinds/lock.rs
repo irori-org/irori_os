@@ -65,7 +65,7 @@ pub(crate) fn decode(lock: &LockTopics, message: Message) -> Option<Result<State
                 .iter()
                 .find(|(word, _)| *word == said.trim())
                 .map(|(_, state)| State::Lock(LockState { state: *state }))
-                .ok_or_else(|| format!("{said:?} isn't a state this lock says"))
+                .ok_or_else(|| format!("{said:?} is not a state this lock says"))
         })
     })
 }
@@ -77,7 +77,7 @@ pub(crate) fn encode(lock: &LockTopics, service: &Service) -> Result<Vec<Publish
         Service::LockOpen(_) => lock
             .payload_open
             .as_ref()
-            .ok_or("this lock can't open the door")?,
+            .ok_or("this lock cannot open the door")?,
         service => return Err(super::no_service("a lock", service)),
     };
     Ok(vec![text_publish(

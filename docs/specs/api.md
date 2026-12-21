@@ -127,8 +127,8 @@ it needs and no others.
 | `events:read`, with the two reads above | `GET /api/ws` |
 
 Anything else — users, extensions, the floorplan's edits, restart, the assistant, tokens, the
-activity log (`GET /api/audit`) — answers `403` to a token. The message names the limit: `this token doesn't include
-states:read`, or `a token can't change how the home is set up`.
+activity log (`GET /api/audit`) — answers `403` to a token. The message names the limit: `this token does not include
+states:read`, or `a token cannot change the home's configuration`.
 
 A service call made with a token is recorded as `origin.type = "api"` and that token's id
 (`docs/specs/entities.md` §6). A call from the page stays `user`.
@@ -138,9 +138,27 @@ A service call made with a token is recorded as `origin.type = "api"` and that t
 `/api/dev/…` is gone. The same paths live at `/api/…`, with the same methods and bodies.
 `/api/health`, `/api/session`, and `/api/setup` were already there.
 
+`GET /api/health` is open: anyone who can reach the port may ask it. Besides the version, the
+uptime, the boot id and the database's state, it counts what Irori lost by falling behind since
+this start: `history.dropped_changes` (state changes the recorder couldn't save) and
+`history.missed_events` (the home's events that never reached the recorder). `fell_behind`, absent
+when nothing was lost in the last day, lists the spells in which something was, oldest first:
+`{ "lost", "from", "to", "count" }`, with `lost` one of `history` (changes that aren't in
+history), `automations` (events an automation engine wasn't sent, so a flow may not have run) or
+`reports` (state reports an extension sent faster than the core took them in). Losses within a
+minute of each other are one spell, and the newest 20 of each kind are kept, in memory: a restart
+forgets them. Only counts and times are said, never which entities. Settings shows them as a
+notice beside the System row (issue #97).
+
 `GET /api/home` is the picture the page shows: devices, entities, states, extensions,
 areas, floors, held devices, the floorplan when one has been drawn, and `installs`: the updates
 waiting their turn to install, each with its `entity_id` and how many are `ahead` of it.
+
+For the owner it also has `gone`, left out while it's empty: the devices their own extension said
+were gone without anyone removing them, kept with their names, rooms and history
+([config.md](config.md) §3.2). Each is `{ "id", "name", "protocol", "removed", "expires",
+"entities" }`: when it went, when it is forgotten unless it comes back first, and how many
+entities it had. `DELETE /api/devices/<id>` on one of them forgets it for good now.
 
 `POST /api/devices/add` is `{ "protocol": "<extension id>" }`, for an owner: it adds every device
 that extension has found and is holding (the `held` list; "Add all"), or, with
@@ -153,7 +171,11 @@ the websocket, an automation engine) falls far enough behind to miss events. A l
 stopped reading altogether is waited for once, for half a second; the remaining steps then go a
 short pause apart instead of waiting on it. That listener misses events, as it would anyway; the
 ones that are reading still miss none. The answer comes once all of them have
-joined. The answer is `{ "added": <how many> }`. Devices of other
+joined. The answer is `{ "added": <how many> }`. With `"entities": ["<unique id>", …]` only the
+held devices that would bring any of those entities (by the extension's own `unique_id`s) are
+added: what an extension's page asks for when something it brings over uses them
+([automations.md](automations.md) §B4). With `"preview": true` nothing is added, and the answer
+names what would be: `{ "added": 0, "would_add": [{ "id", "name" }, …] }`. Devices of other
 extensions are left as they are. An extension that holds nothing answers `{ "added": 0 }` and
 writes nothing; one that isn't installed is `404`. It is written in the activity log as
 `devices_added`, with the extension as its target and the count as its detail.
@@ -163,6 +185,44 @@ A device that another extension already reaches ([protocols.md](protocols.md) §
 the extensions that reach it too, and a copy that was added before its twin was found carries
 `duplicate_of`. Both are left out when they don't apply, so a home where no extension names
 connections is served exactly as before.
+
+`GET /api/devices/<id>/handover`, for an owner, says what handing that device over to the other
+way of reaching it would do ([config.md](config.md) §3.11). It changes nothing: cancelling is not
+sending. It answers for a copy that is in the home with its twin (`duplicate_of`), handing over to
+the twin, and for a device another one was handed over to, handing back; otherwise `404`. The
+answer is `{ "from": side, "to": side, "back", "name", "area"?, "entities": [{ "from", "to",
+"name", "to_name" }], "left_behind": [{ "id", "name" }], "automations": [uses], "helpers": [uses],
+"blocked"? }`, where a side is `{ "id", "name", "through" }` (`through`: the extension's name) and
+`uses` is `{ "id", "name", "entities" }`.
+
+Entities are paired one to one, never by guessing. A pair must be the same kind and the same class
+(a temperature with a temperature, or neither with a class), with readings of the same type
+(number or text) in the same unit. The same standing (a diagnostic with a diagnostic) settles it
+first, and the same name where several are still alike. Any left unpaired are in `left_behind`.
+
+`blocked` says why it can't be done now, in words for the page:
+
+- the device being handed over to can't be reached: its extension isn't running, or, handing over,
+  an entity that would stand for one of this device's is unavailable;
+- an automation, a helper or a door or window on the floorplan names an entity in `left_behind`;
+- the Automations extension is installed but can't be asked which automations name the device;
+- handing over, an automation would have an error once rewritten that it doesn't have now
+  (`flows.validate`).
+
+`POST /api/devices/<id>/handover` with `{ "to": "<device id>" }` does it, answering with the plan
+it carried out. `to` must be the device the plan names, or nothing is done (`409`); a blocked
+plan is `409` with the reason. One handover is carried out at a time. Handing back, the device
+handed back to is first added back to the home. Then the automations are rewritten, through the
+Automations extension (`flows.get` and `flows.save`, so each is a new version of the flow that can
+be restored), then the helpers in `extensions/helpers.toml`, then the home in one edit of the
+config files. An automation the extension refuses stops it there with `502`, naming the
+automations already changed; trying again picks up where it stopped. An automation edited by
+someone else between its rewrite being read and saved loses that edit; the earlier version can be
+restored. Every whole mention of an entity is rewritten, in fields and in
+expressions (`num('sensor.x')`), never part of a longer id. Nothing is sent to either extension's
+devices or to what is behind a bridge: Home Assistant is never written to. It is written in the
+activity log as `device_handed_over`, with the device as its target and the one it went to as its
+detail.
 
 An extension that proposes floors and rooms ([protocols.md](protocols.md) §6.9) carries them in
 `GET /api/home` as `suggested_layout`: `{ "floors"?: [{ "name", "level"? }], "areas"?: [{ "name",
@@ -229,12 +289,21 @@ without a speaker. Once open:
 
 A token needs `services:call`, as for a command.
 
-`GET /api/history/<entity_id>` is `{ "entity", "states", "by"?, "truncated"? }`: the last day's
-changes, oldest first, at most 2,000. When the day had more, the oldest are left out and
-`truncated` is `true`, so a chart or a replay knows its start is missing. `by` maps the context of a
+`GET /api/history/<entity_id>` is `{ "entity", "states", "by"?, "truncated"?, "gaps"? }`: the
+last day's changes, oldest first, at most 2,000. When the day had more, the oldest are left out and
+`truncated` is `true`, so a chart or a replay knows its start is missing. `gaps` lists where the
+day has holes because Irori fell behind, `{ "from", "to", "count" }` oldest first: a change of this
+entity the recorder couldn't save, or events the recorder's listener never got, which may have
+been anyone's and so are a hole in every entity's day. Absent when there are none; kept since this
+start. The device page hatches them on the chart and says them over the history. `by` maps the context of a
 command (the `parent_id` of a state change that answered it) to who sent it, when the activity
 log has the command: the owner and a person with the whole home are told the name, a person with
 some rooms is told their own and "someone" for the rest (`docs/specs/access.md` §3.1).
+`borrowed`, `{ "from", "until" }`, says the changes before `until` were read from the system the
+entity's protocol bridges (`from` names the extension), for this answer only: Irori wasn't
+recording the entity yet, and keeps no copy (`docs/specs/protocols.md` §5.7). The summary,
+`{ "entity", "points", "borrowed"? }`, says the same of its hours. Both leave it out when every
+change is Irori's own.
 
 `GET /api/audit` is the activity log, for an owner (a token gets `403`):
 `{ "entries": [AuditEntry…], "older"? }`, newest first. The query narrows it: `user` (an id; what

@@ -20,6 +20,29 @@ use crate::users::password_trouble;
 /// The steps, in order. What each is called is what the dots along the bottom are read as.
 const STEPS: [&str; 4] = ["Welcome", "You", "Time zone", "Done"];
 
+/// The step that connects to Home Assistant. It is reached only by choosing to, and sits
+/// between the time zone and the end, so the dots grow by one then and not otherwise.
+const HOME_ASSISTANT: usize = 5;
+
+/// Where step `step` is among the dots: unchanged unless Home Assistant is being connected, when
+/// its own step comes before the last.
+fn place_of(step: usize, connecting: bool) -> usize {
+    match (connecting, step) {
+        (true, HOME_ASSISTANT) => 3,
+        (true, 3) => 4,
+        _ => step,
+    }
+}
+
+/// The dots' names and the step each stands for.
+fn dots(connecting: bool) -> Vec<(usize, &'static str)> {
+    let mut dots: Vec<(usize, &'static str)> = STEPS.iter().copied().enumerate().collect();
+    if connecting {
+        dots.insert(3, (HOME_ASSISTANT, "Home Assistant"));
+    }
+    dots
+}
+
 /// Whether the welcome is on show. Set by the page as it boots, and by Settings to open it
 /// again.
 #[derive(Debug, Clone, Copy)]
@@ -54,6 +77,9 @@ pub fn Welcome() -> impl IntoView {
     // What was set on the way, for the last step to say back.
     let made = RwSignal::new(None::<String>);
     let placed = RwSignal::new(None::<HomeSettings>);
+    // Whether Home Assistant was chosen on the first step, and what came of it.
+    let connecting = RwSignal::new(false);
+    let brought = RwSignal::new(None::<crate::welcome_ha::Brought>);
     // Somebody is already the owner when the welcome is opened again from Settings.
     let has_owner = move || session.with(|s| s.as_ref().is_some_and(|s| s.setup.owner));
 
@@ -101,7 +127,11 @@ pub fn Welcome() -> impl IntoView {
                 Ok(kept) => {
                     saved.set(Some(kept.clone()));
                     placed.set(Some(kept));
-                    go(3);
+                    go(if connecting.get_untracked() {
+                        HOME_ASSISTANT
+                    } else {
+                        3
+                    });
                 }
                 Err(why) => trouble.set(Some(why)),
             }
@@ -127,9 +157,7 @@ pub fn Welcome() -> impl IntoView {
                 </span>
                 <h1>"Welcome to IroriOS"</h1>
                 <p class="welcome-lede">
-                    "The hearth at the center of the home. Two things before you start: who \
-                     you are, with a password that keeps the home yours, and what time it is \
-                     there."
+                    "Before you start, create an owner account and set the home's time zone."
                 </p>
                 <div class="welcome-actions">
                     <button
@@ -138,6 +166,18 @@ pub fn Welcome() -> impl IntoView {
                         on:click=move |_| go(if has_owner() { 2 } else { 1 })
                     >
                         "Set it up"
+                    </button>
+                    // A home that already runs on Home Assistant can be tried from it: its
+                    // devices and rooms come over once the owner and the time zone are set.
+                    <button
+                        type="button"
+                        class="welcome-later"
+                        on:click=move |_| {
+                            connecting.set(true);
+                            go(if has_owner() { 2 } else { 1 });
+                        }
+                    >
+                        "Connect to Home Assistant"
                     </button>
                     // A home that is being moved or rebuilt brings its past with it.
                     {move || (!has_owner()).then(|| view! {
@@ -149,13 +189,19 @@ pub fn Welcome() -> impl IntoView {
             </div>
         }
         .into_any(),
+        HOME_ASSISTANT => view! {
+            <crate::welcome_ha::ConnectHomeAssistant done=Callback::new(move |result| {
+                brought.set(result);
+                go(3);
+            }) />
+        }
+        .into_any(),
         4 => view! { <RestoreFirst back=Callback::new(move |()| go(0)) /> }.into_any(),
         1 => view! {
             <form class="welcome-step add-step" on:submit=you>
-                <h1>"Who are you?"</h1>
+                <h1>"Owner account"</h1>
                 <p class="welcome-lede">
-                    "You'll be this home's owner: the one who can change how it's set up and \
-                     let other people in."
+                    "The owner can change the home's configuration and add other users."
                 </p>
                 <label class="settings-field">
                     "Your name"
@@ -192,10 +238,9 @@ pub fn Welcome() -> impl IntoView {
                     </div>
                 </div>
                 <p class="muted small">
-                    "IroriOS asks who is there before it shows anything, so the home is \
-                     yours wherever it is reached from. At least 8 characters. A forgotten \
-                     password can't be recovered from the page; it's reset from the files \
-                     on the machine."
+                    "IroriOS requires sign-in from every address. At least 8 characters. A \
+                     forgotten password cannot be recovered from this page; reset it from the \
+                     files on the machine."
                 </p>
                 {move || trouble.get().map(|why| view! { <p class="why">{why}</p> })}
                 <div class="welcome-actions">
@@ -208,10 +253,10 @@ pub fn Welcome() -> impl IntoView {
         .into_any(),
         2 => view! {
             <div class="welcome-step add-step welcome-wide">
-                <h1>"What time is it at home?"</h1>
+                <h1>"Time zone"</h1>
                 <p class="welcome-lede">
-                    "Automations go by the home's time zone. Putting the home on the map is \
-                     up to you: it is what sunrise and sunset are worked out from."
+                    "Automations use the home's time zone. The map location is optional and is \
+                     used to calculate sunrise and sunset."
                 </p>
                 <PlacePicker draft=draft />
                 {move || trouble.get().map(|why| view! { <p class="why">{why}</p> })}
@@ -238,26 +283,37 @@ pub fn Welcome() -> impl IntoView {
                 </svg>
                 <h1>
                     {move || match made.get() {
-                        Some(name) => format!("That's it, {name}"),
-                        None => "That's it".to_owned(),
+                        Some(name) => format!("Setup complete, {name}"),
+                        None => "Setup complete".to_owned(),
                     }}
                 </h1>
                 <ul class="welcome-said">
                     <li>
                         {move || match made.get() {
-                            Some(_) => "You're the owner, and IroriOS asks who is there.",
+                            Some(_) => "You are the owner, and sign-in is required.",
                             None => "The home already has its owner.",
                         }}
                     </li>
                     <li>
                         {move || match placed.get() {
                             Some(home) => format!("The home is at {}.", crate::place::summary(&home)),
-                            None => "No time zone was set, so automations can't fire by the \
-                                     clock yet."
+                            None => "No time zone is set, so time-based automations cannot run \
+                             yet."
                                 .to_owned(),
                         }}
                     </li>
                 </ul>
+                {move || brought.get().map(|brought| view! {
+                    <ul class="welcome-said">
+                        <li>
+                            {format!(
+                                "Home Assistant's {} came over.",
+                                crate::welcome_ha::said(&brought)
+                            )}
+                        </li>
+                        {brought.left_out.clone().map(|note| view! { <li>{note}</li> })}
+                    </ul>
+                })}
                 <p class="muted small">"Both are in Settings, under Users and Location and time zone."</p>
                 <div class="welcome-actions">
                     <button type="button" class="welcome-next" on:click=finish>"Open IroriOS"</button>
@@ -273,16 +329,18 @@ pub fn Welcome() -> impl IntoView {
             <div class="welcome-card">
                 {body}
                 <ol class="welcome-dots" aria-label="Steps">
-                    {STEPS
-                        .iter()
-                        .enumerate()
+                    {move || dots(connecting.get())
+                        .into_iter()
                         .map(|(i, name)| view! {
                             <li
                                 class:here=move || step.get() == i
-                                class:past={move || step.get() > i}
+                                class:past=move || {
+                                    let connecting = connecting.get();
+                                    place_of(step.get(), connecting) > place_of(i, connecting)
+                                }
                                 aria-current=move || (step.get() == i).then_some("step")
                             >
-                                <span class="visually-hidden">{*name}</span>
+                                <span class="visually-hidden">{name}</span>
                             </li>
                         })
                         .collect_view()}
@@ -333,8 +391,8 @@ fn SetupCode() -> impl IntoView {
             </span>
             <h1>"Welcome to IroriOS"</h1>
             <p class="welcome-lede">
-                "First, the setup code. IroriOS printed it where it was started: in the \
-                 terminal, in its log, or in the setup.code file in its data folder."
+                "Enter the setup code. IroriOS printed it at startup: in the terminal, in its \
+                 log, or in the setup.code file in its data folder."
             </p>
             <label class="settings-field">
                 "Setup code"
@@ -350,8 +408,8 @@ fn SetupCode() -> impl IntoView {
                 />
             </label>
             <p class="muted small">
-                "It keeps anyone else, and any web page you have open, from setting up your \
-                 home before you do. You are at "
+                "The code prevents other people and other web pages from setting up the home \
+                 first. This page is at "
                 <strong>{here}</strong>
                 ": type the code only if that is the address you opened IroriOS at."
             </p>
@@ -408,7 +466,7 @@ pub fn SignIn() -> impl IntoView {
                     <span class="start-box welcome-mark" aria-hidden="true">
                         <span class="start-ember"></span>
                     </span>
-                    <h1>"Who's there?"</h1>
+                    <h1>"Who is there?"</h1>
                     <label class="settings-field signin-password">
                         "Your name"
                         <input
@@ -536,8 +594,8 @@ fn RestoreFirst(back: Callback<()>) -> impl IntoView {
         <div class="welcome-step add-step">
             <h1>"Restore a backup"</h1>
             <p class="welcome-lede">
-                "Upload the backup file from your old home. IroriOS verifies it, restores the home as \
-                 it was, and restarts. You'll sign in with the users and passwords that were in the backup."
+                "Upload a backup file. IroriOS verifies it, restores the home and restarts. Then \
+                 sign in with a user name and password from the backup."
             </p>
             <label class="press backup-upload" class:disabled=move || busy.get() || restarting.get()>
                 {move || match name.get() {
@@ -579,5 +637,32 @@ fn RestoreFirst(back: Callback<()>) -> impl IntoView {
                 </button>
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A home that doesn't choose Home Assistant has the four steps it always had.
+    #[test]
+    fn the_plain_welcome_keeps_its_four_steps() {
+        assert_eq!(
+            dots(false),
+            vec![(0, "Welcome"), (1, "You"), (2, "Time zone"), (3, "Done")]
+        );
+        for step in 0..=4 {
+            assert_eq!(place_of(step, false), step);
+        }
+    }
+
+    #[test]
+    fn home_assistant_comes_before_the_last_step() {
+        let named = dots(true);
+        assert_eq!(named.len(), 5);
+        assert_eq!(named[3], (HOME_ASSISTANT, "Home Assistant"));
+        assert_eq!(named[4], (3, "Done"));
+        assert!(place_of(HOME_ASSISTANT, true) < place_of(3, true));
+        assert!(place_of(2, true) < place_of(HOME_ASSISTANT, true));
     }
 }

@@ -229,7 +229,7 @@ impl Running {
         let ended = tokio::time::timeout(Duration::from_secs(5), self.drive)
             .await
             .expect("stopped in time")
-            .expect("didn't panic");
+            .expect("did not panic");
         assert!(ended.is_ok(), "{ended:?}");
     }
 }
@@ -641,13 +641,13 @@ async fn a_refused_token_says_so_and_commands_meanwhile_are_unavailable() {
     let world = world_with(settings).await;
     world
         .until("health saying so", |log| match log.health.last() {
-            Some(Health::Degraded(why)) if why.contains("refused the access token") => Some(()),
+            Some(Health::Degraded(why)) if why.contains("rejected the access token") => Some(()),
             _ => None,
         })
         .await;
     let answer = world.ask("e-light", Service::LightTurnOff, 5).await;
     assert!(
-        matches!(answer, Err(ref e) if e.message.contains("isn't connected")),
+        matches!(answer, Err(ref e) if e.message.contains("is not connected")),
         "{answer:?}"
     );
     assert!(fake.calls().is_empty());
@@ -931,6 +931,586 @@ async fn a_picture_comes_over_the_same_checked_connection() {
     assert_eq!(answer.body, b"jpeg");
 }
 
+impl Running {
+    /// Asks for an entity's history from before Irori, as the core does.
+    async fn past(
+        &self,
+        entity: &str,
+        hours: i64,
+        hourly: bool,
+    ) -> Result<irori_protocol::Past, String> {
+        let until = irori_types::Timestamp::from_jiff(jiff::Timestamp::now());
+        let since = irori_types::Timestamp::from_jiff(
+            until.as_jiff() - jiff::SignedDuration::from_hours(hours),
+        );
+        let (incoming, answer) = host::incoming_history(irori_protocol::PastAsk {
+            unique_id: UniqueId::try_from(entity).expect("an id"),
+            since,
+            until,
+            hourly,
+        });
+        self._actions.send(incoming).await.expect("running");
+        tokio::time::timeout(Duration::from_secs(5), answer)
+            .await
+            .expect("an answer in time")
+            .expect("an answer")
+    }
+}
+
+#[tokio::test]
+async fn history_from_before_irori_is_read_only_when_asked() {
+    let fake = FakeHa::start(home()).await.expect("a fake");
+    let mut world = world(&fake).await;
+    world.running().await;
+    world.report("e-temp", |_| true).await;
+    // Connecting asks for no history: nothing is read until a page or a backtest wants it.
+    let types = fake.received_types();
+    assert!(
+        !types
+            .iter()
+            .any(|t| t.starts_with("history/") || t.starts_with("recorder/")),
+        "{types:?}"
+    );
+
+    let day = world.past("e-temp", 24, false).await.expect("a day");
+    assert!(day.changes.len() > 80, "a reading every quarter hour");
+    assert!(day.changes.windows(2).all(|pair| pair[0].at < pair[1].at));
+    assert!(matches!(day.changes[0].state, Some(State::Sensor(_))));
+
+    let light = world.past("e-light", 24, false).await.expect("a day");
+    assert!(
+        (7..=9).contains(&light.changes.len()),
+        "{}",
+        light.changes.len()
+    );
+
+    let week = world.past("e-temp", 24 * 7, true).await.expect("a week");
+    assert!(
+        (166..=168).contains(&week.hours.len()),
+        "{}",
+        week.hours.len()
+    );
+    assert!(week.hours.iter().all(|hour| hour.min.is_some()));
+    // A light has no statistics: none asked for.
+    let none = world
+        .past("e-light", 24 * 7, true)
+        .await
+        .expect("an answer");
+    assert!(none.hours.is_empty());
+    assert!(world.past("nobody", 24, false).await.is_err());
+
+    world.stop().await;
+    let asked: Vec<serde_json::Value> = fake
+        .received()
+        .into_iter()
+        .filter(|message| message["type"] != "auth")
+        .collect();
+    let reads: Vec<&serde_json::Value> = asked
+        .iter()
+        .filter(|m| {
+            let kind = m["type"].as_str().unwrap_or("");
+            kind.starts_with("history/") || kind.starts_with("recorder/")
+        })
+        .collect();
+    assert_eq!(reads.len(), 3, "{reads:?}");
+    // One entity per question, for the stretch asked.
+    for read in &reads {
+        let ids = read
+            .get("entity_ids")
+            .or_else(|| read.get("statistic_ids"))
+            .and_then(|ids| ids.as_array())
+            .expect("ids");
+        assert_eq!(ids.len(), 1);
+        assert!(read["end_time"].is_string());
+    }
+    // A sensor's value is all in its state; a light's brightness is in its attributes, so every
+    // row's are asked for.
+    let minimal = |entity: &str| {
+        reads
+            .iter()
+            .find(|read| read["entity_ids"][0] == entity)
+            .map(|read| read["minimal_response"].clone())
+    };
+    assert_eq!(
+        minimal("sensor.kitchen_temperature"),
+        Some(serde_json::json!(true))
+    );
+    assert_eq!(minimal("light.kitchen"), Some(serde_json::json!(false)));
+    for message in &asked {
+        let kind = message["type"].as_str().unwrap_or("");
+        assert!(ALLOWED.contains(&kind), "{kind}");
+    }
+}
+
+#[test]
+fn the_manifest_reads_and_says_it_lends_history() {
+    let builtin = irori_protocol::builtin::<crate::HomeAssistant>().expect("a valid manifest");
+    assert!(builtin.manifest.contributes.protocol[0].history);
+}
+
+impl Running {
+    /// The Automations extension asking this one something, as the core passes it on.
+    async fn asked(
+        &self,
+        from: &str,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let (incoming, answer) = host::incoming_ask(from.to_owned(), method.to_owned(), params);
+        self._actions.send(incoming).await.expect("running");
+        tokio::time::timeout(Duration::from_secs(5), answer)
+            .await
+            .expect("an answer in time")
+            .expect("an answer")
+    }
+}
+
+/// Issue #198: Home Assistant's automations and one's setup are read for the Automations
+/// extension, and nothing else: the setup with one `GET`, nothing written.
+#[tokio::test]
+async fn automations_and_their_setups_are_read_and_nothing_written() {
+    let mut home = home();
+    let setup = json!({
+        "id": "1700000000001", "alias": "Kitchen light at dusk",
+        "triggers": [{ "trigger": "sun", "event": "sunset" }],
+        "actions": [{ "action": "light.turn_on", "target": { "entity_id": "light.kitchen" } }],
+    });
+    home.automation(
+        "automation.kitchen_light_at_dusk",
+        "Kitchen light at dusk",
+        true,
+        Some("1700000000001"),
+        setup.clone(),
+    )
+    .automation("automation.from_yaml", "From YAML", false, None, json!({}));
+    let fake = FakeHa::start(home).await.expect("a fake");
+    let world = world(&fake).await;
+    world.running().await;
+    world
+        .until("the light", |log| {
+            log.entities
+                .iter()
+                .any(|e| e.unique_id.as_str() == "e-light")
+                .then_some(())
+        })
+        .await;
+
+    let listed = world
+        .asked("automations", "automations.list", json!({}))
+        .await
+        .expect("a list");
+    assert_eq!(
+        listed["automations"],
+        json!([
+            { "entity_id": "automation.from_yaml", "name": "From YAML", "on": false },
+            { "entity_id": "automation.kitchen_light_at_dusk", "name": "Kitchen light at dusk",
+              "on": true, "id": "1700000000001" },
+        ])
+    );
+    assert_eq!(listed["entities"]["light.kitchen"], "e-light");
+
+    let read = world
+        .asked(
+            "automations",
+            "automation.setup",
+            json!({ "id": "1700000000001" }),
+        )
+        .await
+        .expect("a setup");
+    assert_eq!(read, setup);
+
+    let missing = world
+        .asked("automations", "automation.setup", json!({ "id": "404" }))
+        .await
+        .expect_err("none");
+    assert!(missing.contains("no setup"), "{missing}");
+    let odd = world
+        .asked(
+            "automations",
+            "automation.setup",
+            json!({ "id": "../services" }),
+        )
+        .await
+        .expect_err("refused");
+    assert!(odd.contains("is not an automation id"), "{odd}");
+    let stranger = world
+        .asked("someone", "automations.list", json!({}))
+        .await
+        .expect_err("refused");
+    assert!(stranger.contains("cannot ask"), "{stranger}");
+    let other = world
+        .asked(
+            "automations",
+            "automation.turn_off",
+            json!({ "id": "1700000000001" }),
+        )
+        .await
+        .expect_err("refused");
+    assert!(other.contains("does not answer"), "{other}");
+    world.stop().await;
+
+    assert_eq!(
+        fake.http_requests(),
+        vec![
+            "GET /api/config/automation/config/1700000000001 HTTP/1.1".to_owned(),
+            "GET /api/config/automation/config/404 HTTP/1.1".to_owned(),
+        ]
+    );
+    for kind in fake.received_types() {
+        assert!(ALLOWED.contains(&kind.as_str()), "{kind} was sent");
+    }
+    assert!(fake.calls().is_empty());
+}
+
+impl Running {
+    /// The core saying the extension is about to be removed.
+    async fn removing(&self) -> Result<(), String> {
+        let (incoming, answer) = host::incoming_removing();
+        self._actions.send(incoming).await.expect("running");
+        tokio::time::timeout(Duration::from_secs(15), answer)
+            .await
+            .expect("an answer in time")
+            .expect("an answer")
+    }
+}
+
+/// The automations switched, as `(service, entity_id)`.
+fn switched(fake: &FakeHa) -> Vec<(String, String)> {
+    fake.calls()
+        .iter()
+        .map(|call| {
+            (
+                format!(
+                    "{}.{}",
+                    call["domain"].as_str().unwrap_or(""),
+                    call["service"].as_str().unwrap_or("")
+                ),
+                call["target"]["entity_id"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn automation_state(fake: &FakeHa, entity_id: &str) -> String {
+    fake.with_world(|world| world.states[entity_id].0.clone())
+}
+
+fn twin_home() -> World {
+    let mut home = home();
+    home.automation("automation.hall", "Hall light", true, Some("1"), json!({}))
+        .automation(
+            "automation.porch",
+            "Porch light",
+            false,
+            Some("2"),
+            json!({}),
+        )
+        .automation("automation.other", "Other", true, Some("3"), json!({}));
+    home
+}
+
+/// Issue #199: the one exception. A twin is switched off only when asked, kept on the list
+/// before it is, and switched back on when given back; one the owner had switched off is never
+/// touched, and nothing but `automation.turn_off`/`turn_on` of a twin is sent.
+#[tokio::test]
+async fn a_twin_is_switched_off_and_given_back_and_nothing_else() {
+    let fake = FakeHa::start(twin_home()).await.expect("a fake");
+    let store = Store::default();
+    let world = world_keeping(settings(&fake), Arc::clone(&store)).await;
+    world.running().await;
+    let hall = json!({ "entity_id": "automation.hall" });
+
+    let off = world
+        .asked("automations", "twin.hand_over", hall.clone())
+        .await
+        .expect("switched off");
+    assert_eq!(off, json!({ "switched_off": true }));
+    assert_eq!(automation_state(&fake, "automation.hall"), "off");
+    assert_eq!(
+        store.lock().expect("store")["twins"],
+        json!([{ "entity_id": "automation.hall", "name": "Hall light" }])
+    );
+    // Asked again: nothing more sent.
+    world
+        .asked("automations", "twin.hand_over", hall.clone())
+        .await
+        .expect("still off");
+
+    // Already off in Home Assistant: left alone, not listed, so never switched on by Irori.
+    let porch = json!({ "entity_id": "automation.porch" });
+    let left = world
+        .asked("automations", "twin.hand_over", porch.clone())
+        .await
+        .expect("left alone");
+    assert_eq!(left, json!({ "switched_off": false, "already_off": true }));
+    let given = world
+        .asked("automations", "twin.give_back", porch)
+        .await
+        .expect("nothing to give back");
+    assert_eq!(given, json!({ "switched_on": false }));
+    assert_eq!(automation_state(&fake, "automation.porch"), "off");
+
+    let listed = world
+        .asked("automations", "twins.list", json!({}))
+        .await
+        .expect("a list");
+    assert_eq!(
+        listed,
+        json!({ "twins": [{ "entity_id": "automation.hall", "name": "Hall light" }] })
+    );
+
+    // Only an automation, and only from Automations.
+    let light = world
+        .asked(
+            "automations",
+            "twin.hand_over",
+            json!({ "entity_id": "light.kitchen" }),
+        )
+        .await
+        .expect_err("not an automation");
+    assert!(
+        light.contains("is not a Home Assistant automation"),
+        "{light}"
+    );
+    let stranger = world
+        .asked("someone", "twin.give_back", hall.clone())
+        .await
+        .expect_err("refused");
+    assert!(stranger.contains("cannot ask"), "{stranger}");
+
+    let on = world
+        .asked("automations", "twin.give_back", hall)
+        .await
+        .expect("switched on");
+    assert_eq!(on, json!({ "switched_on": true }));
+    assert_eq!(automation_state(&fake, "automation.hall"), "on");
+    assert_eq!(store.lock().expect("store")["twins"], json!([]));
+    world.stop().await;
+
+    assert_eq!(
+        switched(&fake),
+        vec![
+            (
+                "automation.turn_off".to_owned(),
+                "automation.hall".to_owned()
+            ),
+            (
+                "automation.turn_on".to_owned(),
+                "automation.hall".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(automation_state(&fake, "automation.other"), "on");
+    for kind in fake.received_types() {
+        assert!(ALLOWED.contains(&kind.as_str()), "{kind} was sent");
+    }
+}
+
+/// Refused by Home Assistant: nothing is listed and the answer says so. Read-only: nothing is
+/// switched off at all.
+#[tokio::test]
+async fn a_refused_or_read_only_hand_over_leaves_it_on() {
+    let fake = FakeHa::start(twin_home()).await.expect("a fake");
+    fake.with_world(|world| world.refuse_calls = Some("Automation is locked".into()));
+    let store = Store::default();
+    let world = world_keeping(settings(&fake), Arc::clone(&store)).await;
+    world.running().await;
+    let why = world
+        .asked(
+            "automations",
+            "twin.hand_over",
+            json!({ "entity_id": "automation.hall" }),
+        )
+        .await
+        .expect_err("refused");
+    assert!(why.contains("did not switch it off"), "{why}");
+    assert_eq!(store.lock().expect("store")["twins"], json!([]));
+    world.stop().await;
+
+    fake.with_world(|world| world.refuse_calls = None);
+    let read_only: Settings =
+        serde_json::from_value(json!({ "url": fake.url, "token": TOKEN, "commands": false }))
+            .expect("settings");
+    let world = world_with(read_only).await;
+    world.running().await;
+    let why = world
+        .asked(
+            "automations",
+            "twin.hand_over",
+            json!({ "entity_id": "automation.hall" }),
+        )
+        .await
+        .expect_err("read-only");
+    assert!(why.contains("read-only"), "{why}");
+    world.stop().await;
+    assert_eq!(automation_state(&fake, "automation.hall"), "on");
+    assert_eq!(
+        switched(&fake),
+        vec![(
+            "automation.turn_off".to_owned(),
+            "automation.hall".to_owned()
+        )],
+        "only the refused one"
+    );
+}
+
+/// The list outlives a restart; one given back while Home Assistant was away is switched on at
+/// the next connection; and removing the extension switches everything left back on, or, with
+/// Home Assistant away, refuses.
+#[tokio::test]
+async fn the_list_outlives_restarts_and_removal_gives_everything_back() {
+    let fake = FakeHa::start(twin_home()).await.expect("a fake");
+    let store = Store::default();
+    let world = world_keeping(settings(&fake), Arc::clone(&store)).await;
+    world.running().await;
+    for twin in ["automation.hall", "automation.other"] {
+        world
+            .asked(
+                "automations",
+                "twin.hand_over",
+                json!({ "entity_id": twin }),
+            )
+            .await
+            .expect("switched off");
+    }
+    world.stop().await;
+
+    // Home Assistant away: given back is waited for, and removing is refused.
+    let away: Settings =
+        serde_json::from_value(json!({ "url": "http://127.0.0.1:9", "token": TOKEN }))
+            .expect("settings");
+    let world = world_keeping(away, Arc::clone(&store)).await;
+    let waiting = world
+        .asked(
+            "automations",
+            "twin.give_back",
+            json!({ "entity_id": "automation.hall" }),
+        )
+        .await
+        .expect("waiting");
+    assert_eq!(waiting["switched_on"], false);
+    let why = world.removing().await.expect_err("stays");
+    assert!(why.contains("Hall light") && why.contains("Other"), "{why}");
+    world.stop().await;
+    assert_eq!(automation_state(&fake, "automation.hall"), "off");
+
+    // Back: the one given back is switched on at once; removing switches on the rest.
+    let world = world_keeping(settings(&fake), Arc::clone(&store)).await;
+    world.running().await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while automation_state(&fake, "automation.hall") != "on" {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never switched back on"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    world.removing().await.expect("tidied up");
+    assert_eq!(automation_state(&fake, "automation.other"), "on");
+    assert_eq!(store.lock().expect("store")["twins"], json!([]));
+    // Nothing left: removing again needs nothing from Home Assistant.
+    world.removing().await.expect("nothing to do");
+    world.stop().await;
+    assert_eq!(automation_state(&fake, "automation.porch"), "off");
+}
+
+/// A removal refused while connected leaves the twin with its flow on: it isn't switched on
+/// later, at the next connection, while its flow is still on in Irori.
+#[tokio::test]
+async fn a_refused_removal_keeps_the_twin_off_while_its_flow_is_on() {
+    let fake = FakeHa::start(twin_home()).await.expect("a fake");
+    let store = Store::default();
+    let world = world_keeping(settings(&fake), Arc::clone(&store)).await;
+    world.running().await;
+    world
+        .asked(
+            "automations",
+            "twin.hand_over",
+            json!({ "entity_id": "automation.hall" }),
+        )
+        .await
+        .expect("switched off");
+    fake.with_world(|world| world.refuse_calls = Some("Automation is locked".into()));
+    world.removing().await.expect_err("stays installed");
+    fake.with_world(|world| world.refuse_calls = None);
+    fake.drop_connections();
+    // Long enough to reconnect and retry anything waiting.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let state = automation_state(&fake, "automation.hall");
+    let listed = world
+        .asked("automations", "twins.list", json!({}))
+        .await
+        .expect("listed");
+    world.stop().await;
+    assert_eq!(state, "off", "its flow is still on");
+    assert_eq!(listed["twins"][0]["entity_id"], "automation.hall");
+    assert!(listed["twins"][0].get("releasing").is_none());
+}
+
+/// Handing over one already on the list reads Home Assistant again: switched back on there
+/// meanwhile, it's switched off again.
+#[tokio::test]
+async fn a_second_hand_over_reads_home_assistant_again() {
+    let fake = FakeHa::start(twin_home()).await.expect("a fake");
+    let store = Store::default();
+    let world = world_keeping(settings(&fake), Arc::clone(&store)).await;
+    world.running().await;
+    let hall = json!({ "entity_id": "automation.hall" });
+    world
+        .asked("automations", "twin.hand_over", hall.clone())
+        .await
+        .expect("switched off");
+    fake.with_world(|world| {
+        world
+            .states
+            .get_mut("automation.hall")
+            .expect("the automation")
+            .0 = "on".into()
+    });
+    let answer = world
+        .asked("automations", "twin.hand_over", hall)
+        .await
+        .expect("answered");
+    let state = automation_state(&fake, "automation.hall");
+    world.stop().await;
+    assert_eq!(answer["switched_off"], true);
+    assert_eq!(state, "off");
+}
+
+/// A list kept in the store that can't be read isn't overwritten, and the extension isn't
+/// removed while it can't be read.
+#[tokio::test]
+async fn an_unreadable_list_is_kept_and_holds_removal() {
+    let fake = FakeHa::start(twin_home()).await.expect("a fake");
+    let store = Store::default();
+    store
+        .lock()
+        .expect("the store")
+        .insert(crate::twins::STORED.to_owned(), json!("not a list"));
+    let world = world_keeping(settings(&fake), Arc::clone(&store)).await;
+    world.running().await;
+    let handed = world
+        .asked(
+            "automations",
+            "twin.hand_over",
+            json!({ "entity_id": "automation.hall" }),
+        )
+        .await;
+    let removed = world.removing().await;
+    let state = automation_state(&fake, "automation.hall");
+    world.stop().await;
+    assert!(handed.is_err(), "nothing is switched off: {handed:?}");
+    assert!(removed.is_err());
+    assert_eq!(state, "on");
+    assert_eq!(
+        store.lock().expect("the store").get(crate::twins::STORED),
+        Some(&json!("not a list"))
+    );
+}
+
 /// Beside Home Assistant on one machine (#170), Irori must leave its USB radios and Bluetooth to
 /// it. The bridge reaches Home Assistant over the network and nothing else: a test fails if its
 /// manifest ever asks for more than `lan`.
@@ -952,9 +1532,9 @@ fn the_bridge_asks_for_the_local_network_and_nothing_else() {
 #[test]
 fn with_no_address_an_unreachable_home_assistant_is_looked_for_on_this_machine() {
     let here: Settings = serde_json::from_value(json!({ "token": TOKEN })).expect("settings");
-    let said = crate::unreachable(&here, "couldn't reach Home Assistant: refused".into());
+    let said = crate::unreachable(&here, "could not reach Home Assistant: refused".into());
     assert!(
-        said.contains("couldn't reach the Home Assistant on this machine (http://127.0.0.1:8123)"),
+        said.contains("could not reach the Home Assistant on this machine (http://127.0.0.1:8123)"),
         "{said}"
     );
     assert!(said.contains("enter its address"), "{said}");

@@ -100,7 +100,7 @@ impl TimerState {
                 "a paused timer says how long is left (`remaining`), and nothing else".into(),
             )),
             TimerStatus::Idle if finishes || remains => Err(InvariantError(
-                "an idle timer isn't counting: it has no `finishes_at` and no `remaining`".into(),
+                "an idle timer is not counting: it has no `finishes_at` and no `remaining`".into(),
             )),
             _ => Ok(()),
         }
