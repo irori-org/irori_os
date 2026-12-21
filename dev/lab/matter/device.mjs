@@ -24,11 +24,13 @@ import { DoorLockDevice } from "@matter/main/devices/door-lock";
 import { WindowCoveringDevice } from "@matter/main/devices/window-covering";
 import { ThermostatDevice } from "@matter/main/devices/thermostat";
 import { FanDevice } from "@matter/main/devices/fan";
+import { GenericSwitchDevice } from "@matter/main/devices/generic-switch";
 import { ColorControlServer } from "@matter/main/behaviors/color-control";
 import { DoorLockServer } from "@matter/main/behaviors/door-lock";
 import { WindowCoveringServer } from "@matter/main/behaviors/window-covering";
 import { ThermostatServer } from "@matter/main/behaviors/thermostat";
 import { FanControlServer } from "@matter/main/behaviors/fan-control";
+import { SwitchServer } from "@matter/main/behaviors/switch";
 
 function option(name, fallback) {
     const at = process.argv.indexOf(`--${name}`);
@@ -63,6 +65,15 @@ const types = {
     blind: WindowCoveringDevice.with(WindowCoveringServer.with("Lift", "PositionAwareLift")),
     thermostat: ThermostatDevice.with(ThermostatServer.with("Heating", "Cooling", "AutoMode")),
     fan: FanDevice.with(FanControlServer.with("MultiSpeed", "Auto", "Rocking")),
+    // A remote's button: pressed, let go, held, and counted when pressed twice in a row.
+    button: GenericSwitchDevice.with(
+        SwitchServer.with(
+            "MomentarySwitch",
+            "MomentarySwitchRelease",
+            "MomentarySwitchLongPress",
+            "MomentarySwitchMultiPress",
+        ),
+    ),
 };
 
 // What each kind starts as, besides its endpoint id.
@@ -105,6 +116,9 @@ const initial = {
             systemMode: 4,
             controlSequenceOfOperation: 4,
         },
+    },
+    button: {
+        switch: { numberOfPositions: 2, currentPosition: 0, multiPressMax: 2 },
     },
     fan: {
         fanControl: {
@@ -193,6 +207,27 @@ if (kind === "fan") {
         if (mode === OFF && fan().percentSetting !== 0) set({ percentSetting: 0, percentCurrent: 0 });
         if (mode !== OFF && mode !== AUTO && fan().percentSetting === 0) set({ percentSetting: 100, percentCurrent: 100 });
     });
+}
+
+if (kind === "button") {
+    // Pressed once, then twice, every 30 seconds, by moving the switch's raw position:
+    // matter.js's Switch server sends the presses, releases and count that make.
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const move = rawPosition => endpoint.set({ switch: { rawPosition } });
+    let times = 1;
+    setInterval(async () => {
+        try {
+            for (let press = 0; press < times; press++) {
+                await move(1);
+                await wait(100);
+                await move(0);
+                await wait(150);
+            }
+        } catch (error) {
+            console.error(`irori lab: couldn't press the button: ${error}`);
+        }
+        times = times === 1 ? 2 : 1;
+    }, 30_000).unref();
 }
 
 const { manualPairingCode } = node.state.commissioning.pairingCodes;

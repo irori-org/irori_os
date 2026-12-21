@@ -407,6 +407,13 @@ impl Home {
                     match other {
                         Event::Node(node) => self.apply(node, ctx, false).await,
                         Event::NodeRemoved(node) => self.forget(node, ctx).await,
+                        Event::Happened {
+                            node,
+                            endpoint,
+                            cluster,
+                            event,
+                            data,
+                        } => self.happened(node, endpoint, cluster, event, data.as_ref(), ctx),
                         Event::AttributeUpdated { .. } | Event::ServerShutdown => {}
                     }
                 }
@@ -531,6 +538,55 @@ impl Home {
                 states,
             },
         );
+    }
+
+    /// Something happened on a node. A switch's press is reported as its button's event; other
+    /// events aren't read. The press isn't kept as the button's state, so the node's next
+    /// change, which reads the button as having none, doesn't report it again.
+    fn happened(
+        &mut self,
+        node: NodeId,
+        endpoint: u16,
+        cluster: u32,
+        event: u32,
+        data: Option<&serde_json::Value>,
+        ctx: &ProtocolContext,
+    ) {
+        if cluster != model::cluster::SWITCH {
+            return;
+        }
+        let Some(tracked) = self.nodes.get(&node) else {
+            return;
+        };
+        let Some((button, types)) =
+            tracked
+                .described
+                .entities
+                .iter()
+                .find_map(|mapped| match &mapped.reading {
+                    Reading::Button(types) if mapped.endpoint == endpoint => Some((mapped, types)),
+                    _ => None,
+                })
+        else {
+            return;
+        };
+        let Some(event_type) = map::button::event_type(event, data, types) else {
+            tracing::debug!(
+                node,
+                endpoint,
+                event,
+                "a switch event its button doesn't report"
+            );
+            return;
+        };
+        ctx.report_state(StateReport {
+            unique_id: button.description.unique_id.clone(),
+            state: Some(State::Event(irori_types::EventState { event_type })),
+            attributes: BTreeMap::new(),
+            // Pressed by hand: nothing Irori sent causes a press.
+            caused_by: None,
+            replayed: false,
+        });
     }
 
     /// The node is gone from the server: its devices, bridged ones first, go from Irori too.
@@ -1224,6 +1280,7 @@ mod tests {
             "light" => include_str!("../tests/fixtures/lab_light.json"),
             "thermostat" => include_str!("../tests/fixtures/lab_thermostat.json"),
             "mock_door_lock" => include_str!("../tests/fixtures/mock_door_lock.json"),
+            "button" => include_str!("../tests/fixtures/lab_button.json"),
             other => panic!("no fixture {other}"),
         })
         .expect("JSON")
@@ -1475,6 +1532,108 @@ mod tests {
         let reports = running.host.reports.drain();
         assert_eq!(reports.len(), 1, "{reports:?}");
         assert!(!reports[0].replayed);
+    }
+
+    /// A press of the lab's button (`dev/lab/matter`), once or twice in a row, in the order and
+    /// shape matter-server 1.4.0 sent it: each press and release, the count while pressing, and
+    /// the count at the end.
+    fn presses(times: u64) -> Vec<Value> {
+        let event = |number: u64, event: u64, data: Value| {
+            json!({"node_id": 1, "endpoint_id": 1, "cluster_id": 59, "event_id": event,
+                   "event_number": number, "priority": 1, "timestamp": 1_797_188_190_999_u64,
+                   "timestamp_type": 1, "data": data})
+        };
+        let mut sent = vec![
+            event(4, 1, json!({"newPosition": 1})),
+            event(5, 3, json!({"previousPosition": 1})),
+        ];
+        if times == 2 {
+            sent.extend([
+                event(6, 1, json!({"newPosition": 1})),
+                event(
+                    7,
+                    5,
+                    json!({"newPosition": 1, "currentNumberOfPressesCounted": 2}),
+                ),
+                event(8, 3, json!({"previousPosition": 1})),
+            ]);
+        }
+        sent.push(event(
+            9,
+            6,
+            json!({"previousPosition": 1, "totalNumberOfPressesCounted": times}),
+        ));
+        sent
+    }
+
+    #[tokio::test]
+    async fn a_button_press_is_reported_as_it_happens_and_each_one_counts() {
+        let running = running(vec![lab("button")]).await;
+        let button = format!("{}-1-button", device(1));
+        running.told.until(&format!("entity {button}")).await;
+        assert_eq!(
+            reported(&running.host, &button).await,
+            None,
+            "nothing pressed yet"
+        );
+
+        let pressed = |event_type: &str| {
+            Some(State::Event(irori_types::EventState {
+                event_type: event_type.to_owned(),
+            }))
+        };
+        let mine = |reports: Vec<StateReport>| {
+            reports
+                .into_iter()
+                .filter(|r| r.unique_id.as_str() == button)
+                .collect::<Vec<_>>()
+        };
+        for times in [1, 2, 1] {
+            let counted = pressed(&format!("multi_press_{times}"));
+            for event in presses(times) {
+                running.server.event("node_event", event);
+            }
+            // The count comes last: wait for it, then a moment for anything after it.
+            let mut seen = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    seen.extend(mine(running.host.reports.drain()));
+                    if seen.iter().any(|r: &StateReport| r.state == counted) {
+                        break;
+                    }
+                    running.host.reports.ready().await;
+                }
+            })
+            .await
+            .expect("the count in time");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            seen.extend(mine(running.host.reports.drain()));
+            // The press and release on their way to the count aren't reported: a switch that
+            // counts presses is said by its count, as in Home Assistant.
+            assert_eq!(seen.len(), 1, "one report per press: {seen:?}");
+            assert_eq!(seen[0].state, counted);
+            assert!(!seen[0].replayed && seen[0].caused_by.is_none());
+        }
+
+        // The same event from another cluster or another endpoint, and a change to the node,
+        // report nothing for the button.
+        let counted = json!({"totalNumberOfPressesCounted": 1});
+        for (endpoint, cluster) in [(1, 69), (2, 59)] {
+            running.server.event(
+                "node_event",
+                json!({"node_id": 1, "endpoint_id": endpoint, "cluster_id": cluster,
+                       "event_id": 6, "data": counted}),
+            );
+        }
+        running
+            .server
+            .event("attribute_updated", json!([1, "1/59/1", 1]));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let after = running.host.reports.drain();
+        assert!(
+            after.iter().all(|r| r.unique_id.as_str() != button),
+            "{after:?}"
+        );
     }
 
     #[tokio::test]
