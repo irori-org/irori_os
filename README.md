@@ -14,11 +14,13 @@
 > An irori is the sunken hearth at the center of a traditional Japanese home: one small fire the
 > whole household gathers around. Irori wants to be that for the smart home.
 
-https://github.com/user-attachments/assets/f5341386-8b1c-4a1f-be13-fae26bd660b2
+https://github.com/user-attachments/assets/af2e87d9-cce1-4f2d-8d01-ab3ced029f6a
 
-<p align="center"><sub>A 90-second tour: the floorplan, adding devices, history charts, an automation
-running with its trace and backtest, the network map, extensions, the assistant, the light theme,
-and the phone layout.</sub></p>
+<p align="center"><sub>A 76-second tour: a floorplan drawn from a picture, automations with their
+run traces and backtests, a dashboard written by Claude, and the network map.
+<a href="https://drive.google.com/file/d/1KpvxeGxAPnbWNuApyb4Dk17JDwGOYtEa/view?usp=share_link">Watch
+the full 3-minute tour</a> to also see setup, extensions, moving from Home Assistant, and
+helpers.</sub></p>
 
 ## What it does today
 
