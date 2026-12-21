@@ -1,6 +1,7 @@
 # IroriOS brand assets
 
-Two marks: **A** (sunken hearth) and **B** (geometric flame). All SVG, no raster needed.
+Two marks: **A** (sunken hearth) and **B** (geometric flame). All SVG, no raster needed. The
+`readme-*` files are the README's pictures.
 
 **Mark A is the one in use**: README banner, web UI favicon and header, and the `irori serve`
 terminal banner. B is kept as the alternative. Switching:
@@ -26,6 +27,8 @@ Naming: **IroriOS** is the brand (logo, wordmark); **Irori** / `irori` is the pr
 | `irori-banner-{a,b}.svg` | README header, 1280×320 |
 | `irori-og-{a,b}.svg` | social / OG card, 1200×630 |
 | `irori-cli-art.txt` | terminal banner design (copied by hand into `crates/irori/src/banner.rs`) |
+| `readme-network-map.gif` | README: the network map, live, with 20 devices |
+| `readme-extensions.jpg` | README: the Extensions page |
 
 Tokens: ink `#1c1714` · paper `#faf7f4` · ember `#c4552b` · muted `#9a8f86`.
 Type: IBM Plex Sans (wordmark, 500) and IBM Plex Mono (labels).

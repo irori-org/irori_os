@@ -17,10 +17,7 @@
 https://github.com/user-attachments/assets/af2e87d9-cce1-4f2d-8d01-ab3ced029f6a
 
 <p align="center"><sub>A 76-second tour: a floorplan drawn from a picture, automations with their
-run traces and backtests, a dashboard written by Claude, and the network map.
-<a href="https://drive.google.com/file/d/1KpvxeGxAPnbWNuApyb4Dk17JDwGOYtEa/view?usp=share_link">Watch
-the full 3-minute tour</a> to also see setup, extensions, moving from Home Assistant, and
-helpers.</sub></p>
+run traces and backtests, a dashboard written by Claude, and the network map.</sub></p>
 
 ## What it does today
 
@@ -34,6 +31,17 @@ helpers.</sub></p>
   ([access](docs/specs/access.md)).
 - **API and command line:** programs use scoped tokens ([API](docs/specs/api.md)), and the same
   binary controls a running Irori ([CLI](docs/specs/cli.md)).
+
+<p align="center"><img src="assets/readme-network-map.gif" alt="The network map: 20 devices on Zigbee, Matter and ESPHome, with messages moving between them and Irori" width="720"></p>
+
+<p align="center"><sub>The network map of a home with 20 devices: Zigbee, Matter over Thread and
+Wi-Fi, and ESPHome. Each moving light is a message between two devices, or from a device to
+Irori.</sub></p>
+
+<p align="center"><img src="assets/readme-extensions.jpg" alt="The Extensions page: 13 protocol extensions, the Demo extension and Automations" width="600"></p>
+
+<p align="center"><sub>The Extensions page: 13 protocols, the Demo extension and Automations. Each
+one installs separately; none is compiled into the core.</sub></p>
 
 ## Install
 
