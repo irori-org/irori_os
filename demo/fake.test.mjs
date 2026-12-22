@@ -122,6 +122,18 @@ test("a switch switches, and a lock isn't in the demo yet", async () => {
   assert.equal((await command({ entity_id: "lock.foyer_door_lock", command: "unlock" })).status, 403);
 });
 
+test("the extensions are listed, and only the Demo one is installed", async () => {
+  const { window } = await page();
+  const catalog = await (await window.fetch("/api/catalog")).json();
+  assert.ok(catalog.length > 10);
+  assert.deepEqual(
+    catalog.filter((entry) => entry.installed).map((entry) => [entry.id, entry.state]),
+    [["demo", "running"]],
+  );
+  assert.ok(catalog.every((entry) => entry.official && entry.icon && !entry.busy));
+  assert.deepEqual(await (await window.fetch("/api/extensions/demo/log")).json(), { lines: [] });
+});
+
 test("everything else is refused, and nothing under /api reaches the network", async () => {
   const { window, passed, command } = await page();
   for (const [method, path] of [

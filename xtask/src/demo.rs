@@ -8,6 +8,18 @@ use anyhow::{Context as _, bail};
 /// Where it goes. Build output, so not in the repository.
 const OUT: &str = "demo/dist";
 
+/// What the demo needs of `extensions/official.toml`.
+#[derive(serde::Deserialize)]
+struct Official {
+    extension: Vec<OfficialExtension>,
+}
+
+#[derive(serde::Deserialize)]
+struct OfficialExtension {
+    id: String,
+    source: String,
+}
+
 /// Uses the UI `cargo xtask ui` built last.
 pub fn run() -> anyhow::Result<()> {
     let root = crate::ui::workspace_root();
@@ -53,12 +65,18 @@ fn build(root: &Path, out: &Path) -> anyhow::Result<()> {
         out.join("demo/snapshot.json"),
     )?;
     // The page loads an extension's icon as an image, which the fake can't answer.
-    let icons = out.join("api/extensions/demo");
-    std::fs::create_dir_all(&icons)?;
-    std::fs::copy(
-        root.join("extensions/demo/icon.svg"),
-        icons.join("icon.svg"),
-    )?;
+    let official: Official = toml::from_str(&std::fs::read_to_string(
+        root.join("extensions/official.toml"),
+    )?)?;
+    for extension in official.extension {
+        let icons = out.join("api/extensions").join(&extension.id);
+        std::fs::create_dir_all(&icons)?;
+        std::fs::copy(
+            root.join(&extension.source).join("icon.svg"),
+            icons.join("icon.svg"),
+        )
+        .with_context(|| format!("the icon of {}", extension.id))?;
+    }
     Ok(())
 }
 
@@ -139,6 +157,12 @@ mod tests {
         write("demo/fake.js", "1")?;
         write("demo/snapshot.json", "{}")?;
         write("extensions/demo/icon.svg", "<svg/>")?;
+        write("extensions/protocols/zigbee/icon.svg", "<svg/>")?;
+        write(
+            "extensions/official.toml",
+            "[[extension]]\nid = \"demo\"\nsource = \"extensions/demo\"\n\
+             [[extension]]\nid = \"zigbee\"\nsource = \"extensions/protocols/zigbee\"\n",
+        )?;
         let out = root.path().join("demo/dist");
         build(root.path(), &out)?;
         for file in [
@@ -147,6 +171,7 @@ mod tests {
             "app.js",
             "demo/snapshot.json",
             "api/extensions/demo/icon.svg",
+            "api/extensions/zigbee/icon.svg",
         ] {
             assert!(out.join(file).is_file(), "{file}");
         }

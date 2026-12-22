@@ -136,6 +136,11 @@
         return json({ ...snapshot.health, uptime_ms: Date.now() - started });
       case "GET /api/apps":
         return json(snapshot.apps);
+      case "GET /api/catalog":
+        return json(snapshot.catalog);
+      // The page reads the log of what's installed, to mark an extension that has trouble.
+      case "GET /api/extensions/demo/log":
+        return json({ lines: [] });
       case "POST /api/command":
         return carryOut(snapshot, await request.json());
       default:

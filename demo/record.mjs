@@ -83,6 +83,7 @@ try {
     // The boot id and the uptime belong to the run, not to the home.
     health: { ...(await ask("GET", "/api/health")), boot_id: "demo", uptime_ms: 0 },
     apps: await ask("GET", "/api/apps"),
+    catalog: await ask("GET", "/api/catalog"),
     home: await ask("GET", "/api/home"),
   };
   await writeFile(join(here, "snapshot.json"), `${JSON.stringify(snapshot, null, 1)}\n`);
