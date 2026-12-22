@@ -350,4 +350,4 @@ carry a `code`.
 | What a flow is, how it runs, its traces | [flows.md](flows.md) |
 | Push instead of polling for pages | The shell pushes. A page hears `changed` (§B4) |
 | Signing, approving permissions at install | C26 |
-| Engines receiving bus events from protocols | not planned; buttons and detections are `event.*` entities ([rules.md](rules.md) open question 3) |
+| Engines receiving bus events from protocols | not planned; use a state trigger on a button's `event.*` entity (the only kind that fires on every report, including the same value again), or on a camera's detection binary sensor with `to: true` (fires when it turns on) ([rules.md](rules.md) open question 3) |
