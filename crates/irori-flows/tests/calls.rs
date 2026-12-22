@@ -1488,3 +1488,211 @@ fn a_called_run_waits_for_its_caller_to_settle_after_a_restart() {
     assert_eq!(done.len(), 1);
     assert_eq!(done[0].outcome, Some(Outcome::Completed));
 }
+
+/// The home, with `gone` not back yet.
+fn home_without(gone: &str) -> Vec<EntityState> {
+    home()
+        .into_iter()
+        .map(|mut state| {
+            if state.entity_id == id(gone) {
+                state.availability = Availability::Unavailable;
+                state.state = None;
+            }
+            state
+        })
+        .collect()
+}
+
+/// `list` with `glow` turned off.
+fn arms_with_glow_off(wait: &str) -> Vec<Arm> {
+    let mut off = glow(wait);
+    off.enabled = false;
+    [off, motion_glow()]
+        .into_iter()
+        .map(|flow| Arm {
+            flow,
+            problems: Vec::new(),
+        })
+        .collect()
+}
+
+/// `motion_glow` waiting for `glow`, taken back at 110 with `gone` not back yet.
+fn settling_without(gone: &str) -> Engine {
+    let list = [glow("10m"), motion_glow()];
+    let mut engine = engine_on(&list);
+    change(&mut engine, flag(MOTION, true, 10));
+    let _ = effects(&mut engine, at(10));
+    let saved = kept(&mut engine, at(100));
+    let mut engine = engine_on(&list);
+    engine.load_states(home_without(gone));
+    engine.resume(saved, at(110));
+    engine.start(at(110));
+    engine
+}
+
+#[test]
+fn turning_off_a_called_flow_doesnt_send_its_settling_caller_on() {
+    let mut engine = settling_without(MOTION);
+    engine.set_flows(arms_with_glow_off("10m"), at(115));
+    let (calls, done) = effects(&mut engine, at(115));
+    assert!(calls.is_empty() && done.is_empty(), "{calls:?} {done:?}");
+
+    // The sensor is back: the caller goes on, by `error`, once.
+    change(&mut engine, flag(MOTION, true, 120));
+    let (calls, done) = effects(&mut engine, at(120));
+    assert_eq!(calls, [("switch.turn_off".to_owned(), None)]);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].outcome, Some(Outcome::Completed));
+
+    // Or it never comes back, and the 2 minutes run out.
+    let mut engine = settling_without(MOTION);
+    engine.set_flows(arms_with_glow_off("10m"), at(115));
+    engine.advance(at(229));
+    assert!(effects(&mut engine, at(229)).0.is_empty());
+    engine.advance(at(230));
+    let (calls, _) = effects(&mut engine, at(230));
+    assert_eq!(calls, [("switch.turn_off".to_owned(), None)]);
+}
+
+#[test]
+fn a_caller_goes_on_at_once_when_the_run_it_was_settling_for_is_turned_off() {
+    // Only `glow` uses the light, so with `glow` gone nothing is left to wait for.
+    let mut engine = settling_without(LIGHT);
+    assert!(effects(&mut engine, at(110)).0.is_empty());
+    engine.set_flows(arms_with_glow_off("10m"), at(115));
+    let (calls, done) = effects(&mut engine, at(115));
+    assert_eq!(calls, [("switch.turn_off".to_owned(), None)]);
+    assert_eq!(done.len(), 1);
+}
+
+#[test]
+fn a_resumed_repeat_waits_for_the_entity_its_until_reads() {
+    let caller = flow(json!({
+        "id": "until_guests", "name": "Until guests",
+        "nodes": {
+            "motion": { "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } },
+            "glow": { "type": "run", "flow": "glow", "inputs": { "level": 40 },
+                      "repeat": { "until": { "type": "state", "entity": GUESTS, "is": true },
+                                  "at_most": 3 } }
+        },
+        "wires": [["motion", "glow"]]
+    }));
+    let list = [glow("4m"), caller];
+    let mut engine = engine_on(&list);
+    change(&mut engine, flag(MOTION, true, 10));
+    let _ = effects(&mut engine, at(10));
+    let saved = kept(&mut engine, at(100));
+
+    let mut engine = engine_on(&list);
+    engine.load_states(home_without(GUESTS));
+    engine.resume(saved, at(300));
+    engine.start(at(300));
+    let (calls, done) = effects(&mut engine, at(300));
+    assert!(calls.is_empty() && done.is_empty(), "{calls:?} {done:?}");
+
+    change(&mut engine, flag(GUESTS, true, 310));
+    let (calls, done) = effects(&mut engine, at(310));
+    assert_eq!(calls, [("light.turn_off".to_owned(), None)]);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].outcome, Some(Outcome::Completed));
+}
+
+#[test]
+fn a_simulated_call_takes_the_path_a_live_one_does_at_a_join() {
+    let both = flow(json!({
+        "id": "both", "name": "Both", "callable": {},
+        "nodes": {
+            "called": { "type": "trigger", "trigger": { "type": "called" } },
+            "boot": { "type": "trigger", "trigger": { "type": "startup" } },
+            "moved": { "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } },
+            "all": { "type": "join", "mode": "all", "timeout": "5s" },
+            "on": { "type": "call", "service": "light.turn_on", "entity": LIGHT },
+            "off": { "type": "call", "service": "light.turn_off", "entity": LIGHT }
+        },
+        "wires": [["called", "all"], ["boot", "all"], ["moved", "all"], ["all", "on"],
+                  ["all:timeout", "off"]]
+    }));
+    let caller = flow(json!({
+        "id": "caller", "name": "Caller",
+        "nodes": {
+            "guests": { "type": "trigger", "trigger": { "type": "state", "entity": GUESTS, "to": true } },
+            "run": { "type": "run", "flow": "both" }
+        },
+        "wires": [["guests", "run"]]
+    }));
+    let services = |record: &RunRecord| -> Vec<String> {
+        record
+            .nested()
+            .iter()
+            .flat_map(|run| &run.steps)
+            .filter_map(|step| step.call.as_ref())
+            .map(|call| call.service.to_string())
+            .collect()
+    };
+
+    let mut engine = engine_on(&[both.clone(), caller.clone()]);
+    change(&mut engine, flag(GUESTS, true, 10));
+    let (mut calls, _) = effects(&mut engine, at(10));
+    engine.advance(at(20));
+    calls.extend(effects(&mut engine, at(20)).0);
+    assert_eq!(calls, [("light.turn_off".to_owned(), None)], "live");
+
+    let dry = sim::dry_run_with(
+        &caller,
+        &"guests".parse().expect("a node id"),
+        home(),
+        &BTreeMap::new(),
+        None,
+        at(10),
+        sim::With {
+            callees: std::slice::from_ref(&both),
+            inputs: BTreeMap::new(),
+        },
+    )
+    .expect("runs");
+    assert_eq!(services(&dry), ["light.turn_off"], "dry run");
+
+    // Motion in the window doesn't start `both` by itself, which would turn the call away.
+    let history = BTreeMap::from([
+        (
+            id(GUESTS),
+            vec![flag(GUESTS, false, 0), flag(GUESTS, true, 10)],
+        ),
+        (
+            id(MOTION),
+            vec![flag(MOTION, false, 0), flag(MOTION, true, 9)],
+        ),
+    ]);
+    let (runs, _) = sim::backtest_with(&caller, &history, &home(), None, at(60), &[both]);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(services(&runs[0]), ["light.turn_off"], "backtest");
+}
+
+#[test]
+fn a_circle_that_reaches_a_join_twice_by_one_wire_doesnt_leave_the_run_stuck() {
+    let twice = flow(json!({
+        "id": "twice", "name": "Twice",
+        "nodes": {
+            "motion": { "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } },
+            "start": { "type": "set", "name": "count", "expr": "0" },
+            "add": { "type": "set", "name": "count", "expr": "var('count') + 1" },
+            "more": { "type": "gate", "condition": { "type": "expr", "expr": "var('count') < 2" } },
+            "all": { "type": "join", "mode": "all", "timeout": "5s" },
+            "on": { "type": "call", "service": "light.turn_on", "entity": LIGHT }
+        },
+        "wires": [["motion", "start"], ["start", "add"], ["add", "more"], ["add", "all"],
+                  ["more:yes", "add"], ["more:no", "all"], ["all", "on"]]
+    }));
+    let mut engine = engine_on(&[twice]);
+    for seconds in [10, 30] {
+        change(&mut engine, flag(MOTION, true, seconds));
+        let (calls, done) = effects(&mut engine, at(seconds));
+        assert_eq!(calls, [("light.turn_on".to_owned(), None)]);
+        assert_eq!(done.len(), 1, "the run ends, so the next firing starts one");
+        assert_eq!(done[0].outcome, Some(Outcome::Completed));
+        assert!(done[0].steps.iter().any(|step| {
+            step.note.as_deref() == Some("a path from the same step is already waiting here")
+        }));
+        change(&mut engine, flag(MOTION, false, seconds + 10));
+    }
+}

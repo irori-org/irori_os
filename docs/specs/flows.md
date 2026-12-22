@@ -205,7 +205,8 @@ of another flow runs it:
    - `all`: waits until a token has come in on **every** incoming wire, then passes one token.
      `timeout` fires the `timeout` port instead. If every other token of the run has ended and
      the join can never complete, it gives up at once through `timeout` — the trace names the
-     path that didn't arrive.
+     path that didn't arrive. A second token on a wire that already has one waiting here (a
+     circle before the join sent it) ends there, and the trace says so.
 5. The run ends when no token is left: `completed`, or `error` if a token ended at an unwired
    `error` port, or `stopped` by a `stop` node. A run takes at most **256 steps**; the 257th ends
    it with `error` ("too many steps"), a guard against fan-out and circles gone round too often. A run
@@ -434,7 +435,9 @@ extension back, or the power coming back.
   waiting for it counts as waiting. At the next start they go on together, or end together if
   any of them can't (each record saying why, the called ones inside their callers' steps). They
   also settle together: none goes on until every one of them has its entities back (or the 2
-  minutes are up), and if any still can't arm by then, they all end `interrupted`. A run
+  minutes are up), and if any still can't arm by then, they all end `interrupted`. If a called
+  run ends meanwhile (its flow is turned off), its caller takes `error` only once the rest have
+  settled. A run
   waiting for a called run that isn't in the file ends `interrupted` too. A stop with warning
   that finds any of them calling ends them all.
 - A file from before runs could be resumed holds the records alone: those runs end `interrupted`.
@@ -457,6 +460,7 @@ extension back, or the power coming back.
   dry run, so a wait whose condition doesn't already hold ends in `timeout`, and the result says
   that it *assumed nothing changed* — "light off after 10m" there is not a prediction. The flows
   its `run` steps reach run dry with it, as they are saved, from their `called` trigger only.
+  Their other triggers don't fire, but a `join` still counts the wires from them, as it does live.
 - A callable flow fired at its `called` trigger, live or dry, takes `inputs` (name → value), as a
   `run` step gives them.
 

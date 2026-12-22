@@ -29,7 +29,7 @@ use std::hash::{Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use irori_flow_types::trace::{AbortReason, Outcome, RunRecord};
-use irori_flow_types::{Condition, Flow, Node, NodeId, Trigger, WaitUntil, Wire};
+use irori_flow_types::{Condition, Flow, Node, NodeId, Repeat, Trigger, WaitUntil, Wire};
 use irori_rules::clock;
 use irori_types::RuleId;
 use irori_types::{Availability, ContextId, EntityId, Timestamp};
@@ -275,7 +275,11 @@ fn entities_of(flow: &Flow) -> BTreeSet<EntityId> {
             } => {
                 out.insert(entity.clone());
             }
-            Node::Gate { condition: c } => condition(c, &mut out),
+            Node::Gate { condition: c }
+            | Node::Run {
+                repeat: Some(Repeat::Until { until: c, .. }),
+                ..
+            } => condition(c, &mut out),
             Node::Switch { cases } => {
                 for c in cases {
                     condition(c, &mut out);
@@ -786,6 +790,36 @@ impl Engine {
         for (run_id, settle) in settles {
             self.release(&run_id, settle, now);
         }
+        // Paths sent on meanwhile were held back (`drive`).
+        for id in self.tree(root) {
+            if let Some(run) = self.runs.get(&id) {
+                self.ready.extend(
+                    run.tokens
+                        .iter()
+                        .filter(|(_, token)| token.doing == Doing::Ready)
+                        .map(|(token, _)| (id.clone(), *token)),
+                );
+            }
+        }
+    }
+
+    /// The runs still settling.
+    pub(super) fn settling(&self) -> Vec<ContextId> {
+        self.runs
+            .iter()
+            .filter(|(_, run)| run.settle.is_some())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Whether any run of the tree `run` is part of is still settling: none of it goes on.
+    pub(super) fn tree_settling(&self, run: &ContextId) -> bool {
+        let settling = self.settling();
+        if settling.is_empty() {
+            return false;
+        }
+        let root = self.root_of(run);
+        settling.iter().any(|id| self.root_of(id) == root)
     }
 
     /// A resumed run is done settling: what it waits for counts again, and what fell due goes
@@ -814,7 +848,7 @@ impl Engine {
 
     /// Releases the trees of `done`, runs that have just finished settling, whose every run
     /// has too.
-    fn release_settled(&mut self, done: Vec<ContextId>, now: Timestamp) {
+    pub(super) fn release_settled(&mut self, done: Vec<ContextId>, now: Timestamp) {
         let roots: BTreeSet<ContextId> = done.iter().map(|id| self.root_of(id)).collect();
         let mut released = false;
         for root in roots {

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use irori_flow_types::trace::{Outcome, RunRecord, TestKind};
-use irori_flow_types::{Flow, Node, NodeId, Port, Trigger};
+use irori_flow_types::{Flow, NodeId, Port};
 use irori_types::{Availability, EntityId, EntityState, State, Timestamp, Typed};
 
 use irori_rules::clock::Place;
@@ -72,7 +72,7 @@ pub fn dry_run_with(
     }
     engine.load_states(states.into_values());
     let id = flow.id.clone();
-    engine.set_flows(arms(flow, with.callees), now);
+    load(&mut engine, flow, with.callees, now);
     let started = engine
         .fire_with(&id, trigger, Some(TestKind::Dry), None, with.inputs, now)?
         .ok_or_else(|| "the flow's mode did not start a run".to_owned())?;
@@ -85,44 +85,23 @@ pub fn dry_run_with(
     Ok(record)
 }
 
-/// `flow` to run, and the flows it calls as a dry run or a backtest has them: only their
-/// `called` trigger, so nothing but a `run` step starts them.
-fn arms(flow: Flow, callees: &[Flow]) -> Vec<Arm> {
-    let mut arms = vec![Arm {
-        flow,
-        problems: Vec::new(),
-    }];
-    for callee in callees {
-        if callee.id == arms[0].flow.id {
-            continue;
-        }
-        let mut callee = callee.clone();
-        let others: Vec<NodeId> = callee
-            .nodes
-            .iter()
-            .filter(|(_, node)| {
-                node.is_trigger()
-                    && !matches!(
-                        node,
-                        Node::Trigger {
-                            trigger: Trigger::Called {}
-                        }
-                    )
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for other in &others {
-            callee.nodes.remove(other);
-        }
-        callee
-            .wires
-            .retain(|wire| !others.contains(&wire.from.node));
-        arms.push(Arm {
-            flow: callee,
+/// Puts `flow` and the flows it calls in `engine`. Nothing but a `run` step starts the called
+/// ones: their other triggers stay, for a join to count, but don't fire.
+fn load(engine: &mut Engine, flow: Flow, callees: &[Flow], now: Timestamp) {
+    let callees: Vec<Flow> = callees
+        .iter()
+        .filter(|callee| callee.id != flow.id)
+        .cloned()
+        .collect();
+    engine.only_when_called(callees.iter().map(|callee| callee.id.clone()));
+    let arms = std::iter::once(flow)
+        .chain(callees)
+        .map(|flow| Arm {
+            flow,
             problems: Vec::new(),
-        });
-    }
-    arms
+        })
+        .collect();
+    engine.set_flows(arms, now);
 }
 
 /// Replays `history` — each entity's states, oldest first — through `flow`, and answers the
@@ -188,7 +167,7 @@ pub fn backtest_with(
     engine.load_states(initial);
     engine.set_place(place, start);
     let id = flow.id.clone();
-    engine.set_flows(arms(flow, callees), start);
+    load(&mut engine, flow, callees, start);
     let replayed = changes.len();
     let mut records = Vec::new();
     for (at, state) in changes {

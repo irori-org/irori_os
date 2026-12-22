@@ -124,6 +124,15 @@ struct Loaded {
     /// it had (a restart, a device reconnecting), not because the value changed.
     back: BTreeSet<NodeId>,
     queue: VecDeque<Firing>,
+    /// Only a `run` step starts it ([`Engine::only_when_called`]).
+    called_only: bool,
+}
+
+impl Loaded {
+    /// Whether its own triggers start runs.
+    fn fires(&self) -> bool {
+        self.armed == Armed::Armed && !self.called_only
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -259,6 +268,9 @@ pub struct Engine {
     next_timer: u64,
     /// Calls are recorded as done instead of asked for (dry runs, backtests).
     dry: bool,
+    /// Flows that only a `run` step starts here, whatever other triggers they have: the ones
+    /// a simulated flow calls ([`Engine::only_when_called`]).
+    called_only: BTreeSet<RuleId>,
     /// Lock and alarm codes, by name, from `secrets.toml`. Only ever put into a call as it's
     /// sent: a trace, a saved run and a note keep the name.
     codes: BTreeMap<String, String>,
@@ -289,6 +301,7 @@ impl Engine {
             next_call: 0,
             next_timer: 0,
             dry: false,
+            called_only: BTreeSet::new(),
             codes: BTreeMap::new(),
         }
     }
@@ -297,6 +310,13 @@ impl Engine {
     /// reads them: nothing it does is sent, so a code stands in.
     pub fn set_codes(&mut self, codes: BTreeMap<String, String>) {
         self.codes = codes;
+    }
+
+    /// Keeps the triggers of these flows from firing by themselves; a `run` step still starts
+    /// them. The flows stay whole, so a join counts the same wires as in the live flow. Call it
+    /// before [`Engine::set_flows`].
+    pub fn only_when_called(&mut self, flows: impl IntoIterator<Item = RuleId>) {
+        self.called_only = flows.into_iter().collect();
     }
 
     /// An engine whose calls are recorded instead of made.
@@ -358,7 +378,7 @@ impl Engine {
         let watching: Vec<(RuleId, NodeId, Vec<EntityId>)> = self
             .flows
             .iter()
-            .filter(|(_, loaded)| loaded.armed == Armed::Armed)
+            .filter(|(_, loaded)| loaded.fires())
             .filter_map(|(id, loaded)| {
                 let triggers: Vec<(&NodeId, &EntityId)> = loaded
                     .flow
@@ -446,7 +466,7 @@ impl Engine {
         let due: Vec<(Timestamp, RuleId, NodeId)> = self
             .flows
             .iter()
-            .filter(|(_, loaded)| loaded.armed == Armed::Armed)
+            .filter(|(_, loaded)| loaded.fires())
             .flat_map(|(id, loaded)| {
                 let place = &place;
                 loaded.flow.nodes.iter().filter_map(move |(node, kind)| {
@@ -507,9 +527,11 @@ impl Engine {
             if same && !was_armed && armed == Armed::Armed {
                 armed_now.push(id.clone());
             }
+            let called_only = self.called_only.contains(&id);
             next.insert(
                 id,
                 Loaded {
+                    called_only,
                     flow: Arc::new(flow),
                     version,
                     armed,
@@ -550,7 +572,7 @@ impl Engine {
         let startups: Vec<(RuleId, NodeId)> = self
             .flows
             .iter()
-            .filter(|(_, loaded)| loaded.armed == Armed::Armed)
+            .filter(|(_, loaded)| loaded.fires())
             .flat_map(|(id, loaded)| {
                 loaded
                     .flow
@@ -609,7 +631,7 @@ impl Engine {
         let holding: Vec<(RuleId, NodeId, Trigger)> = self
             .flows
             .iter()
-            .filter(|(_, loaded)| loaded.armed == Armed::Armed)
+            .filter(|(_, loaded)| loaded.fires())
             .flat_map(|(id, loaded)| {
                 loaded
                     .flow
@@ -868,7 +890,7 @@ impl Engine {
         let watching: Vec<(RuleId, NodeId, Trigger)> = self
             .flows
             .iter()
-            .filter(|(_, loaded)| loaded.armed == Armed::Armed)
+            .filter(|(_, loaded)| loaded.fires())
             .flat_map(|(id, loaded)| {
                 loaded
                     .flow
@@ -1717,7 +1739,14 @@ impl Engine {
 
     /// Runs every token that's ready, then ends the runs that have nothing left.
     fn drive(&mut self, now: Timestamp) {
+        // The last run a tree was settling for may have ended (its flow turned off).
+        self.release_settled(self.settling(), now);
         while let Some((run_id, token_id)) = self.ready.pop_front() {
+            // A path sent on while its tree settles, by a called run that was ended, waits
+            // with the rest of the tree: `release_tree` puts it back in the queue.
+            if self.tree_settling(&run_id) {
+                continue;
+            }
             self.step(&run_id, token_id, now);
         }
         let idle: Vec<ContextId> = self
@@ -2414,6 +2443,18 @@ impl Engine {
                 // arriving now ends here, rather than sending the run on a second time.
                 self.with_step(run_id, token_id, |step| {
                     step.note = Some("arrived after the join had already gone on".into());
+                });
+                self.end_token(run_id, token_id, now);
+            }
+            JoinMode::All
+                if via
+                    .as_ref()
+                    .is_some_and(|via| join.arrived.contains_key(via)) =>
+            {
+                // A circle before the join sent a second path along the same wire. One is
+                // enough, and only one can be parked for it.
+                self.with_step(run_id, token_id, |step| {
+                    step.note = Some("a path from the same step is already waiting here".into());
                 });
                 self.end_token(run_id, token_id, now);
             }
