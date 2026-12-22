@@ -12,7 +12,7 @@
 </p>
 
 > An irori is the sunken hearth at the center of a traditional Japanese home: one small fire the
-> whole household gathers around. Irori wants to be that for the smart home.
+> whole household gathers around.
 
 ## What it does today
 
