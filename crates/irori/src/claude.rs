@@ -316,10 +316,14 @@ pub struct Run {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
     Text(String),
+    /// The answer stopped at its length limit (`stop_reason: max_tokens`).
+    CutOff,
     Done {
         /// The words of the whole answer, for when none were streamed.
         text: String,
         failed: bool,
+        /// Whether the answer stopped at its length limit rather than because it was done.
+        cut_off: bool,
         /// Tokens read and written, as Claude Code counted them.
         prompt: Option<u64>,
         output: Option<u64>,
@@ -414,9 +418,11 @@ impl Run {
                     self.streamed = true;
                     return Ok(Some(Event::Text(text)));
                 }
+                Some(Event::CutOff) => return Ok(Some(Event::CutOff)),
                 Some(Event::Done {
                     text,
                     failed,
+                    cut_off,
                     prompt,
                     output,
                 }) => {
@@ -425,6 +431,7 @@ impl Run {
                     return Ok(Some(Event::Done {
                         text,
                         failed,
+                        cut_off,
                         prompt,
                         output,
                     }));
@@ -441,6 +448,10 @@ fn parse_line(line: &str) -> Option<Event> {
     match value.get("type")?.as_str()? {
         "stream_event" => {
             let event = value.get("event")?;
+            if event.get("type")?.as_str()? == "message_delta" {
+                let stop = event.get("delta")?.get("stop_reason")?.as_str()?;
+                return (stop == "max_tokens").then_some(Event::CutOff);
+            }
             if event.get("type")?.as_str()? != "content_block_delta" {
                 return None;
             }
@@ -470,6 +481,7 @@ fn parse_line(line: &str) -> Option<Event> {
                     .and_then(Value::as_bool)
                     .unwrap_or(false)
                     || value.get("subtype").and_then(Value::as_str) != Some("success"),
+                cut_off: value.get("stop_reason").and_then(Value::as_str) == Some("max_tokens"),
                 prompt: read
                     .iter()
                     .any(Option::is_some)
@@ -888,6 +900,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"The hall."
             Some(Event::Done {
                 text: String::new(),
                 failed: false,
+                cut_off: false,
                 prompt: Some(15),
                 output: Some(3)
             })
@@ -1029,5 +1042,22 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"The hall."
         assert!(text.contains("- read_flow: Reads one flow."));
         assert!(text.contains("id (required): The flow's id."));
         assert!(text.contains("<user>\nHi\n</user>"));
+    }
+
+    #[test]
+    fn an_answer_stopped_at_its_length_limit_is_told() {
+        let delta = r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}}"#;
+        assert_eq!(parse_line(delta), Some(Event::CutOff));
+        let done = r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"}}}"#;
+        assert_eq!(parse_line(done), None);
+        let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"","stop_reason":"max_tokens"}"#;
+        assert!(matches!(
+            parse_line(result),
+            Some(Event::Done {
+                cut_off: true,
+                failed: false,
+                ..
+            })
+        ));
     }
 }

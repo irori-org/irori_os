@@ -2258,25 +2258,14 @@ async fn complete(
             model,
             effort,
         } => {
-            let mut body = json!({
-                "model": model,
-                "stream": true,
-                "messages": openai_messages(conversation),
-            });
-            if let Some(effort) = effort {
-                body["reasoning_effort"] = json!(effort);
-            }
-            // Only where it is known to be understood: an endpoint that merely speaks the
-            // same shape may refuse a field it has not heard of.
-            if url.starts_with("https://api.openai.com/") || url.starts_with("https://api.x.ai/") {
-                body["stream_options"] = json!({ "include_usage": true });
-            }
-            if let Some((scope, drawing, owner)) = tools_for {
-                body["tools"] = openai_tools(scope, drawing, owner);
-            }
-            if think_less && url.starts_with("https://api.x.ai/") {
-                body["reasoning_effort"] = json!("low");
-            }
+            let body = openai_body(
+                url,
+                model,
+                effort.as_deref(),
+                conversation,
+                tools_for,
+                think_less,
+            );
             (client.post(url).bearer_auth(key).json(&body), key.as_str())
         }
         Provider::Anthropic {
@@ -2285,28 +2274,7 @@ async fn complete(
             model,
             effort,
         } => {
-            let mut body = json!({
-                "model": model,
-                // A whole floor is a long list of walls: drawing gets room to finish one.
-                // A whole dashboard, a page with its script, longer still.
-                "max_tokens": match tools_for {
-                    // A page of 30 KB, full of icons, came to more than 16,000 and was cut off.
-                    Some((scope, _, _)) if writes_dashboard(scope) => 32_000,
-                    Some((_, true, _)) => 4096,
-                    _ => 1024,
-                },
-                "stream": true,
-                "system": conversation.system,
-                "messages": anthropic_messages(conversation),
-            });
-            if let Some(effort) = effort {
-                body["output_config"] = json!({ "effort": effort });
-                // Thinking is counted in the answer's length, so an effort needs more of it.
-                body["max_tokens"] = json!(16_000);
-            }
-            if let Some((scope, drawing, owner)) = tools_for {
-                body["tools"] = anthropic_tools(scope, drawing, owner);
-            }
+            let body = anthropic_body(model, effort.as_deref(), conversation, tools_for);
             (
                 client
                     .post(url)
@@ -2489,6 +2457,72 @@ async fn complete(
     } else {
         Ok((Outcome::Tools { said: text, calls }, used))
     }
+}
+
+/// What an OpenAI-shaped endpoint is sent.
+fn openai_body(
+    url: &str,
+    model: &str,
+    effort: Option<&str>,
+    conversation: &Conversation,
+    tools_for: Option<(&str, bool, bool)>,
+    think_less: bool,
+) -> Value {
+    let mut body = json!({
+        "model": model,
+        "stream": true,
+        "messages": openai_messages(conversation),
+    });
+    if let Some(effort) = effort {
+        body["reasoning_effort"] = json!(effort);
+    }
+    // Only where it is known to be understood: an endpoint that merely speaks the
+    // same shape may refuse a field it has not heard of.
+    if url.starts_with("https://api.openai.com/") || url.starts_with("https://api.x.ai/") {
+        body["stream_options"] = json!({ "include_usage": true });
+    }
+    if let Some((scope, drawing, owner)) = tools_for {
+        body["tools"] = openai_tools(scope, drawing, owner);
+    }
+    // Asked to think less only when the person did not choose an effort.
+    if think_less && effort.is_none() && url.starts_with("https://api.x.ai/") {
+        body["reasoning_effort"] = json!("low");
+    }
+    body
+}
+
+/// What Anthropic is sent.
+fn anthropic_body(
+    model: &str,
+    effort: Option<&str>,
+    conversation: &Conversation,
+    tools_for: Option<(&str, bool, bool)>,
+) -> Value {
+    let mut body = json!({
+        "model": model,
+        // A whole floor is a long list of walls: drawing gets room to finish one.
+        // A whole dashboard, a page with its script, longer still.
+        "max_tokens": match tools_for {
+            // A page of 30 KB, full of icons, came to more than 16,000 and was cut off.
+            Some((scope, _, _)) if writes_dashboard(scope) => 32_000,
+            Some((_, true, _)) => 4096,
+            _ => 1024,
+        },
+        "stream": true,
+        "system": conversation.system,
+        "messages": anthropic_messages(conversation),
+    });
+    if let Some(effort) = effort {
+        body["output_config"] = json!({ "effort": effort });
+        // Thinking is counted in the answer's length, so an effort needs at least
+        // 16,000. A dashboard keeps its larger room.
+        let room = body["max_tokens"].as_u64().unwrap_or(0).max(16_000);
+        body["max_tokens"] = json!(room);
+    }
+    if let Some((scope, drawing, owner)) = tools_for {
+        body["tools"] = anthropic_tools(scope, drawing, owner);
+    }
+    body
 }
 
 /// Puts a dashboard's files written in the answer's words into the `propose_dashboard` call
@@ -2694,6 +2728,8 @@ async fn complete_claude(
     let mut splitter = claude::Splitter::default();
     let mut text = String::new();
     let mut counted = (None, None);
+    // Whether the answer stopped at its length limit rather than because it was done.
+    let mut cut_off = false;
     // A dashboard's files written in the answer's words, as in `complete`.
     let mut blocks = tools_for
         .filter(|(scope, _, _)| writes_dashboard(scope))
@@ -2722,9 +2758,11 @@ async fn complete_claude(
             // With no tools on offer, a block that looks like a call is part of the answer.
             claude::Event::Text(delta) if tools.is_none() => show(delta, &mut text).await?,
             claude::Event::Text(delta) => show(splitter.push(&delta), &mut text).await?,
+            claude::Event::CutOff => cut_off = true,
             claude::Event::Done {
                 text: whole,
                 failed,
+                cut_off: stopped,
                 prompt,
                 output,
             } => {
@@ -2743,6 +2781,7 @@ async fn complete_claude(
                 };
                 show(whole, &mut text).await?;
                 counted = (prompt, output);
+                cut_off |= stopped;
             }
         }
     }
@@ -2765,7 +2804,17 @@ async fn complete_claude(
     if tools_for.is_none() {
         calls.clear();
     }
-    with_written(&mut calls, &written, tools_for, false);
+    if cut_off {
+        tracing::warn!(
+            scope = tools_for.map(|(scope, _, _)| scope),
+            "a Claude Code answer was cut off at its length limit"
+        );
+    }
+    with_written(&mut calls, &written, tools_for, cut_off);
+    // Files that stop in the middle are not drafted, as with the other connections.
+    if cut_off {
+        mark_cut_off(&mut calls);
+    }
     let about = conversation.about();
     let prompt = counted
         .0
@@ -5759,6 +5808,74 @@ mod tests {
                 .iter()
                 .all(|one| one.model.is_empty() && one.detail.is_empty())
         );
+    }
+
+    #[test]
+    fn a_chosen_effort_is_not_overridden_for_a_dashboard() {
+        let conversation = Conversation::from_turns("You are the assistant.", &[], "A hall page.");
+        let board = Some(("dashboard:hall", false, true));
+        let grok = "https://api.x.ai/v1/chat/completions";
+        // Without a choice, a dashboard asks Grok to think less.
+        let body = openai_body(grok, "grok-4.7", None, &conversation, board, true);
+        assert_eq!(body["reasoning_effort"], "low");
+        // With one, the choice stands.
+        let body = openai_body(grok, "grok-4.7", Some("high"), &conversation, board, true);
+        assert_eq!(body["reasoning_effort"], "high");
+        // A dashboard keeps its larger room, with or without an effort.
+        let model = "claude-opus-5-5";
+        let body = anthropic_body(model, None, &conversation, board);
+        assert_eq!(body["max_tokens"], 32_000);
+        let body = anthropic_body(model, Some("high"), &conversation, board);
+        assert_eq!(body["max_tokens"], 32_000);
+        assert_eq!(body["output_config"]["effort"], "high");
+        // Elsewhere an effort raises the room to 16,000.
+        let body = anthropic_body(model, None, &conversation, None);
+        assert_eq!(body["max_tokens"], 1024);
+        let body = anthropic_body(model, Some("low"), &conversation, None);
+        assert_eq!(body["max_tokens"], 16_000);
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::unwrap_used)]
+    #[tokio::test]
+    async fn claude_code_cut_off_in_a_file_drafts_nothing_whole() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = stand_in(dir.path());
+        // Starts the page and stops at its length limit inside it.
+        let line = |value: Value| format!("printf '%s\\n' '{value}'\n");
+        let script = format!(
+            "#!/bin/sh\ncat > /dev/null\n{}{}{}",
+            line(
+                json!({"type": "stream_event", "event": {"type": "content_block_delta",
+                "delta": {"type": "text_delta", "text": "```file:index.html\n<button data-"}}})
+            ),
+            line(
+                json!({"type": "stream_event", "event": {"type": "message_delta",
+                "delta": {"stop_reason": "max_tokens"}}})
+            ),
+            line(
+                json!({"type": "result", "subtype": "success", "is_error": false,
+                "result": "", "stop_reason": "max_tokens"})
+            ),
+        );
+        settings.path = dir.path().join("stops");
+        std::fs::write(&settings.path, script).unwrap();
+        std::fs::set_permissions(&settings.path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let conversation = Conversation::from_turns("You are the assistant.", &[], "A hall page.");
+        let (tx, _rx) = mpsc::channel(64);
+        let tools = Some(("dashboard:hall", false, true));
+        let (outcome, _) = complete_claude(&settings, &conversation, tools, &tx)
+            .await
+            .unwrap();
+        let Outcome::Tools { calls, .. } = outcome else {
+            panic!("the files make a call");
+        };
+        assert_eq!(calls.len(), 1);
+        let args: Value = serde_json::from_str(&calls[0].arguments).unwrap();
+        // Marked, so that the call is refused and nothing is drafted from half a page.
+        assert_eq!(args[CUT_OFF], true, "{args}");
+        assert_eq!(args[IRORI_MADE], true, "{args}");
     }
 
     #[cfg(unix)]
