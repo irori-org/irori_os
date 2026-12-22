@@ -459,9 +459,13 @@ would run differently from the whole one Home Assistant keeps running. What tran
   `else`, or `else` straight on without one), `if` a `gate` (`then` after `yes`, `else` after
   `no`, or `no` straight on), and the paths meet again at the step after (F4). `parallel`
   starts every branch at once and waits for all of them at a `join` (`all`, with a 7-day
-  timeout, after which it goes on anyway; a branch that splits meets itself at a `join` `first`
-  before it); a `condition` or `stop` inside a branch is refused, as whether the other
-  branches go on differs. `sequence` reads its steps in place. Variables with a fixed value
+  timeout whose port is not wired; a branch that splits meets itself at a `join` `first`
+  before it). A branch that ends the automation (a wait with `continue_on_timeout: false` that
+  times out, a call that fails) leaves the join to give up, so the run ends there once the other
+  branches are done, as in Home Assistant. A `condition` or `stop` inside a branch is refused, as whether the other
+  branches go on differs. `sequence` reads its steps in place. A `condition` step that does not
+  hold inside a `choose` option, an `if` branch or a `sequence` ends only those steps: its `no`
+  goes on to the step after the block. Elsewhere it ends the run. Variables with a fixed value
   (a number, true or false, text), the automation's own and a `variables` step's, become `set`
   steps, the automation's right after its triggers. One worked out by a template is refused
   in a step and left out of the automation's own. A setting the import
@@ -474,10 +478,14 @@ would run differently from the whole one Home Assistant keeps running. What tran
   template that is one `{{ … }}` made of numbers, quoted text, `true`/`false`;
   `states('…') | float` (as `num()`); `states('…')` compared with `==` to a state, and
   `is_state('…', state or [states])` (each state as a state condition reads it: `on()`,
-  `num() ==` or `text() ==`); `now().hour` and `now().minute`; a variable set to a fixed value
+  `num() ==` or `text() ==`; not for an `event` entity, whose state in Home Assistant is a
+  time); `now().hour` and `now().minute`; a variable set to a fixed value
   (`var()`); `and`, `or`, `not`, comparisons, `+ - * /` and parentheses. Refused: a default for
-  an unavailable entity (`float(0)`) and `not` or `!=` on what an entity reports, since while
-  it is unavailable Home Assistant's would hold and Irori's would not (rules.md K5); `int`, which
+  an unavailable entity (`float(0)`) and `not`, `!=` or a comparison with true or false on what an entity
+  reports, since while it is unavailable Home Assistant's would hold and Irori's would not
+  (rules.md K5); `or` after an entity's number, since while it is unavailable Home Assistant's
+  template fails and Irori's would go on to the other side; `/` by anything but a number other
+  than 0; `int`, which
   drops the fraction; `trigger.*`, `states.x.y`, `{% … %}`, other functions and filters. A
   template trigger, and a template anywhere else (a service call's settings, say), is still
   refused.
@@ -497,7 +505,9 @@ events on Home Assistant's event bus (`event` triggers), calls on a whole area o
 state condition's `for`. Scripts and `repeat` wait for flows that call flows (#151), and a
 light command (`light.turn_on` and the like) to an entity Irori has as a switch waits for a switch
 to be given the light kind (#153): a check says `waiting`, not `refused`. Parts switched off in Home Assistant are left out, as they do nothing
-there either.
+there either; one whose `enabled` is a template is refused. When a part can't come over, the
+steps inside it (both branches of an `if`, every option of a `choose`, the body of a `repeat`) are
+still read, so that a check names every reason and entity.
 
 ---
 

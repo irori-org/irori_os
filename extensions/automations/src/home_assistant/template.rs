@@ -466,12 +466,21 @@ impl Build<'_, '_> {
                 return self.is_state(&ha, &[wanted]);
             }
         }
+        // Dividing by zero is an error in Home Assistant and not in Irori.
+        if op == "/" && !matches!(right, Ast::Num(n) if n.parse::<f64>().is_ok_and(|n| n != 0.0)) {
+            return Err("`/` by anything but a number other than 0".to_owned());
+        }
         let left = self.emit(left)?;
         let right = self.emit(right)?;
         match op {
             "&&" | "||" => {
                 if left.ty != Ty::Bool || right.ty != Ty::Bool {
                     return Err("`and`/`or` on values that are not true or false".to_owned());
+                }
+                if op == "||" && left.expr.contains("num('") {
+                    return Err("`or` after an entity's number (while it is unavailable, Home \
+                                Assistant's template fails and Irori's would go on to the other side)"
+                        .to_owned());
                 }
                 Ok(Typed::of(
                     format!("({}) {op} ({})", left.expr, right.expr),
@@ -496,11 +505,13 @@ impl Build<'_, '_> {
                 if left.ty != right.ty {
                     return Err(format!("`{op}` on values of different kinds"));
                 }
-                if op == "!=" && (reads_entity(&left.expr) || reads_entity(&right.expr)) {
+                if (op == "!=" || left.ty == Ty::Bool)
+                    && (reads_entity(&left.expr) || reads_entity(&right.expr))
+                {
                     return Err(UNAVAILABLE_NOT.to_owned());
                 }
                 Ok(Typed::of(
-                    format!("{} {op} {}", left.expr, right.expr),
+                    format!("{} {op} {}", grouped(&left.expr), grouped(&right.expr)),
                     Ty::Bool,
                 ))
             }
@@ -509,7 +520,7 @@ impl Build<'_, '_> {
                     return Err(format!("`{op}` on values that are not numbers"));
                 }
                 Ok(Typed::of(
-                    format!("{} {op} {}", left.expr, right.expr),
+                    format!("{} {op} {}", grouped(&left.expr), grouped(&right.expr)),
                     Ty::Bool,
                 ))
             }
@@ -555,6 +566,13 @@ impl Build<'_, '_> {
 
     /// Whether Home Assistant's `ha` is in any of `states`, as an expression.
     fn is_state(&mut self, ha: &str, states: &[String]) -> Result<Typed, String> {
+        // Its state is the time of the last press in Home Assistant, and the type in Irori.
+        if ha.starts_with("event.") {
+            self.entity(ha);
+            return Err(format!(
+                "the state of `{ha}` (in Home Assistant it is the time of its last event, not the event's type)"
+            ));
+        }
         let Some(entity) = self.entity(ha).cloned() else {
             return Err(format!("`{ha}`"));
         };
@@ -583,6 +601,16 @@ impl Build<'_, '_> {
     }
 }
 
+/// An operand of a comparison, in parentheses when it is more than one value: every operator is
+/// written with spaces around it.
+fn grouped(expr: &str) -> String {
+    if expr.contains(' ') {
+        format!("({expr})")
+    } else {
+        expr.to_owned()
+    }
+}
+
 /// `a.b.c`, when that is all `ast` is.
 fn dotted(ast: &Ast) -> Option<String> {
     match ast {
@@ -593,7 +621,7 @@ fn dotted(ast: &Ast) -> Option<String> {
 }
 
 /// Why `not` and `!=` on what an entity reports are refused.
-const UNAVAILABLE_NOT: &str = "`not` or `!=` on an entity's state (while it is unavailable, \
+const UNAVAILABLE_NOT: &str = "`not`, `!=` or a comparison with true or false on an entity's state (while it is unavailable, \
  Home Assistant's would hold and Irori's would not)";
 
 /// Whether an expression reads an entity: one that is unavailable makes it not hold.

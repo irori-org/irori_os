@@ -825,7 +825,6 @@ fn parallel_branches_meet_at_a_join() {
             ["do_1", "together_1"],
             ["merge_1", "together_1"],
             ["together_1", "do_3"],
-            ["together_1:timeout", "do_3"],
         ])
     );
     // A condition or a stop in a branch is refused: whether the others go on is not settled.
@@ -949,11 +948,16 @@ fn a_simple_template_condition_comes_over_as_an_expression() {
         ("{{ now().hour >= 22 }}", "hour() >= 22"),
         (
             "{{ states('sensor.hall_lux')|float < limit - 5 }}",
-            "num('sensor.hall_lux') < (var('limit')) - (5)",
+            "num('sensor.hall_lux') < ((var('limit')) - (5))",
         ),
         (
-            "{{ is_state('event.hall_button', ['single', 'double']) }}",
-            "(text('event.hall_button') == 'single' || text('event.hall_button') == 'double')",
+            "{{ (true or false) == false }}",
+            "((true) || (false)) == false",
+        ),
+        ("{{ false == (now().hour > 6) }}", "false == (hour() > 6)"),
+        (
+            "{{ now().hour >= 22 or states('sensor.hall_lux') | float < 30 }}",
+            "(hour() >= 22) || (num('sensor.hall_lux') < 30)",
         ),
         ("{{ label != 'bright' }}", "var('label') != 'bright'"),
     ] {
@@ -995,6 +999,23 @@ fn templates_outside_the_subset_are_refused_and_said() {
             "`states.light.hall_ceiling.state`",
         ),
         ("{{ 'on' in ['on'] }}", "`in`"),
+        (
+            "{{ is_state('event.hall_button', 'double') }}",
+            "the time of its last event",
+        ),
+        (
+            "{{ states('event.hall_button') == 'double' }}",
+            "the time of its last event",
+        ),
+        (
+            "{{ is_state('light.hall_ceiling', 'on') == false }}",
+            "while it is unavailable",
+        ),
+        (
+            "{{ states('sensor.hall_lux') | float < 30 or now().hour >= 22 }}",
+            "while it is unavailable",
+        ),
+        ("{{ 1 / 0 > 1 }}", "a number other than 0"),
         (
             "{{ not is_state('light.hall_ceiling', 'on') }}",
             "while it is unavailable",
@@ -1080,4 +1101,208 @@ fn a_light_command_to_a_switch_waits_for_switches_shown_as_lights() {
         { "action": "switch.turn_on", "target": { "entity_id": "switch.lamp_plug" } },
     ])))
     .expect("a flow");
+}
+
+/// What the flow of `actions` asks for when the motion trigger fires at 20:00 UTC: each call's
+/// service, in order. Waits run their full time, as in the page's dry run.
+fn commands(actions: Value) -> Vec<String> {
+    let flow = bring(on_motion(actions)).expect("a flow");
+    graph(&flow);
+    let run = irori_flows::sim::dry_run(
+        &flow,
+        &"when_1".parse().expect("a node id"),
+        Vec::new(),
+        &BTreeMap::new(),
+        Some(irori_rules::clock::Place::new("UTC", None).expect("a place")),
+        "2026-09-29T20:00:00Z".parse().expect("a time"),
+    )
+    .expect("runs");
+    run.steps
+        .iter()
+        .filter(|step| step.call.is_some())
+        .map(|step| {
+            let node =
+                serde_json::to_value(&flow).expect("json")["nodes"][step.node.as_str()].clone();
+            node["service"].as_str().expect("a call").to_owned()
+        })
+        .collect()
+}
+
+fn light(service: &str) -> Value {
+    json!({ "action": service, "target": { "entity_id": "light.hall_ceiling" } })
+}
+
+/// A condition that does not hold at 20:00 UTC.
+fn never() -> Value {
+    json!({ "condition": "template", "value_template": "{{ now().hour < 1 }}" })
+}
+
+#[test]
+fn a_part_switched_by_a_template_is_refused_wherever_it_is() {
+    let guard = "{{ false }}";
+    let on = light("light.turn_on");
+    let always = json!({ "condition": "template", "value_template": "{{ true }}" });
+    let mut guarded_condition = always.clone();
+    guarded_condition["enabled"] = json!(guard);
+    let mut guarded_call = on.clone();
+    guarded_call["enabled"] = json!(guard);
+    for action in [
+        guarded_call,
+        guarded_condition.clone(),
+        json!({ "enabled": guard, "sequence": [on] }),
+        json!({ "enabled": guard, "parallel": [on, on] }),
+        json!({ "enabled": guard, "if": [always], "then": [on] }),
+        json!({ "enabled": guard, "choose": [{ "conditions": [always], "sequence": [on] }] }),
+        json!({ "enabled": guard, "variables": { "level": 1 } }),
+        json!({ "enabled": guard, "wait_template": "{{ true }}" }),
+        json!({ "enabled": guard, "delay": 5 }),
+        json!({ "if": [guarded_condition], "then": [on] }),
+        json!({ "parallel": [{ "enabled": guard, "sequence": [on] }, on] }),
+    ] {
+        let said = bring(on_motion(json!([action, on]))).expect_err("refused");
+        assert!(
+            said.iter()
+                .any(|why| why.contains("only a fixed true or false")),
+            "{action}: {said:?}"
+        );
+    }
+    // Fixed, however Home Assistant takes it.
+    for (enabled, sent) in [
+        (json!(false), 0),
+        (json!("off"), 0),
+        (json!(0), 0),
+        (json!(true), 1),
+        (json!("yes"), 1),
+        (Value::Null, 1),
+    ] {
+        let sent_now = commands(json!([
+            { "enabled": enabled, "sequence": [on] },
+            light("light.toggle"),
+        ]));
+        assert_eq!(sent_now.len(), sent + 1, "{enabled}: {sent_now:?}");
+    }
+}
+
+#[test]
+fn a_comparison_keeps_its_parentheses() {
+    let none: [String; 0] = [];
+    assert_eq!(
+        commands(json!([
+            { "condition": "template", "value_template": "{{ (true or false) == false }}" },
+            light("light.turn_on"),
+        ])),
+        none
+    );
+}
+
+#[test]
+fn a_parallel_branch_that_gives_up_ends_the_run() {
+    let wait = |goes_on: bool| {
+        json!([
+            { "parallel": [
+                { "sequence": [{ "delay": 1 }, light("light.toggle")] },
+                { "wait_template": "{{ is_state('binary_sensor.hall_motion', 'on') }}", "timeout": 2, "continue_on_timeout": goes_on },
+            ] },
+            light("light.turn_on"),
+        ])
+    };
+    assert_eq!(commands(wait(false)), ["light.toggle"]);
+    assert_eq!(commands(wait(true)), ["light.toggle", "light.turn_on"]);
+    // Inside a choice in a branch, and with one `parallel` in another.
+    assert_eq!(
+        commands(json!([
+            { "parallel": [
+                light("light.toggle"),
+                { "if": [{ "condition": "template", "value_template": "{{ true }}" }], "then": wait(false) },
+            ] },
+            light("light.turn_off"),
+        ])),
+        ["light.toggle", "light.toggle"]
+    );
+}
+
+#[test]
+fn a_condition_step_ends_only_the_steps_it_is_in() {
+    let always = json!({ "condition": "template", "value_template": "{{ true }}" });
+    let steps = json!([never(), light("light.turn_on")]);
+    for block in [
+        json!({ "choose": [{ "conditions": [always], "sequence": steps }] }),
+        json!({ "choose": [{ "conditions": [never()], "sequence": [] }], "default": steps }),
+        json!({ "if": [always], "then": steps }),
+        json!({ "if": [never()], "then": [], "else": steps }),
+        json!({ "sequence": steps }),
+        json!({ "sequence": [{ "sequence": steps }] }),
+    ] {
+        assert_eq!(
+            commands(json!([block, light("light.turn_off")])),
+            ["light.turn_off"],
+            "{block}"
+        );
+    }
+    // A step after the inner block still runs, and the outer condition ends the outer one.
+    assert_eq!(
+        commands(json!([
+            { "sequence": [
+                { "sequence": steps },
+                light("light.toggle"),
+                never(),
+                light("light.turn_on"),
+            ] },
+            light("light.turn_off"),
+        ])),
+        ["light.toggle", "light.turn_off"]
+    );
+    // Outside any block it ends the run, as a stop inside one does.
+    assert!(commands(json!([never(), light("light.turn_on")])).is_empty());
+    assert!(
+        commands(json!([
+            { "sequence": [{ "stop": "done" }] },
+            light("light.turn_on"),
+        ]))
+        .is_empty()
+    );
+}
+
+#[test]
+fn every_branch_is_read_even_when_its_condition_cant_come_over() {
+    let held = json!({ "condition": "state", "entity_id": "light.porch", "state": "on" });
+    let inside = json!([light("light.turn_on"), { "action": "script.announce" }]);
+    let elsewhere =
+        json!([{ "action": "light.turn_on", "target": { "entity_id": "light.kitchen" } }]);
+    for action in [
+        json!({ "if": [held], "then": inside, "else": elsewhere }),
+        json!({ "choose": [
+            { "conditions": [held], "sequence": inside },
+            { "conditions": [never()], "sequence": elsewhere },
+        ] }),
+        json!({ "choose": [{ "conditions": [held], "sequence": inside }], "default": elsewhere }),
+        json!({ "repeat": { "while": [held], "sequence": [
+            light("light.turn_on"), { "action": "script.announce" }, elsewhere[0],
+        ] } }),
+    ] {
+        let (result, report) = report(on_motion(json!([action])));
+        assert!(result.is_err());
+        let named: Vec<&str> = report.entities.keys().map(String::as_str).collect();
+        for ha in [
+            "light.porch",
+            "light.kitchen",
+            "light.hall_ceiling",
+            "script.announce",
+        ] {
+            assert!(named.contains(&ha), "{ha} is not in {named:?} of {action}");
+        }
+        assert!(
+            report.reasons.iter().any(|reason| reason.waits.is_some()),
+            "{:?}",
+            report.reasons
+        );
+    }
+    // Every entity of one condition, and every condition of a list.
+    let (_, report) = report(on_motion(json!([
+        { "condition": "and", "conditions": [
+            { "condition": "state", "entity_id": ["light.porch", "light.kitchen"], "state": "on" },
+            { "condition": "numeric_state", "entity_id": ["sensor.attic", "sensor.shed"], "below": 3 },
+        ] },
+    ])));
+    assert_eq!(report.reasons.len(), 4, "{:?}", report.reasons);
 }

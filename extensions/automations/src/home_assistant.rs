@@ -522,6 +522,7 @@ pub fn translate_reporting(
         held: BTreeMap::new(),
         count: BTreeMap::new(),
         parallel: 0,
+        exits: None,
         templated_variables: std::collections::BTreeSet::new(),
         fixed_variables: BTreeMap::new(),
         entities: BTreeMap::new(),
@@ -554,7 +555,7 @@ fn build_flow(
     // Triggers: each one starts the chain.
     let mut tails: Vec<String> = Vec::new();
     for trigger in items(setup, &["triggers", "trigger"]) {
-        if disabled(trigger) {
+        if build.skips(trigger) {
             continue;
         }
         for node in build.trigger(trigger) {
@@ -578,7 +579,7 @@ fn build_flow(
     }
     // Conditions: gates, one after another.
     for condition in items(setup, &["conditions", "condition"]) {
-        if disabled(condition) {
+        if build.skips(condition) {
             continue;
         }
         if let Some(condition) = build.condition(condition) {
@@ -589,7 +590,7 @@ fn build_flow(
     }
     // Actions, in order.
     let actions = items(setup, &["actions", "action"]);
-    if actions.iter().all(|action| disabled(action)) {
+    if actions.iter().all(|action| enabled(action) == Some(false)) {
         build
             .missing
             .push("it has no actions, so it would do nothing".to_owned());
@@ -652,9 +653,20 @@ fn items<'v>(value: &'v Value, keys: &[&str]) -> Vec<&'v Value> {
     Vec::new()
 }
 
-/// A part switched off in Home Assistant: it does nothing there, so it's left out here too.
-fn disabled(item: &Value) -> bool {
-    item.get("enabled") == Some(&Value::Bool(false))
+/// Whether a part is switched on in Home Assistant, which also takes a boolean written as text
+/// or a number. `None` when it can't be told: a template decides it.
+fn enabled(item: &Value) -> Option<bool> {
+    match item.get("enabled") {
+        None | Some(Value::Null) => Some(true),
+        Some(Value::Bool(on)) => Some(*on),
+        Some(Value::Number(n)) => n.as_f64().map(|n| n != 0.0),
+        Some(Value::String(text)) => match text.trim().to_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" | "enable" => Some(true),
+            "0" | "false" | "no" | "off" | "disable" => Some(false),
+            _ => None,
+        },
+        Some(_) => None,
+    }
 }
 
 /// Whether anything in `value` is a template, which Irori doesn't run.
@@ -806,6 +818,9 @@ struct Build<'h, 'a> {
     count: BTreeMap<&'static str, usize>,
     /// How many `parallel` steps the action being read is inside.
     parallel: usize,
+    /// Where a condition step that does not hold leaves the block of steps being read (a
+    /// choice's branch, a `sequence`). `None` outside one: there it ends the run.
+    exits: Option<Vec<String>>,
     /// The variables set to a fixed value, which a template may read.
     fixed_variables: BTreeMap<String, Value>,
     /// The automation's variables worked out by a template, left out: one read later is said.
@@ -835,6 +850,24 @@ impl Build<'_, '_> {
 
     fn miss(&mut self, what: impl Into<String>) {
         self.missing.push(what.into());
+    }
+
+    /// Whether `item` is left out: a part switched off in Home Assistant does nothing there. One
+    /// that a template switches is refused, and still read for the report.
+    fn skips(&mut self, item: &Value) -> bool {
+        match enabled(item) {
+            Some(on) => !on,
+            None => {
+                self.miss(format!(
+                    "a part switched on or off by `enabled: {}`: Irori supports only a fixed true or false there",
+                    clip(&texts(&item["enabled"]).map_or_else(
+                        || item["enabled"].to_string(),
+                        |text| text.join(", "),
+                    ), 120)
+                ));
+                false
+            }
+        }
     }
 
     /// A part that comes over once `on` is done.
@@ -1196,16 +1229,24 @@ impl Build<'_, '_> {
                     return None;
                 };
                 let mut all = Vec::new();
+                let mut read = true;
                 for ha in entity_ids {
-                    let entity = self.entity(&ha)?.clone();
+                    let Some(entity) = self.entity(&ha).cloned() else {
+                        read = false;
+                        continue;
+                    };
                     let mut any = Vec::new();
                     for state in &states {
-                        let is = self.value(&entity, state)?;
-                        any.push(json!({ "type": "state", "entity": entity.id, "is": is }));
+                        match self.value(&entity, state) {
+                            Some(is) => {
+                                any.push(json!({ "type": "state", "entity": entity.id, "is": is }))
+                            }
+                            None => read = false,
+                        }
                     }
                     all.push(one_or(any, "any"));
                 }
-                Some(one_or(all, "all"))
+                read.then(|| one_or(all, "all"))
             }
             "numeric_state" => {
                 let Some(entity_ids) = texts(&condition["entity_id"]).filter(|ids| !ids.is_empty())
@@ -1214,8 +1255,12 @@ impl Build<'_, '_> {
                     return None;
                 };
                 let mut all = Vec::new();
+                let mut read = true;
                 for ha in entity_ids {
-                    let entity = self.entity(&ha)?.clone();
+                    let Some(entity) = self.entity(&ha).cloned() else {
+                        read = false;
+                        continue;
+                    };
                     let mut parts = Vec::new();
                     for (side, op) in [("above", ">"), ("below", "<")] {
                         if let Some(level) = condition.get(side).filter(|v| !v.is_null()) {
@@ -1234,7 +1279,7 @@ impl Build<'_, '_> {
                     }
                     all.push(json!({ "type": "expr", "expr": parts.join(" && ") }));
                 }
-                Some(one_or(all, "all"))
+                read.then(|| one_or(all, "all"))
             }
             "time" => {
                 let mut out = json!({ "type": "time" });
@@ -1296,12 +1341,7 @@ impl Build<'_, '_> {
                 Some(one_or(sides, "all"))
             }
             "and" | "or" | "not" => {
-                let mut inner = Vec::new();
-                for child in items(condition, &["conditions"]) {
-                    if !disabled(child) {
-                        inner.push(self.condition(child)?);
-                    }
-                }
+                let inner = self.every(items(condition, &["conditions"]))?;
                 if inner.is_empty() {
                     self.miss(format!("an empty `{kind}` condition"));
                     return None;
@@ -1345,7 +1385,7 @@ impl Build<'_, '_> {
     /// left out, and nothing after a stop is read.
     fn sequence(&mut self, actions: Vec<&Value>, mut tails: Vec<String>) -> Vec<String> {
         for action in actions {
-            if disabled(action) {
+            if self.skips(action) {
                 continue;
             }
             if tails.is_empty() {
@@ -1357,14 +1397,38 @@ impl Build<'_, '_> {
         tails
     }
 
-    /// Conditions that must all hold (a `choose` option's, an `if`'s), as one.
-    fn all_of(&mut self, conditions: Vec<&Value>) -> Option<Value> {
-        let mut all = Vec::new();
+    /// Steps that a condition step inside them ends without ending the run, as each of Home
+    /// Assistant's nested sequences: that condition's `no` goes on with what follows them.
+    fn block(&mut self, steps: Vec<&Value>, tails: Vec<String>) -> Vec<String> {
+        let outer = self.exits.replace(Vec::new());
+        let mut out = self.sequence(steps, tails);
+        out.extend(std::mem::replace(&mut self.exits, outer).unwrap_or_default());
+        out
+    }
+
+    /// Each condition that is switched on, or `None` when one can't come over: the rest are
+    /// still read, so that every reason is said.
+    fn every(&mut self, conditions: Vec<&Value>) -> Option<Vec<Value>> {
+        let mut all = Some(Vec::new());
         for condition in conditions {
-            if !disabled(condition) {
-                all.push(self.condition(condition)?);
+            if self.skips(condition) {
+                continue;
+            }
+            match self.condition(condition) {
+                Some(condition) => {
+                    if let Some(all) = &mut all {
+                        all.push(condition);
+                    }
+                }
+                None => all = None,
             }
         }
+        all
+    }
+
+    /// Conditions that must all hold (a `choose` option's, an `if`'s), as one.
+    fn all_of(&mut self, conditions: Vec<&Value>) -> Option<Value> {
+        let all = self.every(conditions)?;
         if all.is_empty() {
             self.miss("a choice with no conditions");
             return None;
@@ -1375,34 +1439,30 @@ impl Build<'_, '_> {
     /// `choose`: a switch, each option a case, its `default` the `else`. The options' paths
     /// meet again after it; one without a `default` goes straight on.
     fn choose(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
-        let options: Vec<&Value> = items(action, &["choose"])
-            .into_iter()
-            .filter(|option| !disabled(option))
-            .collect();
+        let mut options = items(action, &["choose"]);
+        options.retain(|option| !self.skips(option));
         if options.is_empty() || options.len() > 16 {
             self.miss(format!(
                 "a `choose` with {} options: Irori supports 1 to 16",
                 options.len()
             ));
-            return tails;
         }
-        let mut cases = Vec::new();
-        for option in &options {
-            let Some(condition) = self.all_of(items(option, &["conditions"])) else {
-                return tails;
-            };
-            cases.push(condition);
-        }
+        // An option whose conditions can't come over was said, so no flow is made: its steps,
+        // and the other options, are still read for the report.
+        let cases: Vec<Option<Value>> = options
+            .iter()
+            .map(|option| self.all_of(items(option, &["conditions"])))
+            .collect();
         let switch = self.add("choose", json!({ "type": "switch", "cases": cases }));
         self.wire(&tails, &switch);
         let mut out = Vec::new();
         for (n, option) in options.iter().enumerate() {
             let port = vec![format!("{switch}:case_{}", n + 1)];
-            out.extend(self.sequence(items(option, &["sequence"]), port));
+            out.extend(self.block(items(option, &["sequence"]), port));
         }
         let otherwise = vec![format!("{switch}:else")];
         match action.get("default").filter(|v| !v.is_null()) {
-            Some(_) => out.extend(self.sequence(items(action, &["default"]), otherwise)),
+            Some(_) => out.extend(self.block(items(action, &["default"]), otherwise)),
             None => out.extend(otherwise),
         }
         out
@@ -1410,15 +1470,14 @@ impl Build<'_, '_> {
 
     /// `if`/`then`/`else`: a gate, `then` after its yes and `else` after its no.
     fn if_then(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
-        let Some(condition) = self.all_of(items(action, &["if"])) else {
-            return tails;
-        };
+        // One that can't come over was said, so no flow is made: both branches are still read.
+        let condition = self.all_of(items(action, &["if"]));
         let gate = self.add("check", json!({ "type": "gate", "condition": condition }));
         self.wire(&tails, &gate);
-        let mut out = self.sequence(items(action, &["then"]), vec![format!("{gate}:yes")]);
+        let mut out = self.block(items(action, &["then"]), vec![format!("{gate}:yes")]);
         let no = vec![format!("{gate}:no")];
         match action.get("else").filter(|v| !v.is_null()) {
-            Some(_) => out.extend(self.sequence(items(action, &["else"]), no)),
+            Some(_) => out.extend(self.block(items(action, &["else"]), no)),
             None => out.extend(no),
         }
         out
@@ -1426,10 +1485,8 @@ impl Build<'_, '_> {
 
     /// `parallel`: each branch starts at once, and the steps after it wait for all of them.
     fn parallel(&mut self, action: &Value, tails: Vec<String>) -> Vec<String> {
-        let branches: Vec<&Value> = items(action, &["parallel"])
-            .into_iter()
-            .filter(|branch| !disabled(branch))
-            .collect();
+        let mut branches = items(action, &["parallel"]);
+        branches.retain(|branch| !self.skips(branch));
         self.parallel += 1;
         let mut ends = Vec::new();
         for branch in branches {
@@ -1453,13 +1510,17 @@ impl Build<'_, '_> {
         if ends.len() < 2 {
             return ends;
         }
-        // Home Assistant waits for every branch, however long; a join waits at most 7 days.
+        // A branch that ends the automation (a wait with `continue_on_timeout: false` that times
+        // out, a call that fails) never reaches the join, which then gives up through `timeout`.
+        // That port is left unwired, so the run ends there, as Home Assistant's does once the
+        // other branches are done. It is also where a branch longer than 7 days, the most a join
+        // waits, ends the run.
         let join = self.add(
             "together",
             json!({ "type": "join", "mode": "all", "timeout": "7d" }),
         );
         self.wire(&ends, &join);
-        vec![join.clone(), format!("{join}:timeout")]
+        vec![join]
     }
 
     /// Variables with fixed values, each a `set` step. One worked out by a template is refused
@@ -1567,7 +1628,7 @@ impl Build<'_, '_> {
             return self.parallel(action, tails);
         }
         if action.get("sequence").is_some() {
-            return self.sequence(items(action, &["sequence"]), tails);
+            return self.block(items(action, &["sequence"]), tails);
         }
         if let Some(variables) = action.get("variables") {
             return self.variables(variables, tails, false);
@@ -1646,6 +1707,9 @@ impl Build<'_, '_> {
             };
             let gate = self.add("check", json!({ "type": "gate", "condition": condition }));
             self.wire(&tails, &gate);
+            if let Some(exits) = &mut self.exits {
+                exits.push(format!("{gate}:no"));
+            }
             return vec![format!("{gate}:yes")];
         }
         if let Some(stop) = action.get("stop") {
@@ -1669,6 +1733,12 @@ impl Build<'_, '_> {
                 Waits::ReusableFlows,
                 "a repeat: it can be imported once flows can repeat steps",
             );
+            // What it checks and does is read for the report only.
+            let repeat = &action["repeat"];
+            for key in ["while", "until"] {
+                self.every(items(repeat, &[key]));
+            }
+            self.block(items(repeat, &["sequence"]), tails.clone());
             return tails;
         }
         self.miss(match what {
