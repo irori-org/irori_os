@@ -76,25 +76,187 @@
     return next;
   }
 
-  /** An entity's value after `command`, or null for a command the demo doesn't have. */
-  function after(value, capabilities, command, data) {
-    if (value?.kind === "light") return light(value, capabilities, command, data);
-    if (value?.kind === "switch" && ["turn_on", "turn_off"].includes(command)) {
-      return { ...value, on: command === "turn_on" };
-    }
+  function onOff(value, capabilities, command) {
+    if (command !== "turn_on" && command !== "turn_off") return null;
+    return { ...value, on: command === "turn_on" };
+  }
+
+  /** `gadgets/lock.rs`. It locks itself again later: see `carryOn`. */
+  function lock(value, capabilities, command) {
+    if (command === "lock") return { ...value, state: "locked" };
+    if (command === "unlock") return { ...value, state: "unlocked" };
     return null;
   }
 
-  /** Carries out a command, tells every open socket, and answers with the new state. */
-  function carryOut(snapshot, { entity_id: id, command, data }) {
-    const { home, session } = snapshot;
-    const entity = home.entities.find((entity) => entity.id === id);
-    const at = home.states.findIndex((state) => state.entity_id === id);
-    if (!entity || at < 0) return refuse(404, `There is no entity \`${id}\`.`);
-    const before = home.states[at];
-    const value = after(before.state, entity.capabilities, command, data ?? {});
-    if (!value) return refuse(403, REFUSED);
+  /** `gadgets/garage_door.rs`. A command says where to go, and `carryOn` moves the door. */
+  function cover(value, capabilities, command, data, memory) {
+    if (command === "open") memory.target = 100;
+    else if (command === "close") memory.target = 0;
+    else if (command === "stop") memory.target = value.position;
+    else if (command === "set_position") memory.target = data.position;
+    else return null;
+    return doorAt(value, value.position, memory.target);
+  }
 
+  function doorAt(value, position, target) {
+    let state = position === 0 ? "closed" : "open";
+    if (target > position) state = "opening";
+    if (target < position) state = "closing";
+    return { ...value, state, position };
+  }
+
+  /** `gadgets/tv.rs`. */
+  function mediaPlayer(value, capabilities, command, data) {
+    const { title, ...untitled } = value;
+    const playing = (what) => ({ ...value, state: "playing", title: what });
+    switch (command) {
+      case "turn_on":
+      case "media_stop":
+        return { ...untitled, state: "idle" };
+      case "turn_off":
+        return { ...untitled, state: "off" };
+      case "volume_set":
+        return { ...value, volume: data.volume };
+      case "volume_mute":
+        return { ...value, muted: data.mute };
+      case "media_play":
+        return playing(title ?? "The evening news");
+      case "media_pause":
+        return { ...value, state: "paused" };
+      case "media_play_pause":
+        return value.state === "playing"
+          ? { ...value, state: "paused" }
+          : playing(title ?? "The evening news");
+      case "media_next_track":
+        return playing("The next show");
+      case "media_previous_track":
+        return playing("The previous show");
+      default:
+        return null;
+    }
+  }
+
+  /** `gadgets/thermostat.rs`. */
+  function climate(value, capabilities, command, data, memory) {
+    const next = { ...value };
+    switch (command) {
+      case "turn_on":
+        next.hvac_mode = memory.onMode ?? "heat";
+        break;
+      case "turn_off":
+        next.hvac_mode = "off";
+        break;
+      case "set_hvac_mode":
+        next.hvac_mode = data.hvac_mode;
+        break;
+      case "set_temperature":
+        next.hvac_mode = data.hvac_mode ?? value.hvac_mode;
+        if (data.temperature != null) {
+          next.target_temperature = data.temperature;
+          // A target set by hand is no preset's.
+          delete next.preset_mode;
+        }
+        break;
+      case "set_preset_mode":
+        next.preset_mode = data.preset_mode;
+        next.target_temperature = { comfort: 21, eco: 18.5 }[data.preset_mode] ?? 15;
+        break;
+      default:
+        return null;
+    }
+    if (next.hvac_mode === "off") {
+      next.hvac_action = "off";
+    } else {
+      memory.onMode = next.hvac_mode;
+      const cold = next.current_temperature < next.target_temperature;
+      next.hvac_action = cold ? "heating" : "idle";
+    }
+    return next;
+  }
+
+  function number(value, capabilities, command, data) {
+    return command === "set_value" ? { ...value, value: data.value } : null;
+  }
+
+  /** How each kind of entity answers a command: with its value after it, or with null for a
+      command the demo doesn't have. The rules are the Demo extension's (`extensions/demo/src/`).
+      `memory` is the entity's own, for what its value doesn't say. */
+  const KINDS = new Map([
+    ["light", light],
+    ["switch", onOff],
+    ["lock", lock],
+    ["cover", cover],
+    ["media_player", mediaPlayer],
+    ["climate", climate],
+    ["number", number],
+  ]);
+  const memories = new Map();
+  function memoryOf(id) {
+    if (!memories.has(id)) memories.set(id, {});
+    return memories.get(id);
+  }
+
+  /** What the page lets somebody type but a server refuses: a target the thermostat can't
+      have. Null when there is nothing wrong. */
+  function outOfRange({ min_temp: min, max_temp: max }, command, { temperature }) {
+    if (command !== "set_temperature" || temperature == null) return null;
+    if (temperature >= min && temperature <= max) return null;
+    return `temperature ${temperature} is out of range; it must be from ${min} to ${max}`;
+  }
+
+  // The garage door moves this far, in percent, this often, in milliseconds.
+  const DOOR_STEP = 50;
+  const DOOR_EVERY = 2000;
+  // The setting for how many seconds the lock stays unlocked; 0 is for good.
+  const LOCK = "lock.foyer_door_lock";
+  const LOCK_AGAIN_AFTER = "number.foyer_door_lock_lock_again_after";
+
+  const stateOf = (home, id) => home.states.find((state) => state.entity_id === id);
+
+  /** What a device goes on to do by itself after a command. */
+  function carryOn(home, id, command) {
+    const { state: value } = stateOf(home, id);
+    if (value.kind === "cover") moveDoor(home, id);
+    if (id === LOCK) {
+      const memory = memoryOf(LOCK);
+      if (command === "unlock") memory.unlockedAt = Date.now();
+      lockLater(home);
+    }
+    if (id === LOCK_AGAIN_AFTER) lockLater(home);
+  }
+
+  function moveDoor(home, id) {
+    const memory = memoryOf(id);
+    const { position } = stateOf(home, id).state;
+    if (memory.timer || memory.target === position) return;
+    memory.timer = setTimeout(() => {
+      memory.timer = null;
+      // Told something else meanwhile, it goes there instead.
+      const { state: value } = stateOf(home, id);
+      const by = Math.max(-DOOR_STEP, Math.min(DOOR_STEP, memory.target - value.position));
+      if (by === 0) return;
+      const to = value.position + by;
+      put(home, id, doorAt(value, to, memory.target), { type: "device", protocol: "demo" });
+      moveDoor(home, id);
+    }, DOOR_EVERY);
+  }
+
+  function lockLater(home) {
+    const memory = memoryOf(LOCK);
+    clearTimeout(memory.timer);
+    const after = stateOf(home, LOCK_AGAIN_AFTER).state.value * 1000;
+    const { state: value } = stateOf(home, LOCK);
+    if (value.state !== "unlocked" || after === 0) return;
+    const since = Date.now() - (memory.unlockedAt ?? started);
+    memory.timer = setTimeout(() => {
+      put(home, LOCK, { ...value, state: "locked" }, { type: "device", protocol: "demo" });
+    }, Math.max(0, after - since));
+  }
+
+  /** Gives an entity a new value and tells every open socket. `origin` is who changed it. */
+  function put(home, id, value, origin) {
+    const at = home.states.findIndex((state) => state.entity_id === id);
+    const before = home.states[at];
     // The page drops a state that isn't newer than the one it shows.
     const now = Math.max(Date.now(), Date.parse(before.last_updated) + 1);
     const stamp = new Date(now).toISOString();
@@ -105,10 +267,26 @@
       last_changed: changed ? stamp : before.last_changed,
       last_updated: stamp,
       last_reported: stamp,
-      context: { id: contextId(), origin: { type: "user", user_id: session.user.id } },
+      context: { id: contextId(), origin },
     };
     home.states[at] = state;
     for (const socket of sockets) socket.say({ type: "state", entity_id: id, state });
+    return state;
+  }
+
+  /** Carries out a command and answers with the new state. */
+  function carryOut({ home, session }, { entity_id: id, command, data }) {
+    const entity = home.entities.find((entity) => entity.id === id);
+    const before = stateOf(home, id);
+    if (!entity || !before) return refuse(404, `There is no entity \`${id}\`.`);
+    const { capabilities } = entity;
+    const wrong = outOfRange(capabilities, command, data ?? {});
+    if (wrong) return refuse(400, wrong);
+    const answers = KINDS.get(before.state?.kind);
+    const value = answers?.(before.state, capabilities, command, data ?? {}, memoryOf(id));
+    if (!value) return refuse(403, REFUSED);
+    const state = put(home, id, value, { type: "user", user_id: session.user.id });
+    carryOn(home, id, command);
     return json(state);
   }
 

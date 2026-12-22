@@ -3,10 +3,9 @@
 Irori's real web UI with its server faked inside the browser, so somebody can click through a
 home without installing anything. It is a folder of static files: there is no server behind it.
 
-This is a proof of the idea. The floorplan is there and its lights and plugs switch. The other
-pages open, and what they ask for beyond the home itself answers "This is not available in the
-demo." The floorplan itself says nothing when a click on another device is refused. It isn't
-published anywhere.
+This is a proof of the idea. The floorplan is there, and the lights, plugs, lock, garage door, TV
+and thermostat do as they're told. The other pages open, and what they ask for beyond the home
+itself answers "This is not available in the demo." It isn't published anywhere.
 
 ## Build and open it
 
