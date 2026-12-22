@@ -1,5 +1,9 @@
 <h1 align="center">
-  <img src="assets/irori-banner-a.svg" alt="IroriOS: a fast, modular, single-binary smart home core written in Rust" width="640">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/irori-banner-a-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/irori-banner-a.svg">
+    <img src="assets/irori-banner-a.svg" alt="IroriOS: a fast, modular, single-binary smart home core written in Rust" width="640">
+  </picture>
 </h1>
 
 <p align="center">
