@@ -227,13 +227,9 @@
     const style = document.createElement("style");
     style.textContent = `
       .demo-banner { position: fixed; z-index: 1100; right: .75rem; bottom: .75rem;
-        display: flex; align-items: center; gap: .6rem;
-        padding: .35rem .4rem .35rem .8rem; border-radius: 2rem; white-space: nowrap;
+        padding: .35rem .8rem; border-radius: 2rem; white-space: nowrap;
         background: var(--ink); color: var(--paper); font: .8rem var(--sans);
         box-shadow: 0 2px 10px rgb(0 0 0 / .25); }
-      .demo-banner button { padding: .25rem .7rem; border: 0; border-radius: 2rem;
-        background: var(--ember); color: #fff; font: inherit; cursor: pointer; }
-      .demo-banner button:focus-visible { outline: 2px solid var(--paper); outline-offset: 2px; }
       @media (prefers-color-scheme: dark) {
         .demo-banner { box-shadow: 0 0 0 1px var(--line), 0 2px 10px rgb(0 0 0 / .5); }
       }`;
@@ -241,13 +237,7 @@
     strip.className = "demo-banner";
     strip.setAttribute("role", "note");
     strip.append("Demo home");
-    strip.title = "Simulated devices. Changes stay in this page and are not saved.";
-    const reset = document.createElement("button");
-    reset.type = "button";
-    reset.textContent = "Reset";
-    reset.title = "Start over and undo your changes";
-    reset.addEventListener("click", () => location.assign("/"));
-    strip.append(reset);
+    strip.title = "Simulated devices. Changes are lost when you reload the page.";
     document.head.append(style);
     document.body.append(strip);
   }
