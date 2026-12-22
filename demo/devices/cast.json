@@ -1,0 +1,76 @@
+{
+  "devices": [
+    {
+      "manufacturer": "Google",
+      "model": "Google Nest Mini",
+      "name": "Kitchen speaker",
+      "sw_version": "1",
+      "unique_id": "00000000000000000000000000000001"
+    },
+    {
+      "manufacturer": "Google",
+      "model": "Google Nest Hub",
+      "name": "Dining room display",
+      "sw_version": "1",
+      "unique_id": "00000000000000000000000000000002"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "device_class": "speaker",
+        "kind": "media_player",
+        "mute": true,
+        "play_media": true,
+        "queue": true,
+        "seek": true,
+        "turn_off": true,
+        "turn_on": false,
+        "volume": true
+      },
+      "device_unique_id": "00000000000000000000000000000001",
+      "unique_id": "media:00000000000000000000000000000001"
+    },
+    {
+      "capabilities": {
+        "device_class": "tv",
+        "kind": "media_player",
+        "mute": true,
+        "play_media": true,
+        "queue": true,
+        "seek": true,
+        "turn_off": true,
+        "turn_on": true,
+        "volume": true
+      },
+      "device_unique_id": "00000000000000000000000000000002",
+      "unique_id": "media:00000000000000000000000000000002"
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "app": "Radio",
+        "content_type": "video",
+        "kind": "media_player",
+        "muted": false,
+        "position": 1.0,
+        "state": "playing",
+        "title": "Morning jazz",
+        "volume": 35
+      },
+      "unique_id": "media:00000000000000000000000000000001"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "media_player",
+        "muted": false,
+        "state": "idle",
+        "volume": 20
+      },
+      "unique_id": "media:00000000000000000000000000000002"
+    }
+  ]
+}

@@ -13,6 +13,8 @@
 //! backoff brings it back (`docs/specs/protocols.md` §3), as with Zigbee.
 
 mod client;
+#[cfg(test)]
+mod demo;
 mod map;
 mod model;
 mod network;

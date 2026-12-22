@@ -24,6 +24,8 @@ pub mod throttle;
 pub mod transport;
 pub mod twins;
 
+#[cfg(test)]
+mod demo;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 #[cfg(test)]

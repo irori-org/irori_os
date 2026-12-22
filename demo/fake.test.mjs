@@ -239,16 +239,132 @@ test("the thermostat heats a cold room, and refuses a target it can't have", asy
   assert.match((await refused.json()).error, /from 7 to 30/);
 });
 
-test("the extensions are listed, and only the Demo one is installed", async () => {
+test("the lock at the gate opens, and says who changed it", async () => {
+  const { window, tell } = await page();
+  const gate = "lock.matter_0000000000000001_0000000000000002";
+  assert.equal((await tell(gate, "open")).state, "open");
+  assert.equal((await tell(gate, "unlock")).state, "unlocked");
+  // Only the Demo extension's lock locks itself again.
+  assert.equal((await tell(gate, "lock")).state, "locked");
+  const { next } = follow(window);
+  await next();
+  await tell("switch.relay", "turn_off");
+  await next();
+  const { entity_id, state } = await next();
+  assert.deepEqual([entity_id, state.state.value], ["sensor.power", 0]);
+  assert.deepEqual(state.context.origin, { type: "device", protocol: "mqtt" });
+});
+
+test("an outlet that is off measures nothing, until it is on again", async () => {
+  const { tell, valueOf } = await page();
+  const plug = "tplink_02_00_00_00_00_01";
+  const power = async () => (await valueOf(`sensor.${plug}_power`)).value;
+  assert.equal(await power(), 80.5);
+  await tell(`switch.${plug}`, "turn_off");
+  await tell(`switch.${plug}`, "turn_off");
+  assert.equal(await power(), 0);
+  assert.equal((await valueOf(`sensor.${plug}_voltage`)).value, 241.2);
+  await tell(`switch.${plug}`, "turn_on");
+  assert.equal(await power(), 80.5);
+  // Its light is a switch too, and powers nothing.
+  await tell(`switch.${plug}_led`, "turn_off");
+  assert.equal(await power(), 80.5);
+});
+
+test("a thermostat with two targets keeps to the ones its mode has", async () => {
+  const { tell } = await page();
+  const id = "climate.matter_0000000000000001_0000000000000004";
+  const both = await tell(id, "set_hvac_mode", { hvac_mode: "heat_cool" });
+  assert.deepEqual([both.target_temp_low, both.target_temp_high], [19, 23]);
+  assert.equal("target_temperature" in both, false);
+  await tell(id, "set_temperature", { target_temp_low: 18, target_temp_high: 24 });
+  const one = await tell(id, "set_hvac_mode", { hvac_mode: "cool" });
+  assert.deepEqual([one.target_temperature, one.target_temp_low], [21, undefined]);
+  // It never said what it was doing, so it doesn't now.
+  assert.equal("hvac_action" in one, false);
+});
+
+test("the vacuum cleans, and goes back to its dock", async () => {
+  const { tell, valueOf, pass } = await page();
+  const id = "vacuum.switchbot_aabbccddee04";
+  assert.equal((await tell(id, "start")).activity, "cleaning");
+  assert.equal((await tell(id, "return_to_base")).activity, "returning");
+  pass(8_000);
+  assert.equal((await valueOf(id)).activity, "docked");
+  await tell(id, "return_to_base");
+  assert.equal((await valueOf(id)).activity, "docked");
+});
+
+test("the water boiler heats up to its target, and not while it is off", async () => {
+  const { command, tell, valueOf, pass } = await page();
+  const id = "water_heater.water_boiler";
+  const { current_temperature: before } = await valueOf(id);
+  await tell(id, "turn_off");
+  pass(60_000);
+  assert.equal((await valueOf(id)).current_temperature, before);
+  await tell(id, "turn_on");
+  assert.equal((await tell(id, "set_temperature", { temperature: 60 })).operation_mode, "electric");
+  pass(5_000);
+  assert.equal((await valueOf(id)).current_temperature, before + 1);
+  pass(60_000);
+  assert.equal((await valueOf(id)).current_temperature, 60);
+  const hot = { entity_id: id, command: "set_temperature", data: { temperature: 90 } };
+  assert.equal((await command(hot)).status, 400);
+});
+
+test("buttons do what they say", async () => {
+  const { tell, valueOf, pass } = await page();
+  const fed = async () => (await valueOf("sensor.petkit_10001_fed_today")).value;
+  const before = await fed();
+  await tell("number.petkit_10001_feed_amount", "set_value", { value: 15 });
+  await tell("button.petkit_10001_serve", "press");
+  assert.equal(await fed(), before + 15);
+
+  const litter = async () => (await valueOf("sensor.petkit_20001_status")).value;
+  const press = (what) => tell(`button.petkit_20001_${what}`, "press");
+  await press("resume");
+  assert.equal(await litter(), "idle");
+  await press("clean");
+  await press("pause");
+  pass(60_000);
+  assert.equal(await litter(), "paused");
+  await press("resume");
+  assert.equal(await litter(), "cleaning");
+  pass(8_000);
+  assert.equal(await litter(), "idle");
+
+  await tell("button.smoke_detector_test", "press");
+  assert.equal((await valueOf("binary_sensor.smoke_detector_smoke")).on, true);
+  pass(8_000);
+  assert.equal((await valueOf("binary_sensor.smoke_detector_smoke")).on, false);
+});
+
+test("a setting takes only the choices it has", async () => {
+  const { command, tell } = await page();
+  const id = "select.airgradient_0a1b2c3d4e5f_led_bar_mode";
+  assert.equal((await tell(id, "select_option", { option: "pm" })).option, "pm");
+  const other = { entity_id: id, command: "select_option", data: { option: "disco" } };
+  assert.equal((await command(other)).status, 403);
+});
+
+test("every extension with devices is installed and running, and has some", async () => {
   const { window } = await page();
   const catalog = await (await window.fetch("/api/catalog")).json();
+  const { devices } = await (await window.fetch("/api/home")).json();
   assert.ok(catalog.length > 10);
-  assert.deepEqual(
-    catalog.filter((entry) => entry.installed).map((entry) => [entry.id, entry.state]),
-    [["demo", "running"]],
-  );
   assert.ok(catalog.every((entry) => entry.official && entry.icon && !entry.busy));
-  assert.deepEqual(await (await window.fetch("/api/extensions/demo/log")).json(), { lines: [] });
+  // Automations is an engine: it has no devices.
+  assert.deepEqual(
+    catalog.filter((entry) => !entry.installed).map((entry) => entry.id),
+    ["automations"],
+  );
+  for (const { id, state } of catalog.filter((entry) => entry.installed)) {
+    assert.equal(state, "running", id);
+    assert.ok(devices.some((device) => device.protocol === id), id);
+    const log = await window.fetch(`/api/extensions/${id}/log`);
+    assert.deepEqual(await log.json(), { lines: [] });
+  }
+  assert.equal((await window.fetch("/api/extensions/automations/log")).status, 403);
 });
 
 test("everything else is refused, and nothing under /api reaches the network", async () => {

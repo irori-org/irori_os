@@ -1,0 +1,396 @@
+{
+  "devices": [
+    {
+      "manufacturer": "PetKit",
+      "model": "Fresh Element Mini",
+      "name": "Cat feeder",
+      "sw_version": "1.406",
+      "unique_id": "10001"
+    },
+    {
+      "manufacturer": "PetKit",
+      "model": "Pura Max",
+      "name": "Litter box",
+      "sw_version": "1.652",
+      "unique_id": "20001"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "device_class": "weight",
+        "kind": "number",
+        "max": 50.0,
+        "min": 5.0,
+        "mode": "slider",
+        "step": 5.0,
+        "unit": "g"
+      },
+      "device_unique_id": "10001",
+      "name": "Feed amount",
+      "unique_id": "10001:feed_amount"
+    },
+    {
+      "capabilities": {
+        "kind": "button"
+      },
+      "device_unique_id": "10001",
+      "name": "Serve",
+      "unique_id": "10001:serve"
+    },
+    {
+      "capabilities": {
+        "device_class": "problem",
+        "kind": "binary_sensor"
+      },
+      "device_unique_id": "10001",
+      "name": "Food low",
+      "unique_id": "10001:food_low"
+    },
+    {
+      "capabilities": {
+        "device_class": "weight",
+        "kind": "sensor",
+        "state_class": "total_increasing",
+        "unit": "g",
+        "value_type": "number"
+      },
+      "device_unique_id": "10001",
+      "name": "Fed today",
+      "unique_id": "10001:fed_today"
+    },
+    {
+      "capabilities": {
+        "device_class": "weight",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "g",
+        "value_type": "number"
+      },
+      "device_unique_id": "10001",
+      "name": "Planned today",
+      "unique_id": "10001:planned_today"
+    },
+    {
+      "capabilities": {
+        "device_class": "duration",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "d",
+        "value_type": "number"
+      },
+      "device_unique_id": "10001",
+      "name": "Desiccant left",
+      "unique_id": "10001:desiccant_days"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "value_type": "text"
+      },
+      "device_unique_id": "10001",
+      "entity_category": "diagnostic",
+      "name": "Error",
+      "unique_id": "10001:error"
+    },
+    {
+      "capabilities": {
+        "device_class": "signal_strength",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "dBm",
+        "value_type": "number"
+      },
+      "device_unique_id": "10001",
+      "entity_category": "diagnostic",
+      "name": "Wi-Fi signal",
+      "unique_id": "10001:signal"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "options": [
+          "idle",
+          "cleaning",
+          "dumping",
+          "deodorizing",
+          "resetting",
+          "levelling",
+          "calibrating",
+          "maintenance",
+          "paused",
+          "busy"
+        ],
+        "value_type": "text"
+      },
+      "device_unique_id": "20001",
+      "name": "Status",
+      "unique_id": "20001:status"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "%",
+        "value_type": "number"
+      },
+      "device_unique_id": "20001",
+      "name": "Litter level",
+      "unique_id": "20001:litter_level"
+    },
+    {
+      "capabilities": {
+        "device_class": "weight",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "kg",
+        "value_type": "number"
+      },
+      "device_unique_id": "20001",
+      "name": "Litter weight",
+      "unique_id": "20001:litter_weight"
+    },
+    {
+      "capabilities": {
+        "device_class": "problem",
+        "kind": "binary_sensor"
+      },
+      "device_unique_id": "20001",
+      "name": "Litter low",
+      "unique_id": "20001:litter_low"
+    },
+    {
+      "capabilities": {
+        "device_class": "problem",
+        "kind": "binary_sensor"
+      },
+      "device_unique_id": "20001",
+      "name": "Waste bin full",
+      "unique_id": "20001:bin_full"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "state_class": "total_increasing",
+        "unit": "uses",
+        "value_type": "number"
+      },
+      "device_unique_id": "20001",
+      "name": "Uses today",
+      "unique_id": "20001:used_today"
+    },
+    {
+      "capabilities": {
+        "kind": "button"
+      },
+      "device_unique_id": "20001",
+      "name": "Clean",
+      "unique_id": "20001:clean"
+    },
+    {
+      "capabilities": {
+        "kind": "button"
+      },
+      "device_unique_id": "20001",
+      "name": "Dump litter",
+      "unique_id": "20001:dump"
+    },
+    {
+      "capabilities": {
+        "kind": "button"
+      },
+      "device_unique_id": "20001",
+      "name": "Level litter",
+      "unique_id": "20001:level"
+    },
+    {
+      "capabilities": {
+        "kind": "button"
+      },
+      "device_unique_id": "20001",
+      "name": "Pause",
+      "unique_id": "20001:pause"
+    },
+    {
+      "capabilities": {
+        "kind": "button"
+      },
+      "device_unique_id": "20001",
+      "name": "Resume",
+      "unique_id": "20001:resume"
+    },
+    {
+      "capabilities": {
+        "kind": "button"
+      },
+      "device_unique_id": "20001",
+      "name": "Stop",
+      "unique_id": "20001:stop"
+    },
+    {
+      "capabilities": {
+        "device_class": "duration",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "d",
+        "value_type": "number"
+      },
+      "device_unique_id": "20001",
+      "name": "Odour eliminator left",
+      "unique_id": "20001:deodorant_days"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "value_type": "text"
+      },
+      "device_unique_id": "20001",
+      "entity_category": "diagnostic",
+      "name": "Error",
+      "unique_id": "20001:error"
+    },
+    {
+      "capabilities": {
+        "device_class": "signal_strength",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "dBm",
+        "value_type": "number"
+      },
+      "device_unique_id": "20001",
+      "entity_category": "diagnostic",
+      "name": "Wi-Fi signal",
+      "unique_id": "20001:signal"
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "kind": "number",
+        "value": 10.0
+      },
+      "unique_id": "10001:feed_amount"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 21.0
+      },
+      "unique_id": "10001:desiccant_days"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": "none"
+      },
+      "unique_id": "10001:error"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 20.0
+      },
+      "unique_id": "10001:fed_today"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "binary_sensor",
+        "on": false
+      },
+      "unique_id": "10001:food_low"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 40.0
+      },
+      "unique_id": "10001:planned_today"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": -58.0
+      },
+      "unique_id": "10001:signal"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "binary_sensor",
+        "on": false
+      },
+      "unique_id": "20001:bin_full"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 30.0
+      },
+      "unique_id": "20001:deodorant_days"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": "none"
+      },
+      "unique_id": "20001:error"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 64.0
+      },
+      "unique_id": "20001:litter_level"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "binary_sensor",
+        "on": false
+      },
+      "unique_id": "20001:litter_low"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 7.3
+      },
+      "unique_id": "20001:litter_weight"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": -53.0
+      },
+      "unique_id": "20001:signal"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": "idle"
+      },
+      "unique_id": "20001:status"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 4.0
+      },
+      "unique_id": "20001:used_today"
+    }
+  ]
+}

@@ -148,6 +148,23 @@ area = "garage"
 points = [[600, 450], [1400, 450], [1400, 800], [600, 800]]
 tint = "stone"
 
+# From the other extensions.
+[[floors.ground.devices]]
+device = "cast_00000000000000000000000000000001"
+at = [1310, 235]
+
+[[floors.ground.devices]]
+device = "homeassistant_pendant"
+at = [750, 130]
+
+[[floors.ground.devices]]
+device = "switchbot_aabbccddee03"
+at = [60, 225]
+
+[[floors.ground.devices]]
+device = "switchbot_aabbccddee04"
+at = [430, 150]
+
 [[floors.ground.devices]]
 device = "demo_living_room_ceiling_light"
 at = [300, 130]

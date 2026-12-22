@@ -31,6 +31,8 @@ mod talk;
 mod trust;
 
 #[cfg(test)]
+mod demo;
+#[cfg(test)]
 mod fake;
 #[cfg(test)]
 mod fake_reolink;

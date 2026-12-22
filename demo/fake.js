@@ -2,8 +2,8 @@
 //
 // The page in this folder's build is Irori's real web UI. This script runs before it and
 // replaces the two ways it reaches a server: `fetch`, and `WebSocket`. Answers come from
-// `snapshot.json`, recorded from a real Irori with the Demo extension. Commands change a copy of
-// it in memory, so reloading the page starts over. Nothing under `/api/` leaves the browser.
+// `snapshot.json`, recorded from a real Irori with the Demo extension and pretend devices for the
+// others. Commands change a copy of it in memory, so reloading the page starts over. Nothing under `/api/` leaves the browser.
 //
 // Whatever isn't listed in `answer` is refused, so an address added to Irori later is refused
 // here until somebody adds it.
@@ -85,6 +85,7 @@
   function lock(value, capabilities, command) {
     if (command === "lock") return { ...value, state: "locked" };
     if (command === "unlock") return { ...value, state: "unlocked" };
+    if (command === "open" && capabilities.open) return { ...value, state: "open" };
     return null;
   }
 
@@ -106,9 +107,12 @@
   }
 
   /** `gadgets/tv.rs`. */
-  function mediaPlayer(value, capabilities, command, data) {
-    const { title, ...untitled } = value;
-    const playing = (what) => ({ ...value, state: "playing", title: what });
+  function mediaPlayer(value, capabilities, command, data, memory) {
+    const { title, position, ...untitled } = value;
+    if (title) memory.title = title;
+    const speaker = capabilities.device_class === "speaker";
+    const usual = memory.title ?? (speaker ? "Morning jazz" : "The evening news");
+    const next = { ...untitled, state: "playing" };
     switch (command) {
       case "turn_on":
       case "media_stop":
@@ -120,17 +124,17 @@
       case "volume_mute":
         return { ...value, muted: data.mute };
       case "media_play":
-        return playing(title ?? "The evening news");
+        return { ...value, state: "playing", title: usual };
       case "media_pause":
         return { ...value, state: "paused" };
       case "media_play_pause":
         return value.state === "playing"
           ? { ...value, state: "paused" }
-          : playing(title ?? "The evening news");
+          : { ...value, state: "playing", title: usual };
       case "media_next_track":
-        return playing("The next show");
+        return { ...next, title: speaker ? "The next song" : "The next show" };
       case "media_previous_track":
-        return playing("The previous show");
+        return { ...next, title: speaker ? "The previous song" : "The previous show" };
       default:
         return null;
     }
@@ -139,6 +143,7 @@
   /** `gadgets/thermostat.rs`. */
   function climate(value, capabilities, command, data, memory) {
     const next = { ...value };
+    const { target_temp_low: low, target_temp_high: high } = data;
     switch (command) {
       case "turn_on":
         next.hvac_mode = memory.onMode ?? "heat";
@@ -156,6 +161,8 @@
           // A target set by hand is no preset's.
           delete next.preset_mode;
         }
+        if (low != null) next.target_temp_low = low;
+        if (high != null) next.target_temp_high = high;
         break;
       case "set_preset_mode":
         next.preset_mode = data.preset_mode;
@@ -164,10 +171,22 @@
       default:
         return null;
     }
+    // Between two targets, or towards one: the other kind is put away.
+    if (next.hvac_mode === "heat_cool") {
+      next.target_temp_low ??= next.target_temperature - 2;
+      next.target_temp_high ??= next.target_temperature + 2;
+      delete next.target_temperature;
+    } else if (next.target_temp_low != null) {
+      next.target_temperature = (next.target_temp_low + next.target_temp_high) / 2;
+      delete next.target_temp_low;
+      delete next.target_temp_high;
+    }
+    if (next.hvac_mode !== "off") memory.onMode = next.hvac_mode;
+    // Not every thermostat says what it is doing.
+    if (value.hvac_action == null) return next;
     if (next.hvac_mode === "off") {
       next.hvac_action = "off";
     } else {
-      memory.onMode = next.hvac_mode;
       const cold = next.current_temperature < next.target_temperature;
       next.hvac_action = cold ? "heating" : "idle";
     }
@@ -178,8 +197,42 @@
     return command === "set_value" ? { ...value, value: data.value } : null;
   }
 
+  function select(value, capabilities, command, data) {
+    if (command !== "select_option" || !capabilities.options.includes(data.option)) return null;
+    return { ...value, option: data.option };
+  }
+
+  /** `gadgets/boiler.rs`. The water warms up afterwards: see `carryOn`. */
+  function waterHeater(value, capabilities, command, data, memory) {
+    if (value.operation_mode !== "off") memory.onMode = value.operation_mode;
+    switch (command) {
+      case "turn_on":
+        return { ...value, operation_mode: memory.onMode ?? capabilities.operation_modes[0] };
+      case "turn_off":
+        return { ...value, operation_mode: "off" };
+      case "set_operation_mode":
+        return { ...value, operation_mode: data.operation_mode };
+      case "set_temperature":
+        return {
+          ...value,
+          operation_mode: data.operation_mode ?? value.operation_mode,
+          target_temperature: data.temperature,
+        };
+      default:
+        return null;
+    }
+  }
+
+  function vacuum(value, capabilities, command, data) {
+    const doing = { start: "cleaning", pause: "paused", stop: "idle", return_to_base: "returning" };
+    if (command === "set_fan_speed") return { ...value, fan_speed: data.fan_speed };
+    if (command === "return_to_base" && value.activity === "docked") return value;
+    return command in doing ? { ...value, activity: doing[command] } : null;
+  }
+
   /** How each kind of entity answers a command: with its value after it, or with null for a
-      command the demo doesn't have. The rules are the Demo extension's (`extensions/demo/src/`).
+      command the demo doesn't have. The rules are the Demo extension's (`extensions/demo/src/`),
+      for the other extensions' devices too.
       `memory` is the entity's own, for what its value doesn't say. */
   const KINDS = new Map([
     ["light", light],
@@ -189,6 +242,9 @@
     ["media_player", mediaPlayer],
     ["climate", climate],
     ["number", number],
+    ["select", select],
+    ["water_heater", waterHeater],
+    ["vacuum", vacuum],
   ]);
   const memories = new Map();
   function memoryOf(id) {
@@ -198,25 +254,45 @@
 
   /** What the page lets somebody type but a server refuses: a target the thermostat can't
       have. Null when there is nothing wrong. */
-  function outOfRange({ min_temp: min, max_temp: max }, command, { temperature }) {
-    if (command !== "set_temperature" || temperature == null) return null;
-    if (temperature >= min && temperature <= max) return null;
-    return `temperature ${temperature} is out of range; it must be from ${min} to ${max}`;
+  function outOfRange({ min_temp: min, max_temp: max }, command, data) {
+    if (command !== "set_temperature") return null;
+    for (const key of ["temperature", "target_temp_low", "target_temp_high"]) {
+      const wanted = data[key];
+      if (wanted != null && (wanted < min || wanted > max)) {
+        return `${key} ${wanted} is out of range; it must be from ${min} to ${max}`;
+      }
+    }
+    return null;
   }
 
-  // The garage door moves this far, in percent, this often, in milliseconds.
+  // A door, curtain or awning moves this far, in percent, this often, in milliseconds.
   const DOOR_STEP = 50;
   const DOOR_EVERY = 2000;
   // The setting for how many seconds the lock stays unlocked; 0 is for good.
   const LOCK = "lock.foyer_door_lock";
   const LOCK_AGAIN_AFTER = "number.foyer_door_lock_lock_again_after";
 
+  // How often heated water gains a degree, how long a vacuum takes to get back to its dock, and
+  // how long a button's work takes, in milliseconds.
+  const WARM_EVERY = 5000;
+  const DOCK_AFTER = 8000;
+  const WORK_FOR = 8000;
+
   const stateOf = (home, id) => home.states.find((state) => state.entity_id === id);
+  const entityOf = (home, id) => home.entities.find((entity) => entity.id === id);
+
+  /** A change the device made, not a person. */
+  function itself(home, id, value) {
+    put(home, id, value, { type: "device", protocol: entityOf(home, id).protocol });
+  }
 
   /** What a device goes on to do by itself after a command. */
   function carryOn(home, id, command) {
     const { state: value } = stateOf(home, id);
     if (value.kind === "cover") moveDoor(home, id);
+    if (value.kind === "water_heater") warm(home, id);
+    if (value.kind === "vacuum") dock(home, id);
+    if (value.kind === "switch") meter(home, id, value.on);
     if (id === LOCK) {
       const memory = memoryOf(LOCK);
       if (command === "unlock") memory.unlockedAt = Date.now();
@@ -236,7 +312,7 @@
       const by = Math.max(-DOOR_STEP, Math.min(DOOR_STEP, memory.target - value.position));
       if (by === 0) return;
       const to = value.position + by;
-      put(home, id, doorAt(value, to, memory.target), { type: "device", protocol: "demo" });
+      itself(home, id, doorAt(value, to, memory.target));
       moveDoor(home, id);
     }, DOOR_EVERY);
   }
@@ -249,8 +325,85 @@
     if (value.state !== "unlocked" || after === 0) return;
     const since = Date.now() - (memory.unlockedAt ?? started);
     memory.timer = setTimeout(() => {
-      put(home, LOCK, { ...value, state: "locked" }, { type: "device", protocol: "demo" });
+      itself(home, LOCK, { ...value, state: "locked" });
     }, Math.max(0, after - since));
+  }
+
+  /** An outlet that is off powers nothing: what it measures drops to 0, and comes back. */
+  function meter(home, id, on) {
+    const outlet = entityOf(home, id);
+    if (outlet.capabilities.device_class !== "outlet") return;
+    for (const { id: sensor, device_id, capabilities } of home.entities) {
+      const measured = ["power", "current"].includes(capabilities.device_class);
+      if (device_id !== outlet.device_id || !measured) continue;
+      const { state: reading } = stateOf(home, sensor);
+      const memory = memoryOf(sensor);
+      memory.used = reading.value || memory.used;
+      itself(home, sensor, { ...reading, value: on ? memory.used ?? 0 : 0 });
+    }
+  }
+
+  function warm(home, id) {
+    const memory = memoryOf(id);
+    if (memory.timer) return;
+    memory.timer = setTimeout(() => {
+      memory.timer = null;
+      const { state: value } = stateOf(home, id);
+      const { current_temperature: now, target_temperature: target } = value;
+      if (["off", "manual_no_heating"].includes(value.operation_mode) || now >= target) return;
+      itself(home, id, { ...value, current_temperature: Math.min(target, now + 1) });
+      warm(home, id);
+    }, WARM_EVERY);
+  }
+
+  function dock(home, id) {
+    const memory = memoryOf(id);
+    clearTimeout(memory.timer);
+    if (stateOf(home, id).state.activity !== "returning") return;
+    memory.timer = setTimeout(() => {
+      itself(home, id, { ...stateOf(home, id).state, activity: "docked" });
+    }, DOCK_AFTER);
+  }
+
+  const LITTER = "sensor.petkit_20001_status";
+  const FED = "sensor.petkit_10001_fed_today";
+  const FEED_AMOUNT = "number.petkit_10001_feed_amount";
+  const SMOKE = "binary_sensor.smoke_detector_smoke";
+
+  /** What each button does. A button has no value of its own: it shows in another entity's. */
+  const BUTTONS = new Map([
+    ["button.smoke_detector_test", (home) => {
+      const smoke = (on) => itself(home, SMOKE, { ...stateOf(home, SMOKE).state, on });
+      smoke(true);
+      const memory = memoryOf(SMOKE);
+      clearTimeout(memory.timer);
+      memory.timer = setTimeout(() => smoke(false), WORK_FOR);
+    }],
+    ["button.petkit_10001_serve", (home) => {
+      const { state: fed } = stateOf(home, FED);
+      itself(home, FED, { ...fed, value: fed.value + stateOf(home, FEED_AMOUNT).state.value });
+    }],
+    ["button.petkit_20001_clean", (home) => litter(home, "cleaning")],
+    ["button.petkit_20001_dump_litter", (home) => litter(home, "dumping")],
+    ["button.petkit_20001_level_litter", (home) => litter(home, "levelling")],
+    ["button.petkit_20001_pause", (home) => {
+      if (stateOf(home, LITTER).state.value !== "idle") litter(home, "paused");
+    }],
+    ["button.petkit_20001_resume", (home) => {
+      if (stateOf(home, LITTER).state.value === "paused") litter(home, memoryOf(LITTER).work);
+    }],
+    ["button.petkit_20001_stop", (home) => litter(home, "idle")],
+  ]);
+
+  /** The litter box works for a while, then is idle again. Paused, it waits. */
+  function litter(home, status) {
+    const memory = memoryOf(LITTER);
+    clearTimeout(memory.timer);
+    const say = (value) => itself(home, LITTER, { ...stateOf(home, LITTER).state, value });
+    say(status);
+    if (status === "idle" || status === "paused") return;
+    memory.work = status;
+    memory.timer = setTimeout(() => say("idle"), WORK_FOR);
   }
 
   /** Gives an entity a new value and tells every open socket. `origin` is who changed it. */
@@ -276,16 +429,23 @@
 
   /** Carries out a command and answers with the new state. */
   function carryOut({ home, session }, { entity_id: id, command, data }) {
-    const entity = home.entities.find((entity) => entity.id === id);
+    const entity = entityOf(home, id);
     const before = stateOf(home, id);
     if (!entity || !before) return refuse(404, `There is no entity \`${id}\`.`);
     const { capabilities } = entity;
     const wrong = outOfRange(capabilities, command, data ?? {});
     if (wrong) return refuse(400, wrong);
+    const by = { type: "user", user_id: session.user.id };
+    const pressed = command === "press" && BUTTONS.get(id);
+    if (pressed) {
+      const state = put(home, id, before.state, by);
+      pressed(home);
+      return json(state);
+    }
     const answers = KINDS.get(before.state?.kind);
     const value = answers?.(before.state, capabilities, command, data ?? {}, memoryOf(id));
     if (!value) return refuse(403, REFUSED);
-    const state = put(home, id, value, { type: "user", user_id: session.user.id });
+    const state = put(home, id, value, by);
     carryOn(home, id, command);
     return json(state);
   }
@@ -305,6 +465,11 @@
 
   async function answer(request, path) {
     const snapshot = await load();
+    // The page reads the log of what's installed, to mark an extension that has trouble.
+    const log = request.method === "GET" && /^\/api\/extensions\/([a-z]+)\/log$/.exec(path);
+    if (log && snapshot.catalog.some((entry) => entry.id === log[1] && entry.installed)) {
+      return json({ lines: [] });
+    }
     switch (`${request.method} ${path}`) {
       case "GET /api/session":
         return json(snapshot.session);
@@ -316,9 +481,6 @@
         return json(snapshot.apps);
       case "GET /api/catalog":
         return json(snapshot.catalog);
-      // The page reads the log of what's installed, to mark an extension that has trouble.
-      case "GET /api/extensions/demo/log":
-        return json({ lines: [] });
       case "POST /api/command":
         return carryOut(snapshot, await request.json());
       default:

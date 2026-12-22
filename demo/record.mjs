@@ -4,13 +4,16 @@
 //     node demo/record.mjs <path to irori>
 //
 // The home has the rooms and the floorplan in `seed/`, the Demo extension and all of its
-// devices. It listens on this machine only, and its owner's password is made up for the run.
+// devices, and the pretend devices in `devices/`. Irori gives those their ids and checks them as
+// it does any extension's, but no other extension runs here: each is replaced by `replay.mjs`,
+// so nothing looks for devices on the network. It listens on this machine only, and its owner's
+// password is made up for the run.
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 const here = import.meta.dirname;
 const checkout = resolve(here, "..");
@@ -24,6 +27,78 @@ const port = process.env.DEMO_PORT ?? "8569";
 const base = `http://127.0.0.1:${port}`;
 const home = await mkdtemp(join(tmpdir(), "irori-demo-"));
 await cp(join(here, "seed"), join(home, "config"), { recursive: true });
+
+/** What a person would have typed into an extension that needs it before it starts. All of it is
+    made up, and none of it is used. Secrets are not in the recording, only that there is one. */
+const SETTINGS = {
+  bambu: 'host = "printer.local"\nserial = "00DEMO0000000001"\n',
+  homeassistant: 'url = "http://homeassistant.local:8123"\n',
+  mqtt: 'host = "broker.local"\n',
+  zigbee: 'serial_port = "/dev/ttyUSB0"\n',
+};
+const SECRETS = '[bambu]\naccess_code = "made up"\n\n[homeassistant]\ntoken = "made up"\n';
+
+/** The room a person would have put each device in. */
+const ROOMS = {
+  "AirGradient 4e5f": "living_room",
+  "Aquarium thermometer": "living_room",
+  "Bambu Lab printer 0001": "basement",
+  "Basement heating": "basement",
+  "Basement motion sensor": "basement",
+  "Cat feeder": "kitchen",
+  "Desk node": "living_room",
+  "Dining room display": "dining_room",
+  "Distribution board DEMO-DB": "garage",
+  "Driveway camera": "approach",
+  "Electric water heater DEMO-WH": "basement",
+  "Garden gate": "garden",
+  "Heated blanket": "living_room",
+  "Kitchen speaker": "kitchen",
+  "Litter box": "basement",
+  "Living room curtain": "living_room",
+  "Mail slot contact": "approach",
+  "Pantry meter": "kitchen",
+  "Patio awning": "garden",
+  "Pendant light": "dining_room",
+  "Porch light": "approach",
+  "Power strip": "living_room",
+  "Printer socket": "living_room",
+  "Reading lamp": "living_room",
+  "Robot vacuum": "living_room",
+  "Router": "living_room",
+  "Solar power DEMO-PV": "garden",
+  "SwitchBot hub": "living_room",
+  "Washing machine plug": "basement",
+  "Weather station": "garden",
+};
+
+/** Puts in a package for each file of `devices/`: the extension's own manifest and settings
+    form, with `replay.mjs` in place of its program. Returns their ids. */
+async function standIns() {
+  const files = (await readdir(join(here, "devices"))).filter((file) => file.endsWith(".json"));
+  for (const file of files) {
+    const id = basename(file, ".json");
+    const source = join(checkout, "extensions/protocols", id);
+    const dest = join(home, "data/extensions", id);
+    await mkdir(join(dest, "bin"), { recursive: true });
+    const manifest = await readFile(join(source, "irori-extension.toml"), "utf8");
+    const named = [...manifest.matchAll(/^(?:icon|config_schema) = "(.+)"$/gm)].map((m) => m[1]);
+    for (const part of ["irori-extension.toml", ...named]) {
+      await cp(join(source, part), join(dest, part));
+    }
+    const program = join(dest, "bin", `irori-ext-${id}`);
+    const run = [process.execPath, join(here, "replay.mjs"), join(here, "devices", file)];
+    await writeFile(program, `#!/bin/sh\nexec ${run.map((part) => `'${part}'`).join(" ")}\n`);
+    await chmod(program, 0o755);
+  }
+  await mkdir(join(home, "config/extensions"), { recursive: true });
+  for (const [id, settings] of Object.entries(SETTINGS)) {
+    await writeFile(join(home, `config/extensions/${id}.toml`), settings);
+  }
+  await appendFile(join(home, "config/secrets.toml"), SECRETS, { mode: 0o600 });
+  return files.map((file) => basename(file, ".json"));
+}
+const others = await standIns();
 
 const server = spawn(
   resolve(program),
@@ -64,18 +139,58 @@ try {
   await ask("POST", "/api/setup", { name: "Demo", password: randomUUID() });
   delete headers["x-irori-setup-code"];
   await ask("POST", "/api/extensions/demo/install", {});
-  await until("the demo devices", async () => (await ask("GET", "/api/home")).held?.length);
-  await ask("POST", "/api/devices/add", { protocol: "demo" });
+  await until("the demo devices", async () => {
+    const { held = [], devices, floorplan } = await ask("GET", "/api/home");
+    if (held.some((device) => device.protocol === "demo")) {
+      await ask("POST", "/api/devices/add", { protocol: "demo" });
+      return false;
+    }
+    // It says its devices one after the other, so none left to add isn't all of them.
+    const there = new Set(devices.map((device) => device.id));
+    const placed = Object.values(floorplan.floors).flatMap((level) => level.devices);
+    return placed.every(({ device }) => there.has(device) || !device.startsWith("demo_"));
+  });
+  for (const id of others) {
+    const { devices } = JSON.parse(await readFile(join(here, `devices/${id}.json`), "utf8"));
+    await until(`the devices of ${id}`, async () => {
+      const { held = [] } = await ask("GET", "/api/home");
+      return held.filter((device) => device.protocol === id).length === devices.length;
+    });
+    await ask("POST", "/api/devices/add", { protocol: id });
+  }
+  for (const device of await ask("GET", "/api/devices")) {
+    const area = ROOMS[device.name];
+    if (area) await ask("PATCH", `/api/devices/${device.id}`, { area });
+    else if (others.includes(device.protocol)) throw new Error(`${device.name} has no room`);
+  }
   // Not every entity has a value: a camera or a button has none to report.
   await until("the lights", async () => {
     const { states } = await ask("GET", "/api/home");
     const lights = states.filter((state) => state.entity_id.startsWith("light."));
     return lights.length && lights.every((state) => state.state);
   });
+  // Irori's own word on whether each is up to date, which comes a moment later.
+  await until("the extensions' versions", async () => {
+    const { states } = await ask("GET", "/api/home");
+    return ["demo", ...others].every((id) => states.some((state) => state.entity_id === `update.irori_${id}`));
+  });
 
   // Lights that are on, so the plan has something to show.
   for (const id of ["light.living_room_lamp", "light.kitchen_ceiling_light"]) {
     await ask("POST", "/api/command", { entity_id: id, command: "turn_on" });
+  }
+  // The Demo home lives its own day: its door opens, its lock unlocks, its TV stops. A visitor
+  // should find it the same whenever it was recorded.
+  for (const [entity_id, command, settled] of [
+    ["cover.garage_door", "close", "closed"],
+    ["lock.foyer_door_lock", "lock", "locked"],
+    ["media_player.tv", "media_play", "playing"],
+  ]) {
+    await ask("POST", "/api/command", { entity_id, command });
+    await until(entity_id, async () => {
+      const { states } = await ask("GET", "/api/home");
+      return states.find((state) => state.entity_id === entity_id).state.state === settled;
+    });
   }
   const snapshot = {
     recorded_at: new Date().toISOString(),

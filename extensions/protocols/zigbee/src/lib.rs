@@ -17,6 +17,8 @@
 
 mod broker;
 mod config;
+#[cfg(test)]
+mod demo;
 mod network;
 mod provision;
 pub mod settings;
