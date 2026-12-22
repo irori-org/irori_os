@@ -14,7 +14,7 @@
 > An irori is the sunken hearth at the center of a traditional Japanese home: one small fire the
 > whole household gathers around. Irori wants to be that for the smart home.
 
-https://github.com/user-attachments/assets/af2e87d9-cce1-4f2d-8d01-ab3ced029f6a
+https://github.com/user-attachments/assets/6ec8d1de-d184-4a77-8f9a-dd0dc78e69dd
 
 <p align="center"><sub>A 76-second tour: a floorplan drawn from a picture, automations with their
 run traces and backtests, a dashboard written by Claude, and the network map.</sub></p>
