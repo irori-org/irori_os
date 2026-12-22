@@ -1,0 +1,255 @@
+// "Try Irori": the server, faked inside the browser.
+//
+// The page in this folder's build is Irori's real web UI. This script runs before it and
+// replaces the two ways it reaches a server: `fetch`, and `WebSocket`. Answers come from
+// `snapshot.json`, recorded from a real Irori with the Demo extension. Commands change a copy of
+// it in memory, so reloading the page starts over. Nothing under `/api/` leaves the browser.
+//
+// Whatever isn't listed in `answer` is refused, so an address added to Irori later is refused
+// here until somebody adds it.
+//
+// An `<img>` doesn't go through `fetch`. Pictures the page loads that way (an extension's icon)
+// are files in the build, at the address the server has them.
+(() => {
+  "use strict";
+
+  const SNAPSHOT_URL = "/demo/snapshot.json";
+  const REFUSED = "This is not available in the demo.";
+
+  const realFetch = window.fetch.bind(window);
+  const RealWebSocket = window.WebSocket;
+  const started = Date.now();
+  const sockets = new Set();
+
+  // --- The home ---------------------------------------------------------------------------
+
+  /** The snapshot, with its times moved so that it was recorded just now. Read once. */
+  let loading;
+  function load() {
+    loading ??= realFetch(SNAPSHOT_URL, { cache: "no-cache" }).then(async (response) => {
+      if (!response.ok) throw new Error(`${SNAPSHOT_URL} returned ${response.status}`);
+      const snapshot = await response.json();
+      const by = started - Date.parse(snapshot.recorded_at);
+      for (const state of snapshot.home.states) {
+        for (const key of ["last_changed", "last_updated", "last_reported"]) {
+          state[key] = new Date(Date.parse(state[key]) + by).toISOString();
+        }
+      }
+      return snapshot;
+    });
+    return loading;
+  }
+
+  /** A context id: a ULID, 48 bits of time and 80 of chance in Crockford's base 32. */
+  function contextId() {
+    const digits = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let time = Date.now();
+    let id = "";
+    for (let i = 0; i < 10; i += 1) {
+      id = digits[time % 32] + id;
+      time = Math.floor(time / 32);
+    }
+    for (const byte of crypto.getRandomValues(new Uint8Array(16))) id += digits[byte % 32];
+    return id;
+  }
+
+  // --- Commands ---------------------------------------------------------------------------
+
+  /** A light's value after `command`, or null when it isn't one a light takes. The same rules
+      as the Demo extension's lights (`extensions/demo/src/gadgets/light.rs`). */
+  function light(value, capabilities, command, data) {
+    if (command === "turn_off") return { ...value, on: false };
+    if (command !== "turn_on") return null;
+    const next = { ...value, on: true };
+    if (capabilities.brightness && data.brightness != null) next.brightness = data.brightness;
+    // A lamp shows a white or a color: taking one puts the other away.
+    if (capabilities.color_temp_kelvin && data.color_temp_kelvin != null) {
+      next.color_temp_kelvin = data.color_temp_kelvin;
+      next.color_mode = "color_temp";
+      delete next.rgb;
+    }
+    if (capabilities.rgb && data.rgb != null) {
+      next.rgb = data.rgb;
+      next.color_mode = "rgb";
+      delete next.color_temp_kelvin;
+    }
+    return next;
+  }
+
+  /** An entity's value after `command`, or null for a command the demo doesn't have. */
+  function after(value, capabilities, command, data) {
+    if (value?.kind === "light") return light(value, capabilities, command, data);
+    if (value?.kind === "switch" && ["turn_on", "turn_off"].includes(command)) {
+      return { ...value, on: command === "turn_on" };
+    }
+    return null;
+  }
+
+  /** Carries out a command, tells every open socket, and answers with the new state. */
+  function carryOut(snapshot, { entity_id: id, command, data }) {
+    const { home, session } = snapshot;
+    const entity = home.entities.find((entity) => entity.id === id);
+    const at = home.states.findIndex((state) => state.entity_id === id);
+    if (!entity || at < 0) return refuse(404, `There is no entity \`${id}\`.`);
+    const before = home.states[at];
+    const value = after(before.state, entity.capabilities, command, data ?? {});
+    if (!value) return refuse(403, REFUSED);
+
+    // The page drops a state that isn't newer than the one it shows.
+    const now = Math.max(Date.now(), Date.parse(before.last_updated) + 1);
+    const stamp = new Date(now).toISOString();
+    const changed = JSON.stringify(value) !== JSON.stringify(before.state);
+    const state = {
+      ...before,
+      state: value,
+      last_changed: changed ? stamp : before.last_changed,
+      last_updated: stamp,
+      last_reported: stamp,
+      context: { id: contextId(), origin: { type: "user", user_id: session.user.id } },
+    };
+    home.states[at] = state;
+    for (const socket of sockets) socket.say({ type: "state", entity_id: id, state });
+    return json(state);
+  }
+
+  // --- HTTP -------------------------------------------------------------------------------
+
+  function json(body, status = 200) {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  }
+
+  function refuse(status, error) {
+    return json({ error }, status);
+  }
+
+  async function answer(request, path) {
+    const snapshot = await load();
+    switch (`${request.method} ${path}`) {
+      case "GET /api/session":
+        return json(snapshot.session);
+      case "GET /api/home":
+        return json(snapshot.home);
+      case "GET /api/health":
+        return json({ ...snapshot.health, uptime_ms: Date.now() - started });
+      case "GET /api/apps":
+        return json(snapshot.apps);
+      case "POST /api/command":
+        return carryOut(snapshot, await request.json());
+      default:
+        return refuse(403, REFUSED);
+    }
+  }
+
+  function ours(url) {
+    return url.host === location.host && url.pathname.startsWith("/api/");
+  }
+
+  window.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input, location.href);
+    if (!ours(url)) return realFetch(input, init);
+    return answer(new Request(input, init), url.pathname);
+  };
+
+  // --- The live socket --------------------------------------------------------------------
+
+  /** Enough of a WebSocket for the page: it opens, says the whole home, then each change. */
+  class LiveSocket extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url.href;
+      this.protocol = "";
+      this.extensions = "";
+      this.binaryType = "blob";
+      this.bufferedAmount = 0;
+      this.readyState = RealWebSocket.CONNECTING;
+      for (const type of ["open", "message", "error", "close"]) {
+        this[`on${type}`] = null;
+        this.addEventListener(type, (event) => this[`on${type}`]?.(event));
+      }
+      this.open(url.pathname).catch(() => this.fail());
+    }
+
+    async open(path) {
+      if (path !== "/api/ws") throw new Error(REFUSED);
+      const { home } = await load();
+      if (this.readyState !== RealWebSocket.CONNECTING) return;
+      this.readyState = RealWebSocket.OPEN;
+      this.dispatchEvent(new Event("open"));
+      sockets.add(this);
+      this.say({ type: "snapshot", home });
+    }
+
+    say(message) {
+      this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(message) }));
+    }
+
+    /** The page sends nothing on the live socket. */
+    send() {}
+
+    fail() {
+      if (this.readyState === RealWebSocket.CLOSED) return;
+      this.dispatchEvent(new Event("error"));
+      this.end(1006, false);
+    }
+
+    close(code = 1000) {
+      // Answered later, as a browser does.
+      if (this.readyState >= RealWebSocket.CLOSING) return;
+      this.readyState = RealWebSocket.CLOSING;
+      sockets.delete(this);
+      setTimeout(() => this.end(code, true));
+    }
+
+    end(code, wasClean) {
+      this.readyState = RealWebSocket.CLOSED;
+      sockets.delete(this);
+      this.dispatchEvent(new CloseEvent("close", { code, wasClean }));
+    }
+  }
+
+  window.WebSocket = new Proxy(RealWebSocket, {
+    construct(target, args) {
+      const url = new URL(args[0], location.href);
+      return ours(url) ? new LiveSocket(url) : Reflect.construct(target, args);
+    },
+  });
+
+  // A bare address opens the settings in Irori. A visitor should see the home first.
+  if (location.pathname === "/") history.replaceState(null, "", "/floorplan");
+
+  // --- The banner -------------------------------------------------------------------------
+
+  /** Outside the page's own elements, so the UI itself is the one Irori ships. */
+  function banner() {
+    const style = document.createElement("style");
+    style.textContent = `
+      .demo-banner { position: fixed; z-index: 1100; right: .75rem; bottom: .75rem;
+        display: flex; align-items: center; gap: .6rem;
+        padding: .35rem .4rem .35rem .8rem; border-radius: 2rem; white-space: nowrap;
+        background: var(--ink); color: var(--paper); font: .8rem var(--sans);
+        box-shadow: 0 2px 10px rgb(0 0 0 / .25); }
+      .demo-banner button { padding: .25rem .7rem; border: 0; border-radius: 2rem;
+        background: var(--ember); color: #fff; font: inherit; cursor: pointer; }
+      .demo-banner button:focus-visible { outline: 2px solid var(--paper); outline-offset: 2px; }
+      @media (prefers-color-scheme: dark) {
+        .demo-banner { box-shadow: 0 0 0 1px var(--line), 0 2px 10px rgb(0 0 0 / .5); }
+      }`;
+    const strip = document.createElement("div");
+    strip.className = "demo-banner";
+    strip.setAttribute("role", "note");
+    strip.append("Demo home");
+    strip.title = "Simulated devices. Changes stay in this page and are not saved.";
+    const reset = document.createElement("button");
+    reset.type = "button";
+    reset.textContent = "Reset";
+    reset.title = "Start over and undo your changes";
+    reset.addEventListener("click", () => location.assign("/"));
+    strip.append(reset);
+    document.head.append(style);
+    document.body.append(strip);
+  }
+  document.addEventListener("DOMContentLoaded", banner);
+})();

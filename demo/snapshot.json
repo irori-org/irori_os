@@ -1,0 +1,4913 @@
+{
+ "recorded_at": "2026-12-22T01:16:38.754Z",
+ "session": {
+  "locked": true,
+  "user": {
+   "id": "demo",
+   "name": "Demo",
+   "role": "owner"
+  },
+  "owner": true,
+  "setup": {
+   "owner": true,
+   "place": false
+  },
+  "code": false
+ },
+ "health": {
+  "status": "ok",
+  "version": "1.9.0-dev",
+  "commit": "d44501b",
+  "built_at": "2026-12-22 01:14 UTC",
+  "boot_id": "demo",
+  "uptime_ms": 0,
+  "features": [
+   "ui",
+   "assist"
+  ],
+  "sqlite": {
+   "version": "3.53.2",
+   "journal_mode": "wal",
+   "ok": true
+  },
+  "history": {
+   "dropped_changes": 0,
+   "missed_events": 0
+  }
+ },
+ "apps": [],
+ "home": {
+  "devices": [
+   {
+    "id": "demo_approach_doorbell",
+    "protocol": "demo",
+    "unique_id": "approach-doorbell",
+    "name": "Doorbell",
+    "manufacturer": "Irori",
+    "model": "Virtual video doorbell",
+    "sw_version": "0.0.0",
+    "area_id": "approach",
+    "suggested_area": "Approach"
+   },
+   {
+    "id": "demo_basement_boiler",
+    "protocol": "demo",
+    "unique_id": "basement-boiler",
+    "name": "Water boiler",
+    "manufacturer": "Irori",
+    "model": "Virtual electric water boiler",
+    "sw_version": "0.0.0",
+    "area_id": "basement",
+    "suggested_area": "Basement"
+   },
+   {
+    "id": "demo_dining_room_door_1",
+    "protocol": "demo",
+    "unique_id": "dining-room-door-1",
+    "name": "Dining room door 1",
+    "manufacturer": "Irori",
+    "model": "Virtual contact sensor",
+    "sw_version": "0.0.0",
+    "area_id": "dining_room",
+    "suggested_area": "Dining room"
+   },
+   {
+    "id": "demo_dining_room_door_2",
+    "protocol": "demo",
+    "unique_id": "dining-room-door-2",
+    "name": "Dining room door 2",
+    "manufacturer": "Irori",
+    "model": "Virtual contact sensor",
+    "sw_version": "0.0.0",
+    "area_id": "dining_room",
+    "suggested_area": "Dining room"
+   },
+   {
+    "id": "demo_dining_room_presence",
+    "protocol": "demo",
+    "unique_id": "dining-room-presence",
+    "name": "Dining room presence sensor",
+    "manufacturer": "Irori",
+    "model": "Virtual mmWave presence sensor",
+    "sw_version": "0.0.0",
+    "area_id": "dining_room",
+    "suggested_area": "Dining room"
+   },
+   {
+    "id": "demo_dining_room_vibration",
+    "protocol": "demo",
+    "unique_id": "dining-room-vibration",
+    "name": "Dining room vibration sensor",
+    "manufacturer": "Irori",
+    "model": "Virtual vibration sensor",
+    "sw_version": "0.0.0",
+    "area_id": "dining_room",
+    "suggested_area": "Dining room"
+   },
+   {
+    "id": "demo_dishwasher_plug",
+    "protocol": "demo",
+    "unique_id": "dishwasher-plug",
+    "name": "Dishwasher plug",
+    "manufacturer": "Irori",
+    "model": "Virtual smart plug with power meter",
+    "sw_version": "0.0.0",
+    "area_id": "kitchen",
+    "suggested_area": "Kitchen"
+   },
+   {
+    "id": "demo_foyer_ceiling_light",
+    "protocol": "demo",
+    "unique_id": "foyer-ceiling-light",
+    "name": "Foyer ceiling light",
+    "manufacturer": "Irori",
+    "model": "Virtual dimmable light",
+    "sw_version": "0.0.0",
+    "area_id": "foyer",
+    "suggested_area": "Foyer"
+   },
+   {
+    "id": "demo_foyer_lock",
+    "protocol": "demo",
+    "unique_id": "foyer-lock",
+    "name": "Foyer door lock",
+    "manufacturer": "Irori",
+    "model": "Virtual smart lock with door sensor",
+    "sw_version": "0.0.0",
+    "area_id": "foyer",
+    "suggested_area": "Foyer"
+   },
+   {
+    "id": "demo_foyer_movement",
+    "protocol": "demo",
+    "unique_id": "foyer-movement",
+    "name": "Foyer movement sensor",
+    "manufacturer": "Irori",
+    "model": "Virtual PIR movement sensor",
+    "sw_version": "0.0.0",
+    "area_id": "foyer",
+    "suggested_area": "Foyer"
+   },
+   {
+    "id": "demo_fridge_plug",
+    "protocol": "demo",
+    "unique_id": "fridge-plug",
+    "name": "Fridge plug",
+    "manufacturer": "Irori",
+    "model": "Virtual smart plug with power meter",
+    "sw_version": "0.0.0",
+    "area_id": "kitchen",
+    "suggested_area": "Kitchen"
+   },
+   {
+    "id": "demo_garage_camera",
+    "protocol": "demo",
+    "unique_id": "garage-camera",
+    "name": "Garage camera",
+    "manufacturer": "Irori",
+    "model": "Virtual security camera",
+    "sw_version": "0.0.0",
+    "area_id": "garage",
+    "suggested_area": "Garage"
+   },
+   {
+    "id": "demo_garage_ceiling_light",
+    "protocol": "demo",
+    "unique_id": "garage-ceiling-light",
+    "name": "Garage ceiling light",
+    "manufacturer": "Irori",
+    "model": "Virtual light on a relay",
+    "sw_version": "0.0.0",
+    "area_id": "garage",
+    "suggested_area": "Garage"
+   },
+   {
+    "id": "demo_garage_door",
+    "protocol": "demo",
+    "unique_id": "garage-door",
+    "name": "Garage door",
+    "manufacturer": "Irori",
+    "model": "Virtual garage door opener",
+    "sw_version": "0.0.0",
+    "area_id": "garage",
+    "suggested_area": "Garage"
+   },
+   {
+    "id": "demo_garden_camera_1",
+    "protocol": "demo",
+    "unique_id": "garden-camera-1",
+    "name": "Garden camera 1",
+    "manufacturer": "Irori",
+    "model": "Virtual security camera",
+    "sw_version": "0.0.0",
+    "area_id": "garden",
+    "suggested_area": "Garden"
+   },
+   {
+    "id": "demo_garden_camera_2",
+    "protocol": "demo",
+    "unique_id": "garden-camera-2",
+    "name": "Garden camera 2",
+    "manufacturer": "Irori",
+    "model": "Virtual security camera",
+    "sw_version": "0.0.0",
+    "area_id": "garden",
+    "suggested_area": "Garden"
+   },
+   {
+    "id": "demo_garden_climate",
+    "protocol": "demo",
+    "unique_id": "garden-climate",
+    "name": "Garden climate sensor",
+    "manufacturer": "Irori",
+    "model": "Virtual temperature and humidity sensor",
+    "sw_version": "0.0.0",
+    "area_id": "garden",
+    "suggested_area": "Garden"
+   },
+   {
+    "id": "demo_garden_light",
+    "protocol": "demo",
+    "unique_id": "garden-light",
+    "name": "Garden light sensor",
+    "manufacturer": "Irori",
+    "model": "Virtual light sensor",
+    "sw_version": "0.0.0",
+    "area_id": "garden",
+    "suggested_area": "Garden"
+   },
+   {
+    "id": "demo_garden_soil",
+    "protocol": "demo",
+    "unique_id": "garden-soil",
+    "name": "Soil sensor",
+    "manufacturer": "Irori",
+    "model": "Virtual plant sensor",
+    "sw_version": "0.0.0",
+    "area_id": "garden",
+    "suggested_area": "Garden"
+   },
+   {
+    "id": "demo_kitchen_ceiling_light",
+    "protocol": "demo",
+    "unique_id": "kitchen-ceiling-light",
+    "name": "Kitchen ceiling light",
+    "manufacturer": "Irori",
+    "model": "Virtual dimmable light",
+    "sw_version": "0.0.0",
+    "area_id": "kitchen",
+    "suggested_area": "Kitchen"
+   },
+   {
+    "id": "demo_kitchen_leak",
+    "protocol": "demo",
+    "unique_id": "kitchen-leak",
+    "name": "Water leak sensor",
+    "manufacturer": "Irori",
+    "model": "Virtual water leak sensor",
+    "sw_version": "0.0.0",
+    "area_id": "kitchen",
+    "suggested_area": "Kitchen"
+   },
+   {
+    "id": "demo_kitchen_smoke",
+    "protocol": "demo",
+    "unique_id": "kitchen-smoke",
+    "name": "Smoke detector",
+    "manufacturer": "Irori",
+    "model": "Virtual smoke detector",
+    "sw_version": "0.0.0",
+    "area_id": "kitchen",
+    "suggested_area": "Kitchen"
+   },
+   {
+    "id": "demo_kitchen_thermostat",
+    "protocol": "demo",
+    "unique_id": "kitchen-thermostat",
+    "name": "Thermostat",
+    "manufacturer": "Irori",
+    "model": "Virtual smart thermostat",
+    "sw_version": "0.0.0",
+    "area_id": "kitchen",
+    "suggested_area": "Kitchen"
+   },
+   {
+    "id": "demo_living_room_camera",
+    "protocol": "demo",
+    "unique_id": "living-room-camera",
+    "name": "Living room camera",
+    "manufacturer": "Irori",
+    "model": "Virtual security camera",
+    "sw_version": "0.0.0",
+    "area_id": "living_room",
+    "suggested_area": "Living room"
+   },
+   {
+    "id": "demo_living_room_ceiling_light",
+    "protocol": "demo",
+    "unique_id": "living-room-ceiling-light",
+    "name": "Living room ceiling light",
+    "manufacturer": "Irori",
+    "model": "Virtual light on a relay",
+    "sw_version": "0.0.0",
+    "area_id": "living_room",
+    "suggested_area": "Living room"
+   },
+   {
+    "id": "demo_living_room_climate",
+    "protocol": "demo",
+    "unique_id": "living-room-climate",
+    "name": "Living room climate sensor",
+    "manufacturer": "Irori",
+    "model": "Virtual temperature and humidity sensor",
+    "sw_version": "0.0.0",
+    "area_id": "living_room",
+    "suggested_area": "Living room"
+   },
+   {
+    "id": "demo_living_room_door",
+    "protocol": "demo",
+    "unique_id": "living-room-door",
+    "name": "Living room door",
+    "manufacturer": "Irori",
+    "model": "Virtual contact sensor",
+    "sw_version": "0.0.0",
+    "area_id": "living_room",
+    "suggested_area": "Living room"
+   },
+   {
+    "id": "demo_living_room_lamp",
+    "protocol": "demo",
+    "unique_id": "living-room-lamp",
+    "name": "Living room lamp",
+    "manufacturer": "Irori",
+    "model": "Virtual colour lamp",
+    "sw_version": "0.0.0",
+    "area_id": "living_room",
+    "suggested_area": "Living room"
+   },
+   {
+    "id": "demo_living_room_presence",
+    "protocol": "demo",
+    "unique_id": "living-room-presence",
+    "name": "Living room presence sensor",
+    "manufacturer": "Irori",
+    "model": "Virtual mmWave presence sensor",
+    "sw_version": "0.0.0",
+    "area_id": "living_room",
+    "suggested_area": "Living room"
+   },
+   {
+    "id": "demo_living_room_tv",
+    "protocol": "demo",
+    "unique_id": "living-room-tv",
+    "name": "TV",
+    "manufacturer": "Irori",
+    "model": "Virtual TV",
+    "sw_version": "0.0.0",
+    "area_id": "living_room",
+    "suggested_area": "Living room"
+   },
+   {
+    "id": "demo_living_room_wall_light",
+    "protocol": "demo",
+    "unique_id": "living-room-wall-light",
+    "name": "Living room wall light",
+    "manufacturer": "Irori",
+    "model": "Virtual dimmable light",
+    "sw_version": "0.0.0",
+    "area_id": "living_room",
+    "suggested_area": "Living room"
+   },
+   {
+    "id": "demo_mailbox_vibration",
+    "protocol": "demo",
+    "unique_id": "mailbox-vibration",
+    "name": "Mailbox sensor",
+    "manufacturer": "Irori",
+    "model": "Virtual vibration sensor",
+    "sw_version": "0.0.0",
+    "area_id": "approach",
+    "suggested_area": "Approach"
+   },
+   {
+    "id": "demo_outdoor_lights",
+    "protocol": "demo",
+    "unique_id": "outdoor-lights",
+    "name": "Outdoor lights",
+    "manufacturer": "Irori",
+    "model": "Virtual smart wall switch",
+    "sw_version": "0.0.0",
+    "area_id": "approach",
+    "suggested_area": "Approach"
+   },
+   {
+    "id": "irori_hub",
+    "protocol": "irori",
+    "unique_id": "hub",
+    "name": "Irori",
+    "manufacturer": "Irori",
+    "model": "Home hub",
+    "sw_version": "0.0.0"
+   }
+  ],
+  "entities": [
+   {
+    "id": "binary_sensor.dining_room_door_1_contact",
+    "protocol": "demo",
+    "unique_id": "dining-room-door-1-contact",
+    "name": "Contact",
+    "device_id": "demo_dining_room_door_1",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "door"
+    }
+   },
+   {
+    "id": "binary_sensor.dining_room_door_2_contact",
+    "protocol": "demo",
+    "unique_id": "dining-room-door-2-contact",
+    "name": "Contact",
+    "device_id": "demo_dining_room_door_2",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "door"
+    }
+   },
+   {
+    "id": "binary_sensor.dining_room_presence_sensor_occupancy",
+    "protocol": "demo",
+    "unique_id": "dining-room-presence-occupancy",
+    "name": "Occupancy",
+    "device_id": "demo_dining_room_presence",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "occupancy"
+    }
+   },
+   {
+    "id": "binary_sensor.dining_room_vibration_sensor_vibration",
+    "protocol": "demo",
+    "unique_id": "dining-room-vibration-vibration",
+    "name": "Vibration",
+    "device_id": "demo_dining_room_vibration",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "vibration"
+    }
+   },
+   {
+    "id": "binary_sensor.doorbell_person",
+    "protocol": "demo",
+    "unique_id": "approach-doorbell-person",
+    "name": "Person",
+    "device_id": "demo_approach_doorbell",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "occupancy"
+    }
+   },
+   {
+    "id": "binary_sensor.foyer_door_lock_door",
+    "protocol": "demo",
+    "unique_id": "foyer-lock-door",
+    "name": "Door",
+    "device_id": "demo_foyer_lock",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "door"
+    }
+   },
+   {
+    "id": "binary_sensor.foyer_movement_sensor_motion",
+    "protocol": "demo",
+    "unique_id": "foyer-movement-motion",
+    "name": "Motion",
+    "device_id": "demo_foyer_movement",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "motion"
+    }
+   },
+   {
+    "id": "binary_sensor.garage_camera_motion",
+    "protocol": "demo",
+    "unique_id": "garage-camera-motion",
+    "name": "Motion",
+    "device_id": "demo_garage_camera",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "motion"
+    }
+   },
+   {
+    "id": "binary_sensor.garage_door_obstruction",
+    "protocol": "demo",
+    "unique_id": "garage-door-obstruction",
+    "name": "Obstruction",
+    "device_id": "demo_garage_door",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "problem"
+    }
+   },
+   {
+    "id": "binary_sensor.garden_camera_1_motion",
+    "protocol": "demo",
+    "unique_id": "garden-camera-1-motion",
+    "name": "Motion",
+    "device_id": "demo_garden_camera_1",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "motion"
+    }
+   },
+   {
+    "id": "binary_sensor.garden_camera_2_motion",
+    "protocol": "demo",
+    "unique_id": "garden-camera-2-motion",
+    "name": "Motion",
+    "device_id": "demo_garden_camera_2",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "motion"
+    }
+   },
+   {
+    "id": "binary_sensor.living_room_camera_motion",
+    "protocol": "demo",
+    "unique_id": "living-room-camera-motion",
+    "name": "Motion",
+    "device_id": "demo_living_room_camera",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "motion"
+    }
+   },
+   {
+    "id": "binary_sensor.living_room_door_contact",
+    "protocol": "demo",
+    "unique_id": "living-room-door-contact",
+    "name": "Contact",
+    "device_id": "demo_living_room_door",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "door"
+    }
+   },
+   {
+    "id": "binary_sensor.living_room_presence_sensor_occupancy",
+    "protocol": "demo",
+    "unique_id": "living-room-presence-occupancy",
+    "name": "Occupancy",
+    "device_id": "demo_living_room_presence",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "occupancy"
+    }
+   },
+   {
+    "id": "binary_sensor.mailbox_sensor_vibration",
+    "protocol": "demo",
+    "unique_id": "mailbox-vibration-vibration",
+    "name": "Vibration",
+    "device_id": "demo_mailbox_vibration",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "vibration"
+    }
+   },
+   {
+    "id": "binary_sensor.smoke_detector_smoke",
+    "protocol": "demo",
+    "unique_id": "kitchen-smoke-smoke",
+    "name": "Smoke",
+    "device_id": "demo_kitchen_smoke",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "smoke"
+    }
+   },
+   {
+    "id": "binary_sensor.water_leak_sensor_leak",
+    "protocol": "demo",
+    "unique_id": "kitchen-leak-moisture",
+    "name": "Leak",
+    "device_id": "demo_kitchen_leak",
+    "capabilities": {
+     "kind": "binary_sensor",
+     "device_class": "moisture"
+    }
+   },
+   {
+    "id": "button.smoke_detector_test",
+    "protocol": "demo",
+    "unique_id": "kitchen-smoke-test",
+    "name": "Test",
+    "device_id": "demo_kitchen_smoke",
+    "capabilities": {
+     "kind": "button"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "camera.doorbell_camera",
+    "protocol": "demo",
+    "unique_id": "approach-doorbell-camera",
+    "name": "Camera",
+    "device_id": "demo_approach_doorbell",
+    "capabilities": {
+     "kind": "camera",
+     "on_off": true,
+     "motion_detection": true
+    }
+   },
+   {
+    "id": "camera.garage_camera",
+    "protocol": "demo",
+    "unique_id": "garage-camera-camera",
+    "name": "Garage camera",
+    "device_id": "demo_garage_camera",
+    "capabilities": {
+     "kind": "camera",
+     "on_off": true,
+     "motion_detection": true
+    }
+   },
+   {
+    "id": "camera.garden_camera_1",
+    "protocol": "demo",
+    "unique_id": "garden-camera-1-camera",
+    "name": "Garden camera 1",
+    "device_id": "demo_garden_camera_1",
+    "capabilities": {
+     "kind": "camera",
+     "on_off": true,
+     "motion_detection": true
+    }
+   },
+   {
+    "id": "camera.garden_camera_2",
+    "protocol": "demo",
+    "unique_id": "garden-camera-2-camera",
+    "name": "Garden camera 2",
+    "device_id": "demo_garden_camera_2",
+    "capabilities": {
+     "kind": "camera",
+     "on_off": true,
+     "motion_detection": true
+    }
+   },
+   {
+    "id": "camera.living_room_camera",
+    "protocol": "demo",
+    "unique_id": "living-room-camera-camera",
+    "name": "Living room camera",
+    "device_id": "demo_living_room_camera",
+    "capabilities": {
+     "kind": "camera",
+     "on_off": true,
+     "motion_detection": true
+    }
+   },
+   {
+    "id": "climate.thermostat",
+    "protocol": "demo",
+    "unique_id": "kitchen-thermostat-climate",
+    "name": "Thermostat",
+    "device_id": "demo_kitchen_thermostat",
+    "capabilities": {
+     "kind": "climate",
+     "hvac_modes": [
+      "off",
+      "heat",
+      "auto"
+     ],
+     "min_temp": 7,
+     "max_temp": 30,
+     "temp_step": 0.5,
+     "target_temperature": true,
+     "target_temperature_range": false,
+     "preset_modes": [
+      "comfort",
+      "eco",
+      "away"
+     ]
+    }
+   },
+   {
+    "id": "cover.garage_door",
+    "protocol": "demo",
+    "unique_id": "garage-door-cover",
+    "name": "Garage door",
+    "device_id": "demo_garage_door",
+    "capabilities": {
+     "kind": "cover",
+     "device_class": "garage",
+     "position": true,
+     "tilt": false,
+     "stop": true
+    }
+   },
+   {
+    "id": "event.doorbell_ring",
+    "protocol": "demo",
+    "unique_id": "approach-doorbell-ring",
+    "name": "Ring",
+    "device_id": "demo_approach_doorbell",
+    "capabilities": {
+     "kind": "event",
+     "event_types": [
+      "ring"
+     ],
+     "device_class": "doorbell"
+    }
+   },
+   {
+    "id": "light.foyer_ceiling_light",
+    "protocol": "demo",
+    "unique_id": "foyer-ceiling-light-light",
+    "name": "Foyer ceiling light",
+    "device_id": "demo_foyer_ceiling_light",
+    "capabilities": {
+     "kind": "light",
+     "brightness": true,
+     "rgb": false
+    }
+   },
+   {
+    "id": "light.garage_ceiling_light",
+    "protocol": "demo",
+    "unique_id": "garage-ceiling-light-light",
+    "name": "Garage ceiling light",
+    "device_id": "demo_garage_ceiling_light",
+    "capabilities": {
+     "kind": "light",
+     "brightness": false,
+     "rgb": false
+    }
+   },
+   {
+    "id": "light.kitchen_ceiling_light",
+    "protocol": "demo",
+    "unique_id": "kitchen-ceiling-light-light",
+    "name": "Kitchen ceiling light",
+    "device_id": "demo_kitchen_ceiling_light",
+    "capabilities": {
+     "kind": "light",
+     "brightness": true,
+     "rgb": false
+    }
+   },
+   {
+    "id": "light.living_room_ceiling_light",
+    "protocol": "demo",
+    "unique_id": "living-room-ceiling-light-light",
+    "name": "Living room ceiling light",
+    "device_id": "demo_living_room_ceiling_light",
+    "capabilities": {
+     "kind": "light",
+     "brightness": false,
+     "rgb": false
+    }
+   },
+   {
+    "id": "light.living_room_lamp",
+    "protocol": "demo",
+    "unique_id": "living-room-lamp-light",
+    "name": "Living room lamp",
+    "device_id": "demo_living_room_lamp",
+    "capabilities": {
+     "kind": "light",
+     "brightness": true,
+     "color_temp_kelvin": {
+      "min": 2200,
+      "max": 6500
+     },
+     "rgb": true
+    }
+   },
+   {
+    "id": "light.living_room_wall_light",
+    "protocol": "demo",
+    "unique_id": "living-room-wall-light-light",
+    "name": "Living room wall light",
+    "device_id": "demo_living_room_wall_light",
+    "capabilities": {
+     "kind": "light",
+     "brightness": true,
+     "rgb": false
+    }
+   },
+   {
+    "id": "lock.foyer_door_lock",
+    "protocol": "demo",
+    "unique_id": "foyer-lock-lock",
+    "name": "Foyer door lock",
+    "device_id": "demo_foyer_lock",
+    "capabilities": {
+     "kind": "lock",
+     "open": false,
+     "requires_code": false
+    }
+   },
+   {
+    "id": "media_player.tv",
+    "protocol": "demo",
+    "unique_id": "living-room-tv-player",
+    "name": "TV",
+    "device_id": "demo_living_room_tv",
+    "capabilities": {
+     "kind": "media_player",
+     "device_class": "tv",
+     "volume": true,
+     "mute": true,
+     "seek": true,
+     "play_media": true,
+     "queue": true,
+     "turn_on": true,
+     "turn_off": true
+    }
+   },
+   {
+    "id": "number.foyer_door_lock_lock_again_after",
+    "protocol": "demo",
+    "unique_id": "foyer-lock-auto-lock",
+    "name": "Lock again after",
+    "device_id": "demo_foyer_lock",
+    "capabilities": {
+     "kind": "number",
+     "min": 0,
+     "max": 300,
+     "step": 10,
+     "unit": "s",
+     "device_class": "duration",
+     "mode": "box"
+    },
+    "entity_category": "config"
+   },
+   {
+    "id": "select.doorbell_chime",
+    "protocol": "demo",
+    "unique_id": "approach-doorbell-chime",
+    "name": "Chime",
+    "device_id": "demo_approach_doorbell",
+    "capabilities": {
+     "kind": "select",
+     "options": [
+      "Ding-dong",
+      "Westminster",
+      "Off"
+     ]
+    },
+    "entity_category": "config"
+   },
+   {
+    "id": "sensor.dining_room_door_1_battery",
+    "protocol": "demo",
+    "unique_id": "dining-room-door-1-battery",
+    "name": "Battery",
+    "device_id": "demo_dining_room_door_1",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "battery",
+     "unit": "%",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.dining_room_door_2_battery",
+    "protocol": "demo",
+    "unique_id": "dining-room-door-2-battery",
+    "name": "Battery",
+    "device_id": "demo_dining_room_door_2",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "battery",
+     "unit": "%",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.dining_room_presence_sensor_target_distance",
+    "protocol": "demo",
+    "unique_id": "dining-room-presence-distance",
+    "name": "Target distance",
+    "device_id": "demo_dining_room_presence",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "distance",
+     "unit": "m",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.dining_room_vibration_sensor_battery",
+    "protocol": "demo",
+    "unique_id": "dining-room-vibration-battery",
+    "name": "Battery",
+    "device_id": "demo_dining_room_vibration",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "battery",
+     "unit": "%",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.dishwasher_plug_current",
+    "protocol": "demo",
+    "unique_id": "dishwasher-plug-current",
+    "name": "Current",
+    "device_id": "demo_dishwasher_plug",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "current",
+     "unit": "A",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.dishwasher_plug_energy",
+    "protocol": "demo",
+    "unique_id": "dishwasher-plug-energy",
+    "name": "Energy",
+    "device_id": "demo_dishwasher_plug",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "energy",
+     "unit": "kWh",
+     "state_class": "total_increasing"
+    }
+   },
+   {
+    "id": "sensor.dishwasher_plug_power",
+    "protocol": "demo",
+    "unique_id": "dishwasher-plug-power",
+    "name": "Power",
+    "device_id": "demo_dishwasher_plug",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "power",
+     "unit": "W",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.dishwasher_plug_voltage",
+    "protocol": "demo",
+    "unique_id": "dishwasher-plug-voltage",
+    "name": "Voltage",
+    "device_id": "demo_dishwasher_plug",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "voltage",
+     "unit": "V",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.foyer_door_lock_battery",
+    "protocol": "demo",
+    "unique_id": "foyer-lock-battery",
+    "name": "Battery",
+    "device_id": "demo_foyer_lock",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "battery",
+     "unit": "%",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.foyer_movement_sensor_battery",
+    "protocol": "demo",
+    "unique_id": "foyer-movement-battery",
+    "name": "Battery",
+    "device_id": "demo_foyer_movement",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "battery",
+     "unit": "%",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.fridge_plug_current",
+    "protocol": "demo",
+    "unique_id": "fridge-plug-current",
+    "name": "Current",
+    "device_id": "demo_fridge_plug",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "current",
+     "unit": "A",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.fridge_plug_energy",
+    "protocol": "demo",
+    "unique_id": "fridge-plug-energy",
+    "name": "Energy",
+    "device_id": "demo_fridge_plug",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "energy",
+     "unit": "kWh",
+     "state_class": "total_increasing"
+    }
+   },
+   {
+    "id": "sensor.fridge_plug_power",
+    "protocol": "demo",
+    "unique_id": "fridge-plug-power",
+    "name": "Power",
+    "device_id": "demo_fridge_plug",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "power",
+     "unit": "W",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.fridge_plug_voltage",
+    "protocol": "demo",
+    "unique_id": "fridge-plug-voltage",
+    "name": "Voltage",
+    "device_id": "demo_fridge_plug",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "voltage",
+     "unit": "V",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.garden_climate_sensor_battery",
+    "protocol": "demo",
+    "unique_id": "garden-climate-battery",
+    "name": "Battery",
+    "device_id": "demo_garden_climate",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "battery",
+     "unit": "%",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.garden_climate_sensor_humidity",
+    "protocol": "demo",
+    "unique_id": "garden-climate-humidity",
+    "name": "Humidity",
+    "device_id": "demo_garden_climate",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "humidity",
+     "unit": "%",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.garden_climate_sensor_temperature",
+    "protocol": "demo",
+    "unique_id": "garden-climate-temperature",
+    "name": "Temperature",
+    "device_id": "demo_garden_climate",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "temperature",
+     "unit": "°C",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.garden_light_sensor_battery",
+    "protocol": "demo",
+    "unique_id": "garden-light-battery",
+    "name": "Battery",
+    "device_id": "demo_garden_light",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "battery",
+     "unit": "%",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.garden_light_sensor_illuminance",
+    "protocol": "demo",
+    "unique_id": "garden-light-illuminance",
+    "name": "Illuminance",
+    "device_id": "demo_garden_light",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "illuminance",
+     "unit": "lx",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.irori_backup_age",
+    "protocol": "irori",
+    "unique_id": "hub-backup_age",
+    "name": "Hours since the last backup",
+    "device_id": "irori_hub",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "unit": "h",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.irori_backup_status",
+    "protocol": "irori",
+    "unique_id": "hub-backup_status",
+    "name": "Backup",
+    "device_id": "irori_hub",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "text"
+    }
+   },
+   {
+    "id": "sensor.irori_cpu",
+    "protocol": "irori",
+    "unique_id": "hub-cpu",
+    "name": "Processor use",
+    "device_id": "irori_hub",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "unit": "%",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.irori_disk",
+    "protocol": "irori",
+    "unique_id": "hub-disk",
+    "name": "Disk use",
+    "device_id": "irori_hub",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "unit": "%",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.irori_memory",
+    "protocol": "irori",
+    "unique_id": "hub-memory",
+    "name": "Memory use",
+    "device_id": "irori_hub",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "unit": "%",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.irori_uptime",
+    "protocol": "irori",
+    "unique_id": "hub-uptime",
+    "name": "Uptime",
+    "device_id": "irori_hub",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "unit": "min",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.irori_version",
+    "protocol": "irori",
+    "unique_id": "hub-version",
+    "name": "Version",
+    "device_id": "irori_hub",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "text"
+    }
+   },
+   {
+    "id": "sensor.living_room_climate_sensor_battery",
+    "protocol": "demo",
+    "unique_id": "living-room-climate-battery",
+    "name": "Battery",
+    "device_id": "demo_living_room_climate",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "battery",
+     "unit": "%",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.living_room_climate_sensor_humidity",
+    "protocol": "demo",
+    "unique_id": "living-room-climate-humidity",
+    "name": "Humidity",
+    "device_id": "demo_living_room_climate",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "humidity",
+     "unit": "%",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.living_room_climate_sensor_temperature",
+    "protocol": "demo",
+    "unique_id": "living-room-climate-temperature",
+    "name": "Temperature",
+    "device_id": "demo_living_room_climate",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "temperature",
+     "unit": "°C",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.living_room_door_battery",
+    "protocol": "demo",
+    "unique_id": "living-room-door-battery",
+    "name": "Battery",
+    "device_id": "demo_living_room_door",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "battery",
+     "unit": "%",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.living_room_presence_sensor_target_distance",
+    "protocol": "demo",
+    "unique_id": "living-room-presence-distance",
+    "name": "Target distance",
+    "device_id": "demo_living_room_presence",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "distance",
+     "unit": "m",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.mailbox_sensor_battery",
+    "protocol": "demo",
+    "unique_id": "mailbox-vibration-battery",
+    "name": "Battery",
+    "device_id": "demo_mailbox_vibration",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "battery",
+     "unit": "%",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.smoke_detector_battery",
+    "protocol": "demo",
+    "unique_id": "kitchen-smoke-battery",
+    "name": "Battery",
+    "device_id": "demo_kitchen_smoke",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "battery",
+     "unit": "%",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.soil_sensor_air_humidity",
+    "protocol": "demo",
+    "unique_id": "garden-soil-humidity",
+    "name": "Air humidity",
+    "device_id": "demo_garden_soil",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "humidity",
+     "unit": "%",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.soil_sensor_battery",
+    "protocol": "demo",
+    "unique_id": "garden-soil-battery",
+    "name": "Battery",
+    "device_id": "demo_garden_soil",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "battery",
+     "unit": "%",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "sensor.soil_sensor_soil_moisture",
+    "protocol": "demo",
+    "unique_id": "garden-soil-moisture",
+    "name": "Soil moisture",
+    "device_id": "demo_garden_soil",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "moisture",
+     "unit": "%",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.soil_sensor_soil_temperature",
+    "protocol": "demo",
+    "unique_id": "garden-soil-temperature",
+    "name": "Soil temperature",
+    "device_id": "demo_garden_soil",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "temperature",
+     "unit": "°C",
+     "state_class": "measurement"
+    }
+   },
+   {
+    "id": "sensor.water_leak_sensor_battery",
+    "protocol": "demo",
+    "unique_id": "kitchen-leak-battery",
+    "name": "Battery",
+    "device_id": "demo_kitchen_leak",
+    "capabilities": {
+     "kind": "sensor",
+     "value_type": "number",
+     "device_class": "battery",
+     "unit": "%",
+     "state_class": "measurement"
+    },
+    "entity_category": "diagnostic"
+   },
+   {
+    "id": "switch.dishwasher_plug",
+    "protocol": "demo",
+    "unique_id": "dishwasher-plug-switch",
+    "name": "Dishwasher plug",
+    "device_id": "demo_dishwasher_plug",
+    "capabilities": {
+     "kind": "switch",
+     "device_class": "outlet"
+    }
+   },
+   {
+    "id": "switch.fridge_plug",
+    "protocol": "demo",
+    "unique_id": "fridge-plug-switch",
+    "name": "Fridge plug",
+    "device_id": "demo_fridge_plug",
+    "capabilities": {
+     "kind": "switch",
+     "device_class": "outlet"
+    }
+   },
+   {
+    "id": "switch.outdoor_lights",
+    "protocol": "demo",
+    "unique_id": "outdoor-lights-switch",
+    "name": "Outdoor lights",
+    "device_id": "demo_outdoor_lights",
+    "capabilities": {
+     "kind": "switch",
+     "device_class": "switch"
+    }
+   },
+   {
+    "id": "update.foyer_door_lock_firmware",
+    "protocol": "demo",
+    "unique_id": "foyer-lock-firmware",
+    "name": "Firmware",
+    "device_id": "demo_foyer_lock",
+    "capabilities": {
+     "kind": "update",
+     "device_class": "firmware",
+     "install": true,
+     "check": true
+    },
+    "entity_category": "config"
+   },
+   {
+    "id": "update.irori",
+    "protocol": "irori",
+    "unique_id": "hub-update",
+    "name": "Irori",
+    "device_id": "irori_hub",
+    "capabilities": {
+     "kind": "update",
+     "install": false,
+     "check": true
+    },
+    "entity_category": "config"
+   },
+   {
+    "id": "update.thermostat_firmware",
+    "protocol": "demo",
+    "unique_id": "kitchen-thermostat-firmware",
+    "name": "Firmware",
+    "device_id": "demo_kitchen_thermostat",
+    "capabilities": {
+     "kind": "update",
+     "device_class": "firmware",
+     "install": true,
+     "check": true
+    },
+    "entity_category": "config"
+   },
+   {
+    "id": "water_heater.water_boiler",
+    "protocol": "demo",
+    "unique_id": "basement-boiler-heater",
+    "name": "Water boiler",
+    "device_id": "demo_basement_boiler",
+    "capabilities": {
+     "kind": "water_heater",
+     "operation_modes": [
+      "eco",
+      "electric",
+      "performance"
+     ],
+     "min_temp": 40,
+     "max_temp": 65,
+     "temp_step": 1,
+     "target_temperature": true,
+     "on_off": true
+    }
+   }
+  ],
+  "states": [
+   {
+    "entity_id": "binary_sensor.dining_room_door_1_contact",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.dining_room_door_2_contact",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.dining_room_presence_sensor_occupancy",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.dining_room_vibration_sensor_vibration",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.doorbell_person",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.foyer_door_lock_door",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.foyer_movement_sensor_motion",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.garage_camera_motion",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.garage_door_obstruction",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.garden_camera_1_motion",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.garden_camera_2_motion",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.living_room_camera_motion",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.living_room_door_contact",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.living_room_presence_sensor_occupancy",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": true
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.mailbox_sensor_vibration",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.smoke_detector_smoke",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "binary_sensor.water_leak_sensor_leak",
+    "availability": "available",
+    "state": {
+     "kind": "binary_sensor",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "button.smoke_detector_test",
+    "availability": "available",
+    "state": null,
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "system"
+     }
+    }
+   },
+   {
+    "entity_id": "camera.doorbell_camera",
+    "availability": "available",
+    "state": {
+     "kind": "camera",
+     "state": "idle",
+     "motion_detection": true
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "camera.garage_camera",
+    "availability": "available",
+    "state": {
+     "kind": "camera",
+     "state": "idle",
+     "motion_detection": true
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "camera.garden_camera_1",
+    "availability": "available",
+    "state": {
+     "kind": "camera",
+     "state": "idle",
+     "motion_detection": true
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "camera.garden_camera_2",
+    "availability": "available",
+    "state": {
+     "kind": "camera",
+     "state": "idle",
+     "motion_detection": true
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "camera.living_room_camera",
+    "availability": "available",
+    "state": {
+     "kind": "camera",
+     "state": "idle",
+     "motion_detection": true
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "climate.thermostat",
+    "availability": "available",
+    "state": {
+     "kind": "climate",
+     "hvac_mode": "heat",
+     "hvac_action": "heating",
+     "current_temperature": 20.4,
+     "target_temperature": 21,
+     "preset_mode": "comfort"
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "cover.garage_door",
+    "availability": "available",
+    "state": {
+     "kind": "cover",
+     "state": "closed",
+     "position": 0
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "event.doorbell_ring",
+    "availability": "available",
+    "state": null,
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "system"
+     }
+    }
+   },
+   {
+    "entity_id": "light.foyer_ceiling_light",
+    "availability": "available",
+    "state": {
+     "kind": "light",
+     "on": false,
+     "brightness": 180
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "light.garage_ceiling_light",
+    "availability": "available",
+    "state": {
+     "kind": "light",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "light.kitchen_ceiling_light",
+    "availability": "available",
+    "state": {
+     "kind": "light",
+     "on": true,
+     "brightness": 180
+    },
+    "last_changed": "2026-12-22T01:16:38.753665Z",
+    "last_updated": "2026-12-22T01:16:38.753665Z",
+    "last_reported": "2026-12-22T01:16:38.753665Z",
+    "context": {
+     "id": "01MADN4SZ113PGQH81H2YYSHVR",
+     "parent_id": "01MADN4SZ1BNEGXMK63QEMVQR3",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "light.living_room_ceiling_light",
+    "availability": "available",
+    "state": {
+     "kind": "light",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "light.living_room_lamp",
+    "availability": "available",
+    "state": {
+     "kind": "light",
+     "on": true,
+     "brightness": 180,
+     "color_mode": "color_temp",
+     "color_temp_kelvin": 2700
+    },
+    "last_changed": "2026-12-22T01:16:38.751448Z",
+    "last_updated": "2026-12-22T01:16:38.751448Z",
+    "last_reported": "2026-12-22T01:16:38.751448Z",
+    "context": {
+     "id": "01MADN4SYZPT1FDFJ6KJAN1ANE",
+     "parent_id": "01MADN4SYY6BDY6GN5XCKQC6KF",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "light.living_room_wall_light",
+    "availability": "available",
+    "state": {
+     "kind": "light",
+     "on": false,
+     "brightness": 180
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "lock.foyer_door_lock",
+    "availability": "available",
+    "state": {
+     "kind": "lock",
+     "state": "locked"
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "media_player.tv",
+    "availability": "available",
+    "state": {
+     "kind": "media_player",
+     "state": "playing",
+     "volume": 40,
+     "muted": false,
+     "title": "The evening news"
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "number.foyer_door_lock_lock_again_after",
+    "availability": "available",
+    "state": {
+     "kind": "number",
+     "value": 30
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "select.doorbell_chime",
+    "availability": "available",
+    "state": {
+     "kind": "select",
+     "option": "Ding-dong"
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.dining_room_door_1_battery",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 100
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.dining_room_door_2_battery",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 100
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.dining_room_presence_sensor_target_distance",
+    "availability": "available",
+    "state": null,
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "system"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.dining_room_vibration_sensor_battery",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 100
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.dishwasher_plug_current",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 0
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.dishwasher_plug_energy",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 0
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.dishwasher_plug_power",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 0.8
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.dishwasher_plug_voltage",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 229.6
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.foyer_door_lock_battery",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 100
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.foyer_movement_sensor_battery",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 100
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.fridge_plug_current",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 0.41
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.fridge_plug_energy",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 0
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.fridge_plug_power",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 95
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.fridge_plug_voltage",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 229.6
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.garden_climate_sensor_battery",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 100
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.garden_climate_sensor_humidity",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 87.3
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.garden_climate_sensor_temperature",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 4.8
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.garden_light_sensor_battery",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 100
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.garden_light_sensor_illuminance",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 0
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.irori_backup_age",
+    "availability": "available",
+    "state": null,
+    "last_changed": "2026-12-22T01:16:33.991988Z",
+    "last_updated": "2026-12-22T01:16:33.991988Z",
+    "last_reported": "2026-12-22T01:16:33.991988Z",
+    "context": {
+     "id": "01MADN4NA771JZ7GE2XE77JYEX",
+     "origin": {
+      "type": "system"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.irori_backup_status",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": "none"
+    },
+    "last_changed": "2026-12-22T01:16:34.031056Z",
+    "last_updated": "2026-12-22T01:16:34.031056Z",
+    "last_reported": "2026-12-22T01:16:34.031056Z",
+    "context": {
+     "id": "01MADN4NBFQC6SG50Y8CCK3AY7",
+     "origin": {
+      "type": "device",
+      "protocol": "irori"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.irori_cpu",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 13.7
+    },
+    "last_changed": "2026-12-22T01:16:34.031101Z",
+    "last_updated": "2026-12-22T01:16:34.031101Z",
+    "last_reported": "2026-12-22T01:16:34.031101Z",
+    "context": {
+     "id": "01MADN4NBFHNE2MHK5VYVB9N30",
+     "origin": {
+      "type": "device",
+      "protocol": "irori"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.irori_disk",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 92.2
+    },
+    "last_changed": "2026-12-22T01:16:34.031111Z",
+    "last_updated": "2026-12-22T01:16:34.031111Z",
+    "last_reported": "2026-12-22T01:16:34.031111Z",
+    "context": {
+     "id": "01MADN4NBF37J1EBX84JK7NSNR",
+     "origin": {
+      "type": "device",
+      "protocol": "irori"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.irori_memory",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 72.2
+    },
+    "last_changed": "2026-12-22T01:16:34.031118Z",
+    "last_updated": "2026-12-22T01:16:34.031118Z",
+    "last_reported": "2026-12-22T01:16:34.031118Z",
+    "context": {
+     "id": "01MADN4NBF9RFQT7K5FQCM3QWY",
+     "origin": {
+      "type": "device",
+      "protocol": "irori"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.irori_uptime",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 0
+    },
+    "last_changed": "2026-12-22T01:16:34.031125Z",
+    "last_updated": "2026-12-22T01:16:34.031125Z",
+    "last_reported": "2026-12-22T01:16:34.031125Z",
+    "context": {
+     "id": "01MADN4NBFYABFZ64489AZDBKG",
+     "origin": {
+      "type": "device",
+      "protocol": "irori"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.irori_version",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": "0.0.0"
+    },
+    "last_changed": "2026-12-22T01:16:33.993427Z",
+    "last_updated": "2026-12-22T01:16:33.993427Z",
+    "last_reported": "2026-12-22T01:16:33.993427Z",
+    "context": {
+     "id": "01MADN4NA97689H7MDVK5WNZVH",
+     "origin": {
+      "type": "device",
+      "protocol": "irori"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.living_room_climate_sensor_battery",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 100
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.living_room_climate_sensor_humidity",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 48.8
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.living_room_climate_sensor_temperature",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 20.4
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.living_room_door_battery",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 100
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.living_room_presence_sensor_target_distance",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 1.8
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.mailbox_sensor_battery",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 100
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.smoke_detector_battery",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 100
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.soil_sensor_air_humidity",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 87.3
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.soil_sensor_battery",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 100
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.soil_sensor_soil_moisture",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 34.5
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.soil_sensor_soil_temperature",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 10.4
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "sensor.water_leak_sensor_battery",
+    "availability": "available",
+    "state": {
+     "kind": "sensor",
+     "value": 100
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "switch.dishwasher_plug",
+    "availability": "available",
+    "state": {
+     "kind": "switch",
+     "on": true
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "switch.fridge_plug",
+    "availability": "available",
+    "state": {
+     "kind": "switch",
+     "on": true
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "switch.outdoor_lights",
+    "availability": "available",
+    "state": {
+     "kind": "switch",
+     "on": false
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "update.foyer_door_lock_firmware",
+    "availability": "available",
+    "state": {
+     "kind": "update",
+     "available": true,
+     "installed_version": "1.7.0",
+     "latest_version": "1.8.0",
+     "in_progress": false,
+     "title": "Foyer door lock firmware",
+     "release_summary": "Fixes a rare reboot and uses a little less power."
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "update.irori",
+    "availability": "available",
+    "state": {
+     "kind": "update",
+     "available": false,
+     "installed_version": "1.9.0-dev",
+     "in_progress": false,
+     "title": "Irori"
+    },
+    "last_changed": "2026-12-22T01:16:33.993532Z",
+    "last_updated": "2026-12-22T01:16:33.993532Z",
+    "last_reported": "2026-12-22T01:16:33.993532Z",
+    "context": {
+     "id": "01MADN4NA9G1PYCKQKXCQPANS3",
+     "origin": {
+      "type": "device",
+      "protocol": "irori"
+     }
+    }
+   },
+   {
+    "entity_id": "update.thermostat_firmware",
+    "availability": "available",
+    "state": {
+     "kind": "update",
+     "available": true,
+     "installed_version": "1.3.0",
+     "latest_version": "1.4.0",
+     "in_progress": false,
+     "title": "Thermostat firmware",
+     "release_summary": "Fixes a rare reboot and uses a little less power."
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   },
+   {
+    "entity_id": "water_heater.water_boiler",
+    "availability": "available",
+    "state": {
+     "kind": "water_heater",
+     "operation_mode": "electric",
+     "current_temperature": 52,
+     "target_temperature": 55
+    },
+    "last_changed": "2026-12-22T01:16:38.73679Z",
+    "last_updated": "2026-12-22T01:16:38.73679Z",
+    "last_reported": "2026-12-22T01:16:38.73679Z",
+    "context": {
+     "id": "01MADN4SYGNDY9SQXAQ9YFF4JJ",
+     "origin": {
+      "type": "device",
+      "protocol": "demo"
+     }
+    }
+   }
+  ],
+  "extensions": {
+   "demo": {
+    "name": "Demo",
+    "description": "A simulated house for testing Irori without hardware, where one day passes every minute: door, presence, vibration and leak sensors; a garage door, a smart lock and a video doorbell; lights, a TV and metered plugs; cameras indoors and in the garden; climate, soil and light sensors; a thermostat, a smoke detector and a water boiler.",
+    "version": "0.9.1",
+    "entity_kinds": [
+     "light",
+     "switch",
+     "sensor",
+     "binary_sensor",
+     "number",
+     "select",
+     "button",
+     "event",
+     "cover",
+     "lock",
+     "climate",
+     "water_heater",
+     "media_player",
+     "update",
+     "camera"
+    ],
+    "iot_class": "local_push",
+    "has_icon": true,
+    "actions": [
+     {
+      "id": "scan_network",
+      "label": "Scan network",
+      "place": "network"
+     }
+    ],
+    "state": "running",
+    "rejected_reports": 0,
+    "dropped_reports": 0,
+    "available_actions": [
+     "scan_network"
+    ],
+    "starts": 1
+   },
+   "helpers": {
+    "name": "Helpers",
+    "description": "Values Irori keeps itself rather than a device reporting them, for flows to use and people to set: toggles, numbers, counters, choices, texts, buttons, dates and times, timers, schedules, and values worked out from other entities.",
+    "version": "0.4.0",
+    "entity_kinds": [
+     "switch",
+     "number",
+     "select",
+     "text",
+     "button",
+     "event",
+     "date",
+     "time",
+     "datetime",
+     "timer",
+     "schedule",
+     "light",
+     "fan",
+     "cover",
+     "binary_sensor",
+     "sensor"
+    ],
+    "iot_class": "local_push",
+    "has_icon": true,
+    "config_schema": {
+     "$defs": {
+      "Button": {
+       "additionalProperties": false,
+       "description": "`[buttons.<id>]`.",
+       "properties": {
+        "name": {
+         "$ref": "#/$defs/Name"
+        }
+       },
+       "required": [
+        "name"
+       ],
+       "type": "object"
+      },
+      "CivilDate": {
+       "examples": [
+        "2026-10-14"
+       ],
+       "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+       "type": "string"
+      },
+      "ClockTime": {
+       "examples": [
+        "06:45:00"
+       ],
+       "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$",
+       "type": "string"
+      },
+      "Combined": {
+       "additionalProperties": false,
+       "description": "`[combined.<id>]`: the readings of several sensors as one: their average, least, most…",
+       "properties": {
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "of": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/SensorGroup"
+          },
+          {
+           "type": "null"
+          }
+         ],
+         "default": null,
+         "description": "What their readings come to. The average unless said."
+        },
+        "sources": {
+         "description": "The sensors (or numbers) it reads, by entity id. At least one.",
+         "items": {
+          "$ref": "#/$defs/EntityId"
+         },
+         "maxItems": 64,
+         "minItems": 1,
+         "type": "array"
+        }
+       },
+       "required": [
+        "name",
+        "sources"
+       ],
+       "type": "object"
+      },
+      "Counter": {
+       "additionalProperties": false,
+       "description": "`[counters.<id>]`.",
+       "properties": {
+        "initial": {
+         "default": 0,
+         "description": "Where it starts, and what a flow sets it back to. 0 unless said.",
+         "format": "double",
+         "type": "number"
+        },
+        "max": {
+         "default": 1000000,
+         "description": "The most it can be, where counting stops. A million unless said.",
+         "format": "double",
+         "type": "number"
+        },
+        "min": {
+         "default": 0,
+         "description": "The least it can be. 0 unless said.",
+         "format": "double",
+         "type": "number"
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "step": {
+         "default": 1,
+         "description": "How much one count is. 1 unless said.",
+         "format": "double",
+         "type": "number"
+        }
+       },
+       "required": [
+        "name"
+       ],
+       "type": "object"
+      },
+      "Date": {
+       "additionalProperties": false,
+       "description": "`[dates.<id>]`.",
+       "properties": {
+        "initial": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/CivilDate"
+          },
+          {
+           "type": "null"
+          }
+         ],
+         "default": null,
+         "description": "What it is until someone sets it, `2026-10-14`. Unknown unless said."
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        }
+       },
+       "required": [
+        "name"
+       ],
+       "type": "object"
+      },
+      "Datetime": {
+       "additionalProperties": false,
+       "description": "`[datetimes.<id>]`.",
+       "properties": {
+        "initial": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/Timestamp"
+          },
+          {
+           "type": "null"
+          }
+         ],
+         "default": null,
+         "description": "What it is until someone sets it, `2026-10-14T06:45:00Z`. Unknown unless said."
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        }
+       },
+       "required": [
+        "name"
+       ],
+       "type": "object"
+      },
+      "DerivativeSettings": {
+       "additionalProperties": false,
+       "description": "`[derivatives.<id>]`: how fast a reading changes, per hour (or minute, or second), over\nthe last `over` seconds.",
+       "properties": {
+        "field": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/ObjectId"
+          },
+          {
+           "type": "null"
+          }
+         ],
+         "default": null
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "over": {
+         "description": "Seconds to look back over.",
+         "format": "double",
+         "type": "number"
+        },
+        "per": {
+         "$ref": "#/$defs/Per",
+         "default": "hour"
+        },
+        "source": {
+         "$ref": "#/$defs/EntityId"
+        }
+       },
+       "required": [
+        "name",
+        "source",
+        "over"
+       ],
+       "type": "object"
+      },
+      "Direction": {
+       "enum": [
+        "rising",
+        "falling"
+       ],
+       "type": "string"
+      },
+      "EntityId": {
+       "anyOf": [
+        {
+         "maxLength": 70,
+         "pattern": "^light\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 71,
+         "pattern": "^switch\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 71,
+         "pattern": "^sensor\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 78,
+         "pattern": "^binary_sensor\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 71,
+         "pattern": "^number\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 71,
+         "pattern": "^select\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 69,
+         "pattern": "^text\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 71,
+         "pattern": "^button\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 70,
+         "pattern": "^event\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 70,
+         "pattern": "^cover\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 69,
+         "pattern": "^lock\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 68,
+         "pattern": "^fan\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 70,
+         "pattern": "^valve\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 70,
+         "pattern": "^siren\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 72,
+         "pattern": "^climate\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 77,
+         "pattern": "^water_heater\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 75,
+         "pattern": "^humidifier\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 77,
+         "pattern": "^media_player\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 71,
+         "pattern": "^update\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 84,
+         "pattern": "^alarm_control_panel\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 69,
+         "pattern": "^date\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 69,
+         "pattern": "^time\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 73,
+         "pattern": "^datetime\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 71,
+         "pattern": "^vacuum\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 75,
+         "pattern": "^lawn_mower\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 70,
+         "pattern": "^scene\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 79,
+         "pattern": "^device_tracker\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 70,
+         "pattern": "^timer\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 73,
+         "pattern": "^schedule\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 71,
+         "pattern": "^camera\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 70,
+         "pattern": "^image\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 71,
+         "pattern": "^notify\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 71,
+         "pattern": "^remote\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 72,
+         "pattern": "^weather\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 73,
+         "pattern": "^calendar\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        },
+        {
+         "maxLength": 69,
+         "pattern": "^todo\\.[a-z0-9]+(_[a-z0-9]+)*$"
+        }
+       ],
+       "description": "An entity id: `<kind>.<object_id>`, e.g. `light.hallway`. The object id uses lowercase letters a-z and digits in words separated by single `_`, 1-64 characters.",
+       "type": "string"
+      },
+      "Group": {
+       "additionalProperties": false,
+       "description": "`[groups.<id>]`: several entities of one kind as one.",
+       "properties": {
+        "all": {
+         "default": false,
+         "description": "On only while every member is (open while every member is, for covers). Otherwise on\nwhile any is.",
+         "type": "boolean"
+        },
+        "kind": {
+         "$ref": "#/$defs/GroupKind",
+         "description": "What they are, and so what the group is: `light`, `switch`, `fan`, `cover`,\n`binary_sensor` or `sensor`."
+        },
+        "members": {
+         "description": "Its members, by entity id. At least one.",
+         "items": {
+          "$ref": "#/$defs/EntityId"
+         },
+         "maxItems": 64,
+         "minItems": 1,
+         "type": "array"
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "of": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/SensorGroup"
+          },
+          {
+           "type": "null"
+          }
+         ],
+         "default": null,
+         "description": "For a group of sensors: what the readings come to. The average unless said."
+        }
+       },
+       "required": [
+        "name",
+        "kind",
+        "members"
+       ],
+       "type": "object"
+      },
+      "GroupKind": {
+       "enum": [
+        "light",
+        "switch",
+        "fan",
+        "cover",
+        "binary_sensor",
+        "sensor"
+       ],
+       "type": "string"
+      },
+      "HistorySettings": {
+       "additionalProperties": false,
+       "description": "`[history.<id>]`: how long, how often, or how much of the time something was a value, today\nor over the last `over` seconds. \"Hours the heating ran today\".",
+       "properties": {
+        "is": {
+         "description": "The value it counts: `true` for on, or a text such as `\"heating\"`."
+        },
+        "measure": {
+         "$ref": "#/$defs/Measure"
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "over": {
+         "default": null,
+         "description": "Seconds to look back over. Left out, since midnight at home.",
+         "format": "double",
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "source": {
+         "$ref": "#/$defs/EntityId"
+        }
+       },
+       "required": [
+        "name",
+        "source",
+        "is",
+        "measure"
+       ],
+       "type": "object"
+      },
+      "IntegralSettings": {
+       "additionalProperties": false,
+       "description": "`[integrals.<id>]`: the area under a reading over time: power into energy.",
+       "properties": {
+        "field": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/ObjectId"
+          },
+          {
+           "type": "null"
+          }
+         ],
+         "default": null
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "per": {
+         "$ref": "#/$defs/Per",
+         "default": "hour",
+         "description": "What it's per: watts over hours are watt-hours. Hours unless said."
+        },
+        "source": {
+         "$ref": "#/$defs/EntityId"
+        }
+       },
+       "required": [
+        "name",
+        "source"
+       ],
+       "type": "object"
+      },
+      "Measure": {
+       "description": "What a history helper says about the time it looks at.",
+       "oneOf": [
+        {
+         "const": "time",
+         "description": "Hours it was the value.",
+         "type": "string"
+        },
+        {
+         "const": "count",
+         "description": "Times it became the value.",
+         "type": "string"
+        },
+        {
+         "const": "ratio",
+         "description": "Share of the time it was the value, in %.",
+         "type": "string"
+        }
+       ]
+      },
+      "MeterSettings": {
+       "additionalProperties": false,
+       "description": "`[meters.<id>]`: how much a counting reading (an energy total, a water meter) has gone up\nsince the hour, day, week, month or year began.",
+       "properties": {
+        "every": {
+         "$ref": "#/$defs/Period"
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "source": {
+         "$ref": "#/$defs/EntityId"
+        }
+       },
+       "required": [
+        "name",
+        "source",
+        "every"
+       ],
+       "type": "object"
+      },
+      "MouldRisk": {
+       "additionalProperties": false,
+       "description": "`[mould_risk.<id>]`: how damp the coldest spot of an outside wall is, from the room's\ntemperature and humidity and the temperature outside: Home Assistant's mould indicator.",
+       "properties": {
+        "calibration_factor": {
+         "description": "How much colder than the room the wall's coldest spot is: the room's difference from\noutside divided by the spot's. Measured once, on a cold day, with a thermometer on the\nspot: 20 °C in, 0 °C out and 10 °C on the spot is 2.",
+         "format": "double",
+         "type": "number"
+        },
+        "indoor_humidity": {
+         "$ref": "#/$defs/EntityId",
+         "description": "The room's relative humidity, in %."
+        },
+        "indoor_temperature": {
+         "$ref": "#/$defs/EntityId",
+         "description": "The room's temperature, in °C."
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "outdoor_temperature": {
+         "$ref": "#/$defs/EntityId",
+         "description": "The temperature outside, in °C."
+        }
+       },
+       "required": [
+        "name",
+        "indoor_temperature",
+        "indoor_humidity",
+        "outdoor_temperature",
+        "calibration_factor"
+       ],
+       "type": "object"
+      },
+      "Name": {
+       "description": "A human-readable name. 1-100 characters, no leading or trailing whitespace.",
+       "maxLength": 100,
+       "minLength": 1,
+       "pattern": "^[^\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF\\u0000-\\u001F\\u007F-\\u009F]([^\\u0000-\\u001F\\u007F-\\u009F]*[^\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF\\u0000-\\u001F\\u007F-\\u009F])?$",
+       "type": "string"
+      },
+      "Number": {
+       "additionalProperties": false,
+       "description": "`[numbers.<id>]`.",
+       "properties": {
+        "initial": {
+         "default": null,
+         "description": "What it is until someone sets it. Its `min` unless said.",
+         "format": "double",
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "max": {
+         "format": "double",
+         "type": "number"
+        },
+        "min": {
+         "format": "double",
+         "type": "number"
+        },
+        "mode": {
+         "$ref": "#/$defs/NumberMode",
+         "default": "auto",
+         "description": "A slider, or a box to type in. Irori picks unless said."
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "step": {
+         "default": 1,
+         "description": "How finely it's set. 1 unless said.",
+         "format": "double",
+         "type": "number"
+        },
+        "unit": {
+         "default": null,
+         "description": "What it counts in, as it should read on a page: `%`, `°C`, `min`.",
+         "type": [
+          "string",
+          "null"
+         ]
+        }
+       },
+       "required": [
+        "name",
+        "min",
+        "max"
+       ],
+       "type": "object"
+      },
+      "NumberMode": {
+       "description": "How a page offers a number: a slider, a box to type in, or whichever suits the range.",
+       "enum": [
+        "auto",
+        "slider",
+        "box"
+       ],
+       "type": "string"
+      },
+      "ObjectId": {
+       "description": "Format of a slug (object id): lowercase letters a-z and digits, in words separated by single `_`. 1-64 characters.",
+       "maxLength": 64,
+       "minLength": 1,
+       "pattern": "^[a-z0-9]+(_[a-z0-9]+)*$",
+       "type": "string"
+      },
+      "Per": {
+       "enum": [
+        "second",
+        "minute",
+        "hour"
+       ],
+       "type": "string"
+      },
+      "Period": {
+       "description": "How often a meter starts again from nought.",
+       "enum": [
+        "hour",
+        "day",
+        "week",
+        "month",
+        "year"
+       ],
+       "type": "string"
+      },
+      "Schedule": {
+       "additionalProperties": false,
+       "description": "`[schedules.<id>]`: for each day, its times as `[\"07:00\", \"09:00\"]` pairs. `24:00` ends a\ntime at midnight.",
+       "properties": {
+        "fri": {
+         "default": [],
+         "items": {
+          "items": {
+           "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+         },
+         "type": "array"
+        },
+        "mon": {
+         "default": [],
+         "items": {
+          "items": {
+           "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+         },
+         "type": "array"
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "sat": {
+         "default": [],
+         "items": {
+          "items": {
+           "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+         },
+         "type": "array"
+        },
+        "sun": {
+         "default": [],
+         "items": {
+          "items": {
+           "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+         },
+         "type": "array"
+        },
+        "thu": {
+         "default": [],
+         "items": {
+          "items": {
+           "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+         },
+         "type": "array"
+        },
+        "tue": {
+         "default": [],
+         "items": {
+          "items": {
+           "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+         },
+         "type": "array"
+        },
+        "wed": {
+         "default": [],
+         "items": {
+          "items": {
+           "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+         },
+         "type": "array"
+        }
+       },
+       "required": [
+        "name"
+       ],
+       "type": "object"
+      },
+      "Select": {
+       "additionalProperties": false,
+       "description": "`[selects.<id>]`.",
+       "properties": {
+        "initial": {
+         "default": null,
+         "description": "What it is until someone chooses. The first option unless said.",
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "options": {
+         "description": "Everything it can be, at least one.",
+         "items": {
+          "type": "string"
+         },
+         "maxItems": 256,
+         "minItems": 1,
+         "type": "array"
+        }
+       },
+       "required": [
+        "name",
+        "options"
+       ],
+       "type": "object"
+      },
+      "SensorGroup": {
+       "oneOf": [
+        {
+         "enum": [
+          "mean",
+          "median",
+          "min",
+          "max",
+          "sum"
+         ],
+         "type": "string"
+        },
+        {
+         "const": "range",
+         "description": "The most less the least.",
+         "type": "string"
+        },
+        {
+         "const": "last",
+         "description": "Whichever changed last.",
+         "type": "string"
+        }
+       ]
+      },
+      "ShownAs": {
+       "enum": [
+        "light",
+        "fan",
+        "cover",
+        "valve",
+        "lock",
+        "siren"
+       ],
+       "type": "string"
+      },
+      "Statistic": {
+       "description": "What a statistics helper works out.",
+       "oneOf": [
+        {
+         "enum": [
+          "min",
+          "max"
+         ],
+         "type": "string"
+        },
+        {
+         "const": "mean",
+         "description": "The average over the time, each reading counting for as long as it held.",
+         "type": "string"
+        }
+       ]
+      },
+      "StatisticsSettings": {
+       "additionalProperties": false,
+       "description": "`[statistics.<id>]`: the average, least or most of a reading over the last `over` seconds.",
+       "properties": {
+        "field": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/ObjectId"
+          },
+          {
+           "type": "null"
+          }
+         ],
+         "default": null
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "of": {
+         "$ref": "#/$defs/Statistic"
+        },
+        "over": {
+         "description": "Seconds to look back over.",
+         "format": "double",
+         "type": "number"
+        },
+        "source": {
+         "$ref": "#/$defs/EntityId"
+        }
+       },
+       "required": [
+        "name",
+        "source",
+        "of",
+        "over"
+       ],
+       "type": "object"
+      },
+      "SwitchAs": {
+       "additionalProperties": false,
+       "description": "`[switch_as.<id>]`: a switch shown as what it powers: a lamp's plug as a light, a fan's as\na fan. On is on, open, sounding or locked, and what the new one is told, the switch is.",
+       "properties": {
+        "as": {
+         "$ref": "#/$defs/ShownAs",
+         "description": "What it's shown as: `light`, `fan`, `cover`, `valve`, `lock` or `siren`."
+        },
+        "invert": {
+         "default": false,
+         "description": "The other way round: off is on, open or locked.",
+         "type": "boolean"
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "switch": {
+         "$ref": "#/$defs/EntityId",
+         "description": "The switch: `switch.lamp_plug`."
+        }
+       },
+       "required": [
+        "name",
+        "switch",
+        "as"
+       ],
+       "type": "object"
+      },
+      "Text": {
+       "additionalProperties": false,
+       "description": "`[texts.<id>]`.",
+       "properties": {
+        "initial": {
+         "default": "",
+         "description": "What it says until someone sets it. Nothing unless said.",
+         "type": "string"
+        },
+        "max_length": {
+         "default": 255,
+         "description": "The most characters it takes. 255 unless said, which is also the most there is.",
+         "format": "uint32",
+         "maximum": 255,
+         "minimum": 0,
+         "type": "integer"
+        },
+        "min_length": {
+         "default": 0,
+         "description": "The fewest characters it takes. None unless said.",
+         "format": "uint32",
+         "maximum": 255,
+         "minimum": 0,
+         "type": "integer"
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        }
+       },
+       "required": [
+        "name"
+       ],
+       "type": "object"
+      },
+      "Threshold": {
+       "additionalProperties": false,
+       "description": "`[thresholds.<id>]`: on while a number is above, below, or between lines.",
+       "properties": {
+        "above": {
+         "default": null,
+         "format": "double",
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "below": {
+         "default": null,
+         "format": "double",
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "field": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/ObjectId"
+          },
+          {
+           "type": "null"
+          }
+         ],
+         "default": null,
+         "description": "One of the source's values beside its main one, by name. Left out, its main value."
+        },
+        "hysteresis": {
+         "default": 0,
+         "description": "How far past a line the reading has to go to change it, so one hovering there doesn't\nflick it on and off. None unless said.",
+         "format": "double",
+         "type": "number"
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "source": {
+         "$ref": "#/$defs/EntityId"
+        }
+       },
+       "required": [
+        "name",
+        "source"
+       ],
+       "type": "object"
+      },
+      "Time": {
+       "additionalProperties": false,
+       "description": "`[times.<id>]`.",
+       "properties": {
+        "initial": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/ClockTime"
+          },
+          {
+           "type": "null"
+          }
+         ],
+         "default": null,
+         "description": "What it is until someone sets it, `06:45:00`. Unknown unless said."
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        }
+       },
+       "required": [
+        "name"
+       ],
+       "type": "object"
+      },
+      "Timer": {
+       "additionalProperties": false,
+       "description": "`[timers.<id>]`.",
+       "properties": {
+        "duration": {
+         "default": 0,
+         "description": "How long it runs when started without being told, in seconds. Unless said, it has to be\ntold each time.",
+         "format": "double",
+         "type": "number"
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "restore": {
+         "default": true,
+         "description": "Keeps counting through a restart, and one that ran out meanwhile finishes as Irori\nstarts. On unless said.",
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "name"
+       ],
+       "type": "object"
+      },
+      "Timestamp": {
+       "description": "RFC 3339 timestamp with an offset, e.g. 2026-09-15T22:04:31.120Z. Uppercase T and Z, seconds 00-59 (no leap seconds), at most 9 fractional digits, offset -23:59 to +23:59. Serialized in UTC.",
+       "format": "date-time",
+       "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$",
+       "type": "string"
+      },
+      "Toggle": {
+       "additionalProperties": false,
+       "description": "`[toggles.<id>]`.",
+       "properties": {
+        "initial": {
+         "default": false,
+         "description": "What it is until someone switches it.",
+         "type": "boolean"
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        }
+       },
+       "required": [
+        "name"
+       ],
+       "type": "object"
+      },
+      "Trend": {
+       "additionalProperties": false,
+       "description": "`[trends.<id>]`: on while a number is rising (or falling) by at least `by` over `over`\nseconds.",
+       "properties": {
+        "by": {
+         "format": "double",
+         "type": "number"
+        },
+        "direction": {
+         "$ref": "#/$defs/Direction"
+        },
+        "field": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/ObjectId"
+          },
+          {
+           "type": "null"
+          }
+         ],
+         "default": null
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "over": {
+         "description": "Seconds to look back over.",
+         "format": "double",
+         "type": "number"
+        },
+        "source": {
+         "$ref": "#/$defs/EntityId"
+        }
+       },
+       "required": [
+        "name",
+        "source",
+        "direction",
+        "by",
+        "over"
+       ],
+       "type": "object"
+      }
+     },
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "description": "`extensions/helpers.toml`: each kind of helper in its own table, by the id its entity gets.",
+     "properties": {
+      "buttons": {
+       "additionalProperties": false,
+       "description": "Something to press: `button.<id>`, and `event.<id>` for when it was.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Button"
+        }
+       },
+       "type": "object"
+      },
+      "combined": {
+       "additionalProperties": false,
+       "description": "Several sensors' readings as one: their average, least, most…: `sensor.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Combined"
+        }
+       },
+       "type": "object"
+      },
+      "counters": {
+       "additionalProperties": false,
+       "description": "Numbers that are counted up and down: `number.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Counter"
+        }
+       },
+       "type": "object"
+      },
+      "dates": {
+       "additionalProperties": false,
+       "description": "A calendar day: `date.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Date"
+        }
+       },
+       "type": "object"
+      },
+      "datetimes": {
+       "additionalProperties": false,
+       "description": "A day and a time: `datetime.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Datetime"
+        }
+       },
+       "type": "object"
+      },
+      "derivatives": {
+       "additionalProperties": false,
+       "description": "How fast a reading changes: `sensor.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/DerivativeSettings"
+        }
+       },
+       "type": "object"
+      },
+      "groups": {
+       "additionalProperties": false,
+       "description": "Several entities of one kind as one: `<kind>.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Group"
+        }
+       },
+       "type": "object"
+      },
+      "history": {
+       "additionalProperties": false,
+       "description": "How long, how often or how much of the time something was a value: `sensor.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/HistorySettings"
+        }
+       },
+       "type": "object"
+      },
+      "integrals": {
+       "additionalProperties": false,
+       "description": "The area under a reading over time, power into energy: `sensor.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/IntegralSettings"
+        }
+       },
+       "type": "object"
+      },
+      "meters": {
+       "additionalProperties": false,
+       "description": "What a counting reading has gone up by this hour, day, week, month or year:\n`sensor.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/MeterSettings"
+        }
+       },
+       "type": "object"
+      },
+      "mould_risk": {
+       "additionalProperties": false,
+       "description": "How damp the coldest spot of an outside wall is, in %: `sensor.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/MouldRisk"
+        }
+       },
+       "type": "object"
+      },
+      "numbers": {
+       "additionalProperties": false,
+       "description": "Values within a range: `number.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Number"
+        }
+       },
+       "type": "object"
+      },
+      "schedules": {
+       "additionalProperties": false,
+       "description": "On during the times a week sets out: `schedule.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Schedule"
+        }
+       },
+       "type": "object"
+      },
+      "selects": {
+       "additionalProperties": false,
+       "description": "One of a list: `select.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Select"
+        }
+       },
+       "type": "object"
+      },
+      "statistics": {
+       "additionalProperties": false,
+       "description": "A reading's average, least or most over a while: `sensor.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/StatisticsSettings"
+        }
+       },
+       "type": "object"
+      },
+      "switch_as": {
+       "additionalProperties": false,
+       "description": "A switch shown as what it powers: `light.<id>`, `fan.<id>`, …",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/SwitchAs"
+        }
+       },
+       "type": "object"
+      },
+      "texts": {
+       "additionalProperties": false,
+       "description": "A few words: `text.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Text"
+        }
+       },
+       "type": "object"
+      },
+      "thresholds": {
+       "additionalProperties": false,
+       "description": "On while a number is past a line: `binary_sensor.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Threshold"
+        }
+       },
+       "type": "object"
+      },
+      "timers": {
+       "additionalProperties": false,
+       "description": "Something that counts down: `timer.<id>`, and `event.<id>` for when it starts and ends.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Timer"
+        }
+       },
+       "type": "object"
+      },
+      "times": {
+       "additionalProperties": false,
+       "description": "A time of day: `time.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Time"
+        }
+       },
+       "type": "object"
+      },
+      "toggles": {
+       "additionalProperties": false,
+       "description": "On/off values: `switch.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Toggle"
+        }
+       },
+       "type": "object"
+      },
+      "trends": {
+       "additionalProperties": false,
+       "description": "On while a number is rising or falling: `binary_sensor.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/Trend"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "title": "Settings",
+     "type": "object"
+    },
+    "state": "running",
+    "rejected_reports": 0,
+    "dropped_reports": 0,
+    "starts": 1
+   },
+   "irori": {
+    "name": "Irori",
+    "description": "Irori itself as a device: its version, how long it's been up, how busy the machine is, and updates to its extensions, for automations to use.",
+    "version": "0.4.0",
+    "entity_kinds": [
+     "sensor",
+     "update"
+    ],
+    "iot_class": "local_polling",
+    "has_icon": false,
+    "config_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "description": "Nothing to set.",
+     "title": "Settings",
+     "type": "object"
+    },
+    "state": "running",
+    "rejected_reports": 0,
+    "dropped_reports": 0,
+    "starts": 1
+   }
+  },
+  "areas": [
+   {
+    "id": "approach",
+    "name": "Approach"
+   },
+   {
+    "id": "basement",
+    "name": "Basement"
+   },
+   {
+    "id": "dining_room",
+    "name": "Dining room",
+    "floor_id": "ground"
+   },
+   {
+    "id": "foyer",
+    "name": "Foyer",
+    "floor_id": "ground"
+   },
+   {
+    "id": "garage",
+    "name": "Garage",
+    "floor_id": "ground"
+   },
+   {
+    "id": "garden",
+    "name": "Garden"
+   },
+   {
+    "id": "kitchen",
+    "name": "Kitchen",
+    "floor_id": "ground"
+   },
+   {
+    "id": "living_room",
+    "name": "Living room",
+    "floor_id": "ground"
+   }
+  ],
+  "floors": [
+   {
+    "id": "ground",
+    "name": "Ground floor",
+    "level": 0
+   }
+  ],
+  "floorplan": {
+   "floors": {
+    "ground": {
+     "walls": [
+      {
+       "from": [
+        0,
+        0
+       ],
+       "to": [
+        1400,
+        0
+       ],
+       "thickness": 20,
+       "openings": [
+        {
+         "kind": "door",
+         "at": 300,
+         "width": 160,
+         "sensor": "binary_sensor.living_room_door_contact"
+        },
+        {
+         "kind": "door",
+         "at": 750,
+         "width": 140,
+         "sensor": "binary_sensor.dining_room_door_1_contact"
+        },
+        {
+         "kind": "window",
+         "at": 1150,
+         "width": 160
+        }
+       ]
+      },
+      {
+       "from": [
+        1400,
+        0
+       ],
+       "to": [
+        1400,
+        800
+       ],
+       "thickness": 20,
+       "openings": [
+        {
+         "kind": "window",
+         "at": 225,
+         "width": 120
+        }
+       ]
+      },
+      {
+       "from": [
+        1400,
+        800
+       ],
+       "to": [
+        350,
+        800
+       ],
+       "thickness": 20,
+       "openings": [
+        {
+         "kind": "door",
+         "at": 400,
+         "width": 300,
+         "side": "right",
+         "hinge": "overhead",
+         "sensor": "cover.garage_door"
+        },
+        {
+         "kind": "door",
+         "at": 925,
+         "width": 100,
+         "side": "right",
+         "sensor": "binary_sensor.foyer_door_lock_door"
+        }
+       ]
+      },
+      {
+       "from": [
+        350,
+        800
+       ],
+       "to": [
+        350,
+        450
+       ],
+       "thickness": 20
+      },
+      {
+       "from": [
+        350,
+        450
+       ],
+       "to": [
+        0,
+        450
+       ],
+       "thickness": 20,
+       "openings": [
+        {
+         "kind": "window",
+         "at": 175,
+         "width": 140
+        }
+       ]
+      },
+      {
+       "from": [
+        0,
+        450
+       ],
+       "to": [
+        0,
+        0
+       ],
+       "thickness": 20,
+       "openings": [
+        {
+         "kind": "window",
+         "at": 225,
+         "width": 160
+        }
+       ]
+      },
+      {
+       "from": [
+        350,
+        450
+       ],
+       "to": [
+        1400,
+        450
+       ],
+       "thickness": 10,
+       "openings": [
+        {
+         "kind": "door",
+         "at": 125,
+         "width": 100
+        },
+        {
+         "kind": "door",
+         "at": 800,
+         "width": 90
+        }
+       ]
+      },
+      {
+       "from": [
+        600,
+        0
+       ],
+       "to": [
+        600,
+        450
+       ],
+       "thickness": 10,
+       "openings": [
+        {
+         "kind": "door",
+         "at": 225,
+         "width": 160
+        }
+       ]
+      },
+      {
+       "from": [
+        900,
+        0
+       ],
+       "to": [
+        900,
+        450
+       ],
+       "thickness": 10,
+       "openings": [
+        {
+         "kind": "door",
+         "at": 225,
+         "width": 140,
+         "sensor": "binary_sensor.dining_room_door_2_contact"
+        }
+       ]
+      },
+      {
+       "from": [
+        600,
+        450
+       ],
+       "to": [
+        600,
+        800
+       ],
+       "thickness": 10,
+       "openings": [
+        {
+         "kind": "door",
+         "at": 175,
+         "width": 90
+        }
+       ]
+      }
+     ],
+     "areas": [
+      {
+       "area": "living_room",
+       "points": [
+        [
+         0,
+         0
+        ],
+        [
+         600,
+         0
+        ],
+        [
+         600,
+         450
+        ],
+        [
+         0,
+         450
+        ]
+       ],
+       "tint": "sand"
+      },
+      {
+       "area": "dining_room",
+       "points": [
+        [
+         600,
+         0
+        ],
+        [
+         900,
+         0
+        ],
+        [
+         900,
+         450
+        ],
+        [
+         600,
+         450
+        ]
+       ],
+       "tint": "moss"
+      },
+      {
+       "area": "kitchen",
+       "points": [
+        [
+         900,
+         0
+        ],
+        [
+         1400,
+         0
+        ],
+        [
+         1400,
+         450
+        ],
+        [
+         900,
+         450
+        ]
+       ],
+       "tint": "sky"
+      },
+      {
+       "area": "foyer",
+       "points": [
+        [
+         350,
+         450
+        ],
+        [
+         600,
+         450
+        ],
+        [
+         600,
+         800
+        ],
+        [
+         350,
+         800
+        ]
+       ],
+       "tint": "plum"
+      },
+      {
+       "area": "garage",
+       "points": [
+        [
+         600,
+         450
+        ],
+        [
+         1400,
+         450
+        ],
+        [
+         1400,
+         800
+        ],
+        [
+         600,
+         800
+        ]
+       ],
+       "tint": "stone"
+      }
+     ],
+     "devices": [
+      {
+       "device": "demo_living_room_ceiling_light",
+       "at": [
+        300,
+        130
+       ]
+      },
+      {
+       "device": "demo_living_room_lamp",
+       "at": [
+        70,
+        70
+       ]
+      },
+      {
+       "device": "demo_living_room_wall_light",
+       "at": [
+        520,
+        70
+       ]
+      },
+      {
+       "device": "demo_living_room_tv",
+       "at": [
+        140,
+        340
+       ]
+      },
+      {
+       "device": "demo_living_room_climate",
+       "at": [
+        490,
+        380
+       ]
+      },
+      {
+       "device": "demo_living_room_camera",
+       "at": [
+        330,
+        390
+       ]
+      },
+      {
+       "device": "demo_dining_room_presence",
+       "at": [
+        840,
+        70
+       ]
+      },
+      {
+       "device": "demo_dining_room_vibration",
+       "at": [
+        750,
+        330
+       ]
+      },
+      {
+       "device": "demo_kitchen_ceiling_light",
+       "at": [
+        1150,
+        130
+       ]
+      },
+      {
+       "device": "demo_kitchen_thermostat",
+       "at": [
+        1020,
+        380
+       ]
+      },
+      {
+       "device": "demo_fridge_plug",
+       "at": [
+        1300,
+        70
+       ]
+      },
+      {
+       "device": "demo_dishwasher_plug",
+       "at": [
+        1310,
+        340
+       ]
+      },
+      {
+       "device": "demo_kitchen_smoke",
+       "at": [
+        970,
+        70
+       ]
+      },
+      {
+       "device": "demo_foyer_ceiling_light",
+       "at": [
+        475,
+        550
+       ]
+      },
+      {
+       "device": "demo_foyer_lock",
+       "at": [
+        560,
+        740
+       ]
+      },
+      {
+       "device": "demo_foyer_movement",
+       "at": [
+        400,
+        740
+       ]
+      },
+      {
+       "device": "demo_garage_ceiling_light",
+       "at": [
+        1000,
+        540
+       ]
+      },
+      {
+       "device": "demo_garage_door",
+       "at": [
+        1000,
+        710
+       ]
+      },
+      {
+       "device": "demo_garage_camera",
+       "at": [
+        1330,
+        520
+       ]
+      },
+      {
+       "device": "demo_approach_doorbell",
+       "at": [
+        400,
+        870
+       ]
+      },
+      {
+       "device": "demo_outdoor_lights",
+       "at": [
+        560,
+        870
+       ]
+      },
+      {
+       "device": "demo_garden_climate",
+       "at": [
+        450,
+        -90
+       ]
+      },
+      {
+       "device": "demo_garden_light",
+       "at": [
+        1000,
+        -90
+       ]
+      }
+     ]
+    }
+   }
+  }
+ }
+}
