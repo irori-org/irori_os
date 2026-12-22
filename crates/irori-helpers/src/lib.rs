@@ -60,6 +60,7 @@ mod toggle;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use irori_protocol::home::Change;
 use irori_protocol::types::{
     Capabilities, ClimateCapabilities, ContextId, EntityDescription, EntityId, EntityState,
     EventState, Name, ObjectId, ScheduleState, Service, State, StateReport, TimerState, Timestamp,
@@ -536,6 +537,10 @@ impl Made {
 /// been deleted from the file can be removed rather than left behind.
 const DESCRIBED: &str = "described";
 
+/// Where the heaters the room thermostats control are kept, so one whose last thermostat has
+/// been deleted, or given another heater, can be turned off rather than left on.
+const HEATERS: &str = "heaters";
+
 /// Where an entity's value is kept: `toggle.guests_over` for `toggle-guests_over`.
 fn value_key(unique: &str) -> String {
     unique.replacen('-', ".", 1)
@@ -700,7 +705,26 @@ fn all(settings: &Settings) -> Result<Vec<Made>, ProtocolError> {
         }
     }
     no_loops(&made)?;
+    one_thermostat_a_valve(settings)?;
     Ok(made)
+}
+
+/// Two room thermostats setting one valve would each undo what the other set: refused, naming
+/// both. A heater can be shared: it is on while any of them asks for heat.
+fn one_thermostat_a_valve(settings: &Settings) -> Result<(), ProtocolError> {
+    let mut taken: BTreeMap<&EntityId, &ObjectId> = BTreeMap::new();
+    for (id, thermostat) in &settings.room_thermostats {
+        for valve in &thermostat.valves {
+            if let Some(other) = taken.insert(valve, id)
+                && other != id
+            {
+                return Err(ProtocolError::new(format!(
+                    "{valve} is in two room thermostats, `{other}` and `{id}`: keep it in one"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Helpers that read each other in a ring would each wait on the other for ever: refused,
@@ -801,6 +825,19 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
     // The room thermostats: what each was set to and has sent, and the valves' ranges.
     let mut steering: BTreeMap<UniqueId, Steering> = BTreeMap::new();
     let mut climates: BTreeMap<EntityId, ClimateCapabilities> = climates_of(&entities);
+    // Kept before anything is switched, so a heater turned on is known after any restart.
+    let controlled: BTreeSet<EntityId> = settings
+        .room_thermostats
+        .values()
+        .filter_map(|thermostat| thermostat.heater.clone())
+        .collect();
+    let mut kept_heaters: BTreeSet<EntityId> = ctx
+        .load(HEATERS)
+        .await?
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let mut heaters = room_thermostat::Heaters::new(kept_heaters.clone(), &controlled);
+    keep_heaters(&ctx, &heaters, &controlled, &mut kept_heaters).await?;
     for (unique, helper) in &helpers {
         if let Role::Computed(spec) = &helper.role {
             let unit = computed::source_unit(spec, &entities);
@@ -916,6 +953,17 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
             );
         }
     }
+    // Once every room has said whether it asks for heat, and not before: a shared heater
+    // would otherwise go off for the first room and on again for the next.
+    switch_heaters(
+        home.as_ref(),
+        &mut heaters,
+        &helpers,
+        &steering,
+        &latest,
+        None,
+    );
+    keep_heaters(&ctx, &heaters, &controlled, &mut kept_heaters).await?;
     // The kinds that look back over time change as time passes, readings or not.
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -932,9 +980,20 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                 Some(incoming) => incoming,
                 None => break,
             },
-            Some(changed) = next_change(&mut changes) => {
-                let entity = changed.entity_id.clone();
-                latest.insert(entity.clone(), changed.clone());
+            Some(change) = next_change(&mut changes) => {
+                // An entity removed from the home says nothing any more: what it last said is
+                // forgotten, so a valve that is gone doesn't go on asking for heat.
+                let (entity, changed) = match change {
+                    Change::State(state) => {
+                        latest.insert(state.entity_id.clone(), (*state).clone());
+                        (state.entity_id.clone(), Some(state))
+                    }
+                    Change::Removed(entity) => {
+                        latest.remove(&entity);
+                        climates.remove(&entity);
+                        (entity, None)
+                    }
+                };
                 let at = now();
                 for (unique, helper) in &helpers {
                     let Role::Computed(spec) = &helper.role else { continue };
@@ -953,7 +1012,9 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                     }
                     let Some(run) = running.get_mut(unique) else { continue };
                     let kept = run.kept;
-                    run.feed(spec, &changed, at, &zone);
+                    if let Some(changed) = &changed {
+                        run.feed(spec, changed, at, &zone);
+                    }
                     let outcome = run.outcome(spec, &|id: &EntityId| latest.get(id).cloned(), at, &zone);
                     if run.kept != kept && let Some(now_kept) = run.kept {
                         let value = serde_json::to_value(now_kept).unwrap_or(serde_json::Value::Null);
@@ -961,6 +1022,7 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                     }
                     tell(&ctx, unique, &outcome, &mut said);
                 }
+                let mut steered = heaters.is_released(&entity);
                 for (unique, helper) in &helpers {
                     let Role::Thermostat(spec) = &helper.role else { continue };
                     if !spec.sources().contains(&&entity) {
@@ -968,12 +1030,24 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                     }
                     if let Some(steer) = steering.get_mut(unique) {
                         steer.run(&ctx, home.as_ref(), unique, spec, &latest, &mut climates, None);
+                        steered = true;
                     }
+                }
+                if steered {
+                    switch_heaters(home.as_ref(), &mut heaters, &helpers, &steering, &latest, None);
+                    keep_heaters(&ctx, &heaters, &controlled, &mut kept_heaters).await?;
                 }
                 continue;
             }
             _ = tick.tick() => {
                 let at = now();
+                // A removal can be missed when changes come faster than they are read.
+                if let Some(home) = &home && !steering.is_empty() {
+                    let entities = home.entities();
+                    let there: BTreeSet<&EntityId> = entities.iter().map(|entity| &entity.id).collect();
+                    latest.retain(|id, _| there.contains(id));
+                    climates = climates_of(&entities);
+                }
                 for (unique, helper) in &helpers {
                     if let (Role::Computed(spec), Some(run)) = (&helper.role, running.get_mut(unique)) {
                         let outcome = run.outcome(spec, &|id: &EntityId| latest.get(id).cloned(), at, &zone);
@@ -984,6 +1058,8 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                         steer.run(&ctx, home.as_ref(), unique, spec, &latest, &mut climates, None);
                     }
                 }
+                switch_heaters(home.as_ref(), &mut heaters, &helpers, &steering, &latest, None);
+                keep_heaters(&ctx, &heaters, &controlled, &mut kept_heaters).await?;
                 continue;
             }
             () = sleep_until(next) => {
@@ -1130,8 +1206,17 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                     spec,
                     &latest,
                     &mut climates,
+                    caused_by.clone(),
+                );
+                switch_heaters(
+                    home.as_ref(),
+                    &mut heaters,
+                    &helpers,
+                    &steering,
+                    &latest,
                     caused_by,
                 );
+                keep_heaters(&ctx, &heaters, &controlled, &mut kept_heaters).await?;
             }
             Role::Schedule(_) => {
                 incoming.reply(Err(ServiceError::failed(
@@ -1215,6 +1300,8 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
 struct Steering {
     setting: room_thermostat::Setting,
     sent: room_thermostat::Sent,
+    /// Whether the room asks for heat, as last worked out.
+    demand: bool,
     said: Option<(State, Option<String>)>,
 }
 
@@ -1250,24 +1337,8 @@ impl Steering {
             &mut self.sent,
             now(),
         );
-        for command in decision.commands {
-            let home = std::sync::Arc::clone(home);
-            let caused_by = caused_by.clone();
-            tokio::spawn(async move {
-                let entity = command.entity.clone();
-                if let Err(why) = home
-                    .call(
-                        command.entity,
-                        command.action.to_owned(),
-                        command.data,
-                        caused_by,
-                    )
-                    .await
-                {
-                    tracing::warn!(%entity, action = command.action, %why, "a room thermostat could not steer");
-                }
-            });
-        }
+        self.demand = decision.demand;
+        send(home, decision.commands, caused_by.as_ref());
         let said = (decision.state, decision.problem);
         if self.said.as_ref() == Some(&said) && caused_by.is_none() {
             return;
@@ -1281,6 +1352,70 @@ impl Steering {
         }
         ctx.report_state(report);
         self.said = Some(said);
+    }
+}
+
+/// Switches the heaters for what every room thermostat asks for now.
+fn switch_heaters(
+    home: Option<&std::sync::Arc<dyn irori_protocol::home::Home>>,
+    heaters: &mut room_thermostat::Heaters,
+    helpers: &BTreeMap<UniqueId, Made>,
+    steering: &BTreeMap<UniqueId, Steering>,
+    latest: &BTreeMap<EntityId, EntityState>,
+    caused_by: Option<ContextId>,
+) {
+    let Some(home) = home else {
+        return;
+    };
+    let rooms = helpers
+        .iter()
+        .filter_map(|(unique, helper)| match &helper.role {
+            Role::Thermostat(spec) => Some((spec.heater.as_ref()?, steering.get(unique)?.demand)),
+            _ => None,
+        });
+    let commands = heaters.decide(rooms, &|id: &EntityId| latest.get(id).cloned(), now());
+    send(home, commands, caused_by.as_ref());
+}
+
+/// Keeps which heaters to look after at the next start, when that has changed.
+async fn keep_heaters(
+    ctx: &ProtocolContext,
+    heaters: &room_thermostat::Heaters,
+    controlled: &BTreeSet<EntityId>,
+    kept: &mut BTreeSet<EntityId>,
+) -> Result<(), irori_protocol::Rejected> {
+    let now_kept = heaters.kept(controlled);
+    if *kept != now_kept {
+        ctx.store(HEATERS, serde_json::json!(now_kept)).await?;
+        *kept = now_kept;
+    }
+    Ok(())
+}
+
+/// Sends what a room thermostat decided, each from a task of its own: a device slow to answer
+/// holds nothing else up.
+fn send(
+    home: &std::sync::Arc<dyn irori_protocol::home::Home>,
+    commands: Vec<room_thermostat::Command>,
+    caused_by: Option<&ContextId>,
+) {
+    for command in commands {
+        let home = std::sync::Arc::clone(home);
+        let caused_by = caused_by.cloned();
+        tokio::spawn(async move {
+            let entity = command.entity.clone();
+            if let Err(why) = home
+                .call(
+                    command.entity,
+                    command.action.to_owned(),
+                    command.data,
+                    caused_by,
+                )
+                .await
+            {
+                tracing::warn!(%entity, action = command.action, %why, "a room thermostat could not steer");
+            }
+        });
     }
 }
 
@@ -1343,10 +1478,10 @@ fn tell(
     });
 }
 
-/// The next state change, or never when the home can't be watched.
+/// The next change in the home, or never when the home can't be watched.
 async fn next_change(
-    changes: &mut Option<tokio::sync::mpsc::UnboundedReceiver<EntityState>>,
-) -> Option<EntityState> {
+    changes: &mut Option<tokio::sync::mpsc::UnboundedReceiver<Change>>,
+) -> Option<Change> {
     match changes {
         Some(changes) => changes.recv().await,
         None => std::future::pending().await,
@@ -1593,6 +1728,310 @@ mod tests {
         );
         let (kind, of, main) = HelperKind::of_unique("mouldrisk-wall").expect("a helper");
         assert_eq!((kind.table, of, main), ("mould_risk", "wall", true));
+    }
+
+    /// A made-up home: two valves, a room sensor and a boiler. A call to the boiler switches it.
+    #[derive(Debug)]
+    struct FakeHome {
+        states: std::sync::Mutex<BTreeMap<EntityId, EntityState>>,
+        changes: std::sync::Mutex<Vec<tokio::sync::mpsc::UnboundedSender<Change>>>,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl FakeHome {
+        fn new() -> std::sync::Arc<Self> {
+            let home = std::sync::Arc::new(Self {
+                states: Default::default(),
+                changes: Default::default(),
+                calls: Default::default(),
+            });
+            home.valve("climate.cold", "heating");
+            home.valve("climate.warm", "idle");
+            home.say(
+                "sensor.room",
+                serde_json::json!({"kind": "sensor", "value": 20.0}),
+            );
+            home.say(
+                "switch.boiler",
+                serde_json::json!({"kind": "switch", "on": false}),
+            );
+            home
+        }
+
+        fn valve(&self, id: &str, action: &str) {
+            self.say(
+                id,
+                serde_json::json!({"kind": "climate", "hvac_mode": "heat", "hvac_action": action,
+                    "current_temperature": 20.0, "target_temperature": 20.0}),
+            );
+        }
+
+        fn say(&self, id: &str, state: serde_json::Value) {
+            let at = now();
+            let state: EntityState = serde_json::from_value(serde_json::json!({
+                "entity_id": id, "availability": "available", "state": state,
+                "last_changed": at, "last_updated": at, "last_reported": at,
+                "context": {"id": "01K5B2Q9A1B2C3D4E5F6G7H8J9", "origin": {"type": "system"}},
+            }))
+            .expect("a state");
+            self.states
+                .lock()
+                .expect("states")
+                .insert(state.entity_id.clone(), state.clone());
+            self.tell(Change::State(Box::new(state)));
+        }
+
+        fn remove(&self, id: &str) {
+            let id = EntityId::try_from(id).expect("valid");
+            self.states.lock().expect("states").remove(&id);
+            self.tell(Change::Removed(id));
+        }
+
+        fn tell(&self, change: Change) {
+            for listener in self.changes.lock().expect("changes").iter() {
+                let _ = listener.send(change.clone());
+            }
+        }
+
+        fn boiler_on(&self) -> bool {
+            let id = EntityId::try_from("switch.boiler").expect("valid");
+            matches!(
+                &self.states.lock().expect("states")[&id].state,
+                Some(State::Switch(boiler)) if boiler.on
+            )
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls").clone()
+        }
+    }
+
+    /// The fake home as the helpers are given it, over what the test keeps hold of.
+    #[derive(Debug)]
+    struct Given(std::sync::Arc<FakeHome>);
+
+    impl irori_protocol::home::Home for Given {
+        fn entities(&self) -> Vec<irori_protocol::types::Entity> {
+            let states = self.0.states.lock().expect("states");
+            states
+                .keys()
+                .map(|id| {
+                    let capabilities = match id.kind() {
+                        irori_protocol::types::EntityKind::Climate => {
+                            serde_json::json!(room_thermostat::capabilities())
+                        }
+                        irori_protocol::types::EntityKind::Sensor => {
+                            serde_json::json!({"kind": "sensor", "value_type": "number"})
+                        }
+                        other => serde_json::json!({"kind": other.domain()}),
+                    };
+                    serde_json::from_value(serde_json::json!({
+                        "id": id, "protocol": "demo", "unique_id": id.as_str().replace('.', "-"),
+                        "name": "Valve",
+                        "capabilities": capabilities,
+                    }))
+                    .expect("an entity")
+                })
+                .collect()
+        }
+
+        fn states(&self) -> Vec<EntityState> {
+            self.0
+                .states
+                .lock()
+                .expect("states")
+                .values()
+                .cloned()
+                .collect()
+        }
+
+        fn watch(&self) -> tokio::sync::mpsc::UnboundedReceiver<Change> {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            self.0.changes.lock().expect("changes").push(tx);
+            rx
+        }
+
+        fn history(&self, _: &EntityId, _: Timestamp) -> Vec<EntityState> {
+            Vec::new()
+        }
+
+        fn place(&self) -> irori_protocol::types::HomeSettings {
+            Default::default()
+        }
+
+        fn call(
+            &self,
+            entity_id: EntityId,
+            action: String,
+            _: serde_json::Map<String, serde_json::Value>,
+            _: Option<ContextId>,
+        ) -> irori_protocol::home::Answer {
+            let home = std::sync::Arc::clone(&self.0);
+            Box::pin(async move {
+                home.calls
+                    .lock()
+                    .expect("calls")
+                    .push(format!("{entity_id} {action}"));
+                if entity_id.as_str() == "switch.boiler" {
+                    let on = action == "turn_on";
+                    home.say(
+                        "switch.boiler",
+                        serde_json::json!({"kind": "switch", "on": on}),
+                    );
+                }
+                Ok(())
+            })
+        }
+    }
+
+    type Kept = std::sync::Arc<std::sync::Mutex<BTreeMap<String, serde_json::Value>>>;
+
+    /// The helpers running with these settings, with storage that outlives them.
+    fn start(
+        text: &str,
+        home: &std::sync::Arc<FakeHome>,
+        kept: &Kept,
+    ) -> tokio::task::JoinHandle<()> {
+        use irori_protocol::host::Op;
+        let (mut ctx, end) = irori_protocol::host::connect();
+        ctx.give_home(std::sync::Arc::new(Given(std::sync::Arc::clone(home))));
+        let settings = settings(text);
+        let kept = std::sync::Arc::clone(kept);
+        tokio::spawn(async move {
+            // All of it kept: the helpers stop once nobody is left to call them.
+            let mut end = end;
+            let core = async {
+                while let Some(op) = end.ops.recv().await {
+                    match op {
+                        Op::Load(key, reply) => {
+                            let value = kept.lock().expect("kept").get(&key).cloned();
+                            let _ = reply.send(Ok(value));
+                        }
+                        Op::Store(key, value, reply) => {
+                            let mut kept = kept.lock().expect("kept");
+                            match value {
+                                Some(value) => kept.insert(key, value),
+                                None => kept.remove(&key),
+                            };
+                            let _ = reply.send(Ok(()));
+                        }
+                        Op::DescribeEntity(_, reply) | Op::RemoveEntity(_, reply) => {
+                            let _ = reply.send(Ok(()));
+                        }
+                        other => panic!("not expected: {other:?}"),
+                    }
+                }
+            };
+            tokio::select! {
+                ended = run(settings, ctx) => ended.expect("they run"),
+                () = core => {}
+            }
+        })
+    }
+
+    async fn until(what: &str, check: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if check() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for: {what}");
+    }
+
+    const COLD: &str = r#"
+        [room_thermostats.cold]
+        name = "Cold room"
+        valves = ["climate.cold"]
+        room_temperature = "sensor.room"
+        heater = "switch.boiler"
+    "#;
+    const WARM: &str = r#"
+        [room_thermostats.warm]
+        name = "Warm room"
+        valves = ["climate.warm"]
+        room_temperature = "sensor.room"
+        heater = "switch.boiler"
+    "#;
+
+    /// The boiler of two rooms goes on for the cold one and is left on by the satisfied one;
+    /// with the cold room's thermostat deleted, the other turns it off; and with the last one
+    /// deleted while it is on, the helpers turn it off once, then leave it to people.
+    #[tokio::test]
+    async fn a_shared_boiler_and_the_last_thermostat_deleted() {
+        let (home, kept) = (FakeHome::new(), Kept::default());
+        let both = format!("{COLD}{WARM}");
+        let running = start(&both, &home, &kept);
+        until("the boiler to go on", || home.boiler_on()).await;
+        // The satisfied room hears that the boiler is on, and reports of its own.
+        home.valve("climate.warm", "idle");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(home.calls(), ["switch.boiler turn_on"]);
+        running.abort();
+        let _ = running.await;
+
+        let running = start(WARM, &home, &kept);
+        until("the warm room to turn it off", || !home.boiler_on()).await;
+        running.abort();
+        let _ = running.await;
+
+        let running = start(COLD, &home, &kept);
+        until("the boiler to go on", || home.boiler_on()).await;
+        running.abort();
+        let _ = running.await;
+
+        // No thermostat at all.
+        let running = start("", &home, &kept);
+        until("the boiler to be let go of", || !home.boiler_on()).await;
+        until("it to be forgotten", || {
+            kept.lock().expect("kept").get(HEATERS) == Some(&serde_json::json!([]))
+        })
+        .await;
+        running.abort();
+        let _ = running.await;
+
+        // A person turns it on later, and the helpers starting again leave it.
+        home.say(
+            "switch.boiler",
+            serde_json::json!({"kind": "switch", "on": true}),
+        );
+        let _running = start("", &home, &kept);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(home.boiler_on());
+    }
+
+    /// A valve removed from the home while it says it is heating asks for nothing any more.
+    #[tokio::test]
+    async fn the_last_valve_removed_no_longer_holds_the_boiler_on() {
+        let (home, kept) = (FakeHome::new(), Kept::default());
+        home.say(
+            "switch.boiler",
+            serde_json::json!({"kind": "switch", "on": true}),
+        );
+        let _running = start(COLD, &home, &kept);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            home.calls().is_empty(),
+            "on, as the valve asks: {:?}",
+            home.calls()
+        );
+        home.remove("climate.cold");
+        until("the boiler to go off", || !home.boiler_on()).await;
+        assert_eq!(home.calls(), ["switch.boiler turn_off"]);
+    }
+
+    #[test]
+    fn a_valve_is_in_one_room_thermostat_and_a_heater_in_any() {
+        assert!(all(&settings(&format!("{COLD}{WARM}"))).is_ok());
+        let both = format!("{COLD}{}", WARM.replace("climate.warm", "climate.cold"));
+        let why = all(&settings(&both))
+            .err()
+            .expect("one valve twice")
+            .to_string();
+        assert!(
+            why.contains("climate.cold is in two room thermostats, `cold` and `warm`"),
+            "{why}"
+        );
     }
 
     /// The core refuses an entity of a kind the manifest doesn't list, and the helpers with

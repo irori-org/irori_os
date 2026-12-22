@@ -55,7 +55,9 @@ it wins).
 
 An entity with no device that stands for another one is in that one's room: a switch shown as a
 light (`[switch_as]`) is where its switch is, and moves with it (`room_of`,
-[protocols.md](protocols.md) §6.2). Any other entity with no device and no room (a helper, a
+[protocols.md](protocols.md) §6.2). A person has it exactly when they have the one it stands for:
+a switch whose device only suggests a room is not in a person's rooms, so its light is not either,
+although the owner's view shows both there. Any other entity with no device and no room (a helper, a
 computed value), a device with no saved room, and Irori's own machine are **in no room**. A person with rooms does not see them and cannot use
 them. A person without `areas` sees all of them.
 

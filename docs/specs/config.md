@@ -441,10 +441,18 @@ within its range. So the room, not the radiator, reaches the target.
   window is open goes when it closes.
 - **Heater.** The heater switch is on while the thermostat heats and a valve asks for heat: its
   `hvac_action` says heating, or, for a valve that doesn't say, the room is 0.3 °C or more below
-  the target. It is switched at most once a minute.
+  the target. Several room thermostats can name one heater: it is on while any of them asks, and
+  off once none does. It is switched at most once a minute, whichever room it is for.
+- **A heater let go of.** When the last thermostat with a heater is deleted, or given another
+  heater, Irori turns the old one off, trying again until it says it is off, and then leaves it to
+  people. The valves are left as they were set, and go on by their own sensors. While the helpers
+  don't run (Irori is stopped, or `helpers.toml` has a mistake in it) nothing is switched, so a
+  heater stays as it was: a boiler needs its own safety limits.
 - **No room reading.** While the room sensor is unavailable or has no number, the valves get the
   plain target and keep the room by their own sensors, as they would without this helper; the
-  `problem` says so. A valve that can't be reached is left alone and named.
+  `problem` says so. A correction already sent is taken back as soon as the valve has had a minute
+  to report it, without waiting `min_interval`. A valve that can't be reached, or is no longer in
+  the home, is left alone, named, and asks for no heat. A valve can be in one room thermostat only.
 - **Off.** Turned off, it turns the valves and the heater off.
 
 Windows are a week at most. Helpers that read each other in a ring are refused, naming the

@@ -8,9 +8,11 @@
 //!
 //! Unlike the other helpers it acts on its own: it writes to the valves when the room or the
 //! target changes. Valves run on batteries and every write wakes their radio, so writes are
-//! limited (`min_interval`). [`decide`] works out what to write; the run loop sends it.
+//! limited (`min_interval`). [`decide`] works out what to write to a room's valves and whether the
+//! room asks for heat; [`Heaters`] switches each heater for every room that shares it; the run
+//! loop sends what they say.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use irori_protocol::types::{
     Capabilities, ClimateCapabilities, ClimateState, EntityId, EntityKind, EntityState, HvacAction,
@@ -56,7 +58,8 @@ pub struct RoomThermostat {
     /// while open.
     #[serde(default)]
     pub windows: Vec<EntityId>,
-    /// A switch for the heater (a boiler, a pump), on while a valve asks for heat.
+    /// A switch for the heater (a boiler, a pump), on while a valve asks for heat. Several room
+    /// thermostats can name the same one: it is on while any of them asks for heat.
     #[serde(default)]
     pub heater: Option<EntityId>,
     /// The least time, in seconds, between two target changes sent to one valve. 10 minutes
@@ -209,15 +212,22 @@ pub(crate) struct Command {
     pub data: serde_json::Map<String, serde_json::Value>,
 }
 
+/// A target sent to a valve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SentTarget {
+    pub at: Timestamp,
+    /// Worked out from a reading not reported since steering started.
+    pub provisional: bool,
+    /// Moved by the room's reading, rather than the plain target.
+    pub corrected: bool,
+}
+
 /// What was last sent to each device, and when: so a write is not repeated before the device
 /// had a chance to report it, and a valve's target is not changed too often.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Sent {
     pub modes: BTreeMap<EntityId, (Timestamp, HvacMode)>,
-    /// When, what, and whether it was provisional: worked out from a reading not reported
-    /// since steering started.
-    pub targets: BTreeMap<EntityId, (Timestamp, f64, bool)>,
-    pub heater: Option<(Timestamp, bool)>,
+    pub targets: BTreeMap<EntityId, SentTarget>,
     /// The target a person had set when the valves were last steered: a new one is sent at
     /// once, not held back like a correction.
     pub asked: Option<f64>,
@@ -231,6 +241,8 @@ pub(crate) struct Sent {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Decision {
     pub state: State,
+    /// Whether a valve of this room asks for heat.
+    pub demand: bool,
     pub problem: Option<String>,
     pub commands: Vec<Command>,
 }
@@ -340,10 +352,10 @@ pub(crate) fn decide(
         // Without the room's reading, or the valve's own, the plain target: the valve then
         // keeps the room by its own sensor, as it would without this helper.
         let offset = match (room, valve.state.current_temperature) {
-            (Some(room), Some(own)) => own - room,
-            _ => 0.0,
+            (Some(room), Some(own)) => Some(own - room),
+            _ => None,
         };
-        let wanted = (setting.target + offset).clamp(valve.min, valve.max);
+        let wanted = (setting.target + offset.unwrap_or(0.0)).clamp(valve.min, valve.max);
         let target = ((wanted / valve.step).round() * valve.step).clamp(valve.min, valve.max);
         let target = maths::round(target, 2);
         // Three quarters of a step away, not half: two readings that jitter around a rounding
@@ -351,22 +363,20 @@ pub(crate) fn decide(
         let differs = valve.state.target_temperature.is_none_or(|now| {
             (now - target).abs() >= valve.step / 2.0 && (now - wanted).abs() >= valve.step * 0.75
         });
-        // A correction waits `min_interval`; a target a person just set, or a correction made
-        // just after starting, only waits for the last write to have been reported.
+        // A correction waits `min_interval`. A target a person just set, a correction from an old
+        // reading, and the plain target once the reading a correction came from is lost only
+        // wait for the last write to have been reported.
         let provisional = room_reported.is_some_and(|room| room < started)
             || (room.is_some() && valve.reported < started);
-        let recently = sent
-            .targets
-            .get(valve.id)
-            .is_some_and(|(at, last, provisional)| {
-                let hold = if newly_asked || *provisional {
-                    SETTLE_SECONDS
-                } else {
-                    spec.min_interval.max(SETTLE_SECONDS)
-                };
-                since(*at) < hold
-                    || ((*last - target).abs() < valve.step / 2.0 && since(*at) < SETTLE_SECONDS)
-            });
+        let recently = sent.targets.get(valve.id).is_some_and(|last| {
+            let reading_lost = last.corrected && offset.is_none();
+            let hold = if newly_asked || last.provisional || reading_lost {
+                SETTLE_SECONDS
+            } else {
+                spec.min_interval.max(SETTLE_SECONDS)
+            };
+            since(last.at) < hold
+        });
         if differs && recently {
             held = true;
         } else if differs {
@@ -375,15 +385,21 @@ pub(crate) fn decide(
                 action: "set_temperature",
                 data: data(serde_json::json!({"temperature": target})),
             });
-            sent.targets
-                .insert(valve.id.clone(), (now, target, provisional));
+            sent.targets.insert(
+                valve.id.clone(),
+                SentTarget {
+                    at: now,
+                    provisional,
+                    corrected: offset.is_some(),
+                },
+            );
         }
     }
     if !held {
         sent.asked = Some(setting.target);
     }
 
-    // The heater: on while a valve asks for heat. A valve that says what it's doing is
+    // Whether the room asks for heat: while one of its valves does. A valve that says what it's doing is
     // believed; for one that doesn't, the room's reading against the target decides, or,
     // without one, the valve's own reading against its target.
     let asks = |valve: &Valve| match valve.state.hvac_action {
@@ -400,23 +416,6 @@ pub(crate) fn decide(
         },
     };
     let demand = heating && valves.iter().any(asks);
-    if let Some(heater) = &spec.heater
-        && let Some(on) = available(heater).and_then(|state| match state.state? {
-            State::Switch(switch) => Some(switch.on),
-            _ => None,
-        })
-        && on != demand
-        && !sent
-            .heater
-            .is_some_and(|(at, _)| since(at) < HEATER_SECONDS)
-    {
-        commands.push(Command {
-            entity: heater.clone(),
-            action: if demand { "turn_on" } else { "turn_off" },
-            data: serde_json::Map::new(),
-        });
-        sent.heater = Some((now, demand));
-    }
 
     let problem = if !open.is_empty() {
         Some(format!(
@@ -458,8 +457,86 @@ pub(crate) fn decide(
     });
     Decision {
         state: State::Climate(state),
+        demand,
         problem,
         commands,
+    }
+}
+
+/// The heater switches the room thermostats control. A heater belongs to every thermostat that
+/// names it, so it is switched here, once for all of them, and not by each on its own.
+#[derive(Debug, Default)]
+pub(crate) struct Heaters {
+    /// When each was last switched.
+    switched: BTreeMap<EntityId, Timestamp>,
+    /// Those a thermostat controlled and none does any more (it was deleted, or given another
+    /// heater), until they are seen to be off: nothing else would turn them off.
+    released: BTreeSet<EntityId>,
+}
+
+impl Heaters {
+    /// `before` are the heaters controlled when this was last kept, `controlled` the ones that
+    /// are now.
+    pub(crate) fn new(before: BTreeSet<EntityId>, controlled: &BTreeSet<EntityId>) -> Self {
+        Self {
+            switched: BTreeMap::new(),
+            released: before.difference(controlled).cloned().collect(),
+        }
+    }
+
+    /// What to keep for the next start: the heaters controlled now, and the ones still to turn
+    /// off.
+    pub(crate) fn kept(&self, controlled: &BTreeSet<EntityId>) -> BTreeSet<EntityId> {
+        controlled.union(&self.released).cloned().collect()
+    }
+
+    pub(crate) fn is_released(&self, id: &EntityId) -> bool {
+        self.released.contains(id)
+    }
+
+    /// What to switch now. `rooms` holds, for each room thermostat with a heater, the heater and
+    /// whether the room asks for heat. A heater is on while any of its rooms asks, and is
+    /// switched at most once in `HEATER_SECONDS` whichever room it is for. A released one is
+    /// turned off, and let go of once it says it is off.
+    pub(crate) fn decide<'a>(
+        &mut self,
+        rooms: impl Iterator<Item = (&'a EntityId, bool)>,
+        states: &dyn Fn(&EntityId) -> Option<EntityState>,
+        now: Timestamp,
+    ) -> Vec<Command> {
+        let mut wanted: BTreeMap<EntityId, bool> =
+            self.released.iter().map(|id| (id.clone(), false)).collect();
+        for (heater, demand) in rooms {
+            *wanted.entry(heater.clone()).or_default() |= demand;
+        }
+        let mut commands = Vec::new();
+        for (heater, demand) in wanted {
+            let on = states(&heater)
+                .filter(|state| {
+                    state.availability != irori_protocol::types::Availability::Unavailable
+                })
+                .and_then(|state| match state.state? {
+                    State::Switch(switch) => Some(switch.on),
+                    _ => None,
+                });
+            if on == Some(false) {
+                self.released.remove(&heater);
+            }
+            let recently = self
+                .switched
+                .get(&heater)
+                .is_some_and(|at| maths::seconds(*at, now) < HEATER_SECONDS);
+            if on.is_none_or(|on| on == demand) || recently {
+                continue;
+            }
+            self.switched.insert(heater.clone(), now);
+            commands.push(Command {
+                entity: heater,
+                action: if demand { "turn_on" } else { "turn_off" },
+                data: serde_json::Map::new(),
+            });
+        }
+        commands
     }
 }
 
@@ -630,9 +707,9 @@ mod tests {
             [
                 r#"climate.valve_a set_temperature {"temperature":25.0}"#,
                 r#"climate.valve_b set_temperature {"temperature":24.0}"#,
-                r#"switch.boiler turn_on {}"#,
             ]
         );
+        assert!(decision.demand);
         assert_eq!(decision.problem, None);
         let State::Climate(state) = &decision.state else {
             panic!("a climate state");
@@ -706,10 +783,16 @@ mod tests {
             asked: Some(20.0),
             ..Sent::default()
         };
-        sent.targets
-            .insert(id("climate.valve_a"), (at(601), 24.0, false));
-        sent.targets
-            .insert(id("climate.valve_b"), (at(601), 23.0, false));
+        for valve in ["climate.valve_a", "climate.valve_b"] {
+            sent.targets.insert(
+                id(valve),
+                SentTarget {
+                    at: at(601),
+                    provisional: false,
+                    corrected: true,
+                },
+            );
+        }
         room.set("climate.valve_a", valve(HvacMode::Heat, 23.1, 24.0, None));
         room.set("climate.valve_b", valve(HvacMode::Heat, 22.0, 23.0, None));
         assert!(room.decide(TWENTY, &mut sent, at(1300)).commands.is_empty());
@@ -732,9 +815,9 @@ mod tests {
             [
                 r#"climate.valve_a set_hvac_mode {"hvac_mode":"off"}"#,
                 r#"climate.valve_b set_hvac_mode {"hvac_mode":"off"}"#,
-                r#"switch.boiler turn_off {}"#,
             ]
         );
+        assert!(!decision.demand);
         assert_eq!(
             decision.problem.as_deref(),
             Some("off while binary_sensor.window is open")
@@ -752,16 +835,15 @@ mod tests {
         );
         room.set("climate.valve_a", valve(HvacMode::Off, 23.0, 25.0, None));
         room.set("climate.valve_b", valve(HvacMode::Off, 22.0, 24.0, None));
-        room.set("switch.boiler", State::Switch(SwitchState { on: false }));
         let decision = room.decide(TWENTY, &mut sent, at(200));
         assert_eq!(
             told(&decision),
             [
                 r#"climate.valve_a set_hvac_mode {"hvac_mode":"heat"}"#,
                 r#"climate.valve_b set_hvac_mode {"hvac_mode":"heat"}"#,
-                r#"switch.boiler turn_on {}"#,
             ]
         );
+        assert!(decision.demand);
     }
 
     /// Just after starting, the room's reading may be older than the valve's: a correction
@@ -930,33 +1012,141 @@ mod tests {
         );
     }
 
-    /// The heater follows what the valves say they're doing, and isn't switched twice in a
-    /// minute.
+    /// Losing the room sensor takes a correction back as soon as the last write has settled, not
+    /// after `min_interval`: the status already says the valves have the plain target.
     #[test]
-    fn the_heater_follows_the_valves_demand() {
+    fn a_lost_room_sensor_takes_the_correction_back_soon() {
+        let mut room = Room::new(Some(18.0), false, true);
+        let mut sent = Sent {
+            started: Some(at(-3600)),
+            ..Sent::default()
+        };
+        assert_eq!(room.decide(TWENTY, &mut sent, at(0)).commands.len(), 2);
+        room.set("climate.valve_a", valve(HvacMode::Heat, 23.0, 25.0, None));
+        room.set("climate.valve_b", valve(HvacMode::Heat, 22.0, 24.0, None));
+        let sensor = |room: &mut Room, availability| {
+            room.states
+                .get_mut(&id("sensor.room"))
+                .expect("there")
+                .availability = availability;
+        };
+        sensor(&mut room, Availability::Unavailable);
+        assert!(room.decide(TWENTY, &mut sent, at(30)).commands.is_empty());
+        let decision = room.decide(TWENTY, &mut sent, at(61));
+        assert_eq!(
+            told(&decision),
+            [
+                r#"climate.valve_a set_temperature {"temperature":20.0}"#,
+                r#"climate.valve_b set_temperature {"temperature":20.0}"#,
+            ]
+        );
+        assert!(decision.problem.is_some());
+        // The sensor back: a correction again, which waits its turn.
+        room.set("climate.valve_a", valve(HvacMode::Heat, 23.0, 20.0, None));
+        room.set("climate.valve_b", valve(HvacMode::Heat, 22.0, 20.0, None));
+        sensor(&mut room, Availability::Available);
+        assert!(room.decide(TWENTY, &mut sent, at(130)).commands.is_empty());
+        assert_eq!(room.decide(TWENTY, &mut sent, at(661)).commands.len(), 2);
+    }
+
+    /// A room asks for heat while one of its valves says it is heating.
+    #[test]
+    fn a_room_asks_for_heat_while_a_valve_does() {
         let mut room = Room::new(Some(21.0), false, true);
-        room.set(
-            "climate.valve_a",
-            valve(HvacMode::Heat, 23.0, 22.0, Some(HvacAction::Idle)),
-        );
-        room.set(
-            "climate.valve_b",
-            valve(HvacMode::Heat, 22.0, 21.0, Some(HvacAction::Idle)),
-        );
+        let idle = Some(HvacAction::Idle);
+        room.set("climate.valve_a", valve(HvacMode::Heat, 23.0, 22.0, idle));
+        room.set("climate.valve_b", valve(HvacMode::Heat, 22.0, 21.0, idle));
         let mut sent = Sent::default();
-        let decision = room.decide(TWENTY, &mut sent, at(0));
-        assert_eq!(told(&decision), [r#"switch.boiler turn_off {}"#]);
-        // One valve starts heating within the minute: the boiler waits.
-        room.set("switch.boiler", State::Switch(SwitchState { on: false }));
+        assert!(!room.decide(TWENTY, &mut sent, at(0)).demand);
         room.set(
             "climate.valve_b",
             valve(HvacMode::Heat, 22.0, 21.0, Some(HvacAction::Heating)),
         );
-        assert!(room.decide(TWENTY, &mut sent, at(30)).commands.is_empty());
+        assert!(room.decide(TWENTY, &mut sent, at(30)).demand);
+    }
+
+    /// What `heaters` does about the boiler, which is `on`, for these rooms' demand.
+    fn boiler(
+        heaters: &mut Heaters,
+        demands: &[bool],
+        on: Option<bool>,
+        now: Timestamp,
+    ) -> Vec<&'static str> {
+        let boiler = id("switch.boiler");
+        let states = |entity: &EntityId| {
+            on.map(|on| entity_state(entity.as_str(), Some(State::Switch(SwitchState { on }))))
+        };
+        heaters
+            .decide(
+                demands.iter().map(|demand| (&boiler, *demand)),
+                &states,
+                now,
+            )
+            .iter()
+            .map(|command| command.action)
+            .collect()
+    }
+
+    /// Two rooms on one boiler: it is on while either asks, off once neither does, and switched
+    /// at most once a minute whichever room it is for.
+    #[test]
+    fn a_shared_heater_is_on_while_any_room_asks() {
+        let mut heaters = Heaters::default();
+        let none: [&str; 0] = [];
+        // One cold, one satisfied, in either order.
         assert_eq!(
-            told(&room.decide(TWENTY, &mut sent, at(61))),
-            [r#"switch.boiler turn_on {}"#]
+            boiler(&mut heaters, &[true, false], Some(false), at(0)),
+            ["turn_on"]
         );
+        assert_eq!(
+            boiler(&mut heaters, &[true, false], Some(true), at(1)),
+            none
+        );
+        assert_eq!(
+            boiler(&mut heaters, &[false, true], Some(true), at(120)),
+            none
+        );
+        // Neither: off. The other room asking within the minute waits.
+        assert_eq!(
+            boiler(&mut heaters, &[false, false], Some(true), at(200)),
+            ["turn_off"]
+        );
+        assert_eq!(
+            boiler(&mut heaters, &[false, true], Some(false), at(230)),
+            none
+        );
+        assert_eq!(
+            boiler(&mut heaters, &[false, true], Some(false), at(261)),
+            ["turn_on"]
+        );
+        // One that can't be reached is left alone.
+        assert_eq!(boiler(&mut heaters, &[false, false], None, at(400)), none);
+    }
+
+    /// A heater no thermostat names any more is turned off, tried again until it says it is off,
+    /// and then left to people.
+    #[test]
+    fn a_heater_let_go_of_is_turned_off_once() {
+        let was = BTreeSet::from([id("switch.boiler")]);
+        let now_controlled = BTreeSet::from([id("switch.pump")]);
+        let mut heaters = Heaters::new(was.clone(), &now_controlled);
+        let none: [&str; 0] = [];
+        // Not reachable yet: still to do, also after another restart.
+        assert_eq!(boiler(&mut heaters, &[], None, at(0)), none);
+        assert_eq!(heaters.kept(&now_controlled).len(), 2);
+        assert_eq!(boiler(&mut heaters, &[], Some(true), at(10)), ["turn_off"]);
+        assert_eq!(boiler(&mut heaters, &[], Some(true), at(20)), none);
+        assert_eq!(boiler(&mut heaters, &[], Some(true), at(71)), ["turn_off"]);
+        assert_eq!(boiler(&mut heaters, &[], Some(false), at(72)), none);
+        assert_eq!(heaters.kept(&now_controlled), now_controlled);
+        assert_eq!(
+            boiler(&mut heaters, &[], Some(true), at(500)),
+            none,
+            "a person's own"
+        );
+        // One another thermostat still names is not let go of.
+        let mut heaters = Heaters::new(was.clone(), &was);
+        assert_eq!(boiler(&mut heaters, &[true], Some(true), at(0)), none);
     }
 
     /// Turned off, it turns the valves and the heater off; a valve it can't reach is named.
@@ -974,11 +1164,9 @@ mod tests {
         );
         assert_eq!(
             told(&decision),
-            [
-                r#"climate.valve_a set_hvac_mode {"hvac_mode":"off"}"#,
-                r#"switch.boiler turn_off {}"#,
-            ]
+            [r#"climate.valve_a set_hvac_mode {"hvac_mode":"off"}"#,]
         );
+        assert!(!decision.demand);
         assert_eq!(
             decision.problem.as_deref(),
             Some("climate.valve_b can't be reached")
