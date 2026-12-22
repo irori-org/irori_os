@@ -271,17 +271,12 @@ test("an outlet that is off measures nothing, until it is on again", async () =>
   assert.equal(await power(), 80.5);
 });
 
-test("a thermostat with two targets keeps to the ones its mode has", async () => {
+test("a thermostat that never said what it was doing doesn't now", async () => {
   const { tell } = await page();
   const id = "climate.matter_0000000000000001_0000000000000004";
-  const both = await tell(id, "set_hvac_mode", { hvac_mode: "heat_cool" });
-  assert.deepEqual([both.target_temp_low, both.target_temp_high], [19, 23]);
-  assert.equal("target_temperature" in both, false);
-  await tell(id, "set_temperature", { target_temp_low: 18, target_temp_high: 24 });
-  const one = await tell(id, "set_hvac_mode", { hvac_mode: "cool" });
-  assert.deepEqual([one.target_temperature, one.target_temp_low], [21, undefined]);
-  // It never said what it was doing, so it doesn't now.
-  assert.equal("hvac_action" in one, false);
+  const cool = await tell(id, "set_hvac_mode", { hvac_mode: "cool" });
+  assert.deepEqual([cool.hvac_mode, cool.target_temperature], ["cool", 21]);
+  assert.equal("hvac_action" in cool, false);
 });
 
 test("the vacuum cleans, and goes back to its dock", async () => {

@@ -71,14 +71,13 @@
         "hvac_modes": [
           "off",
           "heat",
-          "cool",
-          "heat_cool"
+          "cool"
         ],
         "kind": "climate",
         "max_temp": 35.0,
         "min_temp": 7.0,
         "target_temperature": true,
-        "target_temperature_range": true,
+        "target_temperature_range": false,
         "temp_step": 0.5
       },
       "device_unique_id": "0000000000000001-0000000000000004",

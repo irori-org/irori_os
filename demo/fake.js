@@ -143,7 +143,6 @@
   /** `gadgets/thermostat.rs`. */
   function climate(value, capabilities, command, data, memory) {
     const next = { ...value };
-    const { target_temp_low: low, target_temp_high: high } = data;
     switch (command) {
       case "turn_on":
         next.hvac_mode = memory.onMode ?? "heat";
@@ -161,8 +160,6 @@
           // A target set by hand is no preset's.
           delete next.preset_mode;
         }
-        if (low != null) next.target_temp_low = low;
-        if (high != null) next.target_temp_high = high;
         break;
       case "set_preset_mode":
         next.preset_mode = data.preset_mode;
@@ -170,16 +167,6 @@
         break;
       default:
         return null;
-    }
-    // Between two targets, or towards one: the other kind is put away.
-    if (next.hvac_mode === "heat_cool") {
-      next.target_temp_low ??= next.target_temperature - 2;
-      next.target_temp_high ??= next.target_temperature + 2;
-      delete next.target_temperature;
-    } else if (next.target_temp_low != null) {
-      next.target_temperature = (next.target_temp_low + next.target_temp_high) / 2;
-      delete next.target_temp_low;
-      delete next.target_temp_high;
     }
     if (next.hvac_mode !== "off") memory.onMode = next.hvac_mode;
     // Not every thermostat says what it is doing.
@@ -254,15 +241,10 @@
 
   /** What the page lets somebody type but a server refuses: a target the thermostat can't
       have. Null when there is nothing wrong. */
-  function outOfRange({ min_temp: min, max_temp: max }, command, data) {
-    if (command !== "set_temperature") return null;
-    for (const key of ["temperature", "target_temp_low", "target_temp_high"]) {
-      const wanted = data[key];
-      if (wanted != null && (wanted < min || wanted > max)) {
-        return `${key} ${wanted} is out of range; it must be from ${min} to ${max}`;
-      }
-    }
-    return null;
+  function outOfRange({ min_temp: min, max_temp: max }, command, { temperature }) {
+    if (command !== "set_temperature" || temperature == null) return null;
+    if (temperature >= min && temperature <= max) return null;
+    return `temperature ${temperature} is out of range; it must be from ${min} to ${max}`;
   }
 
   // A door, curtain or awning moves this far, in percent, this often, in milliseconds.
