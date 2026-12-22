@@ -219,6 +219,10 @@ moves to the right and the page is built beside it. **Ask**, or the dashboard's 
 `data-irori-ask` button, opens the chat again to change it. Each dashboard has its own chat,
 and remembers in the browser whether it was open. When an answer ends, the page reads the
 dashboard again, so a draft written while the person was on another page is shown on return.
+While an answer is being written, and until the draft it ends with has loaded, Save and
+Discard are disabled, so Save always sends the draft on screen. A draft never changes who may
+open a dashboard: `propose_dashboard` gives it the saved dashboard's `people` (none for one
+never saved), and Save sends the `people` saved at that moment, whatever the draft holds.
 
 The model is given the author's guide, the home's entities by room (those a device keeps for
 diagnosis or setup left out), the dashboard as it is now (its draft if there is one, otherwise

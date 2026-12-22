@@ -95,7 +95,7 @@ fn dashboard_brief(scope: &str, fresh: bool, home: &str, now: Option<&str>) -> S
     brief.push_str(
         "Nothing is saved until the person presses Save, so say in a sentence what you \
          made or changed. If `propose_dashboard` refuses it, put right what it says and \
-         call it again; when it says the files are kept, call it without writing them again. Follow this guide exactly; above all, no inline scripts and no \
+         call it again; when it says the files are kept, call it without writing them again. Who may open it, `people`, is kept as it is: leave it out. Follow this guide exactly; above all, no inline scripts and no \
          files from the internet.\n\
          How to write it: first say in one short sentence what you are making. Then write \
          each of the page's files in your answer, every one in full, between a line \
@@ -3167,11 +3167,17 @@ async fn propose_dashboard(
             }
         }
     }
+    // Who may open it is the owner's to say, not the model's: what the model sent is dropped
+    // before it is read, so it cannot have the draft refused either, and the draft keeps the
+    // saved dashboard's people below.
+    if let Some(fields) = dashboard.as_object_mut() {
+        fields.remove("people");
+    }
     let saved = serde_json::from_value::<crate::server::dashboards::Saved>(json!({
         "dashboard": dashboard,
         "files": object("files"),
     }));
-    let saved = match saved {
+    let mut saved = match saved {
         Ok(saved) => saved,
         Err(error) => {
             return format!(
@@ -3180,6 +3186,11 @@ async fn propose_dashboard(
             );
         }
     };
+    // A draft keeps the saved dashboard's people, none for one never saved, so Save never
+    // shares it or stops sharing it.
+    saved.dashboard.people = crate::server::dashboards::one(&config, &id)
+        .map(|now| now.dashboard.people)
+        .unwrap_or_default();
     if let Some(why) = unfit(
         &saved,
         scope == NEW_DASHBOARD || crate::server::dashboards::is_blank(&config, data, &id),

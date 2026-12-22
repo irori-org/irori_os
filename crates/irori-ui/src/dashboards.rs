@@ -645,6 +645,9 @@ pub fn DashboardPage() -> impl IntoView {
             Some(started)
         });
     let reload = RwSignal::new(0u32);
+    // Whether the dashboard and its draft are being read again: until they are, Save and Discard
+    // would act on a draft that may no longer be the newest.
+    let loading = RwSignal::new(false);
     // Each load is numbered: one that comes back after a later one began, for this dashboard
     // or the one shown before it, is dropped rather than drawn over the newer.
     let loads = StoredValue::new(0u32);
@@ -666,6 +669,7 @@ pub fn DashboardPage() -> impl IntoView {
         loads.update_value(|n| *n = n.wrapping_add(1));
         let this = loads.get_value();
         let current = move || loads.try_get_value() == Some(this);
+        loading.set(true);
         spawn_local(async move {
             let saved = api::fetch_dashboards()
                 .await
@@ -699,6 +703,7 @@ pub fn DashboardPage() -> impl IntoView {
             // Read again and found as it was: the page is not drawn again.
             keep(draft, the_draft);
             keep(entry, Some(found));
+            loading.set(false);
         });
         shown_id
     });
@@ -743,6 +748,7 @@ pub fn DashboardPage() -> impl IntoView {
         if before.is_some_and(|(was, answering_then)| was == scope && answering_then && !answering)
         {
             list.refresh();
+            loading.set(true);
             reload.update(|n| *n += 1);
         }
         (scope, answering)
@@ -789,7 +795,11 @@ pub fn DashboardPage() -> impl IntoView {
     let save = {
         let navigate = navigate.clone();
         move |_| {
-            let Some(shown) = draft.get_untracked() else {
+            // Only the draft on screen is saved: none while the assistant writes the next.
+            if chat().answering() || loading.get_untracked() {
+                return;
+            }
+            let Some(mut shown) = draft.get_untracked() else {
                 return;
             };
             let Ok(dashboard_id) = id.get_untracked().parse::<irori_types::DashboardId>() else {
@@ -797,6 +807,19 @@ pub fn DashboardPage() -> impl IntoView {
             };
             let navigate = navigate.clone();
             spawn_local(async move {
+                // Who may open it is kept as it is saved now, whatever the draft holds: a draft
+                // never shares a dashboard or stops sharing it.
+                shown.dashboard.people = match api::fetch_dashboards().await {
+                    Ok(list) => list
+                        .into_iter()
+                        .find(|entry| entry.id == dashboard_id && entry.saved)
+                        .map(|entry| entry.people)
+                        .unwrap_or_default(),
+                    Err(why) => {
+                        trouble.set(Some(why));
+                        return;
+                    }
+                };
                 match api::save_dashboard_draft(&dashboard_id, &shown).await {
                     Ok(()) => {
                         trouble.set(None);
@@ -814,6 +837,9 @@ pub fn DashboardPage() -> impl IntoView {
     let discard = {
         let navigate = navigate.clone();
         move |_| {
+            if chat().answering() || loading.get_untracked() {
+                return;
+            }
             let Ok(dashboard_id) = id.get_untracked().parse::<irori_types::DashboardId>() else {
                 return;
             };
@@ -883,6 +909,9 @@ pub fn DashboardPage() -> impl IntoView {
             );
         });
     };
+    // While the assistant writes, and until what it wrote has loaded, the draft on screen may not
+    // be the newest: Save and Discard wait.
+    let settling = Memo::new(move |_| chat().answering() || loading.get());
     // Only the draft's Save and Discard sit above the dashboard: everything else is in the
     // chat, so a closed chat leaves the dashboard alone beside the sidebar.
     let bar = {
@@ -894,9 +923,24 @@ pub fn DashboardPage() -> impl IntoView {
                 view! {
                     {move || draft.with(|draft| draft.as_ref().is_some_and(|draft| draft.n > 0)).then(|| view! {
                         <div class="banner dashboard-draft" role="status">
-                            <span>"Drafted by the assistant. It is not saved yet."</span>
-                            <button type="button" class="add" on:click=save.clone()>"Save"</button>
-                            <button type="button" class="quiet-button" on:click=discard.clone()>
+                            <span>{move || if settling.get() {
+                                "The assistant is changing this draft. Save and Discard are \
+                                 available when it is done."
+                            } else {
+                                "Drafted by the assistant. It is not saved yet."
+                            }}</span>
+                            <button
+                                type="button"
+                                class="add"
+                                disabled=settling
+                                on:click=save.clone()
+                            >"Save"</button>
+                            <button
+                                type="button"
+                                class="quiet-button"
+                                disabled=settling
+                                on:click=discard.clone()
+                            >
                                 "Discard"
                             </button>
                         </div>

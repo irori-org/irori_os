@@ -10667,8 +10667,11 @@ mod tests {
                         .and_then(|rest| rest.split('`').next())
                         .unwrap_or_default()
                         .to_owned();
+                    // `writes-shared` is `writes-only` that also shares the dashboard with a
+                    // regular user, which is not the model's to do.
                     if body["model"] == "writes-board"
                         || body["model"] == "writes-only"
+                        || body["model"] == "writes-shared"
                         || body["model"] == "writes-toml"
                     {
                         let told: Vec<String> = body["messages"]
@@ -10690,8 +10693,11 @@ mod tests {
                         let said = |text: &str| {
                             serde_json::json!({"choices": [{"delta": {"content": text}}]})
                         };
-                        let board = serde_json::json!({"name": "Hall", "bridge": 1,
+                        let mut board = serde_json::json!({"name": "Hall", "bridge": 1,
                             "icon": "M4 4h16v16H4z"});
+                        if body["model"] == "writes-shared" {
+                            board["people"] = serde_json::json!(["reader"]);
+                        }
                         let lines = match told.len() {
                             0 => {
                                 let mut lines = vec![
@@ -11229,6 +11235,31 @@ mod tests {
             assert_eq!(after["dashboard"]["name"], "Porch");
             assert_eq!(after["n"], before["n"]);
             assert_eq!(after["files"], before["files"]);
+            Ok(())
+        }
+
+        /// A draft never changes who may open a dashboard: it keeps the saved dashboard's people.
+        #[tokio::test]
+        async fn a_draft_keeps_who_may_open_the_dashboard() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "writes-shared"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (_, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            let id = body["id"].as_str().unwrap_or_default().to_owned();
+            events(&server, &format!("dashboard:{id}"), "A hall page").await?;
+            let draft = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+            assert_eq!(draft["dashboard"]["name"], "Hall", "{draft}");
+            assert!(
+                draft["dashboard"]["people"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty),
+                "{draft}"
+            );
             Ok(())
         }
 
