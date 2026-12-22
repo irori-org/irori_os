@@ -485,7 +485,8 @@ fn js_sys_is(a: &web_sys::js_sys::Object, b: &web_sys::Window) -> bool {
     web_sys::js_sys::Object::is(a, b)
 }
 
-fn media(query: &str) -> bool {
+/// Whether a media query matches right now.
+pub(crate) fn media(query: &str) -> bool {
     window()
         .match_media(query)
         .ok()

@@ -282,7 +282,7 @@
        only the page being read is spelled out (the rest keep their names for screen readers and
        in their titles). With more pages than fit, the row of them scrolls sideways. */
     @media (max-width: 720px) {
-      .shell, .shell.folded { grid-template-columns: 1fr; }
+      .shell, .shell.folded { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
       .sidebar { position: static; height: auto; flex-direction: row; align-items: center;
                  padding: .5rem .75rem; border-right: none; border-bottom: 1px solid var(--line); }
       .sidebar-top { margin: 0; flex: none; }
@@ -2172,11 +2172,13 @@
     .floorplan .markers { position: absolute; inset: 0; pointer-events: none; }
     .floorplan .marker { --tone: var(--tone-other);
                          --edge: color-mix(in oklab, var(--tone) 65%, var(--ink));
+                         --marker: 2.5rem;
                          position: absolute; transform: translate(-50%, -50%);
                          transform-origin: 50% 50%;
                          -webkit-touch-callout: none; user-select: none;
                          display: flex; align-items: center; pointer-events: auto;
-                         height: 2.5rem; min-width: 2.5rem; padding: 0; font: inherit;
+                         height: var(--marker); min-width: var(--marker);
+                         width: max-content; padding: 0; font: inherit;
                          font-size: .8rem; font-weight: 500; font-variant-numeric: tabular-nums;
                          color: var(--fg); background: var(--card); cursor: pointer;
                          border: 1px solid color-mix(in oklab, var(--edge) 32%, var(--line));
@@ -2196,7 +2198,7 @@
     .floorplan .marker[data-tone="other"] { --tone: var(--tone-other); }
     /* The glyph: 20px, in the middle of the circle the marker is while it's closed. */
     .floorplan .marker .glyph { position: relative; display: grid; place-items: center;
-                                flex: none; width: calc(2.5rem - 2px); height: 100%;
+                                flex: none; width: calc(var(--marker) - 2px); height: 100%;
                                 color: color-mix(in oklab, var(--edge) 55%, var(--fg));
                                 opacity: .8; }
     .floorplan .marker .glyph .icon { width: 1.25rem; height: 1.25rem; display: block; }
@@ -2247,8 +2249,8 @@
     .floorplan .marker.movable { cursor: move; }
     .floorplan .marker:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
     /* Which way a radar looks: a short arc on the marker's own ring. */
-    .floorplan .marker .facing { position: absolute; top: -1px; left: -1px; width: 2.5rem;
-                                 height: 2.5rem; overflow: visible; pointer-events: none;
+    .floorplan .marker .facing { position: absolute; top: -1px; left: -1px; width: var(--marker);
+                                 height: var(--marker); overflow: visible; pointer-events: none;
                                  display: none; }
     .floorplan .marker.aimed .facing { display: block; }
     .floorplan .marker .facing path { fill: none; stroke: var(--edge); stroke-width: 3.5;
@@ -2269,7 +2271,8 @@
                                       opacity: .9; visibility: visible; }
     /* An aimed radar keeps its glyph on its spot, where its field is drawn from, and opens to
        the right: every other marker opens evenly on both sides. */
-    .floorplan .marker.aimed { transform: translate(-1.25rem, -50%); transform-origin: 1.25rem 50%; }
+    .floorplan .marker.aimed { transform: translate(calc(var(--marker) / -2), -50%);
+                                transform-origin: calc(var(--marker) / 2) 50%; }
     /* A copy, while arranging: a ring of dots says it stands for a device placed elsewhere. */
     .floorplan.editing .marker.copy { border-style: dotted; }
 
@@ -2904,8 +2907,27 @@
       .floorplan .toolbar > .glide { display: none; }
       .floorplan .device-picker { top: 4rem; left: 1rem; right: 1rem; width: auto; }
       .floorplan .inspector { width: auto; }
-      .floorplan .plan-side { top: 4rem; right: 1rem; max-height: 45%; }
-      .floorplan .floor-picker { min-width: 0; }
+      /* The floors are a row over the plan, which has no width to spare for a column. */
+      .floorplan .plan-side { top: 4rem; left: 1rem; right: 1rem; max-height: 45%;
+                              pointer-events: none; }
+      .floorplan .plan-side > * { pointer-events: auto; }
+      .floorplan .floor-picker { flex: none; flex-direction: row; align-self: flex-start;
+                                 min-width: 0; max-width: 100%; overflow-x: auto; }
+      .floorplan .floor-picker:has(.add-floor) { flex-wrap: wrap; }
+      .floorplan .floor-picker > .glide { display: none; }
+      .floorplan .floor-picker > button.chosen { background: var(--ember);
+                                                 border-color: var(--ember); }
+      .floorplan .floor-picker button { flex: none; min-width: 0; white-space: nowrap; }
+      .floorplan .floor-picker .add-floor { flex: 1 1 100%; }
+      /* Smaller, so a whole home's devices fit side by side. A little over half as wide as a
+         fingertip, and the plan zooms in for the ones that are closer than that. */
+      .floorplan .marker { --marker: 2rem; }
+      .floorplan .marker .glyph .icon { width: 1.05rem; height: 1.05rem; }
+      /* Along the bottom rather than beside its marker, where most of it would be off the
+         screen. The marker's place is in the panel's own style, so this has to insist. */
+      .floorplan .more { left: 50% !important; top: auto !important; bottom: 1rem;
+                         translate: -50% 0; }
+      .floorplan:has(.more) .plan-foot { visibility: hidden; }
       .floorplan .plan-foot { align-items: flex-start; }
     }
 

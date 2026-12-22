@@ -27,6 +27,7 @@ use crate::devices::Controls;
 use crate::icons::icon;
 
 mod ambience;
+mod fingers;
 mod look;
 mod many;
 mod more;
@@ -98,6 +99,9 @@ const ANGLE_ARC: f64 = 55.0;
 /// fits; at the high end a centimetre is a pixel and a half.
 const MIN_SCALE: f64 = 0.06;
 const MAX_SCALE: f64 = 1.5;
+
+/// The screens laid out for a phone: the same width as the page's own rules (`index.html`).
+const PHONE: &str = "(max-width: 720px)";
 
 /// How much of the canvas the chrome around it takes up, in screen pixels, when a plan is being
 /// framed into what's left.
@@ -232,6 +236,18 @@ impl Viewport {
                 about.0 - (about.0 - self.pan.0) * factor,
                 about.1 - (about.1 - self.pan.1) * factor,
             ),
+        }
+    }
+
+    /// The same view after fingers have moved it.
+    fn carried(self, moved: fingers::Moved) -> Self {
+        let zoomed = self.zoomed(self.scale * moved.by, moved.from);
+        Self {
+            pan: (
+                zoomed.pan.0 + moved.to.0 - moved.from.0,
+                zoomed.pan.1 + moved.to.1 - moved.from.1,
+            ),
+            ..zoomed
         }
     }
 
@@ -515,6 +531,16 @@ pub fn Floorplan() -> impl IntoView {
         plan.level(&nearest).cloned()
     });
 
+    let foot = NodeRef::<Div>::new();
+    let phone = RwSignal::new(crate::app_frame::media(PHONE));
+    let resized = window_event_listener(ev::resize, move |_| {
+        let now = crate::app_frame::media(PHONE);
+        if phone.get_untracked() != now {
+            phone.set(now);
+        }
+    });
+    on_cleanup(move || resized.remove());
+
     // Where the canvas is in the window, so a pointer position can be turned into a place on the
     // plan. Read at the moment of the event rather than kept: the sidebar folds, and a canvas
     // that thinks it's still where it was would put walls a few centimetres out.
@@ -559,16 +585,36 @@ pub fn Floorplan() -> impl IntoView {
             return None;
         }
         let margin = 24.0;
-        let gutters = Insets {
-            top: 56.0 + margin,
-            bottom: 56.0 + margin,
-            left: 56.0 + margin,
-            // Measured rather than guessed: the column is as wide as its widest floor name, and
-            // isn't there at all for a home with one floor and nothing picked up.
-            right: side
-                .get_untracked()
-                .map_or(0.0, |node| node.get_bounding_client_rect().width())
-                + margin * 2.0,
+        // On a phone the floors are a row over the plan rather than a column beside it, and
+        // nothing stands down the left: the plan gets the whole width between them and the
+        // controls along the bottom.
+        let gutters = if phone.get_untracked() {
+            let floors = side.get_untracked().map_or(0.0, |node| {
+                node.get_bounding_client_rect().bottom() - rect.top()
+            });
+            let controls = foot.get_untracked().map_or(0.0, |node| {
+                rect.bottom() - node.get_bounding_client_rect().top()
+            });
+            // The tools sit over the controls while drawing.
+            let tools = if editing.get_untracked() { 56.0 } else { 0.0 };
+            Insets {
+                top: floors + margin,
+                bottom: controls + tools + margin,
+                left: margin,
+                right: margin,
+            }
+        } else {
+            Insets {
+                top: 56.0 + margin,
+                bottom: 56.0 + margin,
+                left: 56.0 + margin,
+                // Measured rather than guessed: the column is as wide as its widest floor name, and
+                // isn't there at all for a home with one floor and nothing picked up.
+                right: side
+                    .get_untracked()
+                    .map_or(0.0, |node| node.get_bounding_client_rect().width())
+                    + margin * 2.0,
+            }
         };
         let room = (
             width - gutters.left - gutters.right,
@@ -1737,6 +1783,41 @@ pub fn Floorplan() -> impl IntoView {
         view.update(|here| *here = here.zoomed(here.scale * factor, screen));
     };
 
+    // Fingers on the plan: one moves it, two also zoom it. The mouse has its own events above,
+    // which a finger only sends once it has tapped. Heard here for the whole canvas, so a finger
+    // that lands on a marker can move the plan too.
+    let fingers = StoredValue::new(fingers::Fingers::default());
+    let on_finger_down = move |event: ev::PointerEvent| {
+        let Some(screen) = at(&event) else { return };
+        if event.pointer_type() != "touch" {
+            return;
+        }
+        fingers.update_value(|fingers| fingers.press(event.pointer_id(), screen));
+        if fingers.with_value(fingers::Fingers::moving) {
+            hold.spend();
+        }
+    };
+    let on_finger_move = move |event: ev::PointerEvent| {
+        let Some(screen) = at(&event) else { return };
+        let already = fingers.with_value(fingers::Fingers::moving);
+        let Some(moved) = fingers
+            .try_update_value(|fingers| fingers.slide(event.pointer_id(), screen))
+            .flatten()
+        else {
+            return;
+        };
+        if !already {
+            // No longer a tap or a hold on whatever it landed on, and what a marker had opened
+            // would be left behind.
+            hold.spend();
+            held.set(None);
+        }
+        view.update(|here| *here = here.carried(moved));
+    };
+    let on_finger_up = move |event: ev::PointerEvent| {
+        fingers.update_value(|fingers| fingers.lift(event.pointer_id()));
+    };
+
     let zoom_by = move |step: f64| {
         let Some(node) = canvas.get_untracked() else {
             return;
@@ -1759,6 +1840,10 @@ pub fn Floorplan() -> impl IntoView {
                 on:click=on_click
                 on:contextmenu=on_right_click
                 on:wheel=on_wheel
+                on:pointerdown=on_finger_down
+                on:pointermove=on_finger_move
+                on:pointerup=on_finger_up
+                on:pointercancel=on_finger_up
             >
                 <svg class="plan" aria-hidden="true">
                     {move || editing.get().then(|| grid(view.get(), snap.get()))}
@@ -2094,7 +2179,31 @@ pub fn Floorplan() -> impl IntoView {
                         let is_editing = editing.get();
                         let chosen = is_editing.then(|| picked.get()).flatten();
                         let many = group.get();
-                        level.get()
+                        let level = level.get();
+                        // On a phone the markers stand close together, so one opens on its
+                        // reading only where that covers no other.
+                        let open = phone.get().then(|| {
+                            let markers: Vec<_> = level
+                                .devices
+                                .iter()
+                                .map(|placed| {
+                                    let look = placed.marked().map(|marked| looks(&home, &marked));
+                                    fingers::Wanting {
+                                        at: here.screen(placed.at),
+                                        aimed: placed.facing.is_some()
+                                            && look.as_ref().is_some_and(|look| look.radar),
+                                        letters: look
+                                            .and_then(|look| look.reading)
+                                            .map(|reading| reading.chars().count()),
+                                    }
+                                })
+                                .collect();
+                            let width = canvas
+                                .get()
+                                .map_or(0.0, |node| node.get_bounding_client_rect().width());
+                            fingers::room_for(&markers, width)
+                        });
+                        level
                             .devices
                             .iter()
                             .enumerate()
@@ -2109,6 +2218,7 @@ pub fn Floorplan() -> impl IntoView {
                                     &home,
                                     here,
                                     is_editing,
+                                    open.as_ref().is_none_or(|open| open[index]),
                                     chosen == Some(Pick::Device(index))
                                         || many.devices.contains(&index),
                                     controls,
@@ -2490,7 +2600,7 @@ pub fn Floorplan() -> impl IntoView {
                 }}
             </div>
 
-            <div class="plan-foot">
+            <div class="plan-foot" node_ref=foot>
                 <div class="zoom">
                     // Over the buttons, and quieter than them: the buttons get about, and
                     // this is for the last little bit.
@@ -2554,6 +2664,9 @@ pub fn Floorplan() -> impl IntoView {
                         tool.get().hint()
                     } else if level.get().is_empty() {
                         ""
+                    } else if phone.get() {
+                        "Tap a light, plug or player to control it. Hold a device for its name \
+                         and other controls."
                     } else {
                         "Devices on the plan show their current state. Hover over a device for \
                          its name. Click a light, plug or player to control it."
@@ -3747,6 +3860,12 @@ impl Hold {
         self.from.set_value(None);
     }
 
+    /// The press turned out to be moving the plan: no hold, and no click when it ends.
+    fn spend(self) {
+        self.stop();
+        self.was.set_value(true);
+    }
+
     /// Whether the click arriving now ends a hold, which it then uses up.
     fn swallow(self) -> bool {
         let was = self.was.get_value();
@@ -3782,6 +3901,7 @@ fn marker(
     home: &Home,
     view: Viewport,
     editing: bool,
+    roomy: bool,
     chosen: bool,
     controls: Controls,
     picked: RwSignal<Option<Pick>>,
@@ -3828,7 +3948,7 @@ fn marker(
     };
     // Only a radar that has been aimed says which way it looks.
     let facing = placed.facing.filter(|_| look.radar);
-    let open = look.reading.is_some();
+    let open = roomy && look.reading.is_some();
     let reading = look.reading.clone().unwrap_or_default();
     let tip = said.clone();
     let glyph = placed.icon.map_or(look.glyph, crate::icons::of_glyph);
