@@ -1,0 +1,18 @@
+{
+  // The relay for the demo's assistant. See "The assistant" in demo/README.md.
+  "name": "try-irori-assistant",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "ai": { "binding": "AI" },
+  "durable_objects": { "bindings": [{ "name": "COUNTER", "class_name": "Counter" }] },
+  // SQLite is the kind of storage the free plan has.
+  "exports": { "Counter": { "type": "durable-object", "storage": "sqlite" } },
+  "vars": {
+    "MODEL": "@cf/google/gemma-4-26b-a4b-it",
+    // Where the demo is served from, separated by commas. Nothing else may ask.
+    "ALLOWED_ORIGINS": "https://irori-org.github.io",
+    // Questions a day, for one visitor and for everybody.
+    "VISITOR_LIMIT": "10",
+    "DAY_LIMIT": "200"
+  }
+}

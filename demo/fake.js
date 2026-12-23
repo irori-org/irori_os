@@ -3,7 +3,9 @@
 // The page in this folder's build is Irori's real web UI. This script runs before it and
 // replaces the two ways it reaches a server: `fetch`, and `WebSocket`. Answers come from
 // `snapshot.json`, recorded from a real Irori with the Demo extension and pretend devices for the
-// others. Commands change a copy of it in memory, so reloading the page starts over. Nothing under `/api/` leaves the browser.
+// others. Commands change a copy of it in memory, so reloading the page starts over. Nothing under
+// `/api/` leaves the browser, except a question to the assistant in a demo built with one
+// (`chat.js`).
 //
 // Whatever isn't listed in `answer` is refused, so an address added to Irori later is refused
 // here until somebody adds it.
@@ -456,24 +458,35 @@
     return json({ error }, status);
   }
 
+  /** The assistant, in a demo that was built with a relay's address (`xtask/src/demo.rs`). */
+  const chat = demoRelay ? demoChat(demoRelay, realFetch) : null;
+
+  /** The changes of an entity's last day, oldest first. */
+  function dayOf(home, id) {
+    const [opened, ...since] = changes.get(id);
+    return [...demoHistory.day(entityOf(home, id), opened, started), ...since];
+  }
+
   /** An entity's last day, or with `/summary` its hours since a time. The past is made up; what
       happened since the page opened is what happened. */
   function lastDay({ home }, id, summary, search) {
     const entity = entityOf(home, id);
     if (!entity || !changes.has(id)) return refuse(404, `there is no entity \`${id}\``);
-    const [opened, ...since] = changes.get(id);
-    if (!summary) {
-      return json({ entity: id, states: [...demoHistory.day(entity, opened, started), ...since] });
-    }
+    if (!summary) return json({ entity: id, states: dayOf(home, id) });
     const from = Date.parse(search.get("since"));
     if (Number.isNaN(from)) return refuse(422, "say how far back, as since=2026-01-01T00:00:00Z");
-    return json({ entity: id, points: demoHistory.hours(entity, opened, from, started) });
+    return json({ entity: id, points: demoHistory.hours(entity, changes.get(id)[0], from, started) });
   }
 
   async function answer(request, { pathname: path, searchParams }) {
     const snapshot = await load();
     const past = request.method === "GET" && /^\/api\/history\/([a-z0-9_.]+?)(\/summary)?$/.exec(path);
     if (past) return lastDay(snapshot, past[1], past[2], searchParams);
+    if (chat && path.startsWith("/api/assistant")) {
+      const { home } = snapshot;
+      const said = await chat(request, path, home, (id) => dayOf(home, id));
+      return said ?? refuse(403, REFUSED);
+    }
     // The page reads the log of what's installed, to mark an extension that has trouble.
     const log = request.method === "GET" && /^\/api\/extensions\/([a-z]+)\/log$/.exec(path);
     if (log && snapshot.catalog.some((entry) => entry.id === log[1] && entry.installed)) {
@@ -591,6 +604,8 @@
         padding: .35rem .8rem; border-radius: 2rem; white-space: nowrap;
         background: var(--ink); color: var(--paper); font: .8rem var(--sans);
         box-shadow: 0 2px 10px rgb(0 0 0 / .25); }
+      /* It would cover the button that sends a question. */
+      body:has(.studio.docked) .demo-banner { display: none; }
       /* On a phone it would stay on top of something: it says so, and goes. */
       @media (max-width: 40rem) {
         .demo-banner { animation: demo-banner 0s 6s forwards; }

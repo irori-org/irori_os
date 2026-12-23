@@ -11,6 +11,13 @@ const OUT: &str = "demo/dist";
 /// The home's dashboard, one of `examples/dashboards`. `demo/record.mjs` names it too.
 const DASHBOARD: &str = "at_a_glance";
 
+/// The scripts that run before the page, in this order.
+const SCRIPTS: [&str; 3] = ["demo/history.js", "demo/chat.js", "demo/fake.js"];
+
+/// Names the address of the assistant's relay (`demo/assistant/worker.mjs`). Without it the demo
+/// has no assistant.
+const RELAY: &str = "DEMO_ASSISTANT_URL";
+
 /// What the demo needs of `extensions/official.toml`.
 #[derive(serde::Deserialize)]
 struct Official {
@@ -27,7 +34,12 @@ struct OfficialExtension {
 pub fn run() -> anyhow::Result<()> {
     let root = crate::ui::workspace_root();
     let out = root.join(OUT);
-    build(&root, &out)?;
+    let relay = std::env::var(RELAY).ok().filter(|url| !url.is_empty());
+    build(&root, &out, relay.as_deref())?;
+    match &relay {
+        Some(url) => println!("its assistant asks {url}"),
+        None => println!("without an assistant ({RELAY} is not set)"),
+    }
     println!(
         "demo built in {}\nIt has to be served from the root of its address. To try it here:\n\n    \
          node demo/serve.mjs\n\n\
@@ -37,14 +49,15 @@ pub fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn build(root: &Path, out: &Path) -> anyhow::Result<()> {
+fn build(root: &Path, out: &Path, relay: Option<&str>) -> anyhow::Result<()> {
     let ui = root.join("crates/irori/ui");
     let index = std::fs::read_to_string(ui.join("index.html"))
         .context("the UI isn't built: run `cargo xtask ui` first")?;
-    let fake = ["demo/history.js", "demo/fake.js"]
+    let scripts = SCRIPTS
         .map(|file| std::fs::read_to_string(root.join(file)))
         .into_iter()
         .collect::<Result<String, _>>()?;
+    let fake = format!("const demoRelay = {};\n{scripts}", relay_address(relay)?);
     let index = with_fake(&index, &fake)?;
 
     if out.exists() {
@@ -104,6 +117,19 @@ fn build(root: &Path, out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The relay's address as JavaScript. A visitor's question goes there, so it is not sent in the
+/// clear, except to this machine.
+fn relay_address(relay: Option<&str>) -> anyhow::Result<String> {
+    if let Some(url) = relay
+        && !["https://", "http://127.0.0.1:", "http://localhost:"]
+            .iter()
+            .any(|start| url.starts_with(start))
+    {
+        bail!("{RELAY} has to start with https://");
+    }
+    Ok(serde_json::to_string(&relay)?)
+}
+
 /// The UI's page, with the fake first in its head. A plain script, so it has run before the
 /// page's own module does, and written into the page, so a browser can't pair a new page with an
 /// old copy of it.
@@ -122,7 +148,7 @@ mod tests {
     use irori_types::{Area, Device, Entity, EntityState, Floor, Floorplan, User};
     use serde_json::Value;
 
-    use super::{build, with_fake};
+    use super::{SCRIPTS, build, relay_address, with_fake};
 
     fn snapshot() -> Value {
         serde_json::from_str(include_str!("../../demo/snapshot.json")).expect("it is JSON")
@@ -168,6 +194,12 @@ mod tests {
     }
 
     #[test]
+    fn questions_are_not_sent_in_the_clear() {
+        assert!(relay_address(Some("http://relay.example/")).is_err());
+        assert!(relay_address(Some("http://127.0.0.1:8571/")).is_ok());
+    }
+
+    #[test]
     fn a_build_is_a_whole_site_without_the_compressed_copies() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
         let write = |path: &str, text: &str| -> anyhow::Result<()> {
@@ -178,8 +210,9 @@ mod tests {
         write("crates/irori/ui/index.html", "<head></head>")?;
         write("crates/irori/ui/app.js", "1")?;
         write("crates/irori/ui/app.js.br", "1")?;
-        write("demo/history.js", "1")?;
-        write("demo/fake.js", "1")?;
+        for script in SCRIPTS {
+            write(script, "1\n")?;
+        }
         write("demo/snapshot.json", "{}")?;
         write("examples/dashboards/at_a_glance/index.html", "<p>")?;
         write("examples/dashboards/at_a_glance/dashboard.toml", "")?;
@@ -192,7 +225,12 @@ mod tests {
              [[extension]]\nid = \"zigbee\"\nsource = \"extensions/protocols/zigbee\"\n",
         )?;
         let out = root.path().join("demo/dist");
-        build(root.path(), &out)?;
+        build(root.path(), &out, Some("https://relay.example/"))?;
+        let page = std::fs::read_to_string(out.join("index.html"))?;
+        assert!(page.contains("const demoRelay = \"https://relay.example/\";"));
+        build(root.path(), &out, None)?;
+        let page = std::fs::read_to_string(out.join("index.html"))?;
+        assert!(page.contains("const demoRelay = null;"));
         for file in [
             "index.html",
             "404.html",

@@ -97,7 +97,7 @@ jobs:
       - name: Run the web page tests
         run: cargo test --locked --manifest-path crates/irori-ui/Cargo.toml
       - name: Run the browser demo's tests
-        run: node --test demo/fake.test.mjs
+        run: node --test demo/fake.test.mjs demo/assistant/worker.test.mjs
       - name: Build the web page
         run: cargo xtask ui
       - name: Build the browser demo from it

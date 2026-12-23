@@ -6,11 +6,17 @@ import { join } from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
 
+import relay from "./assistant/worker.mjs";
+import { pretendCloudflare, pretendModel } from "./assistant/stand_in.mjs";
+
 const read = (file) => readFile(join(import.meta.dirname, file), "utf8");
 const LAMP = "light.living_room_lamp";
 
-/** A page with the fake in it. `passed` is what reached the real network. */
-async function page(path = "/floorplan") {
+const RELAY = "https://relay.example/";
+
+/** A page with the fake in it. `passed` is what reached the real network. With `cloudflare`, the
+    demo was built with an assistant. */
+async function page(path = "/floorplan", cloudflare = null) {
   const passed = [];
   class RealWebSocket {
     static CONNECTING = 0;
@@ -25,8 +31,12 @@ async function page(path = "/floorplan") {
   const replaced = [];
   const window = {
     WebSocket: RealWebSocket,
-    fetch: async (input) => {
+    fetch: async (input, init) => {
       passed.push(input);
+      if (input === RELAY) {
+        const headers = { ...init.headers, origin: "https://try.example", "cf-connecting-ip": "192.0.2.1" };
+        return relay.fetch(new Request(input, { ...init, headers }), cloudflare);
+      }
       return new Response(snapshot);
     },
   };
@@ -78,8 +88,11 @@ async function page(path = "/floorplan") {
       }
     },
     URL, Response, Event, EventTarget, MessageEvent, crypto,
+    AbortController, ReadableStream, TextDecoder, TextEncoder,
   };
-  vm.runInNewContext((await read("history.js")) + (await read("fake.js")), context);
+  const scripts = await Promise.all(["history.js", "chat.js", "fake.js"].map(read));
+  const address = `const demoRelay = ${JSON.stringify(cloudflare && RELAY)};\n`;
+  vm.runInNewContext(address + scripts.join(""), context);
   const command = (body) =>
     window.fetch("/api/command", { method: "POST", body: JSON.stringify(body) });
   /** Sends a command and returns the entity's value after it. */
@@ -373,7 +386,7 @@ test("every camera of the Demo has a picture for the dashboard", async () => {
   }
 });
 
-test("there is no terminal, no assistant and no Claude account", async () => {
+test("there is no terminal, no Claude account, and no assistant unless it was built with one", async () => {
   const { window, passed } = await page();
   for (const [method, path] of [
     ["POST", "/api/terminal"],
@@ -388,6 +401,89 @@ test("there is no terminal, no assistant and no Claude account", async () => {
   }
   assert.deepEqual(await follow(window, "/api/terminal/ws").next(), { closed: 1006 });
   assert.deepEqual(passed, ["/demo/snapshot.json"]);
+});
+
+/** What a chat says to a question, and what is kept of it. */
+async function converse(window, scope, message) {
+  const response = await window.fetch("/api/assistant/turns", {
+    method: "POST",
+    body: JSON.stringify({ scope, message }),
+  });
+  const events = (await response.text()).trim().split("\n\n").map((event) => JSON.parse(event.slice(6)));
+  const kept = await (await window.fetch(`/api/assistant/transcript/${scope.replace(":", "%3A")}`)).json();
+  return { events, answer: events.map(({ delta }) => delta ?? "").join(""), turns: kept.turns };
+}
+
+test("a demo built with an assistant asks the relay, and only when somebody asks", async () => {
+  const asked = [];
+  const { env } = pretendCloudflare({ AI: pretendModel({ asked }) });
+  const { window, passed, tell } = await page("/floorplan", env);
+  assert.equal((await (await window.fetch("/api/assistant")).json()).ready, true);
+  const { turns } = await (await window.fetch("/api/assistant/transcript/general")).json();
+  assert.match(turns[0].body, /sent to a model hosted by Cloudflare/);
+  assert.deepEqual(passed, ["/demo/snapshot.json"]);
+
+  await tell(LAMP, "turn_off");
+  const first = await converse(window, "general", "Is the living room lamp on?");
+  assert.match(first.answer, /Living room lamp: off/);
+  assert.deepEqual(first.events.at(-1), { done: true });
+  assert.equal(first.turns.length, 3);
+  assert.equal(passed.length, 2);
+  const [{ content }] = asked[0].input.messages;
+  assert.match(content, /Outside temperature|Garden/);
+  assert.match(content, /Foyer door lock: (un)?locked \(since \d\d:\d\d\)/);
+  assert.doesNotMatch(content, /undefined|null|NaN|\[object/);
+
+  await converse(window, "general", "And the kitchen?");
+  const roles = asked[1].input.messages.map(({ role }) => role);
+  assert.deepEqual(roles, ["system", "user", "assistant", "user"]);
+  assert.doesNotMatch(JSON.stringify(asked[1].input.messages.slice(1)), /hosted by Cloudflare/);
+
+  await window.fetch("/api/assistant/transcript/general", { method: "DELETE" });
+  assert.equal((await (await window.fetch("/api/assistant/transcript/general")).json()).turns.length, 1);
+});
+
+test("the whole home and every device fit in a question", async () => {
+  const asked = [];
+  const { env } = pretendCloudflare({ AI: pretendModel({ asked }), VISITOR_LIMIT: "1000" });
+  const { window } = await page("/floorplan", env);
+  const { devices } = await (await window.fetch("/api/home")).json();
+  for (const scope of ["general", ...devices.map(({ id }) => `device:${id}`)]) {
+    const { answer } = await converse(window, scope, "What is this?");
+    assert.match(answer, /pretend model/, scope);
+  }
+  const homes = asked.map(({ input }) => input.messages[0].content);
+  assert.ok(homes[0].length < 11_000, `${homes[0].length} characters`);
+  assert.ok(homes.some((home) => /last 24 hours: lowest/.test(home)));
+  assert.ok(homes.every((home) => !/undefined|null|NaN|\[object/.test(home)));
+});
+
+test("without the model, the assistant says so and tells the home itself", async () => {
+  const { env } = pretendCloudflare({ VISITOR_LIMIT: "1" });
+  const { window } = await page("/floorplan", env);
+  await converse(window, "general", "Is a light on?");
+  const { answer, turns } = await converse(window, "general", "Is a light on?");
+  assert.match(answer, /You have used your questions for today\..*\n\n- Lights on: \*\*/);
+  assert.equal(turns.length, 5);
+});
+
+test("the assistant can't be set up, installed or used elsewhere", async () => {
+  const asked = [];
+  const { env } = pretendCloudflare({ AI: pretendModel({ asked }) });
+  const { window } = await page("/floorplan", env);
+  for (const [method, path] of [
+    ["PUT", "/api/assistant"],
+    ["POST", "/api/assistant/check"],
+    ["POST", "/api/assistant/install"],
+    ["POST", "/api/assistant/claude/check"],
+    ["POST", "/api/assistant/claude/install"],
+    ["POST", "/api/terminal"],
+  ]) {
+    assert.equal((await window.fetch(path, { method })).status, 403, `${method} ${path}`);
+  }
+  const { answer } = await converse(window, "settings", "What is wrong?");
+  assert.match(answer, /only answers questions about the home/);
+  assert.equal(asked.length, 0);
 });
 
 test("everything has a day behind it that ends at what it says now", async () => {
