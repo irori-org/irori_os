@@ -130,8 +130,14 @@ const demoChat = (relay, send) => {
       if (numbers.length > 2) {
         lines.push(`  last 24 hours: lowest ${Math.min(...numbers)}, highest ${Math.max(...numbers)}`);
       } else if (!numbers.length && day.length > 1) {
-        const changes = day.slice(-8).map(({ state, last_changed }) => `${clock(last_changed)} ${words(entity, state)}`);
-        lines.push(`  last changes: ${changes.join("; ")}`);
+        // Newest first, each with how long it lasted. A model given only the moments of change,
+        // or only from when to when, takes the end of one state for its start.
+        const spells = day.map(({ state, last_changed }, i) => {
+          const next = day[i + 1];
+          const lasted = (Date.parse(next?.last_changed ?? new Date()) - Date.parse(last_changed)) / 60_000;
+          return `at ${clock(last_changed)} it became ${words(entity, state)}, for ${Math.max(1, Math.round(lasted))} min${next ? "" : " until now"}`;
+        });
+        lines.push(...["  last 24 hours, newest first:", ...spells.slice(-8).reverse().map((spell) => `  * ${spell}`)]);
       }
     }
     return `${device.name}, in ${areaName(home, device.area_id)}:\n${lines.join("\n")}`;

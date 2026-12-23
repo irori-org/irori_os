@@ -455,6 +455,8 @@ test("the whole home and every device fit in a question", async () => {
   const homes = asked.map(({ input }) => input.messages[0].content);
   assert.ok(homes[0].length < 11_000, `${homes[0].length} characters`);
   assert.ok(homes.some((home) => /last 24 hours: lowest/.test(home)));
+  const lock = homes.find((home) => home.includes("Foyer door lock, in Foyer:"));
+  assert.match(lock, /\* at \d\d:\d\d it became locked, for \d+ min until now\n {2}\* at \d\d:\d\d it became unlocked, for \d+ min\n/);
   assert.ok(homes.every((home) => !/undefined|null|NaN|\[object/.test(home)));
 });
 
