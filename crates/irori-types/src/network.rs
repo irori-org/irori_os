@@ -73,7 +73,7 @@ pub struct NetworkNode {
     /// A few words more: "Router, channel 25", "Google Nest Hub".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// Its host name on the home's network, as mDNS gives it (`fuchsia-dce5-5ba4-40db.local`),
+    /// Its host name on the home's network, as mDNS gives it (`fuchsia-00aa-11bb-22cc.local`),
     /// when the protocol knows. Two protocols that see the same box (a Nest Hub is a Cast device
     /// and a Thread border router) name it the same, and the map draws it once. [`host_name`]
     /// makes it.
@@ -386,10 +386,10 @@ mod tests {
         assert!(unnamed.validate().is_err());
 
         let mut hosted = good.clone();
-        hosted.nodes[1].host = host_name("Fuchsia-DCE5-5ba4-40db.local.");
+        hosted.nodes[1].host = host_name("Fuchsia-00AA-11bb-22cc.local.");
         assert_eq!(
             hosted.nodes[1].host.as_deref(),
-            Some("fuchsia-dce5-5ba4-40db.local")
+            Some("fuchsia-00aa-11bb-22cc.local")
         );
         assert_eq!(hosted.validate(), Ok(()));
         hosted.nodes[1].host = Some("Fuchsia.local.".to_owned());

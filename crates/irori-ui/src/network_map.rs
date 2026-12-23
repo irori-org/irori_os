@@ -1792,7 +1792,7 @@ mod tests {
     /// home's device, drawn as the way into Thread.
     #[test]
     fn one_box_two_protocols_see_is_one_node() {
-        let host = irori_types::host_name("fuchsia-dce5-5ba4-40db.local.");
+        let host = irori_types::host_name("fuchsia-00aa-11bb-22cc.local.");
         let cast = drawn(
             "cast",
             "Wi-Fi",

@@ -868,7 +868,7 @@ mod tests {
     async fn a_camera_with_a_speaker_can_be_talked_through() {
         let (port, heard) = fake_camera(Has::Speaker).await;
         // The address names another host: it's sent to the camera's IP all the same.
-        let stream = format!("rtsp://192.168.68.200:{port}/main");
+        let stream = format!("rtsp://192.168.1.200:{port}/main");
         let track = ask(&stream, here(), &login("secret"))
             .await
             .expect("a speaker");

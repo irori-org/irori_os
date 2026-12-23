@@ -633,7 +633,7 @@ mod tests {
                 "applications": [{
                     "appId": "Netflix",
                     "displayName": "Netflix",
-                    "sessionId": "e630b03f-83b4-4ce0-a893-9b2a7a317055",
+                    "sessionId": "00112233-4455-6677-8899-aabbccddeeff",
                 }],
                 "isActiveInput": true,
                 "isStandBy": false,

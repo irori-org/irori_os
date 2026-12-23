@@ -5,7 +5,7 @@
 //! table, written there by the Add device screen (`docs/specs/protocols.md` §6.6):
 //!
 //! ```toml
-//! [cameras.cameras."05121508-0115-0400-0613-ec71dbc9da16"]
+//! [cameras.cameras."00112233-4455-6677-8899-aabbccddeeff"]
 //! username = "admin"
 //! password = "…"
 //! ```
@@ -215,11 +215,11 @@ mod tests {
     #[test]
     fn a_host_has_to_be_on_the_local_network() {
         let settings = load(serde_json::json!({
-            "hosts": ["192.168.68.63", "cam.local", "[fe80::1]", "192.168.68.63"]
+            "hosts": ["192.168.1.63", "cam.local", "[fe80::1]", "192.168.1.63"]
         }))
         .expect("local hosts");
-        assert_eq!(settings.hosts, ["192.168.68.63", "cam.local", "fe80::1"]);
-        for host in ["8.8.8.8", "camera.example.com", "192.168.68.63:8000", ""] {
+        assert_eq!(settings.hosts, ["192.168.1.63", "cam.local", "fe80::1"]);
+        for host in ["8.8.8.8", "camera.example.com", "192.168.1.63:8000", ""] {
             let error = load(serde_json::json!({ "hosts": [host] })).expect_err(host);
             assert!(host.is_empty() || !error.contains(host), "{error}");
         }

@@ -442,8 +442,8 @@ mod tests {
     #[test]
     fn a_key_survives_a_round_trip_through_its_written_form() {
         for written in [
-            "esphome/34:98:7a:2b:09:00",
-            "esphome/34:98:7a:2b:09:00-binary_sensor-1594977085",
+            "esphome/34:98:7a:01:02:03",
+            "esphome/34:98:7a:01:02:03-binary_sensor-1594977085",
             "demo/lamp",
             // A unique id with slashes of its own: MQTT topics look like this.
             "mqtt/home/kitchen/lamp",

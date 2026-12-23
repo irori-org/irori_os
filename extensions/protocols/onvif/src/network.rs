@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn node_ids_are_ones_a_map_takes() {
         let id = node_id(
-            &"05121508-0115-0400-0613-ec71dbc9da16"
+            &"00112233-4455-6677-8899-aabbccddeeff"
                 .parse()
                 .expect("valid"),
         );

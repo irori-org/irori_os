@@ -559,10 +559,10 @@ mod tests {
     #[test]
     fn the_services_are_read_from_the_capabilities() {
         let answer = r#"<Envelope><Body><GetCapabilitiesResponse><Capabilities>
-          <Device><XAddr>http://192.168.68.64:2020/onvif/device_service</XAddr></Device>
-          <Events><XAddr>http://192.168.68.64:2020/onvif/service</XAddr></Events>
-          <Media><XAddr>http://192.168.68.64:2020/onvif/service</XAddr></Media>
-          <PTZ><XAddr>http://192.168.68.64:2020/onvif/service</XAddr></PTZ>
+          <Device><XAddr>http://192.168.1.64:2020/onvif/device_service</XAddr></Device>
+          <Events><XAddr>http://192.168.1.64:2020/onvif/service</XAddr></Events>
+          <Media><XAddr>http://192.168.1.64:2020/onvif/service</XAddr></Media>
+          <PTZ><XAddr>http://192.168.1.64:2020/onvif/service</XAddr></PTZ>
         </Capabilities></GetCapabilitiesResponse></Body></Envelope>"#;
         let (media, events, ptz) = capabilities(answer);
         let service = Target {

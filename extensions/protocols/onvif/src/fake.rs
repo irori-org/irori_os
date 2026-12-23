@@ -168,7 +168,7 @@ impl Camera {
                 .unwrap_or_default();
                 format!(
                     "<trt:GetStreamUriResponse><trt:MediaUri>\
-                     <tt:Uri>rtsp://192.168.68.200:554/{token}</tt:Uri>\
+                     <tt:Uri>rtsp://192.168.1.200:554/{token}</tt:Uri>\
                      </trt:MediaUri></trt:GetStreamUriResponse>"
                 )
             }

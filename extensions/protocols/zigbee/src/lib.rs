@@ -1202,12 +1202,12 @@ mod tests {
     /// `experimental_event_entities` on: an event whose template is Zigbee2MQTT's own Jinja
     /// program over `value_json.action`.
     const IH_K663_ACTION: &[u8] = br#"{
-        "unique_id": "0xa4c138f2b1c0d9e7_action_zigbee2mqtt",
+        "unique_id": "0xa4c1380001020305_action_zigbee2mqtt",
         "object_id": "desk_button_action",
         "name": "Action",
         "icon": "mdi:gesture-double-tap",
         "device": {
-            "identifiers": ["zigbee2mqtt_0xa4c138f2b1c0d9e7"],
+            "identifiers": ["zigbee2mqtt_0xa4c1380001020305"],
             "name": "Desk button",
             "manufacturer": "Tuya",
             "model": "Smart button",
@@ -1226,7 +1226,7 @@ mod tests {
         let _drain = drain_ops(host.ops);
         let publisher = FakePublisher::default();
         let mut registry = Registry::default();
-        let config_topic = "homeassistant/event/0xa4c138f2b1c0d9e7/action/config";
+        let config_topic = "homeassistant/event/0xa4c1380001020305/action/config";
         describe(
             topic::parse(config_topic, DISCOVERY_PREFIX).expect("valid"),
             &message(config_topic, IH_K663_ACTION),
@@ -1235,7 +1235,7 @@ mod tests {
             &ctx,
         )
         .await;
-        let unique_id = UniqueId::try_from("0xa4c138f2b1c0d9e7_action_zigbee2mqtt").expect("valid");
+        let unique_id = UniqueId::try_from("0xa4c1380001020305_action_zigbee2mqtt").expect("valid");
         assert!(
             registry.entities.contains_key(&unique_id),
             "the button's action is an entity Irori takes"

@@ -681,11 +681,11 @@ mod tests {
 
     #[test]
     fn the_video_address_goes_to_the_camera_with_no_login_in_it() {
-        let ip: IpAddr = "192.168.68.64".parse().expect("ip");
+        let ip: IpAddr = "192.168.1.64".parse().expect("ip");
         let url = address("rtsp://admin:secret@10.9.9.9:554/stream1?x=1", ip).expect("an address");
-        assert_eq!(url.as_str(), "rtsp://192.168.68.64:554/stream1?x=1");
-        let url = address("rtsp://192.168.68.63/h264Preview_01_sub", ip).expect("an address");
-        assert_eq!(url.as_str(), "rtsp://192.168.68.64/h264Preview_01_sub");
+        assert_eq!(url.as_str(), "rtsp://192.168.1.64:554/stream1?x=1");
+        let url = address("rtsp://192.168.1.63/h264Preview_01_sub", ip).expect("an address");
+        assert_eq!(url.as_str(), "rtsp://192.168.1.64/h264Preview_01_sub");
         assert!(address("http://cam/stream", ip).is_err());
         assert!(address("not an address", ip).is_err());
     }

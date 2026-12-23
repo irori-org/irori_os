@@ -859,7 +859,7 @@ mod tests {
     #[test]
     fn an_address_keeps_its_port_and_path_but_not_its_host() {
         assert_eq!(
-            Target::parse("http://192.168.68.63:8000/onvif/device_service"),
+            Target::parse("http://192.168.1.63:8000/onvif/device_service"),
             Ok(Target {
                 port: 8000,
                 path: "/onvif/device_service".into()

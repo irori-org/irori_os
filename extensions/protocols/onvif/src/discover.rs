@@ -290,28 +290,28 @@ fn percent_decode(text: &str) -> String {
 mod tests {
     use super::*;
 
-    /// The shape the Reolink on the user's network answered with, its serial left out.
+    /// The shape the Reolink on a real network answers with; its id and addresses are made up.
     const REOLINK: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope"
  xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing"
  xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery"
  xmlns:dn="http://www.onvif.org/ver10/network/wsdl">
 <SOAP-ENV:Body><d:ProbeMatches><d:ProbeMatch>
-<wsa:EndpointReference><wsa:Address>urn:uuid:05121508-0115-0400-0613-ec71dbc9da16</wsa:Address></wsa:EndpointReference>
+<wsa:EndpointReference><wsa:Address>urn:uuid:00112233-4455-6677-8899-aabbccddeeff</wsa:Address></wsa:EndpointReference>
 <d:Types>dn:NetworkVideoTransmitter</d:Types>
 <d:Scopes>onvif://www.onvif.org/Profile/Streaming onvif://www.onvif.org/type/video_encoder onvif://www.onvif.org/name/Reolink onvif://www.onvif.org/hardware/Reolink%20Duo%202V%20PoE onvif://www.onvif.org/location/</d:Scopes>
-<d:XAddrs>http://192.168.68.63:8000/onvif/device_service</d:XAddrs>
+<d:XAddrs>http://192.168.1.63:8000/onvif/device_service</d:XAddrs>
 <d:MetadataVersion>1</d:MetadataVersion>
 </d:ProbeMatch></d:ProbeMatches></SOAP-ENV:Body></SOAP-ENV:Envelope>"#;
 
     #[test]
     fn a_probe_match_names_the_camera_and_its_service() {
-        let ip: IpAddr = "192.168.68.63".parse().expect("ip");
+        let ip: IpAddr = "192.168.1.63".parse().expect("ip");
         let found = matches(REOLINK, ip);
         assert_eq!(
             found,
             [Found {
-                id: "05121508-0115-0400-0613-ec71dbc9da16".into(),
+                id: "00112233-4455-6677-8899-aabbccddeeff".into(),
                 ip,
                 device_service: Target {
                     port: 8000,

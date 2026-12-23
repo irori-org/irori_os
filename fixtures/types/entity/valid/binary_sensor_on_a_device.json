@@ -1,9 +1,9 @@
 {
-  "id": "binary_sensor.esphome_34_98_7a_2b_09_00_occupancy",
+  "id": "binary_sensor.esphome_34_98_7a_01_02_03_occupancy",
   "protocol": "esphome",
-  "unique_id": "34:98:7a:2b:09:00-binary_sensor-1594977085",
+  "unique_id": "34:98:7a:01:02:03-binary_sensor-1594977085",
   "name": "Hallway occupancy",
-  "device_id": "esphome_34_98_7a_2b_09_00",
+  "device_id": "esphome_34_98_7a_01_02_03",
   "capabilities": {
     "kind": "binary_sensor",
     "device_class": "occupancy"

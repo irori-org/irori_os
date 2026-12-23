@@ -31,7 +31,7 @@ pub const IRORI: &str = "irori";
 /// A Thread border router, as it announces itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BorderRouter {
-    /// Its mDNS instance name: "Google Inc. Google Nest Hub #FF88".
+    /// Its mDNS instance name: "Google Inc. Google Nest Hub #0011".
     pub instance: String,
     /// Its vendor and model, when it says (`vn`, `mn`).
     pub vendor: Option<String>,
@@ -42,7 +42,7 @@ pub struct BorderRouter {
     pub ext_address: Option<u64>,
     /// Its Thread network's extended PAN id (`xp`).
     pub ext_pan_id: Option<u64>,
-    /// The host it announces from (`fuchsia-dce5-5ba4-40db.local`), as [`host_name`] keeps it.
+    /// The host it announces from (`fuchsia-00aa-11bb-22cc.local`), as [`host_name`] keeps it.
     /// A Nest Hub is a Cast device too, from the same host, so the network map draws it once.
     pub host: Option<String>,
 }
@@ -767,13 +767,13 @@ mod tests {
         assert_eq!(neighbours.len(), 8);
         // One of them is a border router announcing itself with that address.
         let router = BorderRouter {
-            instance: "Google Inc. Google Nest Hub #FF88".to_owned(),
+            instance: "Google Inc. Google Nest Hub #0011".to_owned(),
             vendor: Some("Google Inc.".to_owned()),
             model: Some("Google Nest Hub".to_owned()),
             network_name: Some("MyHome23".to_owned()),
             ext_address: Some(neighbours[1].address),
             ext_pan_id: None,
-            host: host_name("fuchsia-dce5-5ba4-40db.local."),
+            host: host_name("fuchsia-00aa-11bb-22cc.local."),
         };
         let network = map(&[member(&eve, "Eve Energy")], std::slice::from_ref(&router));
         assert_eq!(network.validate(), Ok(()));
@@ -783,7 +783,7 @@ mod tests {
         let border = find(&network, &router.id());
         assert_eq!(border.name, "Google Nest Hub");
         assert_eq!(border.role, NetworkRole::BorderRouter);
-        assert_eq!(border.host.as_deref(), Some("fuchsia-dce5-5ba4-40db.local"));
+        assert_eq!(border.host.as_deref(), Some("fuchsia-00aa-11bb-22cc.local"));
         let heard = linked(&network, &node.id, &border.id).expect("the router hears it");
         assert!(
             heard
@@ -848,14 +848,14 @@ mod tests {
                 "vn" => Some(b"Apple Inc."),
                 "mn" => Some(b"HomePod"),
                 "nn" => Some(b"MyHome"),
-                "xa" => Some(&[0xde, 0x67, 0xaa, 0x6b, 0xb1, 0xf1, 0xff, 0x88]),
+                "xa" => Some(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11]),
                 _ => None,
             }
         };
         let router = BorderRouter::from_txt("HomePod #1234", txt);
-        assert_eq!(router.ext_address, Some(0xde67_aa6b_b1f1_ff88));
+        assert_eq!(router.ext_address, Some(0xaabb_ccdd_eeff_0011));
         assert_eq!(router.name(), "Apple Inc. HomePod");
-        assert_eq!(router.id(), "br-de67aa6bb1f1ff88");
+        assert_eq!(router.id(), "br-aabbccddeeff0011");
     }
 
     #[test]
@@ -869,8 +869,8 @@ mod tests {
             Some(13418684826835773064)
         );
         assert_eq!(
-            address_of(&serde_json::json!("0xde67aa6bb1f1ff88")),
-            Some(0xde67_aa6b_b1f1_ff88)
+            address_of(&serde_json::json!("0xaabbccddeeff0011")),
+            Some(0xaabb_ccdd_eeff_0011)
         );
     }
 }

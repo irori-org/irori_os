@@ -1,7 +1,7 @@
 {
   "id": "desk_button",
   "protocol": "zigbee",
-  "unique_id": "zigbee2mqtt_0xa4c138f2b1c0d9e7",
+  "unique_id": "zigbee2mqtt_0xa4c1380001020305",
   "name": "Desk button",
   "manufacturer": "Tuya",
   "model": "Smart button",

@@ -1,7 +1,7 @@
 //! The TOML shape of each file, and the translation to and from [`Settings`].
 //!
 //! The files are deliberately not a mirror of the Rust types: a settings key is one quoted
-//! string in TOML (`"esphome/34:98:7a:2b:09:00"`) and a pair of ids in Rust, and an area's id is
+//! string in TOML (`"esphome/34:98:7a:01:02:03"`) and a pair of ids in Rust, and an area's id is
 //! the table key rather than a field. Keeping the translation here means the rest of Irori never
 //! sees the file format.
 
@@ -1179,12 +1179,12 @@ mod tests {
     #[test]
     fn devices_read_from_the_shape_the_spec_shows() {
         let devices = read_devices(
-            "[devices.esphome_34_98_7a_2b_09_00]\nname = \"Hallway radar\"\ndescription = \"By the door\"\narea = \"hall\"\n",
+            "[devices.esphome_34_98_7a_01_02_03]\nname = \"Hallway radar\"\ndescription = \"By the door\"\narea = \"hall\"\n",
         )
         .expect("valid");
         let settings = devices
             .get(
-                &"esphome_34_98_7a_2b_09_00"
+                &"esphome_34_98_7a_01_02_03"
                     .parse::<DeviceId>()
                     .expect("valid"),
             )
@@ -1264,7 +1264,7 @@ mod tests {
             }],
             floorplan: a_plan(),
             devices: [(
-                "esphome_34_98_7a_2b_09_00"
+                "esphome_34_98_7a_01_02_03"
                     .parse::<DeviceId>()
                     .expect("valid"),
                 DeviceSettings {
@@ -1276,7 +1276,7 @@ mod tests {
             )]
             .into(),
             entities: [(
-                key("esphome/34:98:7a:2b:09:00-binary_sensor-1594977085"),
+                key("esphome/34:98:7a:01:02:03-binary_sensor-1594977085"),
                 EntitySettings {
                     name: Some(name("Hallway occupancy")),
                 },
@@ -1285,12 +1285,12 @@ mod tests {
             handovers: [(
                 "homeassistant_0f1e2d3c".parse::<DeviceId>().expect("valid"),
                 Handover {
-                    to: "esphome_34_98_7a_2b_09_00".parse().expect("valid"),
+                    to: "esphome_34_98_7a_01_02_03".parse().expect("valid"),
                     entities: [(
                         "binary_sensor.homeassistant_0f1e2d3c_occupancy"
                             .parse()
                             .expect("valid"),
-                        "binary_sensor.esphome_34_98_7a_2b_09_00_occupancy"
+                        "binary_sensor.esphome_34_98_7a_01_02_03_occupancy"
                             .parse()
                             .expect("valid"),
                     )]

@@ -3067,7 +3067,7 @@
           ]
         },
         "host": {
-          "description": "Its host name on the home's network, as mDNS gives it (`fuchsia-dce5-5ba4-40db.local`),\nwhen the protocol knows. Two protocols that see the same box (a Nest Hub is a Cast device\nand a Thread border router) name it the same, and the map draws it once. [`host_name`]\nmakes it.",
+          "description": "Its host name on the home's network, as mDNS gives it (`fuchsia-00aa-11bb-22cc.local`),\nwhen the protocol knows. Two protocols that see the same box (a Nest Hub is a Cast device\nand a Thread border router) name it the same, and the map draws it once. [`host_name`]\nmakes it.",
           "type": [
             "string",
             "null"

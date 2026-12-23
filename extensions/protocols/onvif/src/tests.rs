@@ -20,7 +20,7 @@ use crate::fake_reolink::FakeReolink;
 use crate::http::Target;
 use crate::settings::Settings;
 
-const ID: &str = "05121508-0115-0400-0613-ec71dbc9da16";
+const ID: &str = "00112233-4455-6677-8899-aabbccddeeff";
 
 /// The extension's store, kept between runs the way the core keeps it.
 type Store = Arc<Mutex<BTreeMap<String, serde_json::Value>>>;

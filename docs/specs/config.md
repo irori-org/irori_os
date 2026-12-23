@@ -103,7 +103,7 @@ they are, listed without a floor.
 ### 3.2 `devices.toml`
 
 ```toml
-[devices.esphome_34_98_7a_2b_09_00]
+[devices.esphome_34_98_7a_01_02_03]
 name = "Hallway radar"
 description = "Above the front door, facing the stairs"
 area = "hall"          # a room's id, or `false` for "not in one"
@@ -229,7 +229,7 @@ in the home. (Asking whether to keep names and history through an uninstall is n
 ### 3.3 `entities.toml`
 
 ```toml
-[entities."esphome/34:98:7a:2b:09:00-binary_sensor-1594977085"]   # <protocol>/<unique_id>
+[entities."esphome/34:98:7a:01:02:03-binary_sensor-1594977085"]   # <protocol>/<unique_id>
 name = "Hallway occupancy"
 ```
 
@@ -1012,7 +1012,7 @@ So their charts look as they did before the uninstall. Nothing can be handed bac
 ## 4. What a decision is attached to
 
 **A device** is attached to its id. A device's id is made from its protocol and the
-protocol's permanent handle for it — `esphome_34_98_7a_2b_09_00` from `esphome` and the MAC
+protocol's permanent handle for it — `esphome_34_98_7a_01_02_03` from `esphome` and the MAC
 address — and from nothing else, so it's the same after every restart and whatever the device is
 called. Handles that slug to the same id (differing only in case or punctuation) are refused
 rather than numbered in arrival order; a handle too long for an id keeps its start and gains a

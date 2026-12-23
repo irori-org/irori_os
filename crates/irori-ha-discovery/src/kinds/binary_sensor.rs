@@ -71,10 +71,10 @@ mod tests {
     /// Zigbee2MQTT's door contact (a Moes ZSS-S01-GWM-C-MS): `contact` is true while the magnet
     /// is there, which is the door *closed*, so its "on" is `false`.
     const Z2M_CONTACT: &str = r#"{
-        "unique_id": "0xa4c1383528272d32_contact_zigbee2mqtt",
+        "unique_id": "0xa4c1380001020304_contact_zigbee2mqtt",
         "name": "Open",
         "device_class": "door",
-        "state_topic": "zigbee2mqtt/0xa4c1383528272d32",
+        "state_topic": "zigbee2mqtt/0xa4c1380001020304",
         "value_template": "{{ value_json[\"contact\"] }}",
         "payload_on": false,
         "payload_off": true
@@ -82,7 +82,7 @@ mod tests {
 
     #[test]
     fn a_zigbee_door_is_open_when_its_contact_is_false() {
-        let topic = "zigbee2mqtt/0xa4c1383528272d32";
+        let topic = "zigbee2mqtt/0xa4c1380001020304";
         let body = |contact: &str| {
             format!(r#"{{"battery":100,"contact":{contact},"tamper":false,"voltage":2900}}"#)
         };
@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn a_sensor_not_heard_from_yet_says_nothing() {
-        let topic = "zigbee2mqtt/0xa4c1383528272d32";
+        let topic = "zigbee2mqtt/0xa4c1380001020304";
         // What Zigbee2MQTT sends right after pairing, and a message without the key at all.
         assert!(read(Z2M_CONTACT, topic, r#"{"battery":100,"contact":null}"#).is_none());
         assert!(read(Z2M_CONTACT, topic, r#"{"battery":100}"#).is_none());

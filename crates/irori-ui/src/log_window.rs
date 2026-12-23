@@ -207,7 +207,7 @@ fn take_level(text: &str) -> (Option<Level>, &str) {
 /// The message, and the `key=value` details after it.
 ///
 /// `tracing` writes its fields last, each a word, `=`, and a value that runs until the next
-/// field — a value may have spaces in it (`name=Sensor fusion radar`). So the message is what
+/// field — a value may have spaces in it (`name=Hallway radar`). So the message is what
 /// comes before the first word shaped like `key=`, and each field runs to the next. A message
 /// that happens to contain a `key=` word is split there too; everything is still shown, just
 /// with the rest set back as details.
@@ -898,7 +898,7 @@ mod tests {
     fn a_line_of_irori_s_own_reads_into_its_parts() {
         let line = parse(
             "2026-09-28T13:38:35.195523Z  WARN connected without authentication \
-             device=30:83:98:CA:6A:08 name=Sensor fusion radar extension=esphome",
+             device=30:83:98:01:02:03 name=Hallway radar extension=esphome",
         );
         assert_eq!(line.stamp, "2026-09-28T13:38:35.195523Z");
         assert_eq!(line.clock(), "13:38:35");
@@ -908,8 +908,8 @@ mod tests {
         assert_eq!(
             line.fields,
             [
-                ("device".to_owned(), "30:83:98:CA:6A:08".to_owned()),
-                ("name".to_owned(), "Sensor fusion radar".to_owned()),
+                ("device".to_owned(), "30:83:98:01:02:03".to_owned()),
+                ("name".to_owned(), "Hallway radar".to_owned()),
             ]
         );
     }

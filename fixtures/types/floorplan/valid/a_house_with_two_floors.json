@@ -20,7 +20,7 @@
       ],
       "devices": [
         { "device": "demo_lamp", "at": [120, 90] },
-        { "device": "esphome_34_98_7a_2b_09_00", "at": [-40, 260] }
+        { "device": "esphome_34_98_7a_01_02_03", "at": [-40, 260] }
       ]
     },
     "upstairs": {

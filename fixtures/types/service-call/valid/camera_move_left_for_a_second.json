@@ -1,6 +1,6 @@
 {
   "service": "camera.move",
-  "unique_id": "05121508-0115-0400-0613-ec71dbc9da16-camera",
+  "unique_id": "00112233-4455-6677-8899-aabbccddeeff-camera",
   "data": {
     "pan": -0.5,
     "seconds": 1.0

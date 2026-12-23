@@ -200,11 +200,11 @@ mod tests {
     fn a_receiver_says_its_access_point_and_signal_or_that_it_does_not() {
         // As a Google Home speaker and a Nest Hub answer.
         let speaker = wifi_of(
-            r#"{"bssid":"9c:53:22:aa:cf:b7","signal_level":-59,"noise_level":-91,
-                "ethernet_connected":false,"name":"GH Speaker"}"#,
+            r#"{"bssid":"02:00:00:aa:bb:cc","signal_level":-59,"noise_level":-91,
+                "ethernet_connected":false,"name":"Kitchen Speaker"}"#,
         )
         .expect("JSON");
-        assert_eq!(speaker.bssid, Some([0x9c, 0x53, 0x22, 0xaa, 0xcf, 0xb7]));
+        assert_eq!(speaker.bssid, Some([0x02, 0x00, 0x00, 0xaa, 0xbb, 0xcc]));
         assert_eq!(speaker.rssi, Some(-59));
         let hub = wifi_of(r#"{"bssid":"","ethernet_connected":false,"name":"Kitchen Display"}"#)
             .expect("JSON");
@@ -212,7 +212,7 @@ mod tests {
         assert_eq!(wifi_of("not json"), None);
 
         let mut hosted = member("hub", Some(hub));
-        hosted.host = Some("fuchsia-dce5-5ba4-40db.local".to_owned());
+        hosted.host = Some("fuchsia-00aa-11bb-22cc.local".to_owned());
         let network = draw(&[
             member("speaker", Some(speaker)),
             hosted,
@@ -234,7 +234,7 @@ mod tests {
                 .find(|link| link.from == from)
                 .expect("linked")
         };
-        assert_eq!(link("cast-speaker").to, "ap-9c5322aacfb7");
+        assert_eq!(link("cast-speaker").to, "ap-020000aabbcc");
         assert_eq!(link("cast-speaker").quality, Some(LinkQuality::Excellent));
         assert_eq!(link("cast-speaker").reading.as_deref(), Some("-59 dBm"));
         assert_eq!(link("cast-hub").to, "wifi");
@@ -250,8 +250,8 @@ mod tests {
         assert_eq!(link("cast-wired").medium, Some(NetworkMedium::Ethernet));
         assert_eq!(
             network.nodes[2].host.as_deref(),
-            Some("fuchsia-dce5-5ba4-40db.local")
+            Some("fuchsia-00aa-11bb-22cc.local")
         );
-        assert!(link("ap-9c5322aacfb7").to == IRORI && link("wifi").to == IRORI);
+        assert!(link("ap-020000aabbcc").to == IRORI && link("wifi").to == IRORI);
     }
 }
