@@ -34,13 +34,18 @@ mod apps;
 mod assistant;
 mod auth;
 mod backups;
+pub(crate) mod dashboards;
 mod handover;
 mod live;
 mod people;
 mod setup_code;
+mod terminal;
 
 /// The setup code's file in the data directory, which a backup leaves out.
 pub const SETUP_CODE_FILE: &str = setup_code::FILE;
+
+/// The guide for whoever writes a dashboard, served at `/irori/v1/guide.md`.
+pub const DASHBOARD_GUIDE: &str = dashboards::GUIDE;
 mod tokens;
 mod trail;
 
@@ -87,12 +92,16 @@ struct Inner {
     setup_code: setup_code::SetupCode,
     /// Live sockets and extension sockets, so a sign-out or a revocation can close them.
     sockets: live::Sockets,
+    /// The keys in dashboards' addresses, and the lock their writes take.
+    dashboards: dashboards::Boards,
     /// The questions the assistant is in the middle of answering, by conversation.
     #[cfg(feature = "assist")]
     turns: crate::assistant::Turns,
     /// Whether a model is ready, as anybody who is not an owner is told.
     #[cfg(feature = "assist")]
     readiness: crate::assistant::Readiness,
+    /// Tickets for the terminal, and how many are open.
+    terminals: terminal::Terminals,
 }
 
 impl AppState {
@@ -114,6 +123,7 @@ impl AppState {
             auth: auth::Auth::open(&db),
             setup_code: setup_code::SetupCode::new(db.path.parent().unwrap_or(&db.path)),
             sockets: live::Sockets::default(),
+            dashboards: dashboards::Boards::default(),
             db,
             build: BuildInfo::current(),
             core,
@@ -129,6 +139,7 @@ impl AppState {
             turns: crate::assistant::Turns::default(),
             #[cfg(feature = "assist")]
             readiness: crate::assistant::Readiness::default(),
+            terminals: terminal::Terminals::default(),
         }))
     }
 }
@@ -161,6 +172,10 @@ fn boot_id() -> String {
 }
 
 /// Says whether this server is serving over https, so its cookies are marked for https only.
+pub fn allow_terminal(access: irori_config::TerminalAccess) {
+    terminal::allow(access);
+}
+
 pub fn serve_cookies_over_tls(tls: bool) {
     auth::over_tls(tls);
 }
@@ -190,6 +205,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/home", get(home))
         .route("/api/command", post(command))
         .route("/api/ws", get(live::feed))
+        .route("/api/terminal", post(terminal::ticket))
+        .route("/api/terminal/ws", get(terminal::socket))
         .route("/api/extension", get(live::extension))
         .route("/api/tokens", get(tokens::list).post(tokens::create))
         .route("/api/tokens/{id}", axum::routing::delete(tokens::revoke))
@@ -307,6 +324,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/assistant/pull", post(assistant::pull))
         .route("/api/assistant/forget", post(assistant::forget))
         .route("/api/assistant/install", post(assistant::install))
+        .route("/api/assistant/claude/check", post(assistant::claude_check))
+        .route(
+            "/api/assistant/claude/install",
+            post(assistant::claude_install),
+        )
         .route("/api/assistant/uninstall", post(assistant::uninstall))
         .route("/api/assistant/log", get(assistant::model_log))
         .route("/api/assistant/load", post(assistant::load))
@@ -317,6 +339,7 @@ pub fn router(state: AppState) -> Router {
         );
     router
         .merge(backups::routes())
+        .merge(dashboards::routes())
         .fallback(get(ui::serve))
         // Over everything, the page included: one place decides who may ask for what.
         .layer(axum::middleware::from_fn_with_state(
@@ -6447,6 +6470,7 @@ mod tests {
                 })
                 .await?;
                 ctx.describe_entity(irori_types::EntityDescription {
+                    room_of: None,
                     table: None,
                     description: None,
                     unique_id: format!("{device}_switch").parse()?,
@@ -6650,6 +6674,7 @@ mod tests {
             })
             .await?;
             ctx.describe_entity(irori_types::EntityDescription {
+                room_of: None,
                 table: None,
                 description: None,
                 unique_id: format!("{device}_switch").parse()?,
@@ -7861,6 +7886,7 @@ mod tests {
         motion: Option<bool>,
     ) -> anyhow::Result<irori_types::EntityDescription> {
         Ok(irori_types::EntityDescription {
+            room_of: None,
             table: None,
             description: None,
             unique_id: unique_id.parse()?,
@@ -8894,6 +8920,7 @@ mod tests {
                 for entity in 0..entities {
                     let unique_id = format!("d{device}_e{entity}");
                     ctx.describe_entity(irori_types::EntityDescription {
+                        room_of: None,
                         table: None,
                         description: None,
                         unique_id: unique_id.parse()?,
@@ -10041,6 +10068,7 @@ mod tests {
             })
             .await?;
             ctx.describe_entity(EntityDescription {
+                room_of: None,
                 table: None,
                 description: None,
                 unique_id: uid("gate-camera"),
@@ -10292,6 +10320,7 @@ mod tests {
             };
             let uid = |id: &str| irori_types::UniqueId::try_from(id).expect("valid");
             ctx.describe_entity(EntityDescription {
+                room_of: None,
                 table: None,
                 description: None,
                 unique_id: uid("porch-camera"),
@@ -10648,6 +10677,149 @@ mod tests {
                     if body["model"] == "broken" {
                         return (StatusCode::BAD_GATEWAY, "the provider said no").into_response();
                     }
+                    // Writes a dashboard's page in its words. `writes-board` then calls
+                    // propose_dashboard with no icon, and once refused, again with only the
+                    // corrected dashboard.toml. `writes-only` never calls it at first, and once
+                    // told, calls it with only the dashboard.toml. Then each says what it was told.
+                    // The dashboard's id, as the prompt names it.
+                    let board_id = body["messages"][0]["content"]
+                        .as_str()
+                        .and_then(|prompt| prompt.split("the id `").nth(1))
+                        .and_then(|rest| rest.split('`').next())
+                        .unwrap_or_default()
+                        .to_owned();
+                    // `writes-shared` is `writes-only` that also shares the dashboard with a
+                    // regular user, which is not the model's to do.
+                    if body["model"] == "writes-board"
+                        || body["model"] == "writes-only"
+                        || body["model"] == "writes-shared"
+                        || body["model"] == "writes-toml"
+                    {
+                        let told: Vec<String> = body["messages"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|m| m["role"] == "tool")
+                            .filter_map(|m| m["content"].as_str().map(str::to_owned))
+                            .collect();
+                        let call = |dashboard: serde_json::Value| {
+                            serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+                                "index": 0, "id": format!("c{}", told.len()), "function": {
+                                    "name": "propose_dashboard",
+                                    "arguments": serde_json::json!({
+                                        "id": board_id, "dashboard": dashboard,
+                                    }).to_string(),
+                                }}]}}]})
+                        };
+                        let said = |text: &str| {
+                            serde_json::json!({"choices": [{"delta": {"content": text}}]})
+                        };
+                        let mut board = serde_json::json!({"name": "Hall", "bridge": 1,
+                            "icon": "M4 4h16v16H4z"});
+                        if body["model"] == "writes-shared" {
+                            board["people"] = serde_json::json!(["reader"]);
+                        }
+                        let lines = match told.len() {
+                            0 => {
+                                let mut lines = vec![
+                                    said("Making the hall page.\n```file:index.html\n<button "),
+                                    said("data-irori-ask>Change</button>\n```\n"),
+                                ];
+                                if body["model"] == "writes-board" {
+                                    lines.push(call(serde_json::json!({"name": "Hall",
+                                        "bridge": 1})));
+                                }
+                                // Writes its dashboard.toml as a file too, and leaves it out
+                                // of the call.
+                                if body["model"] == "writes-toml" {
+                                    lines.push(said("```file:dashboard.toml\nname = \"Hall\"\n\
+                                        bridge = 1\nicon = \"M4 4h16v16H4z\"\n```\n"));
+                                    lines.push(call(serde_json::Value::Null));
+                                }
+                                lines
+                            }
+                            1 => vec![call(board)],
+                            _ => vec![said(&format!("Told: {}", told.join(" / ")))],
+                        };
+                        let stream: String = lines
+                            .iter()
+                            .map(|line| format!("data: {line}\n\n"))
+                            .chain(["data: [DONE]\n\n".to_owned()])
+                            .collect();
+                        return (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            stream,
+                        )
+                            .into_response();
+                    }
+                    // Calls propose_dashboard without the page, gives up once refused, and writes
+                    // the page only when Irori presses it to. Then says what it was told.
+                    if body["model"] == "gives-up" {
+                        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+                        let pressed = messages.iter().any(|m| {
+                            m["role"] == "user"
+                                && m["content"].as_str().is_some_and(|c| c.contains("From Irori"))
+                        });
+                        let told = messages.iter().filter(|m| m["role"] == "tool").count();
+                        let said = |text: &str| {
+                            serde_json::json!({"choices": [{"delta": {"content": text}}]})
+                        };
+                        let call = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+                            "index": 0, "id": format!("g{told}"), "function": {
+                                "name": "propose_dashboard",
+                                "arguments": serde_json::json!({"id": board_id, "dashboard": {
+                                    "name": "Hall", "bridge": 1, "icon": "M4 4h16v16H4z"}})
+                                    .to_string(),
+                            }}]}}]});
+                        let lines = match (told, pressed) {
+                            (0, _) => vec![call],
+                            (1, false) => vec![said("Done, the slider is there.")],
+                            (1, true) => vec![
+                                said("```file:index.html\n<button data-irori-ask>C</button>\n```\n"),
+                                call,
+                            ],
+                            _ => vec![said("Drafted.")],
+                        };
+                        let stream: String = lines
+                            .iter()
+                            .map(|line| format!("data: {line}\n\n"))
+                            .chain(["data: [DONE]\n\n".to_owned()])
+                            .collect();
+                        return (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            stream,
+                        )
+                            .into_response();
+                    }
+                    // Calls propose_dashboard without ever writing the page, for as long as it is
+                    // offered tools; then says it is done.
+                    if body["model"] == "never-writes" {
+                        let line = if body["tools"].is_null() {
+                            serde_json::json!({"choices": [{"delta": {"content": "Done."}}]})
+                        } else {
+                            serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+                                "index": 0, "id": "a", "function": {
+                                    "name": "propose_dashboard",
+                                    "arguments": serde_json::json!({"id": board_id,
+                                        "dashboard": {"name": "Hall", "bridge": 1}}).to_string(),
+                                }}]}}]})
+                        };
+                        return (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            format!("data: {line}\n\ndata: [DONE]\n\n"),
+                        )
+                            .into_response();
+                    }
+                    // Says which effort it was asked for.
+                    if body["model"] == "grok-4.7" {
+                        let said = format!("effort={}", body["reasoning_effort"]);
+                        let line = serde_json::json!({"choices": [{"delta": {"content": said}}]});
+                        return (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            format!("data: {line}\n\ndata: [DONE]\n\n"),
+                        )
+                            .into_response();
+                    }
                     // A model that was never taught tools, and says so the way Ollama does.
                     if body["model"] == "no-tools" && !body["tools"].is_null() {
                         return (
@@ -10967,6 +11139,273 @@ mod tests {
             assert!(reply.contains("Nothing is on."), "{reply}");
             let home = server.read("/api/assistant/transcript/general").await?;
             assert_eq!(home["turns"][1]["body"], "Let me check.\n\nNothing is on.");
+            Ok(())
+        }
+
+        /// The page is written in the answer's words and shown as it comes, kept out of the
+        /// chat, and still drafted when the model's call leaves the files out or never comes.
+        #[tokio::test]
+        async fn a_dashboard_written_in_the_words_is_drafted_after_a_refusal() -> anyhow::Result<()>
+        {
+            let base = cloud().await;
+            for model in ["writes-board", "writes-only", "writes-toml"] {
+                let server = Server::new(core())?;
+                let (status, body) = server
+                    .json("PUT", "/api/assistant", configure(&base, model))
+                    .await?;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let (status, body) = server
+                    .json("POST", "/api/dashboards", serde_json::json!({}))
+                    .await?;
+                assert_eq!(status, StatusCode::CREATED, "{body}");
+                let id = body["id"].as_str().unwrap_or_default().to_owned();
+
+                let reply = events(&server, &format!("dashboard:{id}"), "A hall page").await?;
+                let events: Vec<serde_json::Value> = reply
+                    .lines()
+                    .filter_map(|line| {
+                        serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()
+                    })
+                    .collect();
+                // What was being written is progress, and progress close together may reach the
+                // page as only its latest: the draft below is what must be there.
+                assert!(
+                    events
+                        .iter()
+                        .any(|event| event["dashboard"]["id"] == id.as_str()),
+                    "{model}: {reply}"
+                );
+                let draft = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+                assert_eq!(draft["dashboard"]["name"], "Hall", "{model}: {draft}");
+                assert!(
+                    draft["files"]["index.html"]
+                        .as_str()
+                        .is_some_and(|page| page.contains("data-irori-ask")),
+                    "{model}: {draft}"
+                );
+                // The page went to the frame, not into the chat.
+                let kept = server
+                    .read(&format!("/api/assistant/transcript/dashboard:{id}"))
+                    .await?;
+                let answer = kept["turns"][1]["body"].as_str().unwrap_or_default();
+                assert!(
+                    answer.contains("Making the hall page."),
+                    "{model}: {answer}"
+                );
+                assert!(!answer.contains("<button"), "{model}: {answer}");
+                assert!(!answer.contains("```"), "{model}: {answer}");
+            }
+            Ok(())
+        }
+
+        /// A name or icon changed by hand reaches the saved dashboard and its waiting draft.
+        #[tokio::test]
+        async fn a_dashboard_is_renamed_by_hand_saved_and_drafted() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let page = serde_json::json!({"index.html": "<p data-irori-ask>Hi</p>"});
+            let (status, body) = server
+                .json(
+                    "PUT",
+                    "/api/dashboards/hall",
+                    serde_json::json!({"dashboard": {"name": "Hall", "bridge": 1}, "files": page}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (status, body) = server
+                .json(
+                    "PATCH",
+                    "/api/dashboards/hall",
+                    serde_json::json!({"name": " Hallway ", "icon": "M4 4h16v16H4z"}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["version"], 2);
+            let saved = server.read("/api/dashboards/hall").await?;
+            assert_eq!(saved["dashboard"]["name"], "Hallway");
+            assert_eq!(saved["dashboard"]["icon"], "M4 4h16v16H4z");
+
+            // Only path data is a glyph, and a name can't be empty.
+            for wrong in [
+                serde_json::json!({"icon": "<svg>"}),
+                serde_json::json!({"name": " "}),
+            ] {
+                let (status, body) = server.json("PATCH", "/api/dashboards/hall", wrong).await?;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            }
+            let (status, _) = server
+                .json(
+                    "PATCH",
+                    "/api/dashboards/nowhere",
+                    serde_json::json!({"name": "X"}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+
+            // A new dashboard drafted by the assistant: its draft is renamed and keeps its number.
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "writes-only"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (_, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            let id = body["id"].as_str().unwrap_or_default().to_owned();
+            events(&server, &format!("dashboard:{id}"), "A hall page").await?;
+            let before = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+            let (status, body) = server
+                .json(
+                    "PATCH",
+                    &format!("/api/dashboards/{id}"),
+                    serde_json::json!({"name": "Porch"}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(body.get("version").is_none(), "{body}");
+            let after = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+            assert_eq!(after["dashboard"]["name"], "Porch");
+            assert_eq!(after["n"], before["n"]);
+            assert_eq!(after["files"], before["files"]);
+            Ok(())
+        }
+
+        /// A draft never changes who may open a dashboard: it keeps the saved dashboard's people.
+        #[tokio::test]
+        async fn a_draft_keeps_who_may_open_the_dashboard() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "writes-shared"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (_, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            let id = body["id"].as_str().unwrap_or_default().to_owned();
+            events(&server, &format!("dashboard:{id}"), "A hall page").await?;
+            let draft = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+            assert_eq!(draft["dashboard"]["name"], "Hall", "{draft}");
+            assert!(
+                draft["dashboard"]["people"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty),
+                "{draft}"
+            );
+            Ok(())
+        }
+
+        /// A deleted dashboard takes its chat with it, and its chat cannot draft it back.
+        #[tokio::test]
+        async fn a_deleted_dashboard_is_not_drafted_back() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "writes-toml"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let page = serde_json::json!({"index.html": "<p data-irori-ask>Hi</p>"});
+            let (status, body) = server
+                .json(
+                    "PUT",
+                    "/api/dashboards/hall",
+                    serde_json::json!({"dashboard": {"name": "Hall", "bridge": 1}, "files": page}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            events(&server, "dashboard:hall", "Make it blue").await?;
+            let kept = server
+                .read("/api/assistant/transcript/dashboard:hall")
+                .await?;
+            assert!(
+                !kept["turns"].as_array().is_none_or(Vec::is_empty),
+                "{kept}"
+            );
+            let (status, _) = server
+                .json("DELETE", "/api/dashboards/hall", serde_json::Value::Null)
+                .await?;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+            let kept = server
+                .read("/api/assistant/transcript/dashboard:hall")
+                .await?;
+            assert!(kept["turns"].as_array().is_none_or(Vec::is_empty), "{kept}");
+
+            events(&server, "dashboard:hall", "Make it blue").await?;
+            let list = server.read("/api/dashboards").await?;
+            assert!(
+                list.as_array()
+                    .is_some_and(|all| all.iter().all(|d| d["id"] != "hall")),
+                "{list}"
+            );
+            Ok(())
+        }
+
+        /// A model that stops after a refusal is pressed once, and then drafts the page.
+        #[tokio::test]
+        async fn a_model_that_gives_up_after_a_refusal_is_pressed_to_draft() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "gives-up"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (_, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            let id = body["id"].as_str().unwrap_or_default().to_owned();
+            events(&server, &format!("dashboard:{id}"), "A hall page").await?;
+            let draft = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+            assert_eq!(draft["dashboard"]["name"], "Hall", "{draft}");
+            let kept = server
+                .read(&format!("/api/assistant/transcript/dashboard:{id}"))
+                .await?;
+            let answer = kept["turns"][1]["body"].as_str().unwrap_or_default();
+            assert!(!answer.contains("was not drafted"), "{answer}");
+            assert!(!answer.contains("From Irori"), "{answer}");
+            Ok(())
+        }
+
+        /// A model that never gets its dashboard drafted does not end as if it had.
+        #[tokio::test]
+        async fn a_dashboard_never_drafted_is_said_to_be_so() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "never-writes"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (status, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            let id = body["id"].as_str().unwrap_or_default().to_owned();
+            events(&server, &format!("dashboard:{id}"), "A hall page").await?;
+            let kept = server
+                .read(&format!("/api/assistant/transcript/dashboard:{id}"))
+                .await?;
+            let answer = kept["turns"][1]["body"].as_str().unwrap_or_default();
+            assert!(answer.starts_with("Done."), "{answer}");
+            assert!(
+                answer.contains(
+                    "The dashboard was not drafted. The last try was refused: it has no files"
+                ),
+                "{answer}"
+            );
+
+            // Cancelled, the next new dashboard has an id of its own and an empty chat.
+            let (status, _) = server
+                .send(Request::delete(format!("/api/dashboards/{id}/draft")).body(Body::empty())?)
+                .await?;
+            assert!(status.is_success(), "{status}");
+            let (status, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            let next = body["id"].as_str().unwrap_or_default();
+            assert_ne!(next, id);
+            let kept = server
+                .read(&format!("/api/assistant/transcript/dashboard:{next}"))
+                .await?;
+            assert_eq!(kept["turns"], serde_json::json!([]), "{kept}");
             Ok(())
         }
 
@@ -11598,6 +12037,7 @@ mod tests {
                         "hello".into(),
                         None,
                         None,
+                        crate::assistant::Choice::default(),
                         tx,
                     )
                 })
@@ -11785,6 +12225,62 @@ mod tests {
             }
             let status = server.read("/api/assistant").await?;
             assert_eq!(status["local_context"], 8192);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn a_question_picks_its_connection_and_effort() -> anyhow::Result<()> {
+            async fn asked(server: &Server, extra: serde_json::Value) -> anyhow::Result<String> {
+                let mut body = serde_json::json!({ "scope": "general", "message": "Hello?" });
+                for (key, value) in extra.as_object().into_iter().flatten() {
+                    body[key] = value.clone();
+                }
+                let (_, bytes) = server
+                    .send(
+                        Request::post("/api/assistant/turns")
+                            .header("content-type", "application/json")
+                            .body(Body::from(serde_json::to_vec(&body)?))?,
+                    )
+                    .await?;
+                Ok(String::from_utf8(bytes)?)
+            }
+
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let mut config = configure(&base, "grok-4.7");
+            config["preset"] = "grok".into();
+            let (status, body) = server.json("PUT", "/api/assistant", config).await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["connections"][0]["id"], "cloud", "{body}");
+            assert_eq!(
+                body["connections"][0]["efforts"],
+                serde_json::json!(["low", "medium", "high"])
+            );
+
+            let plain = asked(&server, serde_json::json!({})).await?;
+            assert!(plain.contains("effort=null"), "{plain}");
+            let high = asked(
+                &server,
+                serde_json::json!({ "connection": "cloud", "effort": "high" }),
+            )
+            .await?;
+            assert!(high.contains("effort=\\\"high\\\""), "{high}");
+            let wrong = asked(&server, serde_json::json!({ "effort": "max" })).await?;
+            assert!(wrong.contains("does not have that effort"), "{wrong}");
+            let other = asked(&server, serde_json::json!({ "connection": "subscription" })).await?;
+            assert!(other.contains("is not set up"), "{other}");
+
+            // Taking away the only connection turns the assistant off.
+            let (status, body) = server
+                .json(
+                    "PUT",
+                    "/api/assistant",
+                    serde_json::json!({ "remove": "cloud" }),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["mode"], "off");
+            assert_eq!(body["connections"], serde_json::json!([]));
             Ok(())
         }
 
@@ -11988,6 +12484,7 @@ mod tests {
                 Some(serde_json::json!({ "url": "https://example.com/x.tar.gz" })),
             ),
             ("POST", "/api/assistant/install", None),
+            ("POST", "/api/assistant/claude/install", None),
             (
                 "POST",
                 "/api/areas",
@@ -12524,6 +13021,167 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (status, _, _) = ask(&app, "GET", "/api/home", None, Some(&cookie), false).await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    /// The same app, as reached from `address`.
+    fn reached_from(app: Router, address: &str) -> anyhow::Result<Router> {
+        let address: std::net::SocketAddr = address.parse()?;
+        Ok(app.layer(axum::Extension(axum::extract::ConnectInfo(
+            crate::tls::ClientAddr(address),
+        ))))
+    }
+
+    #[tokio::test]
+    async fn a_terminal_ticket_needs_an_owner_their_password_and_this_machine() -> anyhow::Result<()>
+    {
+        let server = Server::new(core())?;
+        let open = reached_from(server.app()?, "127.0.0.1:50000")?;
+        let password = |p: &str| Some(serde_json::json!({ "password": p }));
+        // Nobody is set up, so there is no password to ask for, and no shell.
+        let (status, _, _) = ask(&open, "POST", "/api/terminal", password("x"), None, true).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (app, cookie) = locked_home(&server).await?;
+        let right = password("correct horse");
+        let far = reached_from(app.clone(), "192.0.2.7:50000")?;
+        let near = reached_from(app.clone(), "127.0.0.1:50000")?;
+        let cookie = Some(cookie.as_str());
+        let (status, _, _) =
+            ask(&far, "POST", "/api/terminal", right.clone(), cookie, true).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, _) = ask(&near, "POST", "/api/terminal", right.clone(), None, true).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _, _) =
+            ask(&near, "POST", "/api/terminal", right.clone(), cookie, false).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "not from the page");
+        let (status, given, _) =
+            ask(&near, "POST", "/api/terminal", right.clone(), cookie, true).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(given["ticket"].as_str().map(str::len), Some(64));
+        for _ in 0..5 {
+            let (status, _, _) = ask(
+                &near,
+                "POST",
+                "/api/terminal",
+                password("battery staple"),
+                cookie,
+                true,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, _, _) = ask(&near, "POST", "/api/terminal", right, cookie, true).await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_ticket_opens_a_shell_one_time() -> anyhow::Result<()> {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::tungstenite::Message;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+        let server = Server::new(core())?;
+        let (app, cookie) = locked_home(&server).await?;
+        let app = reached_from(app, "127.0.0.1:50000")?;
+        let (_, given, _) = ask(
+            &app,
+            "POST",
+            "/api/terminal",
+            Some(serde_json::json!({ "password": "correct horse" })),
+            Some(&cookie),
+            true,
+        )
+        .await?;
+        let start = serde_json::json!({ "ticket": given["ticket"], "cols": 80, "rows": 24 });
+        let app_again = app.clone();
+        let address = listen(app).await?;
+        let request = |origin: bool| -> anyhow::Result<_> {
+            let mut request = format!("ws://{address}/api/terminal/ws").into_client_request()?;
+            request.headers_mut().insert("cookie", cookie.parse()?);
+            if origin {
+                request
+                    .headers_mut()
+                    .insert("origin", format!("http://{address}").parse()?);
+            }
+            Ok(request)
+        };
+        match tokio_tungstenite::connect_async(request(false)?).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            }
+            other => anyhow::bail!("expected a refusal with no origin, got {other:?}"),
+        }
+
+        let (mut socket, _) = tokio_tungstenite::connect_async(request(true)?).await?;
+        socket.send(Message::text(start.to_string())).await?;
+        socket
+            .send(Message::binary(b"echo irori-$((40+2)); exit\r".to_vec()))
+            .await?;
+        let mut seen = Vec::new();
+        while let Ok(Some(Ok(message))) =
+            tokio::time::timeout(Duration::from_secs(20), socket.next()).await
+        {
+            match message {
+                Message::Binary(bytes) => seen.extend_from_slice(&bytes),
+                Message::Text(text) if text.contains("exit") => break,
+                _ => {}
+            }
+        }
+        let seen = String::from_utf8_lossy(&seen);
+        assert!(
+            seen.contains("irori-42"),
+            "the shell ran the command: {seen}"
+        );
+
+        // Much more than the pty holds, sent at once: it must not stall the terminal.
+        let (_, given, _) = ask(
+            &app_again,
+            "POST",
+            "/api/terminal",
+            Some(serde_json::json!({ "password": "correct horse" })),
+            Some(&cookie),
+            true,
+        )
+        .await?;
+        let (mut big, _) = tokio_tungstenite::connect_async(request(true)?).await?;
+        let begin = serde_json::json!({ "ticket": given["ticket"], "cols": 80, "rows": 24 });
+        big.send(Message::text(begin.to_string())).await?;
+        let mut lines = b"cat > /dev/null\r".to_vec();
+        lines.extend(
+            "0123456789012345678901234567890123456789\r"
+                .repeat(5000)
+                .bytes(),
+        );
+        big.send(Message::binary(lines)).await?;
+        big.send(Message::binary(
+            b"\x04echo irori-$((50+5)); exit\r".to_vec(),
+        ))
+        .await?;
+        let mut tail = Vec::new();
+        while let Ok(Some(Ok(message))) =
+            tokio::time::timeout(Duration::from_secs(30), big.next()).await
+        {
+            match message {
+                Message::Binary(bytes) => tail.extend_from_slice(&bytes),
+                Message::Text(text) if text.contains("exit") => break,
+                _ => {}
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&tail).contains("irori-55"),
+            "the terminal still answers after a large paste"
+        );
+
+        let (mut again, _) = tokio_tungstenite::connect_async(request(true)?).await?;
+        again.send(Message::text(start.to_string())).await?;
+        let answer = tokio::time::timeout(Duration::from_secs(5), again.next()).await?;
+        assert!(
+            matches!(&answer, Some(Ok(Message::Text(text))) if text.contains("not valid")),
+            "a used ticket is refused: {answer:?}"
+        );
         Ok(())
     }
 
@@ -14481,6 +15139,8 @@ mod tests {
         ("GET", "/api/home", Filtered),
         ("POST", "/api/command", Hidden),
         ("GET", "/api/ws", Socket),
+        ("POST", "/api/terminal", Run),
+        ("GET", "/api/terminal/ws", Run),
         ("GET", "/api/extension", Run),
         ("GET", "/api/tokens", Run),
         ("POST", "/api/tokens", Run),
@@ -14547,6 +15207,8 @@ mod tests {
         ("POST", "/api/assistant/pull", Run),
         ("POST", "/api/assistant/forget", Run),
         ("POST", "/api/assistant/install", Run),
+        ("POST", "/api/assistant/claude/check", Run),
+        ("POST", "/api/assistant/claude/install", Run),
         ("POST", "/api/assistant/uninstall", Run),
         ("GET", "/api/assistant/log", Run),
         ("POST", "/api/assistant/load", Run),
@@ -15424,6 +16086,41 @@ mod tests {
             no_device.replace("zq_never_was", "ID"),
             "a device he has no room for is answered as one that was never there"
         );
+        // A model has entity ids and names, not device ids: either finds a device, but only
+        // one in his rooms.
+        let by_entity = asked(
+            &app,
+            &leo,
+            "general",
+            &tool("get_device", serde_json::json!({ "id": lamp_entities[0] })),
+        )
+        .await?;
+        assert!(!by_entity.contains("there is no device"), "{by_entity}");
+        let hidden_entity = asked(
+            &app,
+            &leo,
+            "general",
+            &tool("get_device", serde_json::json!({ "id": CAMERA })),
+        )
+        .await?;
+        let never_entity = asked(
+            &app,
+            &leo,
+            "general",
+            &tool(
+                "get_device",
+                serde_json::json!({ "id": "camera.zq_never_was" }),
+            ),
+        )
+        .await?;
+        assert_eq!(
+            hidden_entity.replace(CAMERA, "ID"),
+            never_entity.replace("camera.zq_never_was", "ID")
+        );
+        // A dashboard is written from the home's entities, handed over up front.
+        let board = asked(&app, &owner, "new-dashboard", "A phone dashboard").await?;
+        assert!(names(&board, CAMERA), "{board}");
+        assert!(board.contains("by room"), "{board}");
         let history = asked(
             &app,
             &leo,
@@ -15461,9 +16158,15 @@ mod tests {
             "the owner reads the log: {told}"
         );
 
-        // How the home is set up is an owner's, in the chats as it is in Settings.
+        // How the home is set up is an owner's, in the chats as it is in Settings, and so are
+        // dashboards' chats, which read every dashboard and its draft.
         for (who, cookie) in [("Leo", &leo), ("Mia", &mia)] {
-            for scope in ["settings", "helpers"] {
+            for scope in [
+                "settings",
+                "helpers",
+                "new-dashboard",
+                "dashboard:dashboard_1",
+            ] {
                 let told = asked(&app, cookie, scope, "Hi").await?;
                 assert_eq!(told, "the conversation does not exist", "{who} {scope}");
                 let (status, _, _) = call(

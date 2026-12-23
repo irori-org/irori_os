@@ -232,7 +232,7 @@ fn walk_triggers_one(
             }
         }
         Trigger::Sun { .. } => check_sun_gate(here, registry, problems),
-        Trigger::Event { .. } | Trigger::Startup {} => {}
+        Trigger::Event { .. } | Trigger::Startup {} | Trigger::Called {} => {}
     }
 }
 

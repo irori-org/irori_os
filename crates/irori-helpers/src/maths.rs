@@ -88,6 +88,21 @@ pub enum Statistic {
     Mean,
     Min,
     Max,
+    /// The middle of the readings in the window: half are above it and half below.
+    Median,
+    /// How much it changed over the window: the last reading less the one it started from.
+    Change,
+}
+
+/// The middle of some numbers: the one in the middle, or halfway between the two there.
+pub(crate) fn median(mut numbers: Vec<f64>) -> Option<f64> {
+    numbers.sort_by(f64::total_cmp);
+    let middle = numbers.len() / 2;
+    match numbers.len() {
+        0 => None,
+        n if n.is_multiple_of(2) => Some(f64::midpoint(numbers[middle - 1], numbers[middle])),
+        _ => Some(numbers[middle]),
+    }
 }
 
 /// The statistic of the window up to `now`.
@@ -96,6 +111,8 @@ pub(crate) fn statistic(samples: &[Sample], now: Timestamp, of: Statistic) -> Op
     match of {
         Statistic::Min => values.reduce(f64::min),
         Statistic::Max => values.reduce(f64::max),
+        Statistic::Median => median(values.collect()),
+        Statistic::Change => change(samples),
         Statistic::Mean => {
             let start = samples.first()?.0;
             let span = seconds(start, now);
@@ -139,10 +156,14 @@ impl Integral {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Period {
+    /// Every 15 minutes, on the quarter hour.
+    QuarterHour,
     Hour,
     Day,
     Week,
     Month,
+    /// Every three months: January, April, July and October.
+    Quarter,
     Year,
 }
 
@@ -151,6 +172,10 @@ pub(crate) fn period_start(period: Period, at: Timestamp, zone: &TimeZone) -> Ti
     let wall = at.as_jiff().to_zoned(zone.clone()).datetime();
     let date = wall.date();
     let start = match period {
+        Period::QuarterHour => date.to_datetime(
+            Time::new(wall.hour(), wall.minute() - wall.minute() % 15, 0, 0)
+                .unwrap_or(Time::midnight()),
+        ),
         Period::Hour => {
             date.to_datetime(Time::new(wall.hour(), 0, 0, 0).unwrap_or(Time::midnight()))
         }
@@ -162,6 +187,9 @@ pub(crate) fn period_start(period: Period, at: Timestamp, zone: &TimeZone) -> Ti
                 .to_datetime(Time::midnight())
         }
         Period::Month => Date::new(date.year(), date.month(), 1)
+            .unwrap_or(date)
+            .to_datetime(Time::midnight()),
+        Period::Quarter => Date::new(date.year(), date.month() - (date.month() - 1) % 3, 1)
             .unwrap_or(date)
             .to_datetime(Time::midnight()),
         Period::Year => Date::new(date.year(), 1, 1)
@@ -351,6 +379,41 @@ mod tests {
         assert_eq!(statistic(&samples, at(40), Statistic::Min), Some(10.0));
         assert_eq!(statistic(&samples, at(40), Statistic::Max), Some(20.0));
         assert_eq!(statistic(&[], at(40), Statistic::Max), None);
+        // The middle reading, and halfway between the two middle ones.
+        let three = [(at(0), 10.0), (at(10), 40.0), (at(20), 20.0)];
+        assert_eq!(statistic(&three, at(40), Statistic::Median), Some(20.0));
+        assert_eq!(statistic(&samples, at(40), Statistic::Median), Some(15.0));
+        // Last less first, whichever way.
+        assert_eq!(statistic(&three, at(40), Statistic::Change), Some(10.0));
+        let falling = [(at(0), 40.0), (at(10), 25.0)];
+        assert_eq!(statistic(&falling, at(40), Statistic::Change), Some(-15.0));
+        assert_eq!(statistic(&[], at(40), Statistic::Median), None);
+    }
+
+    #[test]
+    fn a_quarter_hour_and_a_quarter_start_on_the_home_clock() {
+        let zone = TimeZone::get("Europe/Brussels").expect("a zone");
+        let instant = |text: &str| text.parse::<Timestamp>().expect("an instant");
+        // 2026-08-14T10:37:20Z is 12:37:20 in Brussels (summer time).
+        let at = instant("2026-08-14T10:37:20Z");
+        assert_eq!(
+            period_start(Period::QuarterHour, at, &zone),
+            instant("2026-08-14T10:30:00Z")
+        );
+        // The quarter began on 1 July, at midnight in Brussels.
+        assert_eq!(
+            period_start(Period::Quarter, at, &zone),
+            instant("2026-06-30T22:00:00Z")
+        );
+        // January to March is the first; a December day is in the last.
+        assert_eq!(
+            period_start(Period::Quarter, instant("2026-03-31T12:00:00Z"), &zone),
+            instant("2025-12-31T23:00:00Z")
+        );
+        assert_eq!(
+            period_start(Period::Quarter, instant("2026-12-15T12:00:00Z"), &zone),
+            instant("2026-09-30T22:00:00Z")
+        );
     }
 
     #[test]

@@ -79,6 +79,10 @@ pub fn TriggerForm(
 ) -> impl IntoView {
     let home = expect_context::<Home>();
     let kind = trigger["type"].as_str().unwrap_or("state").to_owned();
+    // Started by another flow: nothing to pick here.
+    if kind == "called" {
+        return view! { <crate::calls::CalledTrigger /> }.into_any();
+    }
     let entity = trigger["entity"].as_str().unwrap_or_default().to_owned();
     let picked = match kind.as_str() {
         "startup" => STARTS_UP.to_owned(),
@@ -151,7 +155,7 @@ pub fn TriggerForm(
         _ => view! { <p class="muted">"This kind of trigger is edited as JSON below."</p> }
             .into_any(),
     };
-    view! { {what} {body} }
+    view! { {what} {body} }.into_any()
 }
 
 /// Whether an entity reports things happening (a button's presses) rather than a value that

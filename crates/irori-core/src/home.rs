@@ -498,6 +498,78 @@ impl Home {
         placed(&self.settings, &chosen, suggested)
     }
 
+    /// The room an entity is in: its own, else its device's.
+    fn room_of_entity(&self, id: &EntityId) -> Option<AreaId> {
+        let entity = self.entities.get(id)?;
+        entity.area_id.clone().or_else(|| {
+            entity
+                .device_id
+                .as_ref()
+                .and_then(|device| self.devices.get(device)?.area_id.clone())
+        })
+    }
+
+    /// The entity whose place decides who has `entity`: the one it follows with `room_of`, and
+    /// the one that follows in turn, or itself when it follows none. `None` when what it
+    /// follows is not in the home, or when they follow each other in a ring.
+    pub(crate) fn stands_for<'a>(&'a self, entity: &'a Entity) -> Option<&'a Entity> {
+        let mut at = entity;
+        for _ in 0..=self.entities.len() {
+            let followed = self
+                .entity_descriptions
+                .get(&at.id)
+                .and_then(|(_, described)| described.room_of.as_ref());
+            match followed {
+                None => return Some(at),
+                Some(followed) => at = self.entities.get(followed)?,
+            }
+        }
+        None
+    }
+
+    /// Puts each entity described with `room_of` in the room of the entity it names, now: a
+    /// helper showing a switch as a light goes where the switch is, and moves when it moves.
+    /// The core runs it after every change to the home, so moving a device, adding the followed
+    /// entity or removing it is followed at once. An entity that follows one that is not in the
+    /// home, or is in no room, is in no room.
+    pub fn follow_rooms(&mut self) -> Vec<Event> {
+        let mut followers: Vec<(EntityId, EntityId)> = self
+            .entity_descriptions
+            .iter()
+            .filter(|(id, _)| self.entities.contains_key(*id))
+            .filter_map(|(id, (_, described))| Some((id.clone(), described.room_of.clone()?)))
+            .collect();
+        followers.sort();
+        let mut moved: BTreeSet<EntityId> = BTreeSet::new();
+        // One follower may follow another: go round until nothing moves, at most once per
+        // follower, so a ring of them settles rather than spinning.
+        for _ in 0..followers.len() {
+            let mut any = false;
+            for (id, followed) in &followers {
+                let room = if followed == id {
+                    None
+                } else {
+                    self.room_of_entity(followed)
+                };
+                let entity = self.entities.get_mut(id).expect("filtered to the registry");
+                if entity.area_id != room {
+                    entity.area_id = room;
+                    moved.insert(id.clone());
+                    any = true;
+                }
+            }
+            if !any {
+                break;
+            }
+        }
+        moved
+            .into_iter()
+            .map(|id| Event::EntityUpdated {
+                entity: self.entities[&id].clone(),
+            })
+            .collect()
+    }
+
     /// What an entity is called: the name a person gave it, else the one its protocol
     /// reports, else its device's name — which it goes on following.
     fn name_for_entity(&self, id: &EntityId, device_id: Option<&DeviceId>) -> Name {
@@ -928,12 +1000,21 @@ impl Home {
                     self.reported_entity_names.remove(&id);
                 }
             }
-            if self
+            let before_described = self
                 .entity_descriptions
-                .insert(id.clone(), described.clone())
+                .insert(id.clone(), described.clone());
+            // It no longer follows another's room: it is in none until it says otherwise.
+            if before_described
                 .as_ref()
-                != Some(&described)
+                .is_some_and(|(_, old)| old.room_of.is_some())
+                && described.1.room_of.is_none()
             {
+                self.entities
+                    .get_mut(&id)
+                    .expect("keys and entities agree")
+                    .area_id = None;
+            }
+            if before_described.as_ref() != Some(&described) {
                 self.known.changed(known::Record::Entity(id.clone()));
             }
             self.known
@@ -1887,6 +1968,7 @@ mod tests {
         caps: Capabilities,
     ) -> EntityDescription {
         EntityDescription {
+            room_of: None,
             table: None,
             description: None,
             unique_id: uid(unique),
@@ -1947,6 +2029,7 @@ mod tests {
     /// A light that asks for the lamp's id, from another device.
     fn stranger() -> EntityDescription {
         EntityDescription {
+            room_of: None,
             suggested_object_id: Some("demo_lamp".parse().expect("valid")),
             ..entity("stranger-light", Some("Stranger"), None, dimmable())
         }
@@ -2527,6 +2610,7 @@ mod tests {
         };
         let id = EntityId::try_from("sensor.demo_lamp_signal").expect("valid");
         let described = EntityDescription {
+            room_of: None,
             entity_category: Some(irori_types::EntityCategory::Diagnostic),
             ..signal()
         };
@@ -3130,6 +3214,147 @@ mod tests {
             "no such room"
         );
         assert!(!sees(&rooms_of(&home, &[]), &lamp_id()), "no rooms at all");
+    }
+
+    /// An entity with no device that names another in `room_of` (a helper showing a switch as
+    /// a light) is in that one's room, for the owner's view and for a person's rooms, and it
+    /// moves when the device moves.
+    #[test]
+    fn an_entity_follows_the_room_of_the_one_it_names() {
+        let mut home = home_with_lamp();
+        let mut shown = entity("shown", Some("Shown lamp"), None, dimmable());
+        shown.room_of = Some(lamp_id());
+        home.describe_entity(&protocol(), ALL, shown.clone(), &stamp(0))
+            .expect("entity");
+        let helper = EntityId::try_from("light.shown_lamp").expect("valid");
+        assert!(home.follow_rooms().is_empty(), "the lamp is in no room yet");
+        assert_eq!(home.entities[&helper].area_id, None);
+
+        home.settle(Settings {
+            areas: vec![area("study", "Study"), area("hall", "Hall")],
+            devices: [(key("lamp"), in_room("study"))].into(),
+            ..Settings::default()
+        });
+        let moved = home.follow_rooms();
+        assert!(
+            matches!(&moved[..], [Event::EntityUpdated { entity }] if entity.id == helper),
+            "{moved:?}"
+        );
+        assert_eq!(
+            home.entities[&helper].area_id,
+            Some(area("study", "Study").id)
+        );
+        assert!(sees(&rooms_of(&home, &["study"]), &helper));
+        assert!(!sees(&rooms_of(&home, &["hall"]), &helper));
+        assert!(home.follow_rooms().is_empty(), "nothing more to move");
+
+        // The lamp's device moves to the hall, and the helper goes with it.
+        home.settle(Settings {
+            areas: vec![area("study", "Study"), area("hall", "Hall")],
+            devices: [(key("lamp"), in_room("hall"))].into(),
+            ..Settings::default()
+        });
+        home.follow_rooms();
+        assert_eq!(
+            home.entities[&helper].area_id,
+            Some(area("hall", "Hall").id)
+        );
+        assert!(sees(&rooms_of(&home, &["hall"]), &helper));
+
+        // Without the lamp, it is in no room.
+        home.remove_entity(&protocol(), &uid("lamp-light"))
+            .expect("removed");
+        home.follow_rooms();
+        assert_eq!(home.entities[&helper].area_id, None);
+
+        // Described again without `room_of`, it no longer follows anything.
+        home.describe_entity(
+            &protocol(),
+            ALL,
+            entity("lamp-light", None, Some("lamp"), dimmable()),
+            &stamp(0),
+        )
+        .expect("entity");
+        home.follow_rooms();
+        assert_eq!(
+            home.entities[&helper].area_id,
+            Some(area("hall", "Hall").id)
+        );
+        shown.room_of = None;
+        home.describe_entity(&protocol(), ALL, shown, &stamp(0))
+            .expect("entity");
+        home.follow_rooms();
+        assert_eq!(home.entities[&helper].area_id, None);
+    }
+
+    /// A device that only suggests a room is shown there but is in nobody's rooms, and neither
+    /// is what follows it: a person has the helper exactly when they have what it stands for,
+    /// before the room is saved and after.
+    #[test]
+    fn what_follows_a_suggested_room_is_in_it_only_once_it_is_saved() {
+        let mut home = Home::default();
+        let mut described = device("lamp", "Desk lamp");
+        described.suggested_area = Some(name("Study"));
+        home.describe_device(&protocol(), described)
+            .expect("device");
+        home.describe_entity(
+            &protocol(),
+            ALL,
+            entity("lamp-light", None, Some("lamp"), dimmable()),
+            &stamp(0),
+        )
+        .expect("entity");
+        // One that follows the lamp, one that follows that one, and two that follow each other.
+        for (unique, called, follows) in [
+            ("shown", "Shown lamp", "light.demo_lamp"),
+            ("again", "Shown again", "light.shown_lamp"),
+            ("ring-a", "Ring a", "light.ring_b"),
+            ("ring-b", "Ring b", "light.ring_a"),
+        ] {
+            let mut one = entity(unique, Some(called), None, dimmable());
+            one.room_of = Some(EntityId::try_from(follows).expect("valid"));
+            home.describe_entity(&protocol(), ALL, one, &stamp(0))
+                .expect("entity");
+        }
+        let light = |id: &str| EntityId::try_from(id).expect("valid");
+        let (shown, again) = (light("light.shown_lamp"), light("light.shown_again"));
+        let study = Some(area("study", "Study").id);
+
+        home.settle(Settings {
+            areas: vec![area("study", "Study")],
+            ..Settings::default()
+        });
+        home.follow_rooms();
+        assert_eq!(home.entities[&shown].area_id, study, "shown in the study");
+        let rooms = rooms_of(&home, &["study"]);
+        for id in [&lamp_id(), &shown, &again] {
+            assert!(!sees(&rooms, id), "{id}: only suggested");
+        }
+
+        home.settle(Settings {
+            areas: vec![area("study", "Study")],
+            devices: [(key("lamp"), in_room("study"))].into(),
+            ..Settings::default()
+        });
+        home.follow_rooms();
+        assert_eq!(home.entities[&shown].area_id, study);
+        let rooms = rooms_of(&home, &["study"]);
+        for id in [&lamp_id(), &shown, &again] {
+            assert!(sees(&rooms, id), "{id}: saved");
+        }
+        assert!(!sees(&rooms, &light("light.ring_a")), "a ring is nowhere");
+    }
+
+    /// `room_of` is for an entity with no device: one on a device is in the device's room.
+    #[test]
+    fn an_entity_on_a_device_cannot_follow_another_room() {
+        let mut home = home_with_lamp();
+        let mut on_device = entity("second", Some("Second"), Some("lamp"), dimmable());
+        on_device.room_of = Some(lamp_id());
+        assert!(
+            home.describe_entity(&protocol(), ALL, on_device, &stamp(0))
+                .is_err()
+        );
     }
 
     /// A floor is theirs to see when one of their rooms is on it, and not otherwise.

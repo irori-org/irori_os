@@ -78,6 +78,10 @@ enum Widget {
     Sources,
     /// The switch shown as something else.
     Switch,
+    /// One entity of a kind, with what to write when there's none.
+    OneOf(EntityKind, &'static str),
+    /// Entities of a kind, as a list.
+    ListOf(EntityKind, &'static str),
     /// The things a choice can be.
     Options,
     /// Which of those it starts as.
@@ -142,6 +146,8 @@ impl Field {
                 | Widget::Members
                 | Widget::Sources
                 | Widget::Switch
+                | Widget::OneOf(..)
+                | Widget::ListOf(..)
                 | Widget::Options
                 | Widget::Week
                 | Widget::OnOff
@@ -158,7 +164,7 @@ const SOURCE: Field = field(
 );
 const SOURCE_FIELD: Field = field("field", "Reading", Widget::SourceField);
 
-pub(crate) const HELPER_KINDS: [HelperKind; 22] = [
+pub(crate) const HELPER_KINDS: [HelperKind; 23] = [
     HelperKind {
         table: "toggles",
         word: "Toggle",
@@ -437,8 +443,8 @@ pub(crate) const HELPER_KINDS: [HelperKind; 22] = [
         table: "meters",
         word: "Meter",
         prefix: "meter",
-        about: "The increase of a counter, such as an energy total, in the current hour, day, \
-         week, month or year.",
+        about: "The increase of a counter, such as an energy total, in the current quarter hour, \
+         hour, day, week, month, quarter or year.",
         example: "Energy today",
         shelf: Shelf::Worked,
         start: r#"{"every": "day"}"#,
@@ -448,10 +454,12 @@ pub(crate) const HELPER_KINDS: [HelperKind; 22] = [
                 "every",
                 "Starts again every",
                 Widget::Pick(&[
+                    ("quarter_hour", "15 minutes"),
                     ("hour", "Hour"),
                     ("day", "Day"),
                     ("week", "Week"),
                     ("month", "Month"),
+                    ("quarter", "Quarter"),
                     ("year", "Year"),
                 ]),
             ),
@@ -486,7 +494,7 @@ pub(crate) const HELPER_KINDS: [HelperKind; 22] = [
         table: "statistics",
         word: "Statistic",
         prefix: "statistics",
-        about: "A reading's average, least or most over the last while.",
+        about: "A reading's average, least, most, median or change over the last while.",
         example: "Average outside temperature",
         shelf: Shelf::Worked,
         start: r#"{"of": "mean", "over": 3600}"#,
@@ -496,7 +504,13 @@ pub(crate) const HELPER_KINDS: [HelperKind; 22] = [
             field(
                 "of",
                 "Its",
-                Widget::Pick(&[("mean", "Average"), ("min", "Least"), ("max", "Most")]),
+                Widget::Pick(&[
+                    ("mean", "Average"),
+                    ("min", "Least"),
+                    ("max", "Most"),
+                    ("median", "Median"),
+                    ("change", "Change"),
+                ]),
             ),
             field("over", "Over the last", Widget::Seconds),
         ],
@@ -562,6 +576,50 @@ pub(crate) const HELPER_KINDS: [HelperKind; 22] = [
                 "calibration_factor",
                 "Calibration: room less outside, over spot less outside",
                 Widget::Number("2"),
+            ),
+        ],
+    },
+    HelperKind {
+        table: "room_thermostats",
+        word: "Room thermostat",
+        prefix: "roomthermostat",
+        about: "One thermostat for a room's radiator valves, steered by a sensor in the room: \
+                each valve's target is corrected by how much warmer it reads than the room. \
+                The valves turn off while a window is open, and a heater switch follows their \
+                demand. Home Assistant's Better Thermostat.",
+        example: "Living room heating",
+        shelf: Shelf::Worked,
+        start: r#"{"valves": [], "windows": [], "min_interval": 600, "window_delay": 30}"#,
+        fields: &[
+            field(
+                "valves",
+                "Radiator valves",
+                Widget::ListOf(EntityKind::Climate, "Add a valve"),
+            ),
+            field(
+                "room_temperature",
+                "Room temperature",
+                Widget::OneOf(EntityKind::Sensor, "Pick a temperature sensor"),
+            ),
+            field(
+                "windows",
+                "Windows that turn it off while open",
+                Widget::ListOf(EntityKind::BinarySensor, "Add a window or door"),
+            ),
+            field(
+                "heater",
+                "Heater switch",
+                Widget::OneOf(EntityKind::Switch, "None"),
+            ),
+            field(
+                "min_interval",
+                "Minimum time between target changes sent to a valve",
+                Widget::Seconds,
+            ),
+            field(
+                "window_delay",
+                "How long a window stays open before the heating goes off",
+                Widget::Seconds,
             ),
         ],
     },
@@ -932,6 +990,26 @@ fn setting(draft: Draft, field: Field) -> AnyView {
                 />
             }
             .into_any()
+        }
+        Widget::OneOf(kind, placeholder) => {
+            let choices = Signal::derive(move || {
+                live.home
+                    .with(|home| entity_choices(home, |entity| entity.id.kind() == kind, &[]))
+            });
+            view! {
+                <Combo
+                    choices=choices
+                    value=Signal::derive(move || draft.text(key))
+                    pick=Callback::new(move |picked: String| draft.put(key, Some(json!(picked))))
+                    placeholder=placeholder
+                />
+            }
+            .into_any()
+        }
+        Widget::ListOf(kind, placeholder) => {
+            picked(draft, key, placeholder, move |entity: &Entity| {
+                entity.id.kind() == kind
+            })
         }
         Widget::Options => options(draft),
         Widget::OptionPick => {
@@ -1519,13 +1597,21 @@ const SETTLE_MS: u64 = 350;
 /// Making a helper: the kind, what it needs, what it will be, and the assistant to ask. Outside
 /// the list, so what's being typed survives the list redrawing (ROADMAP D33).
 #[component]
-pub(crate) fn HelperBuilder(#[prop(into)] on_added: Callback<()>) -> impl IntoView {
+pub(crate) fn HelperBuilder(
+    #[prop(into)] on_added: Callback<()>,
+    /// Filled in to begin with, as the assistant fills it: `{"kind", "name", "settings"}`.
+    #[prop(optional)]
+    start: Option<Value>,
+) -> impl IntoView {
     let live = expect_context::<crate::Live>();
     let assistant = expect_context::<crate::Assistant>();
     let draft = Draft {
         kind: RwSignal::new(None),
         value: RwSignal::new(Map::new()),
     };
+    if let Some(start) = &start {
+        draft.take(start);
+    }
     let mode = RwSignal::new(Mode::Form);
     // What's typed as JSON and not yet set out again: while there is some, the box shows it as
     // typed rather than redrawing it under the caret.

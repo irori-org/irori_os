@@ -280,6 +280,7 @@ bind = "0.0.0.0:8480"
 bind_fallback = "127.0.0.1:8481"  # optional: where to listen if bind is already taken
 allow_unauthenticated_lan = true
 tls = true                    # serve over https; see below
+terminal = "local"            # "local" (default), "any", or "off"; see below
 log_level = "info"            # error, warn, info, debug, trace
 data = "/var/lib/irori"       # relative paths are relative to this directory
 
@@ -303,6 +304,13 @@ A command-line flag, or its environment variable, wins over the file, and the fi
 default. `[server]` is read at startup; changing it while Irori runs logs that a restart is
 needed. `[extensions] disabled` applies while Irori runs: naming an extension stops it, removing
 it starts it again.
+
+`terminal` says from where an owner can open the terminal in the page: a shell that runs as
+Irori's user account (`root` in the container images). `"local"`, the default, permits it only
+from the Irori machine or over HTTPS. `"any"` also permits it over plain HTTP, where anyone on
+the network can read the keys that you type, including your password. `"off"` removes it. A
+reverse proxy on the Irori machine makes every visitor look local. If you use one without HTTPS,
+set `"off"`. The terminal works on macOS and Linux only.
 
 `[updates] check` is whether Irori looks for a newer release of itself on its own: once after
 it starts and twice a day, one request to GitHub that says nothing about the home. It is the
@@ -412,15 +420,48 @@ no template helper.
 |---|---|---|---|
 | `[groups.<id>]` | `<kind>.<id>` | `kind` (`light`, `switch`, `fan`, `cover`, `binary_sensor`, `sensor`), `members`, `all`, `of` (sensors: as `[combined]`) | On while any member is (every one, with `all`); a call to it goes to each member |
 | `[combined.<id>]` | `sensor.<id>` | `sources` (sensors or numbers), `of` (`mean`, `median`, `min`, `max`, `range`, `sum`, `last`; `mean` if left out) | Their readings as one, in the first source's unit. `last` is whichever changed most recently |
-| `[switch_as.<id>]` | `<as>.<id>` | `switch`, `as` (`light`, `fan`, `cover`, `valve`, `lock`, `siren`), `invert` | A switch shown as what it powers. On is on, open, sounding or locked (off, with `invert`). Turning on, opening or locking it turns the switch on, and the opposite turns it off; anything else (a brightness, a position) is refused. The switch stays an entity of its own |
+| `[switch_as.<id>]` | `<as>.<id>` | `switch`, `as` (`light`, `fan`, `cover`, `valve`, `lock`, `siren`), `invert` | A switch shown as what it powers. On is on, open, sounding or locked (off, with `invert`). Turning on, opening or locking it turns the switch on, and the opposite turns it off. Anything else (a brightness, a colour, a position) is refused. It is in the switch's room, so a room's lights include it. The switch stays an entity of its own |
 | `[thresholds.<id>]` | `binary_sensor.<id>` | `source`, `field`, `above`, `below`, `hysteresis` | On while the reading is past the line, or between the two |
 | `[trends.<id>]` | `binary_sensor.<id>` | `source`, `field`, `direction` (`rising`, `falling`), `by`, `over` (seconds) | On while it changed by at least `by` over the last `over` |
-| `[meters.<id>]` | `sensor.<id>` | `source`, `every` (`hour`, `day`, `week`, `month`, `year`) | What a counting reading went up by since the period began on the home's clock; a device's count starting again is followed. Kept through restarts |
+| `[meters.<id>]` | `sensor.<id>` | `source`, `every` (`quarter_hour`, `hour`, `day`, `week`, `month`, `quarter`, `year`) | What a counting reading went up by since the period began on the home's clock; a device's count starting again is followed. Kept through restarts |
 | `[integrals.<id>]` | `sensor.<id>` | `source`, `field`, `per` (`second`, `minute`, `hour`) | The area under the reading, trapezoid by trapezoid: W into Wh. Kept through restarts |
 | `[derivatives.<id>]` | `sensor.<id>` | `source`, `field`, `per`, `over` | How fast it changes, per `per`, over the last `over` seconds |
-| `[statistics.<id>]` | `sensor.<id>` | `source`, `field`, `of` (`mean`, `min`, `max`), `over` | Over the last `over` seconds; the mean counts each reading for as long as it held |
+| `[statistics.<id>]` | `sensor.<id>` | `source`, `field`, `of` (`mean`, `min`, `max`, `median`, `change`), `over` | Over the last `over` seconds; the mean counts each reading for as long as it held, the median is the middle reading, and the change is the last reading less the one the window started from |
 | `[history.<id>]` | `sensor.<id>` | `source`, `is` (`true`, `false` or a text), `measure` (`time` in hours, `count`, `ratio` in %), `over` | Since midnight at home, or over the last `over` seconds |
 | `[mould_risk.<id>]` | `sensor.<id>` | `indoor_temperature`, `indoor_humidity`, `outdoor_temperature`, `calibration_factor` (1 or more) | The relative humidity, in %, at the coldest spot of an outside wall: the room's air cooled to it without losing water (the Magnus formula). The spot is `outdoor + (indoor − outdoor) / calibration_factor`, the factor measured once on a cold day. From about 70 % mould can grow. Home Assistant's mould indicator |
+| `[room_thermostats.<id>]` | `climate.<id>` | `valves` (climate entities), `room_temperature` (a sensor in °C), `windows` (binary sensors, on while open), `heater` (a switch), `min_interval` (seconds; 600 if left out), `window_delay` (seconds; 30 if left out) | One thermostat for a room's radiator valves, off or heat with one target (5 to 30 °C, kept through restarts). It acts on its own, unlike the others: see below. Home Assistant's Better Thermostat |
+
+**A room thermostat steers its valves itself.** A radiator valve measures the air right beside
+the radiator, which is warmer than the room. The room thermostat sets each valve to the target
+plus how much warmer the valve reads than the room sensor, rounded to the valve's step and kept
+within its range. So the room, not the radiator, reaches the target.
+
+- **Batteries.** A valve's target is sent only when the wanted target is three quarters of a step
+  or more from the valve's (so readings on a rounding edge don't move it back and forth), and a
+  correction (the room's reading moving) at most once per `min_interval` per valve. A target a
+  person sets goes at once, and so does a correction that replaces one worked out from a reading
+  not reported since Irori started (it may have been older than the others). The same write is
+  not sent again within a minute, while the valve has not reported it yet.
+- **Windows.** While any window is open, the valves are turned off at once and the heater with
+  them, and the thermostat's `problem` names the window. When all are closed, the valves heat
+  again. A window counts only once it has been open `window_delay` (30 seconds unless
+  said; acted on within a minute), so a door walked through doesn't wake the valves. A target set while a
+  window is open goes when it closes.
+- **Heater.** The heater switch is on while the thermostat heats and a valve asks for heat: its
+  `hvac_action` says heating, or, for a valve that doesn't say, the room is 0.3 °C or more below
+  the target. Several room thermostats can name one heater: it is on while any of them asks, and
+  off once none does. It is switched at most once a minute, whichever room it is for.
+- **A heater let go of.** When the last thermostat with a heater is deleted, or given another
+  heater, Irori turns the old one off, trying again until it says it is off, and then leaves it to
+  people. The valves are left as they were set, and go on by their own sensors. While the helpers
+  don't run (Irori is stopped, or `helpers.toml` has a mistake in it) nothing is switched, so a
+  heater stays as it was: a boiler needs its own safety limits.
+- **No room reading.** While the room sensor is unavailable or has no number, the valves get the
+  plain target and keep the room by their own sensors, as they would without this helper; the
+  `problem` says so. A correction already sent is taken back as soon as the valve has had a minute
+  to report it, without waiting `min_interval`. A valve that can't be reached, or is no longer in
+  the home, is left alone, named, and asks for no heat. A valve can be in one room thermostat only.
+- **Off.** Turned off, it turns the valves and the heater off.
 
 Windows are a week at most. Helpers that read each other in a ring are refused, naming the
 ring. Their unit follows the source's where it has one (`Wh` from `W`, `°C/h`).
@@ -635,7 +676,8 @@ read by the assistant in the `irori` binary, not by the shared loader in `irori-
 file that does not parse is logged and treated as absent.
 
 ```toml
-mode = "off"            # "off", "local", or "cloud"
+mode = "off"            # the default connection: "off", "local", "cloud", or "subscription"
+connections = []        # the connections that are set up, such as ["local", "cloud"]
 instructions = ""       # what the assistant is told to keep to, in your words; left out when empty
 
 [local]
@@ -646,7 +688,34 @@ context = 4096          # tokens of conversation the model is loaded with room f
 preset = "openai"       # "openai", "anthropic", "grok", or "compatible"
 base_url = "https://api.openai.com/v1"
 model = ""
+
+[subscription]
+model = ""              # a Claude Code alias such as "sonnet", or a full name; empty is its default
 ```
+
+You can set up one connection of each type: a model on this machine, a cloud model and Claude
+Code. `connections` lists them. `mode` names the default one. A file with no `connections` has
+one set-up connection, the one in `mode`. `mode = "off"` turns the assistant off and empties the
+list. The settings of each connection stay, so that each one can be set up again, one at a time.
+
+Each chat has a list to select the connection, when more than one is set up, and a list to select
+the effort, when the model has effort levels. The browser keeps the two selections. Everyone who
+can ask a question can use each set-up connection, which includes a cloud model that costs you
+money. When the selected connection is not ready, the question fails with the reason. Irori never
+sends it to a different connection, so a question meant for this machine does not leave the
+house. With no effort selected, Irori sends no effort and the model uses its own default.
+Irori knows the effort levels of these models:
+
+| Connection | Effort levels |
+|---|---|
+| Claude Code | `low`, `medium`, `high`, `xhigh`, `max` |
+| `anthropic` | the levels that Anthropic reports for the model |
+| `grok` | `low`, `medium`, `high` for Grok 4.5 to 4.7; `low`, `medium` for Grok 4.3 |
+| Ollama | the levels that Ollama reports for the model; most small models have none |
+| `openai`, `compatible` | none |
+
+With an effort selected, an Anthropic answer can be up to 16000 tokens long, because thinking is
+part of that length.
 
 `local.tag` is a name Ollama already understands (`qwen3:1.7b`, any other tag from the
 Ollama library, or `hf.co/<user>/<repo>` for a GGUF on Hugging Face). The address of a model's
@@ -660,11 +729,37 @@ installed yourself is used as it is and never removed. Unpacking needs `tar`, an
 Linux. A tag that is larger than the free memory on the machine can be downloaded and still
 not be used.
 
+The `subscription` connection sends questions to Claude Code, the `claude` program, on the Irori
+machine. Claude Code is signed in to your Claude plan. Irori starts the program and reads its
+output. Irori does not read, copy or keep the Claude sign-in. Irori does not connect to
+Anthropic. Irori turns off the tools of Claude Code. It describes its own tools in the prompt and
+runs them itself, with the same permission checks as for other models. Each round starts one
+`claude -p` process. The process saves no session and starts in the empty `claude/` folder of the
+data directory. Irori removes `ANTHROPIC_API_KEY` and similar variables from its environment, so
+that your plan pays and not an API key. The question goes to standard input.
+
+Irori looks for `claude` in `IRORI_CLAUDE_PATH` if that variable is set, and then nowhere else. If
+it is not set, Irori looks in the search path, then in `~/.local/bin` and `~/.claude/local`. You
+need version 2.1.248 or later. You sign in yourself with `claude auth login`, in Irori's terminal
+or in another terminal. Settings shows one of these states: not found, too old, not signed in, or
+ready. If Irori does not find Claude Code, Settings can install it. Settings first shows the
+steps. After you confirm, Irori downloads `https://claude.ai/install.sh` and runs it with `bash`.
+The installer puts Claude Code in `.local/bin` of the Irori user account. This works on macOS and
+Linux only.
+
+These limits apply. You cannot draw a floor from a picture or a PDF, because Irori sends only
+text. Claude Code must be on the Irori machine. You cannot set sampling parameters. In Docker,
+Claude Code must be in the image or in a volume. You must sign in as the Irori user account. The
+sign-in is lost if you replace the container, unless you keep the home folder of that account.
+Use this mode only for yourself. The Anthropic terms for your plan apply, and so do its usage
+limits.
+
 `local.context` is how many tokens the model holds at once: the picture of the home it is
 handed, the conversation so far, and its answer. It is between 2048 and 262144, and a model is
 never loaded with more than it says it was made for. The memory a model takes once loaded
-grows with it, and so does how much of the home and of the conversation a model on this
-machine is handed, which is cut to fit 4096 tokens otherwise. Changing it while the model is
+grows with it. A model on this machine is handed the same as a cloud model: the same picture
+of the home, the same tools, and the same conversation. What does not fit in its context is
+dropped from the start by Ollama, so a small context suits only short questions. Changing it while the model is
 in memory loads the model again, and is refused, with nothing written, if it would no longer
 fit. After each answer Irori keeps how many tokens that answer took (the provider's own
 count, or about four characters a token where it gives none), and a chat shows it: as a share

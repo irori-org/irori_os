@@ -116,8 +116,7 @@ xtask/         repository automation (`cargo xtask …`)
 
 ## AI-assisted work
 
-AI-assisted contributions are welcome. You remain the author: you've read every line you
-submit, you can explain it in review, and you've run the checks yourself. Large amounts of
+AI-assisted contributions are welcome. You remain the author and bear the responsibility of the change. Large amounts of
 generated code that nobody has checked will be closed. The rules above apply the same way:
 an assistant doesn't get to skip or weaken a test either.
 

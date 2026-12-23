@@ -712,7 +712,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
             }
             let Window { id, from, to } = params(raw)?;
             let flow = service.flow_or_draft(&id, None)?;
-            let mut changes: Vec<_> = history(service, &flow, from)
+            let mut changes: Vec<_> = history(service, &flow, &[], from)
                 .await?
                 .into_values()
                 .flatten()
@@ -749,22 +749,29 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
                 let states = service
                     .view(flow.owner.as_ref())?
                     .states(service.engine.states());
-                answer(sim::dry_run(
+                // The flows it runs run dry with it.
+                let callees = service.callees_of(&flow);
+                answer(sim::dry_run_with(
                     &flow,
                     &request.trigger,
                     states,
                     &request.overrides,
                     service.engine.place().cloned(),
                     at,
+                    sim::With {
+                        callees: &callees,
+                        inputs: request.inputs,
+                    },
                 )?)
             } else {
                 let run_id = service
                     .engine
-                    .fire_by(
+                    .fire_with(
                         &request.id,
                         &request.trigger,
                         Some(TestKind::Live),
                         who.by(),
+                        request.inputs,
                         at,
                     )?
                     .ok_or("the flow's mode did not start a run: a run is already active")?;
@@ -790,7 +797,8 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
             };
             let to = now();
             let window = a_day_before(to);
-            let history = history(service, &flow, window).await?;
+            let callees = service.callees_of(&flow);
+            let history = history(service, &flow, &callees, window).await?;
             let states = service
                 .view(flow.owner.as_ref())?
                 .states(service.engine.states());
@@ -813,12 +821,13 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
                 .flatten()
                 .max()
                 .unwrap_or(window);
-            let (would, changes) = sim::backtest(
+            let (would, changes) = sim::backtest_with(
                 &flow,
                 &history,
                 &states,
                 service.engine.place().cloned(),
                 to,
+                &callees,
             );
             answer(Backtest {
                 from,
@@ -923,7 +932,11 @@ pub fn finish_fetched(service: &mut Service, fetched: home_assistant::Fetched) {
             setup,
             asked,
         } => {
-            let result = bring_over(service, &list, &automation, setup, asked);
+            let result = if request.method == home_assistant::CHECK {
+                check(service, &list, &automation, setup)
+            } else {
+                bring_over(service, &list, &automation, setup, asked)
+            };
             request.answer(Ok(result));
         }
     }
@@ -1047,6 +1060,81 @@ pub fn restore_or_forget(service: &mut Service, request: AppRequest) {
     crate::twin::give_back(service, entity_id, Some(request), done);
 }
 
+/// Translates one automation as bringing it over would, and writes nothing. The answer says how
+/// it stands (`status`):
+///
+/// - `added`: a flow was brought over from it before (`flow`);
+/// - `ready`: it would come over as it is;
+/// - `needs_devices`: it would, once the devices it uses are added;
+/// - `waiting`: it waits only for devices and for work under way in Irori (a script, say);
+/// - `refused`: something in it can't be done by a flow yet;
+/// - `unreadable`: Home Assistant keeps no setup of it, or it could not be read.
+///
+/// With every reason (`reasons`) and every Home Assistant entity it names, each with what it
+/// matched in Irori (`entities`).
+fn check(
+    service: &Service,
+    list: &Value,
+    automation: &home_assistant::Listed,
+    setup: Result<Value, String>,
+) -> Value {
+    let added = home_assistant::twin_of(service.store.flows(), automation);
+    let setup = match setup {
+        Ok(setup) => setup,
+        Err(why) => {
+            return json!({
+                "entity_id": automation.entity_id,
+                "status": "unreadable",
+                "reasons": [{ "why": why }],
+                "entities": [],
+            });
+        }
+    };
+    let id = home_assistant::free_id(&automation.entity_id, |id| {
+        service.store.flow(id).is_some() || service.store.knows(id)
+    })
+    .unwrap_or_else(|_| RuleId::try_from("home_assistant_check").expect("an id"));
+    let home = home_assistant::Home::new(&service.registry, home_assistant::brought(list));
+    let (result, mut report) = home_assistant::translate_reporting(&setup, automation, id, &home);
+    let status = match result {
+        Ok(flow) => {
+            let errors: Vec<home_assistant::Reason> = service
+                .problems(&flow)
+                .into_iter()
+                .filter(Problem::is_error)
+                .map(|problem| home_assistant::Reason {
+                    why: problem.message,
+                    waits: None,
+                    device: false,
+                })
+                .collect();
+            if errors.is_empty() {
+                "ready"
+            } else {
+                report.reasons = errors;
+                "refused"
+            }
+        }
+        Err(home_assistant::NotTranslated::NeedsDevices(_)) => "needs_devices",
+        Err(home_assistant::NotTranslated::Untranslatable(_)) if automation.id.is_none() => {
+            "unreadable"
+        }
+        Err(home_assistant::NotTranslated::Untranslatable(_)) if report.only_waiting() => "waiting",
+        Err(home_assistant::NotTranslated::Untranslatable(_)) => "refused",
+    };
+    let mut answer = json!({
+        "entity_id": automation.entity_id,
+        "status": status,
+        "reasons": report.reasons_json(),
+        "entities": report.entities_json(),
+    });
+    if let Some(flow) = added {
+        answer["status"] = json!("added");
+        answer["flow"] = json!(flow);
+    }
+    answer
+}
+
 /// Brings one automation over, or says why not: `{ "flow": id }` (with `already` when it was
 /// brought over before), or `{ "untranslatable": [why, …] }`, and then nothing is written.
 /// Nothing is written either once the page has stopped waiting.
@@ -1159,6 +1247,7 @@ fn list(service: &Service, who: &Who) -> Vec<FlowSummary> {
                     .home_assistant
                     .as_ref()
                     .map(|twin| twin.entity_id.clone()),
+                callable: flow.callable.clone(),
             }
         })
         .collect()

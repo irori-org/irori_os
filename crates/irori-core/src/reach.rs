@@ -63,15 +63,23 @@ impl Rooms {
             })
             .map(|device| device.id.clone())
             .collect();
-        // An entity a person put in a room of its own is there; any other is where its device is.
+        // An entity a person put in a room of its own is there; any other is where its device
+        // is. One that follows another's room (`room_of`) is theirs exactly when that other one
+        // is: its own `area_id` is only the room it is shown in, which may be no more than what
+        // the followed device suggested.
         let entities = home
             .entities()
-            .filter(|entity| match &entity.area_id {
-                Some(room) => areas.contains(room),
-                None => entity
-                    .device_id
-                    .as_ref()
-                    .is_some_and(|device| devices.contains(device)),
+            .filter(|entity| {
+                let Some(entity) = home.stands_for(entity) else {
+                    return false;
+                };
+                match &entity.area_id {
+                    Some(room) => areas.contains(room),
+                    None => entity
+                        .device_id
+                        .as_ref()
+                        .is_some_and(|device| devices.contains(device)),
+                }
             })
             .map(|entity| entity.id.clone())
             .collect();

@@ -405,6 +405,7 @@ mod tests {
                 );
                 keys.push(entity.key);
                 let described = EntityDescription {
+                    room_of: None,
                     unique_id: UniqueId::try_from(format!("123:{}", entity.key)).expect("valid"),
                     name: Some(Name::try_from(entity.name).expect("valid")),
                     device_unique_id: Some(UniqueId::try_from("123").expect("valid")),

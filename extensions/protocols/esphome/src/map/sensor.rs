@@ -26,6 +26,7 @@ pub fn describe(
     entity: &ListEntitiesSensorResponse,
 ) -> Result<EntityDescription, ProtocolError> {
     Ok(EntityDescription {
+        room_of: None,
         table: None,
         description: None,
         unique_id: entity_id(device, EntityKind::Sensor, entity.key)?,
@@ -77,6 +78,7 @@ pub fn describe_text(
     entity: &ListEntitiesTextSensorResponse,
 ) -> Result<EntityDescription, ProtocolError> {
     Ok(EntityDescription {
+        room_of: None,
         table: None,
         description: None,
         unique_id: entity_id(device, "text_sensor", entity.key)?,

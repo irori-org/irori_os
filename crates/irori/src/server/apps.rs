@@ -281,7 +281,7 @@ fn serve(
 /// page is sandboxed however it was opened, and not only when the browser says it is opening a
 /// tab ([`opened_on_its_own`]): with an origin of its own, it is sent no cookie and can't ask
 /// the API for anything as the person signed in.
-fn page_csp(request: &HeaderMap) -> String {
+pub(super) fn page_csp(request: &HeaderMap) -> String {
     let own = request
         .get(header::HOST)
         .and_then(|host| host.to_str().ok())
@@ -291,7 +291,9 @@ fn page_csp(request: &HeaderMap) -> String {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
         })
-        .map(|host| format!(" http://{host}"))
+        // Both schemes: in an opaque-origin sandbox `'self'` matches nothing in some browsers,
+        // so the host is named as it is reached, plain or behind TLS.
+        .map(|host| format!(" http://{host} https://{host}"))
         .unwrap_or_default();
     format!(
         "default-src 'self'{own}; script-src 'self'{own} 'wasm-unsafe-eval'; \
@@ -309,7 +311,7 @@ fn page_csp(request: &HeaderMap) -> String {
 /// anything the person signed in may. So it isn't served that way. The browser says which it
 /// is (`Sec-Fetch-Dest`), and a page can't set or change that header. Anything that isn't a
 /// browser opening a tab (the frame, the page's own scripts and images, `curl`) is served.
-fn opened_on_its_own(request: &HeaderMap) -> bool {
+pub(super) fn opened_on_its_own(request: &HeaderMap) -> bool {
     request
         .get("sec-fetch-dest")
         .is_some_and(|dest| dest == "document")
@@ -331,7 +333,7 @@ fn locate(package: &std::path::Path, entry: &PackagePath, path: &str) -> Option<
     file.is_file().then_some(file)
 }
 
-fn content_type(file: &std::path::Path) -> &'static str {
+pub(super) fn content_type(file: &std::path::Path) -> &'static str {
     match file.extension().and_then(|e| e.to_str()).unwrap_or("") {
         "html" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
@@ -355,7 +357,10 @@ mod tests {
         request.insert(header::HOST, HeaderValue::from_static("192.168.1.20:8480"));
         let policy = page_csp(&request);
         assert!(
-            policy.contains("script-src 'self' http://192.168.1.20:8480 'wasm-unsafe-eval'"),
+            policy.contains(
+                "script-src 'self' http://192.168.1.20:8480 https://192.168.1.20:8480 \
+                 'wasm-unsafe-eval'"
+            ),
             "{policy}"
         );
         // The same sandbox as the shell's frame, whoever opens the page and however.

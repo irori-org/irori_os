@@ -171,6 +171,7 @@ pub fn helper(table: &str) -> &'static str {
         "statistics" => BARS,
         "history" => LOOKBACK,
         "mould_risk" => DROPLET,
+        "room_thermostats" => DIAL,
         _ => DOT,
     }
 }

@@ -144,6 +144,7 @@ fn unique(id: &str) -> Result<UniqueId, ProtocolError> {
 
 async fn describe(ctx: &ProtocolContext, reading: &Reading) -> Result<(), ProtocolError> {
     ctx.describe_entity(EntityDescription {
+        room_of: None,
         table: None,
         description: None,
         unique_id: unique(reading.id)?,
@@ -363,6 +364,7 @@ impl Own {
 
     async fn describe(&self, ctx: &ProtocolContext) -> Result<(), ProtocolError> {
         ctx.describe_entity(EntityDescription {
+            room_of: None,
             table: None,
             description: None,
             unique_id: own_id()?,
@@ -495,6 +497,7 @@ impl Extensions {
         for offered in offered {
             if !self.known.contains_key(&offered.id) {
                 ctx.describe_entity(EntityDescription {
+                    room_of: None,
                     table: None,
                     description: None,
                     unique_id: update_id(&offered.id)?,

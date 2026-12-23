@@ -17,6 +17,7 @@
 pub mod clipboard;
 pub mod color;
 pub mod combo;
+pub mod dashboard;
 pub mod entity_icon;
 pub mod json;
 pub mod message;

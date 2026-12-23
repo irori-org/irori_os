@@ -803,9 +803,16 @@ fn the_graph_is_checked_where_a_canvas_can_go_wrong() {
         },
         "wires": [["motion", "a"], ["a", "b"], ["b", "a"]]
     }));
+    // Going round with no way out is allowed (F1), but only the step limit would end it.
     let problems = validate::check(&circle, &registry());
     assert!(
-        problems.iter().any(|p| p.message.contains("circle")),
+        problems.iter().any(|p| p.severity == Severity::Warning
+            && p.message
+                .starts_with("these steps go round in a circle with no way out (a, b)")),
+        "{problems:#?}"
+    );
+    assert!(
+        problems.iter().all(|p| p.severity != Severity::Error),
         "{problems:#?}"
     );
 }
@@ -2135,6 +2142,16 @@ fn a_regular_users_flow_may_not_install_an_update_or_wait_for_an_event() {
             .iter()
             .all(|problem| !problem.is_error()),
         "an owner's may"
+    );
+    // The trigger does not fire, so the warning names what to use instead: buttons have event
+    // entities, and camera detections are binary sensors.
+    assert!(
+        validate::check_for(&waits, &home, true)
+            .iter()
+            .any(|problem| problem.message.contains("will not fire")
+                && problem.message.contains("event.* entity")
+                && problem.message.contains("binary sensor with to: true")),
+        "the warning names both state triggers"
     );
 }
 

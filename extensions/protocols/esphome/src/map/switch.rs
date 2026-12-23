@@ -16,6 +16,7 @@ pub fn describe(
     entity: &ListEntitiesSwitchResponse,
 ) -> Result<EntityDescription, ProtocolError> {
     Ok(EntityDescription {
+        room_of: None,
         table: None,
         description: None,
         unique_id: entity_id(device, EntityKind::Switch, entity.key)?,

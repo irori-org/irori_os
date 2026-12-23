@@ -76,6 +76,7 @@ pub fn describe(
         all
     };
     Ok(EntityDescription {
+        room_of: None,
         table: None,
         description: None,
         unique_id: entity_id(device, EntityKind::Climate, entity.key)?,

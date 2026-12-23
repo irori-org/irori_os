@@ -374,6 +374,7 @@ pub fn describe(setup: &Setup) -> Result<Described, String> {
         });
         if is_heater(object) {
             entities.push(EntityDescription {
+                room_of: None,
                 table: None,
                 description: Some(HEATER_ABOUT.to_owned()),
                 unique_id: heater_id(&setup.id, object)?,
@@ -387,6 +388,7 @@ pub fn describe(setup: &Setup) -> Result<Described, String> {
         }
         for reading in readings(object) {
             entities.push(EntityDescription {
+                room_of: None,
                 table: classes::reading_cell(object.eoj.class, reading),
                 description: classes::reading_about(object.eoj.class, reading.epc)
                     .map(str::to_owned),
@@ -421,6 +423,7 @@ pub fn describe(setup: &Setup) -> Result<Described, String> {
         }
         for setting in settings(object) {
             entities.push(EntityDescription {
+                room_of: None,
                 table: None,
                 description: Some(setting.about.to_owned()),
                 unique_id: setting_id(&setup.id, object, &setting)?,

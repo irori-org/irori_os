@@ -49,14 +49,19 @@ const MAX_ENTRIES: usize = 500_000;
 
 /// Top-level entries of the data directory that a backup leaves out: models and logs that are
 /// big or rebuilt, installed packages (fetched again for this machine's CPU), the CLI's pointer
-/// to a running server, and the backups and a restore waiting to happen.
+/// to a running server, the assistant's dashboard drafts (a draft is the chat's, not the home's),
+/// and the backups and a restore waiting to happen.
 const SKIPPED_DATA: &[&str] = &[
     "ollama",
     "ollama.log",
     "ollama.pid",
+    // Claude Code's empty working folder, and the installer's.
+    "claude",
+    "claude-install",
     "extensions",
     "cli.url",
     crate::server::SETUP_CODE_FILE,
+    crate::server::dashboards::DRAFTS,
     DEFAULT_DIR,
     PENDING,
     RESULT,

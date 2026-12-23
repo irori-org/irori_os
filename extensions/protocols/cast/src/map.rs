@@ -120,6 +120,7 @@ pub fn descriptions(found: &Found) -> Result<(DeviceDescription, EntityDescripti
         connections: Vec::new(),
     };
     let entity = EntityDescription {
+        room_of: None,
         table: None,
         description: None,
         unique_id: entity_id,

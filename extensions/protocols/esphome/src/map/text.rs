@@ -17,6 +17,7 @@ pub fn describe(
     // Irori holds at most 255 characters, as Home Assistant does.
     let max_length = entity.max_length.min(255);
     Ok(EntityDescription {
+        room_of: None,
         table: None,
         description: None,
         unique_id: entity_id(device, EntityKind::Text, entity.key)?,
