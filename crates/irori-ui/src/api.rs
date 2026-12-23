@@ -1940,7 +1940,7 @@ pub async fn entity_summary(
 }
 
 /// Whether a model can answer, and the fields the Settings card edits. The key itself is absent.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct AssistantStatus {
     pub ready: bool,
     pub mode: String,
@@ -1977,6 +1977,54 @@ pub struct AssistantStatus {
     pub instructions: String,
     #[serde(default)]
     pub instructions_max: usize,
+    /// The person's own Claude Code, as a way to answer.
+    #[serde(default)]
+    pub subscription: SubscriptionStatus,
+    /// The connections that are set up, which a chat chooses between.
+    #[serde(default)]
+    pub connections: Vec<Connection>,
+}
+
+/// One set-up way to answer: `local`, `cloud` or `subscription`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Connection {
+    pub id: String,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub cloud: bool,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+}
+
+/// How Claude Code stands on the machine Irori runs on.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct SubscriptionStatus {
+    /// `not_found`, `too_old`, `installed`, `not_signed_in`, `ready` or `broken`.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub problem: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub min_version: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub login_command: String,
+    #[serde(default)]
+    pub install_steps: Vec<String>,
+    #[serde(default)]
+    pub can_install: bool,
+    #[serde(default)]
+    pub terminal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -2190,9 +2238,17 @@ pub async fn assistant_ask(
     message: &str,
     plan: Option<&Floorplan>,
     attachment: Option<&Attachment>,
+    // The connection and effort the chat chose. `None` leaves each to Irori.
+    (connection, effort): (Option<String>, Option<String>),
     on: impl FnMut(Streamed),
 ) -> Result<(), String> {
     let mut body = serde_json::json!({ "scope": scope, "message": message });
+    if let Some(connection) = connection {
+        body["connection"] = connection.into();
+    }
+    if let Some(effort) = effort {
+        body["effort"] = effort.into();
+    }
     if let Some(plan) = plan {
         body["plan"] = serde_json::to_value(plan).map_err(|error| error.to_string())?;
     }
@@ -2251,6 +2307,58 @@ pub async fn assistant_install(mut on: impl FnMut(Progress)) -> Result<(), Strin
             });
         }
     })
+    .await
+}
+
+/// Trades the owner's password for a ticket that opens one terminal.
+pub async fn terminal_ticket(password: &str) -> Result<String, String> {
+    let response = post("/api/terminal")
+        .json(&serde_json::json!({ "password": password }))
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if !response.ok() {
+        return match checked(response).await {
+            Err(reason) => Err(reason),
+            Ok(()) => Err("Irori refused without a reason.".into()),
+        };
+    }
+    let answer: serde_json::Value = response.json().await.map_err(unreachable)?;
+    answer["ticket"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "Irori sent no terminal ticket.".to_owned())
+}
+
+/// Looks at Claude Code on the machine Irori runs on again, its sign-in included.
+pub async fn assistant_claude_check() -> Result<AssistantStatus, String> {
+    let response = post("/api/assistant/claude/check")
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if !response.ok() {
+        return match checked(response).await {
+            Err(reason) => Err(reason),
+            Ok(()) => Err("the server refused without a reason".into()),
+        };
+    }
+    response.json().await.map_err(unreachable)
+}
+
+/// Installs Claude Code with Anthropic's installer. `on` hears each line it prints.
+pub async fn assistant_claude_install(mut on: impl FnMut(String)) -> Result<(), String> {
+    stream(
+        "/api/assistant/claude/install",
+        &serde_json::json!({}),
+        |event| {
+            if let Streamed::Delta(line) = event
+                && let Ok(value) = serde_json::from_str::<serde_json::Value>(&line)
+            {
+                on(value["status"].as_str().unwrap_or_default().to_owned());
+            }
+        },
+    )
     .await
 }
 

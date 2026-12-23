@@ -39,6 +39,7 @@ mod handover;
 mod live;
 mod people;
 mod setup_code;
+mod terminal;
 
 /// The setup code's file in the data directory, which a backup leaves out.
 pub const SETUP_CODE_FILE: &str = setup_code::FILE;
@@ -99,6 +100,8 @@ struct Inner {
     /// Whether a model is ready, as anybody who is not an owner is told.
     #[cfg(feature = "assist")]
     readiness: crate::assistant::Readiness,
+    /// Tickets for the terminal, and how many are open.
+    terminals: terminal::Terminals,
 }
 
 impl AppState {
@@ -136,6 +139,7 @@ impl AppState {
             turns: crate::assistant::Turns::default(),
             #[cfg(feature = "assist")]
             readiness: crate::assistant::Readiness::default(),
+            terminals: terminal::Terminals::default(),
         }))
     }
 }
@@ -168,6 +172,10 @@ fn boot_id() -> String {
 }
 
 /// Says whether this server is serving over https, so its cookies are marked for https only.
+pub fn allow_terminal(access: irori_config::TerminalAccess) {
+    terminal::allow(access);
+}
+
 pub fn serve_cookies_over_tls(tls: bool) {
     auth::over_tls(tls);
 }
@@ -197,6 +205,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/home", get(home))
         .route("/api/command", post(command))
         .route("/api/ws", get(live::feed))
+        .route("/api/terminal", post(terminal::ticket))
+        .route("/api/terminal/ws", get(terminal::socket))
         .route("/api/extension", get(live::extension))
         .route("/api/tokens", get(tokens::list).post(tokens::create))
         .route("/api/tokens/{id}", axum::routing::delete(tokens::revoke))
@@ -314,6 +324,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/assistant/pull", post(assistant::pull))
         .route("/api/assistant/forget", post(assistant::forget))
         .route("/api/assistant/install", post(assistant::install))
+        .route("/api/assistant/claude/check", post(assistant::claude_check))
+        .route(
+            "/api/assistant/claude/install",
+            post(assistant::claude_install),
+        )
         .route("/api/assistant/uninstall", post(assistant::uninstall))
         .route("/api/assistant/log", get(assistant::model_log))
         .route("/api/assistant/load", post(assistant::load))
@@ -10795,6 +10810,16 @@ mod tests {
                         )
                             .into_response();
                     }
+                    // Says which effort it was asked for.
+                    if body["model"] == "grok-4.7" {
+                        let said = format!("effort={}", body["reasoning_effort"]);
+                        let line = serde_json::json!({"choices": [{"delta": {"content": said}}]});
+                        return (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            format!("data: {line}\n\ndata: [DONE]\n\n"),
+                        )
+                            .into_response();
+                    }
                     // A model that was never taught tools, and says so the way Ollama does.
                     if body["model"] == "no-tools" && !body["tools"].is_null() {
                         return (
@@ -12012,6 +12037,7 @@ mod tests {
                         "hello".into(),
                         None,
                         None,
+                        crate::assistant::Choice::default(),
                         tx,
                     )
                 })
@@ -12199,6 +12225,62 @@ mod tests {
             }
             let status = server.read("/api/assistant").await?;
             assert_eq!(status["local_context"], 8192);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn a_question_picks_its_connection_and_effort() -> anyhow::Result<()> {
+            async fn asked(server: &Server, extra: serde_json::Value) -> anyhow::Result<String> {
+                let mut body = serde_json::json!({ "scope": "general", "message": "Hello?" });
+                for (key, value) in extra.as_object().into_iter().flatten() {
+                    body[key] = value.clone();
+                }
+                let (_, bytes) = server
+                    .send(
+                        Request::post("/api/assistant/turns")
+                            .header("content-type", "application/json")
+                            .body(Body::from(serde_json::to_vec(&body)?))?,
+                    )
+                    .await?;
+                Ok(String::from_utf8(bytes)?)
+            }
+
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let mut config = configure(&base, "grok-4.7");
+            config["preset"] = "grok".into();
+            let (status, body) = server.json("PUT", "/api/assistant", config).await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["connections"][0]["id"], "cloud", "{body}");
+            assert_eq!(
+                body["connections"][0]["efforts"],
+                serde_json::json!(["low", "medium", "high"])
+            );
+
+            let plain = asked(&server, serde_json::json!({})).await?;
+            assert!(plain.contains("effort=null"), "{plain}");
+            let high = asked(
+                &server,
+                serde_json::json!({ "connection": "cloud", "effort": "high" }),
+            )
+            .await?;
+            assert!(high.contains("effort=\\\"high\\\""), "{high}");
+            let wrong = asked(&server, serde_json::json!({ "effort": "max" })).await?;
+            assert!(wrong.contains("does not have that effort"), "{wrong}");
+            let other = asked(&server, serde_json::json!({ "connection": "subscription" })).await?;
+            assert!(other.contains("is not set up"), "{other}");
+
+            // Taking away the only connection turns the assistant off.
+            let (status, body) = server
+                .json(
+                    "PUT",
+                    "/api/assistant",
+                    serde_json::json!({ "remove": "cloud" }),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["mode"], "off");
+            assert_eq!(body["connections"], serde_json::json!([]));
             Ok(())
         }
 
@@ -12402,6 +12484,7 @@ mod tests {
                 Some(serde_json::json!({ "url": "https://example.com/x.tar.gz" })),
             ),
             ("POST", "/api/assistant/install", None),
+            ("POST", "/api/assistant/claude/install", None),
             (
                 "POST",
                 "/api/areas",
@@ -12938,6 +13021,167 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (status, _, _) = ask(&app, "GET", "/api/home", None, Some(&cookie), false).await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    /// The same app, as reached from `address`.
+    fn reached_from(app: Router, address: &str) -> anyhow::Result<Router> {
+        let address: std::net::SocketAddr = address.parse()?;
+        Ok(app.layer(axum::Extension(axum::extract::ConnectInfo(
+            crate::tls::ClientAddr(address),
+        ))))
+    }
+
+    #[tokio::test]
+    async fn a_terminal_ticket_needs_an_owner_their_password_and_this_machine() -> anyhow::Result<()>
+    {
+        let server = Server::new(core())?;
+        let open = reached_from(server.app()?, "127.0.0.1:50000")?;
+        let password = |p: &str| Some(serde_json::json!({ "password": p }));
+        // Nobody is set up, so there is no password to ask for, and no shell.
+        let (status, _, _) = ask(&open, "POST", "/api/terminal", password("x"), None, true).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (app, cookie) = locked_home(&server).await?;
+        let right = password("correct horse");
+        let far = reached_from(app.clone(), "192.0.2.7:50000")?;
+        let near = reached_from(app.clone(), "127.0.0.1:50000")?;
+        let cookie = Some(cookie.as_str());
+        let (status, _, _) =
+            ask(&far, "POST", "/api/terminal", right.clone(), cookie, true).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, _) = ask(&near, "POST", "/api/terminal", right.clone(), None, true).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _, _) =
+            ask(&near, "POST", "/api/terminal", right.clone(), cookie, false).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "not from the page");
+        let (status, given, _) =
+            ask(&near, "POST", "/api/terminal", right.clone(), cookie, true).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(given["ticket"].as_str().map(str::len), Some(64));
+        for _ in 0..5 {
+            let (status, _, _) = ask(
+                &near,
+                "POST",
+                "/api/terminal",
+                password("battery staple"),
+                cookie,
+                true,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, _, _) = ask(&near, "POST", "/api/terminal", right, cookie, true).await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_ticket_opens_a_shell_one_time() -> anyhow::Result<()> {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::tungstenite::Message;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+        let server = Server::new(core())?;
+        let (app, cookie) = locked_home(&server).await?;
+        let app = reached_from(app, "127.0.0.1:50000")?;
+        let (_, given, _) = ask(
+            &app,
+            "POST",
+            "/api/terminal",
+            Some(serde_json::json!({ "password": "correct horse" })),
+            Some(&cookie),
+            true,
+        )
+        .await?;
+        let start = serde_json::json!({ "ticket": given["ticket"], "cols": 80, "rows": 24 });
+        let app_again = app.clone();
+        let address = listen(app).await?;
+        let request = |origin: bool| -> anyhow::Result<_> {
+            let mut request = format!("ws://{address}/api/terminal/ws").into_client_request()?;
+            request.headers_mut().insert("cookie", cookie.parse()?);
+            if origin {
+                request
+                    .headers_mut()
+                    .insert("origin", format!("http://{address}").parse()?);
+            }
+            Ok(request)
+        };
+        match tokio_tungstenite::connect_async(request(false)?).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            }
+            other => anyhow::bail!("expected a refusal with no origin, got {other:?}"),
+        }
+
+        let (mut socket, _) = tokio_tungstenite::connect_async(request(true)?).await?;
+        socket.send(Message::text(start.to_string())).await?;
+        socket
+            .send(Message::binary(b"echo irori-$((40+2)); exit\r".to_vec()))
+            .await?;
+        let mut seen = Vec::new();
+        while let Ok(Some(Ok(message))) =
+            tokio::time::timeout(Duration::from_secs(20), socket.next()).await
+        {
+            match message {
+                Message::Binary(bytes) => seen.extend_from_slice(&bytes),
+                Message::Text(text) if text.contains("exit") => break,
+                _ => {}
+            }
+        }
+        let seen = String::from_utf8_lossy(&seen);
+        assert!(
+            seen.contains("irori-42"),
+            "the shell ran the command: {seen}"
+        );
+
+        // Much more than the pty holds, sent at once: it must not stall the terminal.
+        let (_, given, _) = ask(
+            &app_again,
+            "POST",
+            "/api/terminal",
+            Some(serde_json::json!({ "password": "correct horse" })),
+            Some(&cookie),
+            true,
+        )
+        .await?;
+        let (mut big, _) = tokio_tungstenite::connect_async(request(true)?).await?;
+        let begin = serde_json::json!({ "ticket": given["ticket"], "cols": 80, "rows": 24 });
+        big.send(Message::text(begin.to_string())).await?;
+        let mut lines = b"cat > /dev/null\r".to_vec();
+        lines.extend(
+            "0123456789012345678901234567890123456789\r"
+                .repeat(5000)
+                .bytes(),
+        );
+        big.send(Message::binary(lines)).await?;
+        big.send(Message::binary(
+            b"\x04echo irori-$((50+5)); exit\r".to_vec(),
+        ))
+        .await?;
+        let mut tail = Vec::new();
+        while let Ok(Some(Ok(message))) =
+            tokio::time::timeout(Duration::from_secs(30), big.next()).await
+        {
+            match message {
+                Message::Binary(bytes) => tail.extend_from_slice(&bytes),
+                Message::Text(text) if text.contains("exit") => break,
+                _ => {}
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&tail).contains("irori-55"),
+            "the terminal still answers after a large paste"
+        );
+
+        let (mut again, _) = tokio_tungstenite::connect_async(request(true)?).await?;
+        again.send(Message::text(start.to_string())).await?;
+        let answer = tokio::time::timeout(Duration::from_secs(5), again.next()).await?;
+        assert!(
+            matches!(&answer, Some(Ok(Message::Text(text))) if text.contains("not valid")),
+            "a used ticket is refused: {answer:?}"
+        );
         Ok(())
     }
 
@@ -14895,6 +15139,8 @@ mod tests {
         ("GET", "/api/home", Filtered),
         ("POST", "/api/command", Hidden),
         ("GET", "/api/ws", Socket),
+        ("POST", "/api/terminal", Run),
+        ("GET", "/api/terminal/ws", Run),
         ("GET", "/api/extension", Run),
         ("GET", "/api/tokens", Run),
         ("POST", "/api/tokens", Run),
@@ -14961,6 +15207,8 @@ mod tests {
         ("POST", "/api/assistant/pull", Run),
         ("POST", "/api/assistant/forget", Run),
         ("POST", "/api/assistant/install", Run),
+        ("POST", "/api/assistant/claude/check", Run),
+        ("POST", "/api/assistant/claude/install", Run),
         ("POST", "/api/assistant/uninstall", Run),
         ("GET", "/api/assistant/log", Run),
         ("POST", "/api/assistant/load", Run),

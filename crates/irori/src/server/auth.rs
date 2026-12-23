@@ -899,7 +899,7 @@ impl std::fmt::Debug for SignIn {
     }
 }
 
-fn too_many(wait: Duration) -> Response {
+pub(super) fn too_many(wait: Duration) -> Response {
     refused(
         StatusCode::TOO_MANY_REQUESTS,
         format!(
@@ -912,7 +912,7 @@ fn too_many(wait: Duration) -> Response {
 /// Whether `password` is the one `hash` was made from, worked out off the async runtime. With
 /// no hash to check against the work is done all the same, so how long the answer takes says
 /// nothing about whether there was one.
-async fn right_for(password: String, hash: Option<String>) -> bool {
+pub(super) async fn right_for(password: String, hash: Option<String>) -> bool {
     tokio::task::spawn_blocking(move || match hash {
         Some(hash) => right_password(&password, &hash),
         None => {

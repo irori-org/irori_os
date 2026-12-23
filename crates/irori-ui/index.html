@@ -1764,6 +1764,20 @@
     .about-form label > span { color: var(--muted); font: .7rem var(--mono); letter-spacing: .08em;
                                text-transform: uppercase; }
     .about-form input, .about-form textarea { padding: .45rem .6rem; resize: vertical; }
+    /* A choice list drawn like the fields around it, with its own arrow in place of the browser's. */
+    .about-form select {
+        appearance: none; -webkit-appearance: none; width: 100%; min-width: 0;
+        padding: .45rem 2rem .45rem .6rem; font: inherit; font-size: .9rem; color: var(--fg);
+        background: var(--bg)
+            linear-gradient(45deg, transparent 50%, var(--muted) 50%)
+            right .95rem center / .3rem .3rem no-repeat;
+        background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+                          linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+        background-position: right 1.1rem center, right .8rem center;
+        border: 1px solid var(--line); border-radius: .4rem; cursor: pointer;
+        transition: border-color var(--dur-fast); }
+    .about-form select:hover { border-color: color-mix(in srgb, var(--muted) 60%, var(--line)); }
+    .about-form select:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
 
     /* Found, and waiting for a person: a key to paste, a code to enter. */
     .waiting { border-color: var(--ember); }
@@ -3130,6 +3144,36 @@
     @keyframes dim { from { background: rgba(28, 23, 20, 0); } }
     @keyframes rise-in { from { opacity: 0; translate: 0 .75rem; scale: .98; } }
 
+    /* The terminal (terminal.rs). Dark in both themes: it is a window onto the machine, with
+       Irori's ink, paper and ember. */
+    .modal.wide:has(.terminal) { max-width: 56rem; }
+    .terminal-gate { display: flex; flex-direction: column; gap: .75rem; }
+    .terminal-gate label { display: flex; flex-direction: column; gap: .35rem; }
+    .terminal-gate label span { color: var(--muted); font: .65rem var(--mono);
+                                letter-spacing: .08em; }
+    .terminal-gate input { width: 100%; box-sizing: border-box; padding: .5rem .6rem;
+                           font: inherit; color: var(--fg); background: var(--sunk);
+                           border: 1px solid var(--line); border-radius: .4rem; }
+    .terminal { display: flex; flex-direction: column; gap: .6rem; min-width: 0;
+                --term-bg: #1c1714; --term-fg: #f3ede7;
+                --term-0: #3a322d; --term-1: #e0705a; --term-2: #9dbb6c; --term-3: #e8b25c;
+                --term-4: #7fa7d9; --term-5: #c99ac4; --term-6: #7cc0b4; --term-7: #d8d0c8;
+                --term-8: #8a7f76; --term-9: #f08b73; --term-10: #b5d383; --term-11: #f4c675;
+                --term-12: #9cc0ee; --term-13: #deb3d9; --term-14: #97d6ca; --term-15: #faf7f4; }
+    .terminal-screen { position: relative; height: min(56vh, 28rem); overflow: hidden;
+                       padding: 8px 10px; border-radius: .5rem; cursor: text;
+                       background: var(--term-bg); color: var(--term-fg);
+                       border: 1px solid var(--line); font: 13px/1.3 var(--mono); }
+    .terminal-screen:focus-within { border-color: var(--ember); }
+    .terminal-row { height: 1.3em; white-space: pre; overflow: hidden; }
+    .terminal-cursor { background: var(--ember); color: var(--term-fg); }
+    .terminal-ruler { position: absolute; visibility: hidden; white-space: pre; }
+    .terminal-input { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px;
+                      padding: 0; border: 0; opacity: 0; resize: none; }
+    .terminal-link { display: flex; align-items: center; gap: .6rem; min-width: 0; }
+    .terminal-link a { white-space: nowrap; }
+    .terminal-link span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
     /* Asking before something that can't be taken back. */
     .confirm p { margin: 0 0 .6rem; }
     .confirm-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
@@ -3595,6 +3639,20 @@
                          background: transparent; border: none; outline: none;
                          field-sizing: content; }
     .composer textarea::placeholder { color: var(--muted); }
+    /* Which connection answers, and how hard: small lists over the box. */
+    .chat-picks { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 .7rem .4rem; }
+    .chat-picks select {
+        appearance: none; -webkit-appearance: none; max-width: 100%; min-width: 0;
+        padding: .25rem 1.6rem .25rem .7rem; font: inherit; font-size: .78rem; color: var(--muted);
+        background-color: var(--bg); text-overflow: ellipsis;
+        background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+                          linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+        background-position: right .85rem center, right .6rem center;
+        background-size: .25rem .25rem; background-repeat: no-repeat;
+        border: 1px solid var(--line); border-radius: 1rem; cursor: pointer;
+        transition: color var(--dur-fast), border-color var(--dur-fast); }
+    .chat-picks select:hover { color: var(--fg); border-color: var(--ember); }
+    .chat-picks select:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
     /* A file to go with the question: a paperclip beside the box, and the file's name over it
        once one is chosen, which drops in the way anything arriving in the chat does. */
     .composer .attach { display: grid; place-items: center; width: 1.9rem; height: 1.9rem;
@@ -3641,11 +3699,11 @@
     .send.stop { background: var(--fg); color: var(--bg); }
 
     /* The Settings card. It folds like the others, and says beside its name how it is set. */
-    .assistant-card .modes { position: relative; display: grid; grid-template-columns: 1fr 1fr;
+    .assistant-card .modes { position: relative; display: grid; grid-template-columns: repeat(var(--n, 2), 1fr);
                              padding: 4px; margin: .9rem 0 1rem; background: var(--sunk);
                              border: 1px solid var(--line); border-radius: 999px; }
     .assistant-card .modes-thumb { position: absolute; top: 4px; bottom: 4px; left: 4px;
-                                   width: calc((100% - 8px) / 2); border-radius: 999px;
+                                   width: calc((100% - 8px) / var(--n, 2)); border-radius: 999px;
                                    background: var(--card); translate: calc(var(--at) * 100%) 0;
                                    box-shadow: 0 1px 3px rgb(0 0 0 / .14);
                                    transition: translate var(--dur-expressive) var(--ease-spring); }
@@ -3699,6 +3757,16 @@
                                 animation: pop var(--dur-layout) var(--ease-spring) backwards; }
     .assistant-models .needs { font: .75rem var(--mono); }
     .assistant-models .needs.tight { color: var(--warn); }
+    /* The connections a chat can use: one row each, the default marked. */
+    /* The tabs and what each sets up, in one box: everything after it is for every
+       connection, so it stands apart, with room between its sections. */
+    .assistant-setup { display: grid; gap: .9rem; padding: .9rem; border: 1px solid var(--line);
+                       border-radius: .8rem; background: color-mix(in srgb, var(--sunk) 45%, transparent); }
+    .assistant-setup > .label, .assistant-connections .label {
+        color: var(--muted); font: .7rem var(--mono); letter-spacing: .08em;
+        text-transform: uppercase; }
+    .assistant-connections { margin-top: 1.75rem; }
+    .assistant-models li .quiet-button { flex: none; }
     .assistant-memory { display: grid; gap: .3rem; font: .75rem var(--mono); color: var(--muted); }
     .assistant-memory .bar { height: .3rem; overflow: hidden; background: var(--sunk);
                              border-radius: 999px; }
@@ -3728,7 +3796,7 @@
     .chat-context.high .bar span { background: var(--warn); }
     .assistant-context { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
     .assistant-context input { width: 8rem; padding: .45rem .6rem; font-family: var(--mono); }
-    .assistant-instructions { margin-top: 1.1rem; padding-top: 1rem;
+    .assistant-instructions { margin-top: 1.75rem; padding-top: 1.5rem;
                               border-top: 1px solid var(--line); }
     .assistant-instructions textarea { width: 100%; min-height: 5.5rem; font: inherit;
                                        font-size: .9rem; line-height: 1.45; }
