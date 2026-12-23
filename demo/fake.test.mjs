@@ -668,6 +668,10 @@ test("the assistant fills in the helper builder", async () => {
     entities: ["binary_sensor.too_warm"],
   });
   assert.doesNotMatch(answer, /```|thresholds/);
+  // A thermostat is an entity, but not a number to compare with.
+  const again = await saying(helper("climate.thermostat"), helper("sensor.outside_temperature"));
+  await converse(again.window, "helpers", "Tell me when it is warm");
+  assert.match(again.asked[1].input.messages.at(-1).content, /climate\.thermostat is not saying a number/);
   assert.equal((await api(window, "GET", "/api/helpers")).body.length, 0);
 });
 

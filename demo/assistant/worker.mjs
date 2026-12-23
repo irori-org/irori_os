@@ -38,7 +38,8 @@ const KINDS = {
   helpers: {
     rules: `The person is in Irori's helper builder, making a helper: a value Irori keeps itself, or one it
 works out from other entities. Choose the kind and its settings for what they describe, with the
-entities below by their exact ids. Say in one or two sentences what it will do, and that they can
+entities below by their exact ids. A reading comes from a sensor: a thermostat, a light or a player
+is not a number. Say in one or two sentences what it will do, and that they can
 change anything before they press Create. Then fill in the builder with one block, which is not
 shown in the chat, so never mention JSON:
 \`\`\`helper
@@ -51,7 +52,8 @@ what they ask, say so, suggest the nearest one, and write no block.`,
   },
   plan: {
     rules: `${READING}
-The person is on the Floorplan page, and you can draw on the floor below. When asked to, say in a
+The person is on the Floorplan page, and you can draw on the floor below. When asked to, do it in
+this answer, without asking first: they can undo it. A new room needs both blocks below. Say in a
 few words what you drew and where, and that it is saved when they press Save. Then write one block,
 which is not shown in the chat, so never mention JSON:
 \`\`\`plan
@@ -62,14 +64,16 @@ centimetres along the wall to the middle of the opening, width, side left or rig
 far); trace_area (area: the id of a room, points: at least three corners); remove_wall (wall);
 remove_opening (wall, opening); remove_area (area). Whole centimetres, x right and y down: a room 4 m
 by 3 m is 400 by 300. Walls and openings are numbered from 1 as listed, and new walls are numbered
-on from the last. Draw a room as walls that share their corners exactly, and trace it on the same
+on from the last. For a door to a new room, add the wall that the two rooms share first, and put the
+door in it. Draw a room as walls that share their corners exactly, and trace it on the same
 corners. Draw beside what is there, not over it. You cannot move devices.
 A room has to exist before it is traced. To add rooms or floors, write this block before the plan
 block:
 \`\`\`rooms
-[{"op":"add_area","name":"Study"}, {"op":"add_floor","name":"Upstairs","level":1}]
+[{"op":"add_area","name":"Study"}]
 \`\`\`
-A new room's id is its name in lower case with _ for spaces: study. The block also takes
+A new room's id is its name in lower case with _ for spaces: study. Only when asked for a floor, the
+block also takes {"op":"add_floor","name":"Upstairs","level":1}. It takes
 {"op":"remove_area","area":"study"} and {"op":"remove_floor","floor":"attic"}, only when the person
 plainly asked: they are then asked to confirm.`,
     answer: 2_000,

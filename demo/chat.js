@@ -185,6 +185,7 @@ const demoChat = (relay, send, irori) => {
     return [
       `The floor \`${floor}\` as drawn. Whole centimetres; x runs right and y runs down the page.`,
       walls.length ? `Walls:\n${walls.join("\n")}` : "No walls are drawn.",
+      `The first wall you add is number ${walls.length + 1}, the second ${walls.length + 2}, and so on.`,
       `Rooms traced:\n${level.areas.map(({ area, points }) => `- ${room(area)}: ${points.map(at).join(" ")}`).join("\n") || "none"}`,
       `Rooms not traced yet: ${untraced.join(", ") || "none"}`,
       `Floors: ${home.floors.map(({ id, name, level: storey }) => `\`${id}\` (${name}, level ${storey})`).join(", ")}`,
@@ -414,6 +415,15 @@ Irori is free and open source, and keeps the home's data on the computer it runs
       const named = [settings.source, settings.switch, ...(settings.members ?? []), ...(settings.sources ?? [])];
       const missing = named.filter((id) => id && !home.entities.some((entity) => entity.id === id));
       if (missing.length) throw new Error(`these are not entities in the home: ${missing.join(", ")}`);
+      // A helper that can't be worked out now, such as a line on a thermostat, is of no use.
+      const shown = await helpers.answer("POST", `/api/helpers/${kind}/preview`, { ...settings, name });
+      const why = shown?.body?.states?.at(-1)?.attributes.problem;
+      if (why) {
+        const numbers = home.entities.filter(({ capabilities: { kind: is, unit } }) => is === "sensor" && unit === "°C")
+          .map((entity) => `- ${entity.id} (${entity.name}) in ${areaName(home, areaOf(home, entity))}`);
+        throw new Error(`the helper would have no value: ${why}. Choose another entity, in the room the person ` +
+          `named, and say which device it is. The temperatures are:\n${numbers.join("\n")}`);
+      }
       say({ step: "propose_helper" });
       say({ helper: { kind, name, settings, entities } });
     },
