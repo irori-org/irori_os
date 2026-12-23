@@ -2136,6 +2136,16 @@ fn a_regular_users_flow_may_not_install_an_update_or_wait_for_an_event() {
             .all(|problem| !problem.is_error()),
         "an owner's may"
     );
+    // The trigger does not fire, so the warning names what to use instead: buttons have event
+    // entities, and camera detections are binary sensors.
+    assert!(
+        validate::check_for(&waits, &home, true)
+            .iter()
+            .any(|problem| problem.message.contains("will not fire")
+                && problem.message.contains("event.* entity")
+                && problem.message.contains("binary sensor with to: true")),
+        "the warning names both state triggers"
+    );
 }
 
 // --- Across a restart (issue #93, flows.md §6.1) ---------------------------------------------

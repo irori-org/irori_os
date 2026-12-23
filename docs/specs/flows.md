@@ -207,8 +207,13 @@ Same meaning as rules.md §5, restated for what the engine watches:
   - Clocks going forward over a time skip it that day; going back over one fires it once, at the
     first (rules.md §5.2). A sun event that doesn't happen on a day is skipped.
   - The step's note says why it fired: "it's 07:00 on Friday", "30m before sunset (21:29)".
-- `event`: accepted, never fires until protocols emit events (rules.md open question 3); a
-  warning says so.
+- `event`: accepted, but no protocol sends events to it, so it does not fire; a warning says so
+  (rules.md open question 3, closed as not needed). Use a `state` trigger instead:
+  - A button or a doorbell has an `event.*` entity. A `state` trigger on it fires on every
+    report, including the same value again. This is true for `event.*` entities only.
+  - A camera detection (motion, person, vehicle, animal) is a binary sensor. A `state` trigger
+    on it with `to: true` fires when the sensor turns on. It does not fire when the sensor
+    reports `true` again, or when it turns off.
 
 Any trigger can also be fired by hand (§7).
 
