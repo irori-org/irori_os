@@ -4,7 +4,7 @@ use irori_protocol::host;
 use tokio::sync::mpsc;
 
 use crate::settings::Settings;
-use crate::{Announced, Devices, apply, arrive, fake_device};
+use crate::{Announced, Devices, apply, arrive, fake_device, members, network};
 
 #[path = "../../../../demo/capture.rs"]
 mod capture;
@@ -26,6 +26,7 @@ async fn demo_devices() {
     let running = tokio::spawn(async move {
         while let Some(event) = heard.recv().await {
             apply(event, &ctx, &mut devices).await.expect("taken");
+            ctx.set_network(network::draw(&members(&devices))).await;
         }
     });
     capture::save("esphome", host, &[("Fake device", "Desk node")]).await;

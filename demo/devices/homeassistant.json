@@ -77,6 +77,65 @@
       "unique_id": "e-wind"
     }
   ],
+  "networks": [
+    {
+      "detail": "Through Home Assistant",
+      "links": [
+        {
+          "from": "homeassistant",
+          "medium": "ip",
+          "to": "irori"
+        },
+        {
+          "from": "awning",
+          "to": "homeassistant"
+        },
+        {
+          "from": "pendant",
+          "to": "homeassistant"
+        },
+        {
+          "from": "weather",
+          "to": "homeassistant"
+        }
+      ],
+      "name": "Home Assistant",
+      "nodes": [
+        {
+          "id": "irori",
+          "name": "Irori",
+          "role": "controller"
+        },
+        {
+          "id": "homeassistant",
+          "medium": "ip",
+          "name": "Home Assistant",
+          "role": "coordinator"
+        },
+        {
+          "detail": "Demo Awning",
+          "device_unique_id": "awning",
+          "id": "awning",
+          "name": "Patio awning",
+          "role": "device"
+        },
+        {
+          "detail": "Demo Bulb",
+          "device_unique_id": "pendant",
+          "id": "pendant",
+          "name": "Pendant light",
+          "role": "device"
+        },
+        {
+          "detail": "Demo Station",
+          "device_unique_id": "weather",
+          "id": "weather",
+          "name": "Weather station",
+          "role": "device"
+        }
+      ]
+    }
+  ],
   "states": [
     {
       "attributes": {},

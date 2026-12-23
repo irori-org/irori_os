@@ -91,7 +91,8 @@ async fn demo_devices() {
     let (mut ctx, host) = host::connect();
     let running = tokio::spawn(async move {
         let forever = std::future::pending();
-        crate::drive(connection, &Settings::default(), &mut ctx, forever).await
+        let quiet = crate::network::hear_nothing;
+        crate::drive(connection, &Settings::default(), &mut ctx, quiet, forever).await
     });
     capture::save("matter", host, &[]).await;
     running.abort();

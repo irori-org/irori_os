@@ -16,12 +16,9 @@
   "use strict";
 
   const SNAPSHOT_URL = "/demo/snapshot.json";
+  const RULES_URL = "/demo/rules.wasm";
+  const GUIDE_URL = "/demo/guide.md";
   const REFUSED = "This is not available in the demo.";
-  /** Said in every chat of a demo built without a relay. */
-  const NO_ASSISTANT =
-    "The assistant is switched off in this demo. In your own Irori, it draws and changes dashboards from a description, and answers questions about your home.";
-  const NO_NEW_DASHBOARD =
-    "The demo has one sample dashboard. In your own Irori, you describe a screen here and the assistant draws it.";
 
   const realFetch = window.fetch.bind(window);
   const RealWebSocket = window.WebSocket;
@@ -39,6 +36,9 @@
       if (!response.ok) throw new Error(`${SNAPSHOT_URL} returned ${response.status}`);
       const snapshot = await response.json();
       const by = started - Date.parse(snapshot.recorded_at);
+      for (const network of snapshot.network.networks) {
+        if (network.scanned_at) network.scanned_at = new Date(Math.min(started, Date.parse(network.scanned_at) + by)).toISOString();
+      }
       for (const state of snapshot.home.states) {
         for (const key of ["last_changed", "last_updated", "last_reported"]) {
           state[key] = new Date(Math.min(started, Date.parse(state[key]) + by)).toISOString();
@@ -49,9 +49,159 @@
         changes.set(state.entity_id, [opened]);
         return opened;
       });
+      Object.assign(snapshot, demoParts(snapshot));
       return snapshot;
     });
     return loading;
+  }
+
+  /** The parts of the server that keep something of their own, over this home. */
+  function demoParts(snapshot) {
+    const { home } = snapshot;
+    const changed = () => {
+      for (const socket of sockets) socket.say({ type: "changed" });
+    };
+    const helpers = demoHelpers(async () => {
+      const response = await realFetch(RULES_URL);
+      if (!response.ok) throw new Error(`${RULES_URL} returned ${response.status}`);
+      return response.arrayBuffer();
+    }, {
+      home: () => home,
+      dayOf: (id) => dayOf(home, id),
+      changed,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      itself: (id, value, attributes, again) => put(home, id, value, { type: "device", protocol: "helpers" }, attributes, again),
+      add(entity, value, attributes) {
+        const at = new Date().toISOString();
+        const state = {
+          entity_id: entity.id,
+          availability: "available",
+          state: value ?? null,
+          attributes,
+          last_changed: at,
+          last_updated: at,
+          last_reported: at,
+          context: { id: contextId(), origin: { type: "device", protocol: "helpers" } },
+        };
+        home.entities.push(entity);
+        home.states.push(state);
+        changes.set(entity.id, [state]);
+      },
+      remove(id) {
+        home.entities = home.entities.filter((entity) => entity.id !== id);
+        home.states = home.states.filter((state) => state.entity_id !== id);
+        changes.delete(id);
+      },
+    });
+    heard = helpers.heard;
+    const boards = demoBoards(snapshot.dashboards, {
+      origin: location.origin,
+      address: (page) => URL.createObjectURL(new Blob([page], { type: "text/html" })),
+      user: snapshot.session.user.name,
+    });
+    const rooms = demoRooms(home, helpers, changed);
+    const chat = demoChat(demoRelay, realFetch, {
+      dayOf: (id) => dayOf(home, id),
+      boards,
+      helpers,
+      rooms,
+      guide: async () => {
+        const response = await realFetch(GUIDE_URL);
+        if (!response.ok) throw new Error(`${GUIDE_URL} returned ${response.status}`);
+        return response.text();
+      },
+    });
+    return { helpers, boards, rooms, chat };
+  }
+
+  /** What tells the helpers that an entity changed. */
+  let heard = () => {};
+
+  /** The rooms, the floors and the plan (`crates/irori/src/server.rs`). */
+  function demoRooms(home, helpers, changed) {
+    const said = (body, status = 200) => ({ body, status });
+    const refused = (error) => ({ body: { error }, status: 400 });
+    const lists = { areas: home.areas, floors: home.floors };
+    const of = (list, id) => lists[list].find((one) => one.id === id);
+    const add = (list, word, thing) => {
+      const id = helpers.free(helpers.slug(thing.name, word), (taken) => of(list, taken));
+      const made = { id, ...thing };
+      lists[list].push(made);
+      lists[list].sort((a, b) => (a.id < b.id ? -1 : 1));
+      changed();
+      return made;
+    };
+    const area = (name, floor) => add("areas", "area", { name, ...(floor && { floor_id: floor }) });
+    const floor = (name, level = 0) => add("floors", "floor", { name, level });
+
+    async function save(plan) {
+      const { plan: kept, rooms } = await helpers.ask({ ask: "plan", plan });
+      home.floorplan = kept;
+      let placed = 0;
+      for (const [id, room] of rooms) {
+        const device = home.devices.find((one) => one.id === id);
+        if (!device || device.area_id === room || !of("areas", room)) continue;
+        device.area_id = room;
+        placed += 1;
+      }
+      changed();
+      return said({ placed });
+    }
+
+    function edit(list, one, { name, level, floor: to }) {
+      if (name != null) one.name = name;
+      if (level != null) one.level = level;
+      if (list === "areas" && to === null) delete one.floor_id;
+      else if (list === "areas" && to) one.floor_id = to;
+      changed();
+      return { body: null, status: 204 };
+    }
+
+    function remove(list, one) {
+      lists[list].splice(lists[list].indexOf(one), 1);
+      const key = list === "areas" ? "area_id" : "floor_id";
+      for (const thing of [...home.devices, ...home.entities, ...home.areas]) {
+        if (thing[key] === one.id) delete thing[key];
+      }
+      changed();
+      return { body: null, status: 204 };
+    }
+
+    return {
+      /** Answers a request about them, or null for one there is not. */
+      async answer(method, path, body) {
+        if (path === "/api/floorplan" && method === "PUT") {
+          return save(body).catch((error) => refused(error.message));
+        }
+        const [, list, id] = /^\/api\/(areas|floors)(?:\/([a-z0-9_]+))?$/.exec(path) ?? [];
+        if (!list) return null;
+        if (!id) {
+          if (method !== "POST") return null;
+          if (!body.name?.trim()) return refused("a name must not be empty");
+          return said(list === "areas" ? area(body.name.trim(), body.floor) : floor(body.name.trim(), body.level), 201);
+        }
+        const one = of(list, id);
+        if (!one) return refused(`there is no ${list === "areas" ? "room" : "floor"} \`${id}\``);
+        if (method === "PATCH") return edit(list, one, body);
+        return method === "DELETE" ? remove(list, one) : null;
+      },
+      /** Adds what the assistant's list adds, and answers what it wants removed, for the person
+          to be asked about. */
+      arrange(ops, here) {
+        if (ops.length > 12) throw new Error("that is more than 12 changes at once");
+        return ops.flatMap(({ op, name, level, floor: on, area: room }) => {
+          if (op === "add_floor") floor(name, level);
+          else if (op === "add_area") area(name, on ?? here);
+          else {
+            const [list, kind, id] = op === "remove_area" ? ["areas", "area", room] : ["floors", "floor", on];
+            const known = of(list, id);
+            if (!known) throw new Error(`there is no ${kind} \`${id}\``);
+            return [{ kind, id, name: known.name }];
+          }
+          return [];
+        });
+      },
+    };
   }
 
   /** A context id: a ULID, 48 bits of time and 80 of chance in Crockford's base 32. */
@@ -273,6 +423,8 @@
   const WARM_EVERY = 5000;
   const DOCK_AFTER = 8000;
   const WORK_FOR = 8000;
+  // `extensions/demo/src/lib.rs`.
+  const SCAN_TAKES = 4000;
 
   const stateOf = (home, id) => home.states.find((state) => state.entity_id === id);
   const entityOf = (home, id) => home.entities.find((entity) => entity.id === id);
@@ -402,17 +554,19 @@
     memory.timer = setTimeout(() => say("idle"), WORK_FOR);
   }
 
-  /** Gives an entity a new value and tells every open socket. `origin` is who changed it. */
-  function put(home, id, value, origin) {
+  /** Gives an entity a new value and tells every open socket. `origin` is who changed it. With
+      `again`, the same value counts as a change: a button's event. */
+  function put(home, id, value, origin, attributes = null, again = false) {
     const at = home.states.findIndex((state) => state.entity_id === id);
     const before = home.states[at];
     // The page drops a state that isn't newer than the one it shows.
     const now = Math.max(Date.now(), Date.parse(before.last_updated) + 1);
     const stamp = new Date(now).toISOString();
-    const changed = JSON.stringify(value) !== JSON.stringify(before.state);
+    const changed = again || JSON.stringify(value) !== JSON.stringify(before.state);
     const state = {
       ...before,
       state: value,
+      ...(attributes && { attributes }),
       last_changed: changed ? stamp : before.last_changed,
       last_updated: stamp,
       last_reported: stamp,
@@ -421,11 +575,13 @@
     home.states[at] = state;
     if (changed) changes.get(id).push(state);
     for (const socket of sockets) socket.say({ type: "state", entity_id: id, state });
+    if (changed) heard(id);
     return state;
   }
 
   /** Carries out a command and answers with the new state. */
-  function carryOut({ home, session }, { entity_id: id, command, data }) {
+  function carryOut(snapshot, { entity_id: id, command, data }) {
+    const { home, session, helpers } = snapshot;
     const entity = entityOf(home, id);
     const before = stateOf(home, id);
     if (!entity || !before) return refuse(404, `There is no entity \`${id}\`.`);
@@ -442,6 +598,20 @@
     // Irori turns this into one of the other two, from the value it has now.
     const flip = command === "toggle" && typeof before.state?.on === "boolean";
     const told = flip ? (before.state.on ? "turn_off" : "turn_on") : command;
+    let does;
+    try {
+      does = helpers.told(id, told, data ?? {});
+    } catch (error) {
+      return refuse(400, error.message);
+    }
+    if (does) {
+      for (const [entity_id, name, words] of does.pass ?? []) {
+        carryOut(snapshot, { entity_id, command: name, data: words });
+      }
+      if (does.value !== undefined) put(home, id, does.value, by);
+      does.then?.();
+      return json(stateOf(home, id));
+    }
     const answers = KINDS.get(before.state?.kind);
     const value = answers?.(before.state, capabilities, told, data ?? {}, memoryOf(id));
     if (!value) return refuse(403, REFUSED);
@@ -463,12 +633,11 @@
     return json({ error }, status);
   }
 
-  /** The assistant, in a demo that was built with a relay's address (`xtask/src/demo.rs`). */
-  const chat = demoRelay ? demoChat(demoRelay, realFetch) : null;
-
   /** The changes of an entity's last day, oldest first. */
   function dayOf(home, id) {
     const [opened, ...since] = changes.get(id);
+    // A helper made here has no past.
+    if (Date.parse(opened.last_changed) > started) return [opened, ...since];
     return [...demoHistory.day(entityOf(home, id), opened, started), ...since];
   }
 
@@ -480,6 +649,7 @@
     if (!summary) return json({ entity: id, states: dayOf(home, id) });
     const from = Date.parse(search.get("since"));
     if (Number.isNaN(from)) return refuse(422, "say how far back, as since=2026-01-01T00:00:00Z");
+    if (Date.parse(changes.get(id)[0].last_changed) > started) return json({ entity: id, points: [] });
     return json({ entity: id, points: demoHistory.hours(entity, changes.get(id)[0], from, started) });
   }
 
@@ -487,19 +657,24 @@
     const snapshot = await load();
     const past = request.method === "GET" && /^\/api\/history\/([a-z0-9_.]+?)(\/summary)?$/.exec(path);
     if (past) return lastDay(snapshot, past[1], past[2], searchParams);
-    if (!chat && /^\/api\/assistant\/(transcript|turns)\b/.test(path)) return refuse(403, NO_ASSISTANT);
-    if (chat && path.startsWith("/api/assistant")) {
-      const { home } = snapshot;
-      const said = await chat(request, path, snapshot, (id) => dayOf(home, id));
-      return said ?? refuse(403, REFUSED);
+    if (path.startsWith("/api/assistant")) {
+      return (await snapshot.chat(request, path, snapshot)) ?? refuse(403, REFUSED);
+    }
+    const kept = { dashboards: snapshot.boards, helpers: snapshot.helpers, areas: snapshot.rooms, floors: snapshot.rooms, floorplan: snapshot.rooms }[path.split("/")[2]];
+    if (kept) {
+      const body = ["POST", "PUT", "PATCH"].includes(request.method) ? await request.json().catch(() => ({})) : null;
+      const said = await kept.answer(request.method, path, body);
+      if (!said) return refuse(403, REFUSED);
+      return said.body === null ? new Response(null, { status: said.status }) : json(said.body, said.status);
+    }
+    const renamed = request.method === "PATCH" && /^\/api\/entities\/([a-z0-9_.]+)$/.exec(path);
+    if (renamed && entityOf(snapshot.home, renamed[1])?.protocol === "helpers") {
+      return snapshot.helpers.rename(renamed[1], (await request.json()).name);
     }
     // The page reads the log of what's installed, to mark an extension that has trouble.
     const log = request.method === "GET" && /^\/api\/extensions\/([a-z]+)\/log$/.exec(path);
     if (log && snapshot.catalog.some((entry) => entry.id === log[1] && entry.installed)) {
       return json({ lines: [] });
-    }
-    if (request.method === "GET" && Object.hasOwn(snapshot.dashboards, path)) {
-      return json(snapshot.dashboards[path]);
     }
     // For a dashboard, which asks for a camera's picture with `fetch`.
     if (request.method === "GET" && Object.hasOwn(snapshot.pictures, path)) {
@@ -516,13 +691,34 @@
         return json(snapshot.apps);
       case "GET /api/catalog":
         return json(snapshot.catalog);
-      case "POST /api/dashboards":
-        return refuse(403, NO_NEW_DASHBOARD);
+      case "GET /api/network":
+        return json(snapshot.network);
+      case "POST /api/extensions/demo/actions/scan_network":
+        return scan(snapshot);
       case "POST /api/command":
         return carryOut(snapshot, await request.json());
       default:
         return refuse(403, REFUSED);
     }
+  }
+
+  /** Looks at the networks again, for as long as the Demo extension takes. */
+  function scan({ home, network }) {
+    const { demo } = home.extensions;
+    const tell = () => {
+      for (const socket of sockets) socket.say({ type: "changed" });
+    };
+    if (demo.open_actions?.scan_network) return new Response(null, { status: 204 });
+    demo.open_actions = { scan_network: { closes_in_ms: SCAN_TAKES } };
+    tell();
+    setTimeout(() => {
+      demo.open_actions = {};
+      for (const one of network.networks) {
+        if (one.scanned_at) one.scanned_at = new Date().toISOString();
+      }
+      tell();
+    }, SCAN_TAKES);
+    return new Response(null, { status: 204 });
   }
 
   function ours(url) {

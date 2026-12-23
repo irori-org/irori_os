@@ -45,6 +45,47 @@
       "unique_id": "person:00000000-0000-4000-8000-000000000001"
     }
   ],
+  "networks": [
+    {
+      "detail": "ONVIF cameras, wired and on Wi-Fi",
+      "links": [
+        {
+          "detail": "It did not say how it is connected",
+          "from": "camera-00000000-0000-4000-8000-000000000001",
+          "medium": "wifi",
+          "to": "wifi"
+        },
+        {
+          "from": "wifi",
+          "medium": "ip",
+          "to": "irori"
+        }
+      ],
+      "name": "ONVIF Cameras",
+      "nodes": [
+        {
+          "id": "irori",
+          "name": "Irori",
+          "role": "controller"
+        },
+        {
+          "detail": "Reolink Duo 2V PoE",
+          "device_unique_id": "00000000-0000-4000-8000-000000000001",
+          "id": "camera-00000000-0000-4000-8000-000000000001",
+          "medium": "wifi",
+          "name": "Reolink Duo 2V PoE",
+          "role": "device"
+        },
+        {
+          "detail": "The home's Wi-Fi",
+          "id": "wifi",
+          "medium": "wifi",
+          "name": "Wi-Fi",
+          "role": "access_point"
+        }
+      ]
+    }
+  ],
   "states": [
     {
       "attributes": {},

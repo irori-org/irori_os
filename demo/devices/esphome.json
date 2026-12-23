@@ -67,6 +67,46 @@
       "unique_id": "AA:BB:CC:DD:EE:FF-number-66"
     }
   ],
+  "networks": [
+    {
+      "detail": "Wi-Fi, native API",
+      "links": [
+        {
+          "from": "wifi",
+          "medium": "ip",
+          "to": "irori"
+        },
+        {
+          "from": "device:AA:BB:CC:DD:EE:FF",
+          "medium": "wifi",
+          "to": "wifi"
+        }
+      ],
+      "name": "ESPHome",
+      "nodes": [
+        {
+          "id": "irori",
+          "name": "Irori",
+          "role": "controller"
+        },
+        {
+          "detail": "The home's Wi-Fi",
+          "id": "wifi",
+          "medium": "wifi",
+          "name": "Wi-Fi",
+          "role": "access_point"
+        },
+        {
+          "detail": "esp32",
+          "device_unique_id": "AA:BB:CC:DD:EE:FF",
+          "id": "device:AA:BB:CC:DD:EE:FF",
+          "medium": "wifi",
+          "name": "Desk node",
+          "role": "device"
+        }
+      ]
+    }
+  ],
   "states": [
     {
       "attributes": {},

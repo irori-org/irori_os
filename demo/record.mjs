@@ -218,6 +218,8 @@ try {
   for (const id of ["light.living_room_lamp", "light.kitchen_ceiling_light"]) {
     await ask("POST", "/api/command", { entity_id: id, command: "turn_on" });
   }
+  // Waited for first: what follows holds for less than a minute.
+  const drawn = await until("daylight", pictures);
   // The Demo home lives its own day: its door opens, its lock unlocks, its TV stops. A visitor
   // should find it the same whenever it was recorded.
   for (const [entity_id, command, settled] of [
@@ -239,7 +241,8 @@ try {
     apps: await ask("GET", "/api/apps"),
     catalog: await ask("GET", "/api/catalog"),
     dashboards: await dashboards(),
-    pictures: await until("daylight", pictures),
+    pictures: drawn,
+    network: await ask("GET", "/api/network"),
     home: await ask("GET", "/api/home"),
   };
   await writeFile(join(here, "snapshot.json"), `${JSON.stringify(snapshot, null, 1)}\n`);

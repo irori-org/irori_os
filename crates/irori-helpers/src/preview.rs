@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use irori_protocol::types::{
-    Capabilities, Entity, EntityId, EntityState, ObjectId, State, Timestamp,
+    Capabilities, Entity, EntityDescription, EntityId, EntityState, ObjectId, State, Timestamp,
 };
 
 use crate::computed::{self, Running, Spec};
@@ -42,6 +42,25 @@ pub struct Said {
 }
 
 impl HelperKind {
+    /// The entities one helper of this kind would be, as it would describe them, the one a
+    /// person thinks of as the helper first. `entities` are the home's, for a source's unit.
+    pub fn described(
+        &self,
+        id: &ObjectId,
+        settings: &serde_json::Value,
+        entities: &[Entity],
+    ) -> Result<Vec<EntityDescription>, String> {
+        let described = self.made(id, settings)?.into_iter().map(|made| {
+            let mut description = made.description;
+            if let Role::Computed(spec) = &made.role {
+                description.capabilities =
+                    computed::capabilities(spec, computed::source_unit(spec, entities).as_deref());
+            }
+            description
+        });
+        Ok(described.collect())
+    }
+
     /// What one helper of this kind, with these settings, would be at `now`. `entities` are the
     /// home's, for a source's unit; `history` is an entity's changes since a moment, oldest
     /// first; `time_zone` is the home's.

@@ -4,7 +4,7 @@ use irori_protocol::host;
 use serde_json::{Value, json};
 
 use crate::broker::{Message, Publisher};
-use crate::{Registry, apply};
+use crate::{Registry, SCAN_NETWORK, act, apply};
 
 #[path = "../../../../demo/capture.rs"]
 mod capture;
@@ -22,9 +22,47 @@ impl Publisher for NoBroker {
     }
 }
 
+/// What Zigbee2MQTT says of its network, and its answer to a scan of it.
+fn network() -> [(&'static str, Value); 3] {
+    let link = |source: &str, target: &str, lqi: u8| json!({ "source": { "ieeeAddr": source }, "target": { "ieeeAddr": target }, "lqi": lqi, "relationship": 1 });
+    let (stick, lamp) = ("0x0200000000000000", "0x0200000000000001");
+    [
+        (
+            "zigbee2mqtt/bridge/info",
+            json!({
+                "version": "2.14.2", "permit_join": false,
+                "network": { "channel": 15, "pan_id": 6754 },
+                "coordinator": { "ieee_address": stick, "type": "EmberZNet" },
+            }),
+        ),
+        (
+            "zigbee2mqtt/bridge/devices",
+            json!([
+                { "ieee_address": stick, "type": "Coordinator" },
+                { "ieee_address": lamp, "type": "Router", "friendly_name": "Reading lamp" },
+                { "ieee_address": "0x0200000000000002", "type": "EndDevice",
+                  "friendly_name": "Mail slot contact", "power_source": "Battery" },
+                { "ieee_address": "0x0200000000000003", "type": "EndDevice",
+                  "friendly_name": "Basement motion sensor", "power_source": "Battery" },
+            ]),
+        ),
+        (
+            "zigbee2mqtt/bridge/response/networkmap",
+            json!({
+                "status": "ok", "transaction": "irori-scan-1",
+                "data": { "value": { "links": [
+                    link(lamp, stick, 212),
+                    link("0x0200000000000002", lamp, 148),
+                    link("0x0200000000000003", stick, 96),
+                ] } },
+            }),
+        ),
+    ]
+}
+
 /// What the broker would send: each entity's discovery config, then each device's state.
 fn messages() -> Vec<(&'static str, Value)> {
-    let device = |id: &str, name: &str, model: &str| json!({ "identifiers": [id], "name": name, "manufacturer": "Demo", "model": model });
+    let device = |id: &str, name: &str, model: &str| json!({ "identifiers": [format!("zigbee2mqtt_{id}")], "name": name, "manufacturer": "Demo", "model": model });
     let lamp = device("0x0200000000000001", "Reading lamp", "Zigbee bulb");
     let contact = device(
         "0x0200000000000002",
@@ -98,7 +136,14 @@ async fn demo_devices() {
     let (ctx, host) = host::connect();
     let running = tokio::spawn(async move {
         let mut registry = Registry::default();
-        for (topic, payload) in messages() {
+        let [info, devices, scanned] = network();
+        let known = messages().into_iter().chain([info, devices]);
+        for (at, (topic, payload)) in known.chain([scanned]).enumerate() {
+            // The scan's answer is the last: it only counts for a scan that was asked for.
+            if at == messages().len() + 2 {
+                let (scan, _answer) = host::incoming_action(SCAN_NETWORK.to_owned());
+                act(scan, &mut registry, &NoBroker, &ctx).await;
+            }
             let message = Message {
                 topic: topic.to_owned(),
                 payload: payload.to_string().into_bytes(),

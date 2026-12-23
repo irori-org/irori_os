@@ -3,12 +3,11 @@
 Irori's real web UI with its server faked inside the browser, so somebody can click through a
 home without installing anything. It is a folder of static files: there is no server behind it.
 
-This is a proof of the idea. The floorplan is there, every official extension that has devices has
-some, and they do as they're told: lights, plugs, locks, covers, players, thermostats, water
-heaters, the vacuum, settings and buttons. The sample dashboard (`examples/dashboards`) shows the
-same home. The terminal and the Claude account are refused, and stay so. The assistant is too,
-unless the demo is built with one (see "The assistant"). Cameras have a picture on the dashboard
-only, and firmware doesn't update. The other pages open, and what they ask for beyond the home itself answers "This is not
+This is a proof of the idea. The pages are Irori's own, unchanged: whatever is different comes from
+the server not being there. The floorplan, every official extension that has devices, the network
+map, dashboards, helpers and rooms are there, and the devices do as they're told. The terminal and
+the Claude account are refused, and stay so. Cameras have a picture on the dashboard only, firmware
+doesn't update, and Automations isn't installed. What else a page asks for answers "This is not
 available in the demo." It isn't published anywhere.
 
 ## Build and open it
@@ -31,7 +30,10 @@ dashboard stays empty.
 |---|---|
 | `history.js` | Makes up a past for every device: a day of changes, and hourly values for up to a year. Worked out from the time and the entity's id, never recorded |
 | `fake.js` | Runs before the page and replaces `fetch` and `WebSocket`. Answers a short list of addresses under `/api/` and refuses the rest. Adds the banner |
-| `chat.js` | The assistant's answers, in a demo built with one |
+| `boards.js` | Dashboards: made, changed, saved, and put together into a page the browser frames |
+| `helpers.js` | Helpers: made, worked out again when what they read changes, and commanded |
+| `rules/` | Irori's own Rust code for helpers, the floorplan and the assistant's guide, compiled for the browser. Loaded when first needed |
+| `chat.js` | The assistant: what it is told, and what it does with the answer |
 | `assistant/` | The relay to a model that `chat.js` asks, with its limits |
 | `snapshot.json` | What it answers from, recorded from a real Irori |
 | `record.mjs` | Records it again |
@@ -40,7 +42,7 @@ dashboard stays empty.
 | `capture.rs` | Writes `devices/`, from a test in each extension (`src/demo.rs`) |
 | `replay.mjs` | Says `devices/` to Irori in the extension's place while recording |
 | `seed/` | The rooms and the floorplan of the home it is recorded from |
-| `fake.test.mjs` | `node --test demo/fake.test.mjs demo/assistant/worker.test.mjs` |
+| `fake.test.mjs` | `node --test demo/fake.test.mjs demo/assistant/worker.test.mjs`, after `cargo xtask demo` |
 
 A command changes a copy of the home in the page's memory. Reloading starts over.
 
@@ -53,22 +55,27 @@ node demo/assistant/stand_in.mjs                                  # a pretend on
 DEMO_ASSISTANT_URL=http://127.0.0.1:8571/ cargo xtask demo
 ```
 
-A static page can't keep a key, so `assistant/worker.mjs` stands between it and the model: a
-Cloudflare Worker that asks a model on Workers AI. It is not deployed anywhere. The assistant
-answers questions about the home and its devices, as Irori's does, and changes nothing. It doesn't
-make dashboards, automations or helpers here. Asked for a dashboard change or a helper, it says what it
-would make in a real Irori.
+Without one it says what Irori says when nobody has set it up. With one it does in each chat what
+Irori's does: answers questions about the home and its devices, writes and changes dashboards, fills
+in the helper builder, and draws on the floorplan.
 
-A question leaves the browser, with the state of the made-up home and the last few messages. The
-first message of every chat says so. The relay keeps no question and no answer. It counts
-visitors under a salted hash of their address, and deletes the counts when a new day's first
-question comes.
+A static page can't keep a key, so `assistant/worker.mjs` stands between it and the model: a
+Cloudflare Worker that asks a model on Workers AI. No relay for the public is deployed. Irori gives
+a model tools to call. Here the model writes what it wants done as blocks in its answer, which
+`chat.js` takes out, checks with Irori's rules and carries out. When something is wrong with them,
+the model is told what and tries again, up to twice.
+
+A question leaves the browser, with the state of the made-up home and the last few messages. Settings
+says so, in the words Irori has for a model in the cloud. The relay keeps no question and no answer.
+It counts visitors under a salted hash of their address, and deletes the counts when a new day's
+first question comes. The model can't read pictures, so an attached floorplan gets an error.
 
 `assistant/wrangler.jsonc` has the settings: the model, the sites that may ask, and the questions a
-day for one visitor (10) and for everybody (200). Workers AI gives 10,000 Neurons a day for free. A
-question about the whole home takes about 30 with the model set there, and the largest the relay
-accepts about 80. On the free plan, more than the allowance fails and costs nothing. When there is
-no answer, `chat.js` says why and sums up the home without a model.
+day for one visitor (10) and for everybody (200). A question about a dashboard counts as four, and
+so does each try after the first. Workers AI gives 10,000 Neurons a day for free. By the prices of
+the model set there, an ordinary question takes about 30 and one about a dashboard 150 to 200; neither
+has been measured. On the free plan, more than the allowance fails and costs nothing. When there is
+no answer, the chat shows why.
 
 To deploy it, somebody with the Cloudflare account sets `ALLOWED_ORIGINS`, runs `npx wrangler
 deploy` in `demo/assistant`, and builds the demo with the address that prints.

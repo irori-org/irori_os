@@ -11,7 +11,7 @@
     "MODEL": "@cf/google/gemma-4-26b-a4b-it",
     // Where the demo is served from, separated by commas. Nothing else may ask.
     "ALLOWED_ORIGINS": "https://irori-org.github.io",
-    // Questions a day, for one visitor and for everybody.
+    // Questions a day, for one visitor and for everybody. One about a dashboard counts as 4.
     "VISITOR_LIMIT": "10",
     "DAY_LIMIT": "200"
   }

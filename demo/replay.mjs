@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-const { devices, entities, states } = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const { devices, entities, states, networks } = JSON.parse(readFileSync(process.argv[2], "utf8"));
 let id = 0;
 const say = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
@@ -19,6 +19,11 @@ lines.once("line", () => {
     const target = { device: unique_id };
     say({ type: "set_availability", id: (id += 1), target, availability: "available" });
   }
+  // Scanned just now, whenever it was captured.
+  for (const network of networks ?? []) {
+    if (network.scanned_at) network.scanned_at = new Date().toISOString();
+  }
+  if (networks) say({ type: "set_networks", networks });
   for (const report of states) say({ type: "state_report", report });
   say({ type: "set_health", health: "running" });
 });

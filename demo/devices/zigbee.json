@@ -4,19 +4,19 @@
       "manufacturer": "Demo",
       "model": "Zigbee bulb",
       "name": "Reading lamp",
-      "unique_id": "0x0200000000000001"
+      "unique_id": "zigbee2mqtt_0x0200000000000001"
     },
     {
       "manufacturer": "Demo",
       "model": "Zigbee contact sensor",
       "name": "Mail slot contact",
-      "unique_id": "0x0200000000000002"
+      "unique_id": "zigbee2mqtt_0x0200000000000002"
     },
     {
       "manufacturer": "Demo",
       "model": "Zigbee motion sensor",
       "name": "Basement motion sensor",
-      "unique_id": "0x0200000000000003"
+      "unique_id": "zigbee2mqtt_0x0200000000000003"
     }
   ],
   "entities": [
@@ -30,7 +30,7 @@
         "kind": "light",
         "rgb": false
       },
-      "device_unique_id": "0x0200000000000001",
+      "device_unique_id": "zigbee2mqtt_0x0200000000000001",
       "suggested_object_id": "light",
       "unique_id": "0x0200000000000001_light"
     },
@@ -39,7 +39,7 @@
         "device_class": "door",
         "kind": "binary_sensor"
       },
-      "device_unique_id": "0x0200000000000002",
+      "device_unique_id": "zigbee2mqtt_0x0200000000000002",
       "suggested_object_id": "contact",
       "unique_id": "0x0200000000000002_contact"
     },
@@ -51,7 +51,7 @@
         "unit": "%",
         "value_type": "number"
       },
-      "device_unique_id": "0x0200000000000002",
+      "device_unique_id": "zigbee2mqtt_0x0200000000000002",
       "entity_category": "diagnostic",
       "name": "Battery",
       "suggested_object_id": "battery",
@@ -62,9 +62,82 @@
         "device_class": "motion",
         "kind": "binary_sensor"
       },
-      "device_unique_id": "0x0200000000000003",
+      "device_unique_id": "zigbee2mqtt_0x0200000000000003",
       "suggested_object_id": "occupancy",
       "unique_id": "0x0200000000000003_occupancy"
+    }
+  ],
+  "networks": [
+    {
+      "detail": "Channel 15, PAN 0x1a62",
+      "links": [
+        {
+          "from": "0x0200000000000000",
+          "medium": "serial",
+          "reading": "USB",
+          "to": "irori"
+        },
+        {
+          "from": "0x0200000000000001",
+          "medium": "zigbee",
+          "quality": "excellent",
+          "reading": "LQI 212",
+          "to": "0x0200000000000000"
+        },
+        {
+          "from": "0x0200000000000003",
+          "medium": "zigbee",
+          "quality": "fair",
+          "reading": "LQI 96",
+          "to": "0x0200000000000000"
+        },
+        {
+          "from": "0x0200000000000002",
+          "medium": "zigbee",
+          "quality": "good",
+          "reading": "LQI 148",
+          "to": "0x0200000000000001"
+        }
+      ],
+      "name": "Zigbee",
+      "nodes": [
+        {
+          "detail": "Runs Zigbee2MQTT",
+          "id": "irori",
+          "name": "Irori",
+          "role": "controller"
+        },
+        {
+          "detail": "EmberZNet radio",
+          "device_unique_id": "zigbee2mqtt_bridge_0x0200000000000000",
+          "id": "0x0200000000000000",
+          "medium": "zigbee",
+          "name": "Zigbee coordinator",
+          "role": "coordinator"
+        },
+        {
+          "device_unique_id": "zigbee2mqtt_0x0200000000000001",
+          "id": "0x0200000000000001",
+          "medium": "zigbee",
+          "name": "Reading lamp",
+          "role": "router"
+        },
+        {
+          "device_unique_id": "zigbee2mqtt_0x0200000000000002",
+          "id": "0x0200000000000002",
+          "medium": "zigbee",
+          "name": "Mail slot contact",
+          "role": "sleepy_end_device"
+        },
+        {
+          "device_unique_id": "zigbee2mqtt_0x0200000000000003",
+          "id": "0x0200000000000003",
+          "medium": "zigbee",
+          "name": "Basement motion sensor",
+          "role": "sleepy_end_device"
+        }
+      ],
+      "scanned_at": "2026-12-23T06:58:05Z"
     }
   ],
   "states": [

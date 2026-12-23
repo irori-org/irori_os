@@ -84,6 +84,63 @@
       "unique_id": "0000000000000001-0000000000000004-1-climate"
     }
   ],
+  "networks": [
+    {
+      "links": [
+        {
+          "from": "node-1",
+          "medium": "ethernet",
+          "reading": "LAN",
+          "to": "irori"
+        },
+        {
+          "from": "node-2",
+          "medium": "ethernet",
+          "reading": "LAN",
+          "to": "irori"
+        },
+        {
+          "from": "node-4",
+          "medium": "ethernet",
+          "reading": "LAN",
+          "to": "irori"
+        }
+      ],
+      "name": "Matter",
+      "nodes": [
+        {
+          "detail": "Matter controller",
+          "id": "irori",
+          "name": "Irori",
+          "role": "controller"
+        },
+        {
+          "detail": "Wired",
+          "device_unique_id": "0000000000000001-0000000000000001",
+          "id": "node-1",
+          "medium": "ethernet",
+          "name": "Porch light",
+          "role": "device"
+        },
+        {
+          "detail": "Wired",
+          "device_unique_id": "0000000000000001-0000000000000002",
+          "id": "node-2",
+          "medium": "ethernet",
+          "name": "Garden gate",
+          "role": "device"
+        },
+        {
+          "detail": "Wired",
+          "device_unique_id": "0000000000000001-0000000000000004",
+          "id": "node-4",
+          "medium": "ethernet",
+          "name": "Basement heating",
+          "role": "device"
+        }
+      ]
+    }
+  ],
   "states": [
     {
       "attributes": {},

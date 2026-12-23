@@ -47,6 +47,61 @@
       "unique_id": "media:00000000000000000000000000000002"
     }
   ],
+  "networks": [
+    {
+      "detail": "Wi-Fi and wired receivers",
+      "links": [
+        {
+          "detail": "Not asked for its Wi-Fi signal yet",
+          "from": "cast-00000000000000000000000000000001",
+          "medium": "wifi",
+          "to": "wifi"
+        },
+        {
+          "detail": "Not asked for its Wi-Fi signal yet",
+          "from": "cast-00000000000000000000000000000002",
+          "medium": "wifi",
+          "to": "wifi"
+        },
+        {
+          "from": "wifi",
+          "medium": "ip",
+          "to": "irori"
+        }
+      ],
+      "name": "Google Cast",
+      "nodes": [
+        {
+          "id": "irori",
+          "name": "Irori",
+          "role": "controller"
+        },
+        {
+          "detail": "Google Nest Mini",
+          "device_unique_id": "00000000000000000000000000000001",
+          "id": "cast-00000000000000000000000000000001",
+          "medium": "wifi",
+          "name": "Kitchen speaker",
+          "role": "device"
+        },
+        {
+          "detail": "Google Nest Hub",
+          "device_unique_id": "00000000000000000000000000000002",
+          "id": "cast-00000000000000000000000000000002",
+          "medium": "wifi",
+          "name": "Dining room display",
+          "role": "device"
+        },
+        {
+          "detail": "The home's Wi-Fi",
+          "id": "wifi",
+          "medium": "wifi",
+          "name": "Wi-Fi",
+          "role": "access_point"
+        }
+      ]
+    }
+  ],
   "states": [
     {
       "attributes": {},

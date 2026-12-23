@@ -1,7 +1,7 @@
 //! Builds "Try Irori" (`demo/`): the real web UI with a server faked in the browser, as a folder
 //! any static file host can serve from its root.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
 
@@ -12,7 +12,18 @@ const OUT: &str = "demo/dist";
 const DASHBOARD: &str = "at_a_glance";
 
 /// The scripts that run before the page, in this order.
-const SCRIPTS: [&str; 3] = ["demo/history.js", "demo/chat.js", "demo/fake.js"];
+const SCRIPTS: [&str; 5] = [
+    "demo/history.js",
+    "demo/boards.js",
+    "demo/helpers.js",
+    "demo/chat.js",
+    "demo/fake.js",
+];
+
+/// Irori's own rules for helpers and the floorplan, for the browser. Not in the workspace, like
+/// the UI: it has the one target.
+const RULES: &str = "demo/rules/Cargo.toml";
+const TARGET: &str = "wasm32-unknown-unknown";
 
 /// Names the address of the assistant's relay (`demo/assistant/worker.mjs`). Without it the demo
 /// has no assistant.
@@ -35,7 +46,8 @@ pub fn run() -> anyhow::Result<()> {
     let root = crate::ui::workspace_root();
     let out = root.join(OUT);
     let relay = std::env::var(RELAY).ok().filter(|url| !url.is_empty());
-    build(&root, &out, relay.as_deref())?;
+    let rules = rules(&root)?;
+    build(&root, &out, relay.as_deref(), &rules)?;
     match &relay {
         Some(url) => println!("its assistant asks {url}"),
         None => println!("without an assistant ({RELAY} is not set)"),
@@ -49,7 +61,26 @@ pub fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn build(root: &Path, out: &Path, relay: Option<&str>) -> anyhow::Result<()> {
+/// Compiles `demo/rules` and answers where it is.
+fn rules(root: &Path) -> anyhow::Result<PathBuf> {
+    let target =
+        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let status = std::process::Command::new(cargo)
+        .args(["build", "--release", "--locked", "--target", TARGET])
+        .arg("--manifest-path")
+        .arg(root.join(RULES))
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .context("cargo did not start")?;
+    if !status.success() {
+        bail!("{RULES} did not compile. It needs `rustup target add {TARGET}`");
+    }
+    Ok(target.join(TARGET).join("release/demo_rules.wasm"))
+}
+
+fn build(root: &Path, out: &Path, relay: Option<&str>, rules: &Path) -> anyhow::Result<()> {
     let ui = root.join("crates/irori/ui");
     let index = std::fs::read_to_string(ui.join("index.html"))
         .context("the UI isn't built: run `cargo xtask ui` first")?;
@@ -82,6 +113,12 @@ fn build(root: &Path, out: &Path, relay: Option<&str>) -> anyhow::Result<()> {
     std::fs::copy(
         root.join("demo/snapshot.json"),
         out.join("demo/snapshot.json"),
+    )?;
+    std::fs::copy(rules, out.join("demo/rules.wasm"))?;
+    // What the assistant is told about writing a dashboard.
+    std::fs::copy(
+        root.join("crates/irori/dashboards/guide.md"),
+        out.join("demo/guide.md"),
     )?;
     // The page loads an extension's icon as an image, which the fake can't answer.
     let official: Official = toml::from_str(&std::fs::read_to_string(
@@ -217,6 +254,9 @@ mod tests {
         write("examples/dashboards/at_a_glance/index.html", "<p>")?;
         write("examples/dashboards/at_a_glance/dashboard.toml", "")?;
         write("crates/irori/dashboards/irori.js", "1")?;
+        write("crates/irori/dashboards/guide.md", "1")?;
+        write("rules.wasm", "1")?;
+        let rules = root.path().join("rules.wasm");
         write("extensions/demo/icon.svg", "<svg/>")?;
         write("extensions/protocols/zigbee/icon.svg", "<svg/>")?;
         write(
@@ -225,10 +265,10 @@ mod tests {
              [[extension]]\nid = \"zigbee\"\nsource = \"extensions/protocols/zigbee\"\n",
         )?;
         let out = root.path().join("demo/dist");
-        build(root.path(), &out, Some("https://relay.example/"))?;
+        build(root.path(), &out, Some("https://relay.example/"), &rules)?;
         let page = std::fs::read_to_string(out.join("index.html"))?;
         assert!(page.contains("const demoRelay = \"https://relay.example/\";"));
-        build(root.path(), &out, None)?;
+        build(root.path(), &out, None, &rules)?;
         let page = std::fs::read_to_string(out.join("index.html"))?;
         assert!(page.contains("const demoRelay = null;"));
         for file in [
@@ -236,6 +276,8 @@ mod tests {
             "404.html",
             "app.js",
             "demo/snapshot.json",
+            "demo/rules.wasm",
+            "demo/guide.md",
             "api/extensions/demo/icon.svg",
             "api/extensions/zigbee/icon.svg",
             "boards/at_a_glance/index.html",

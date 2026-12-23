@@ -24,6 +24,7 @@ opencode.json
 /crates/irori-ui/target
 /crates/irori-ui/dist
 /demo/dist
+/demo/rules/target
 /crates/irori/ui/*
 !/crates/irori/ui/.gitkeep
 # The Automations page and the shell/page kit: outside the workspace too, each with its own

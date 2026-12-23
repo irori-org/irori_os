@@ -4,7 +4,7 @@
 //     node demo/assistant/stand_in.mjs [port]
 //
 // The pretend model understands nothing: it repeats the lines of the home that share a word
-// with the question.
+// with the question, or says what it was given to say.
 
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
@@ -17,8 +17,9 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 /** How many of `words` a line has. */
 const shared = (line, words) => words.filter((word) => line.toLowerCase().includes(word)).length;
 
-/** `asked` gets what each call was given. */
-export function pretendModel({ pause = 0, asked = [] } = {}) {
+/** `asked` gets what each call was given. `answers` are what it says first, in order. */
+export function pretendModel({ pause = 0, asked = [], answers = [] } = {}) {
+  const next = [...answers];
   return {
     async run(model, input) {
       asked.push({ model, input });
@@ -28,10 +29,10 @@ export function pretendModel({ pause = 0, asked = [] } = {}) {
         .split("\n")
         .filter((line) => line.startsWith("- ") && shared(line, words))
         .sort((a, b) => shared(b, words) - shared(a, words));
-      const answer = lines.length
+      const answer = next.length ? next.shift() : lines.length
         ? `The pretend model found this:\n\n${lines.slice(0, 6).join("\n")}`
         : "The pretend model found nothing about that in the home.";
-      const parts = answer.match(/\s*\S+/g).map((content) => ({ choices: [{ delta: { content } }] }));
+      const parts = answer.match(/\s*\S+\s*$|\s*\S+/g).map((content) => ({ choices: [{ delta: { content } }] }));
       const encoder = new TextEncoder();
       return new ReadableStream({
         async pull(controller) {

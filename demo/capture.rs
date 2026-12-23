@@ -1,9 +1,10 @@
 //! Writes down what an extension tells Irori about a pretend home, for the browser demo.
 //!
 //! Each extension's `src/demo.rs` includes this file. It runs the extension's own code against
-//! its fake device, on this machine only, and [`save`] keeps the devices, entities and states
-//! that come out. `demo/record.mjs` then gives them to a real Irori. Nothing here is built into
-//! an extension: it is a test, and one that only runs when `DEMO_DEVICES` names a folder.
+//! its fake device, on this machine only, and [`save`] keeps the devices, entities, states
+//! and networks that come out. `demo/record.mjs` then gives them to a real Irori. Nothing here is
+//! built into an extension: it is a test, and one that only runs when `DEMO_DEVICES` names a
+//! folder.
 //!
 //! ```sh
 //! DEMO_DEVICES="$PWD/demo/devices" cargo test --workspace demo_devices -- --ignored
@@ -50,6 +51,7 @@ pub async fn save(extension: &str, mut host: HostEnd, renamed: &[(&str, &str)]) 
     let (mut devices, mut entities, mut states) =
         (Said::default(), Said::default(), Said::default());
     let mut kept: BTreeMap<String, Value> = BTreeMap::new();
+    let mut networks = Vec::new();
     let started = tokio::time::Instant::now();
     let mut quiet_at = started + LONGEST;
     loop {
@@ -91,11 +93,19 @@ pub async fn save(extension: &str, mut host: HostEnd, renamed: &[(&str, &str)]) 
                     let _ = reply.send(Ok(()));
                     false
                 }
+                Op::SetNetworks(mut drawn) => {
+                    for node in drawn.iter_mut().flat_map(|network| &mut network.nodes) {
+                        if let Some((_, name)) = renamed.iter().find(|(old, _)| node.name == *old) {
+                            node.name = (*name).to_owned();
+                        }
+                    }
+                    networks = drawn;
+                    false
+                }
                 Op::SetHealth(_)
                 | Op::SetWaiting(_)
                 | Op::SetUnmodeled(_)
                 | Op::SuggestLayout(_)
-                | Op::SetNetworks(_)
                 | Op::SetActionOpen(_, _)
                 | Op::SetAvailableActions(_) => false,
             },
@@ -106,11 +116,14 @@ pub async fn save(extension: &str, mut host: HostEnd, renamed: &[(&str, &str)]) 
     }
     assert!(!devices.order.is_empty(), "{extension} described no device");
     assert!(!states.order.is_empty(), "{extension} reported no state");
-    let home = json!({
+    let mut home = json!({
         "devices": devices.list(),
         "entities": entities.list(),
         "states": states.list(),
     });
+    if !networks.is_empty() {
+        home["networks"] = json!(networks);
+    }
     let text = serde_json::to_string_pretty(&home).expect("JSON");
     let file = Path::new(&folder).join(format!("{extension}.json"));
     std::fs::write(&file, text + "\n").expect("written");

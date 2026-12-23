@@ -1,9 +1,12 @@
-// Checks the faked server without a browser: node --test demo/
+// Checks the faked server without a browser. It needs `demo/dist`, for Irori's rules:
+//
+//     cargo xtask demo && node --test demo/fake.test.mjs
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { resolveObjectURL } from "node:buffer";
 import vm from "node:vm";
 
 import relay from "./assistant/worker.mjs";
@@ -37,6 +40,8 @@ async function page(path = "/floorplan", cloudflare = null) {
         const headers = { ...init.headers, origin: "https://try.example", "cf-connecting-ip": "192.0.2.1" };
         return relay.fetch(new Request(input, { ...init, headers }), cloudflare);
       }
+      const files = { "/demo/rules.wasm": "dist/demo/rules.wasm", "/demo/guide.md": "../crates/irori/dashboards/guide.md" };
+      if (files[input]) return new Response(await readFile(join(import.meta.dirname, files[input])));
       return new Response(snapshot);
     },
   };
@@ -72,7 +77,7 @@ async function page(path = "/floorplan", cloudflare = null) {
     clearTimeout: (timer) => {
       if (timers.includes(timer)) timers.splice(timers.indexOf(timer), 1);
     },
-    location: { href: `https://try.example${path}`, host: "try.example", pathname: path },
+    location: { href: `https://try.example${path}`, origin: "https://try.example", host: "try.example", pathname: path },
     history: { replaceState: (...args) => replaced.push(args[2]) },
     document: { addEventListener() {} },
     // Node has no relative addresses for a Request to be relative to.
@@ -88,9 +93,9 @@ async function page(path = "/floorplan", cloudflare = null) {
       }
     },
     URL, Response, Event, EventTarget, MessageEvent, crypto,
-    AbortController, ReadableStream, TextDecoder, TextEncoder,
+    AbortController, Blob, ReadableStream, structuredClone, TextDecoder, TextEncoder,
   };
-  const scripts = await Promise.all(["history.js", "chat.js", "fake.js"].map(read));
+  const scripts = await Promise.all(["history.js", "boards.js", "helpers.js", "chat.js", "fake.js"].map(read));
   const address = `const demoRelay = ${JSON.stringify(cloudflare && RELAY)};\n`;
   vm.runInNewContext(address + scripts.join(""), context);
   const command = (body) =>
@@ -355,23 +360,147 @@ test("a switch flips, whichever way it is", async () => {
   assert.equal((await command({ entity_id: "media_player.tv", command: "toggle" })).status, 403);
 });
 
-test("the dashboard is there to look at, and not to change", async () => {
+/** Sends a request and gives its status and its body. */
+async function api(window, method, path, body) {
+  const response = await window.fetch(path, { method, ...(body && { body: JSON.stringify(body) }) });
+  return { status: response.status, body: response.status === 204 ? null : await response.json() };
+}
+
+/** The page behind a dashboard's address. */
+const framed = async (src) => (await resolveObjectURL(src.split("#")[0])).text();
+
+const PAGE = `<!doctype html>
+<link rel="stylesheet" href="style.css"><button data-irori-ask>Change</button>
+<script type="module" src="app.js"></script>
+`;
+const FILES = {
+  "index.html": PAGE,
+  "style.css": "button { color: red }\n",
+  "app.js": 'import { irori } from "/irori/v1/irori.js";\nimport { two } from "./two.js";\nirori.ready();\n',
+  "two.js": "export const two = 2;\n",
+};
+const DESCRIPTION = { name: "Lights", icon: "M4 4h16", bridge: 1, entities: [], control: ["light.*"] };
+
+test("the sample dashboard is the one in examples/", async () => {
   const { window } = await page();
-  const list = await (await window.fetch("/api/dashboards")).json();
-  assert.deepEqual(list.map(({ id, src, saved }) => [id, src, saved]), [
-    ["at_a_glance", "/boards/at_a_glance/", true],
-  ]);
-  const { files } = await (await window.fetch("/api/dashboards/at_a_glance")).json();
+  const { body: list } = await api(window, "GET", "/api/dashboards");
+  assert.deepEqual(list.map(({ id, src, saved }) => [id, src, saved]), [["at_a_glance", "/boards/at_a_glance/", true]]);
+  const { body } = await api(window, "GET", "/api/dashboards/at_a_glance");
   const example = join(import.meta.dirname, "../examples/dashboards/at_a_glance/app.js");
-  assert.equal(files["app.js"], await readFile(example, "utf8"));
-  for (const [method, path] of [
-    ["POST", "/api/dashboards"],
-    ["PUT", "/api/dashboards/at_a_glance"],
-    ["DELETE", "/api/dashboards/at_a_glance"],
-    ["GET", "/api/dashboards/at_a_glance/draft"],
-  ]) {
-    assert.equal((await window.fetch(path, { method })).status, 403, `${method} ${path}`);
+  assert.equal(body.files["app.js"], await readFile(example, "utf8"));
+});
+
+test("a dashboard is made, saved, renamed, restored and deleted", async () => {
+  const { window } = await page();
+  const made = await api(window, "POST", "/api/dashboards");
+  assert.equal(made.status, 201);
+  const one = `/api/dashboards/${made.body.id}`;
+  assert.match(made.body.id, /^[a-z][a-z0-9]{9}$/);
+  assert.deepEqual([(await api(window, "GET", one)).status, (await api(window, "GET", `${one}/draft`)).body.n], [404, 0]);
+  assert.equal((await api(window, "PUT", one, { dashboard: { ...DESCRIPTION, name: " " }, files: FILES })).status, 422);
+  assert.equal((await api(window, "PUT", one, { dashboard: DESCRIPTION, files: {} })).status, 422);
+  assert.deepEqual((await api(window, "PUT", one, { dashboard: DESCRIPTION, files: FILES })).body, { version: 1, warnings: [] });
+  assert.equal((await api(window, "GET", `${one}/draft`)).status, 404);
+
+  const entry = (await api(window, "GET", "/api/dashboards")).body.at(-1);
+  assert.deepEqual([entry.id, entry.saved, entry.version, entry.name], [made.body.id, true, 1, "Lights"]);
+  const text = await framed(entry.src);
+  // The page adds `?draft=1` to a draft's address.
+  assert.match(entry.src, /^blob:.*#$/);
+  assert.match(text, /^<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src https:\/\/try\.example data:;/);
+  assert.match(text, /<style>button \{ color: red \}/);
+  assert.match(text, /from "https:\/\/try\.example\/irori\/v1\/irori\.js"/);
+  assert.match(text, /from "data:text\/javascript[^"]*export%20const%20two/);
+  assert.equal((await api(window, "GET", "/api/dashboards")).body.at(-1).src, entry.src);
+
+  assert.deepEqual((await api(window, "PATCH", one, { name: "Lamps" })).body, { version: 2 });
+  assert.deepEqual((await api(window, "POST", `${one}/versions/1/restore`)).body, { version: 3 });
+  assert.equal((await api(window, "GET", one)).body.dashboard.name, "Lights");
+  assert.deepEqual((await api(window, "GET", `${one}/versions`)).body.map(({ version }) => version), [3, 2, 1]);
+  assert.equal((await api(window, "DELETE", one)).status, 204);
+  assert.equal((await api(window, "GET", "/api/dashboards")).body.length, 1);
+});
+
+test("the network map has the networks of every extension that draws one", async () => {
+  const { window, pass } = await page();
+  const networks = async () => (await api(window, "GET", "/api/network")).body.networks;
+  const drawn = await networks();
+  assert.ok(drawn.length > 8);
+  for (const { extension, nodes, links, scanned_at } of drawn) {
+    const ids = nodes.map(({ id }) => id);
+    assert.ok(links.every(({ from, to }) => ids.includes(from) && ids.includes(to)), extension);
+    if (scanned_at) assert.ok(Date.now() - Date.parse(scanned_at) < 600_000, extension);
   }
+  const said = follow(window);
+  await said.next();
+  assert.equal((await window.fetch("/api/extensions/demo/actions/scan_network", { method: "POST" })).status, 204);
+  const demo = async () => (await api(window, "GET", "/api/home")).body.extensions.demo;
+  assert.ok((await demo()).open_actions.scan_network);
+  pass(4_000);
+  assert.deepEqual((await demo()).open_actions, {});
+});
+
+test("helpers are checked, previewed and made by Irori's own rules, and work", async () => {
+  const { window, tell, valueOf, pass, command } = await page();
+  const warm = { name: "Too warm", source: "sensor.outside_temperature", above: -50 };
+  const check = await api(window, "POST", "/api/helpers/thresholds/check", warm);
+  assert.deepEqual(check.body.entities, ["binary_sensor.too_warm"]);
+  const wrong = await api(window, "POST", "/api/helpers/thresholds/check", { name: "Too warm", source: "sensor.outside_temperature" });
+  assert.equal(wrong.status, 400);
+  assert.match(wrong.body.error, /above|below/);
+  const preview = await api(window, "POST", "/api/helpers/thresholds/preview", { ...warm, name: "" });
+  assert.equal(preview.body.computed, true);
+  assert.equal(preview.body.states.at(-1).state.on, true);
+
+  assert.equal((await api(window, "POST", "/api/helpers/thresholds", warm)).status, 201);
+  assert.deepEqual((await api(window, "POST", "/api/helpers/thresholds", warm)).body.entities, ["binary_sensor.too_warm_2"]);
+  assert.equal((await valueOf("binary_sensor.too_warm")).on, true);
+
+  const group = { name: "Lamps", kind: "light", members: [LAMP] };
+  await api(window, "POST", "/api/helpers/groups", group);
+  await tell(LAMP, "turn_off");
+  await command({ entity_id: "light.lamps", command: "turn_on" });
+  assert.equal((await valueOf(LAMP)).on, true);
+  for (let i = 0; i < 50 && !(await valueOf("light.lamps")).on; i += 1) await new Promise((done) => setTimeout(done, 10));
+  assert.equal((await valueOf("light.lamps")).on, true);
+
+  await api(window, "POST", "/api/helpers/timers", { name: "Eggs", duration: 60 });
+  assert.equal((await tell("timer.eggs", "start")).state, "active");
+  pass(60_000);
+  assert.equal((await valueOf("timer.eggs")).state, "idle");
+  assert.equal((await valueOf("event.eggs")).event_type, "finished");
+  await api(window, "POST", "/api/helpers/toggles", { name: "Guests" });
+  assert.equal((await tell("switch.guests", "toggle")).on, true);
+  await api(window, "POST", "/api/helpers/counters", { name: "Rings" });
+  assert.equal((await tell("number.rings", "increment")).value, 1);
+
+  assert.equal((await api(window, "GET", "/api/helpers")).body.length, 6);
+  assert.equal((await api(window, "PATCH", "/api/entities/timer.eggs", { name: "Tea" })).status, 204);
+  assert.equal((await api(window, "DELETE", "/api/helpers/timers/eggs")).status, 204);
+  const { entities } = (await api(window, "GET", "/api/home")).body;
+  assert.ok(!entities.some(({ id }) => id.endsWith(".eggs")));
+});
+
+test("rooms and floors are kept, and the plan is saved when Irori would save it", async () => {
+  const { window } = await page();
+  const home = async () => (await api(window, "GET", "/api/home")).body;
+  assert.equal((await api(window, "POST", "/api/areas", { name: "The study", floor: "ground" })).body.id, "the_study");
+  assert.equal((await api(window, "POST", "/api/areas", { name: "The study" })).body.id, "the_study_2");
+  await api(window, "PATCH", "/api/areas/the_study", { name: "Study" });
+  const { floorplan, areas, devices } = await home();
+  assert.equal(areas.find(({ id }) => id === "the_study").name, "Study");
+  const level = floorplan.floors.ground;
+  const { device, at: [x, y] } = level.devices.find(({ device: id }) => id);
+  level.areas = [{ ...level.areas[0], area: "the_study", points: [[x - 5, y - 5], [x + 5, y - 5], [x + 5, y + 5], [x - 5, y + 5]] }];
+  assert.ok(devices.find(({ id }) => id === device).area_id !== "the_study");
+  assert.equal((await api(window, "PUT", "/api/floorplan", floorplan)).body.placed >= 1, true);
+  assert.equal((await home()).devices.find(({ id }) => id === device).area_id, "the_study");
+  level.walls.push({ from: [0, 0], to: [0, 0], thickness: 10 });
+  const bad = await api(window, "PUT", "/api/floorplan", floorplan);
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.error, /starts and ends in the same place/);
+  assert.equal((await api(window, "DELETE", "/api/areas/the_study")).status, 204);
+  assert.equal((await home()).devices.find(({ id }) => id === device).area_id, undefined);
 });
 
 test("every camera of the Demo has a picture for the dashboard", async () => {
@@ -390,26 +519,28 @@ test("there is no terminal, no Claude account, and no assistant unless it was bu
   const { window, passed } = await page();
   for (const [method, path] of [
     ["POST", "/api/terminal"],
-    ["GET", "/api/assistant"],
     ["PUT", "/api/assistant"],
-    ["POST", "/api/assistant/turns"],
     ["POST", "/api/assistant/install"],
     ["POST", "/api/assistant/claude/check"],
     ["POST", "/api/assistant/claude/install"],
   ]) {
     assert.equal((await window.fetch(path, { method })).status, 403, `${method} ${path}`);
   }
-  const chat = await window.fetch("/api/assistant/transcript/dashboard%3Aat_a_glance");
-  assert.match((await chat.json()).error, /switched off in this demo/);
+  // As in an Irori where nobody has set up the assistant.
+  const status = await (await window.fetch("/api/assistant")).json();
+  assert.deepEqual([status.ready, status.connections], [false, []]);
+  assert.match(status.detail, /not set up yet/);
+  const { events } = await converse(window, "general", "Hello?");
+  assert.match(events[0].error, /not set up yet/);
   assert.deepEqual(await follow(window, "/api/terminal/ws").next(), { closed: 1006 });
   assert.deepEqual(passed, ["/demo/snapshot.json"]);
 });
 
 /** What a chat says to a question, and what is kept of it. */
-async function converse(window, scope, message) {
+async function converse(window, scope, message, more = {}) {
   const response = await window.fetch("/api/assistant/turns", {
     method: "POST",
-    body: JSON.stringify({ scope, message }),
+    body: JSON.stringify({ scope, message, ...more }),
   });
   const events = (await response.text()).trim().split("\n\n").map((event) => JSON.parse(event.slice(6)));
   const kept = await (await window.fetch(`/api/assistant/transcript/${scope.replace(":", "%3A")}`)).json();
@@ -421,15 +552,16 @@ test("a demo built with an assistant asks the relay, and only when somebody asks
   const { env } = pretendCloudflare({ AI: pretendModel({ asked }) });
   const { window, passed, tell } = await page("/floorplan", env);
   assert.equal((await (await window.fetch("/api/assistant")).json()).ready, true);
-  const { turns } = await (await window.fetch("/api/assistant/transcript/general")).json();
-  assert.match(turns[0].body, /sent to a model hosted by Cloudflare/);
+  // The page says what a chat is for: nothing is in it until somebody asks.
+  const empty = await (await window.fetch("/api/assistant/transcript/general")).json();
+  assert.deepEqual(empty, { turns: [], pending: null, context: null });
   assert.deepEqual(passed, ["/demo/snapshot.json"]);
 
   await tell(LAMP, "turn_off");
   const first = await converse(window, "general", "Is the living room lamp on?");
   assert.match(first.answer, /Living room lamp: off/);
   assert.deepEqual(first.events.at(-1), { done: true });
-  assert.equal(first.turns.length, 3);
+  assert.equal(first.turns.length, 2);
   assert.equal(passed.length, 2);
   const [{ content }] = asked[0].input.messages;
   assert.match(content, /Outside temperature|Garden/);
@@ -439,10 +571,9 @@ test("a demo built with an assistant asks the relay, and only when somebody asks
   await converse(window, "general", "And the kitchen?");
   const roles = asked[1].input.messages.map(({ role }) => role);
   assert.deepEqual(roles, ["system", "user", "assistant", "user"]);
-  assert.doesNotMatch(JSON.stringify(asked[1].input.messages.slice(1)), /hosted by Cloudflare/);
 
   await window.fetch("/api/assistant/transcript/general", { method: "DELETE" });
-  assert.equal((await (await window.fetch("/api/assistant/transcript/general")).json()).turns.length, 1);
+  assert.equal((await (await window.fetch("/api/assistant/transcript/general")).json()).turns.length, 0);
 });
 
 test("the whole home and every device fit in a question", async () => {
@@ -456,39 +587,109 @@ test("the whole home and every device fit in a question", async () => {
     assert.match(answer, /pretend model/, scope);
   }
   const homes = asked.map(({ input }) => input.messages[0].content);
-  // The relay takes 12,000 characters of the home, and what is over that is cut off.
+  // The relay takes 90,000 characters, and what is over that is cut off.
   for (const [at, scope] of pages.entries()) {
-    const [, home] = homes[at].split(/The visitor is looking at: .*\n\n/);
-    assert.ok(home.length < 11_500, `${scope}: ${home.length} characters`);
+    const [, home] = homes[at].split(/The person is looking at: .*\n\n/);
+    assert.ok(home.length < 80_000, `${scope}: ${home.length} characters`);
   }
-  assert.match(homes[2], /In your own Irori I would/);
-  assert.match(homes[3], /which\nhelper to choose/);
+  assert.match(homes[2], /```file:app\.js\n[^]*light\.living_room_lamp "Living room lamp"[^]*# Writing an Irori dashboard/);
+  assert.match(homes[3], /room_thermostats: [^]*sensor\.outside_temperature/);
   assert.match(homes[4], /Installed extensions, all running: Demo \d/);
   assert.ok(homes.some((home) => /last 24 hours: lowest/.test(home)));
   const lock = homes.find((home) => home.includes("Foyer door lock, in Foyer:"));
   assert.match(lock, /\* at \d\d:\d\d it became locked, for \d+ min until now\n {2}\* at \d\d:\d\d it became unlocked, for \d+ min\n/);
-  assert.ok(homes.every((home) => !/undefined|null|NaN|\[object/.test(home)));
+  assert.ok(homes.filter((_, at) => at !== 2 && at !== 3).every((home) => !/undefined|null|NaN|\[object/.test(home)));
 });
 
-test("without the model, the assistant says so and tells the home itself", async () => {
+test("when the model can't be asked, the page is told why, and nothing is kept", async () => {
   const { env } = pretendCloudflare({ VISITOR_LIMIT: "1" });
   const { window } = await page("/floorplan", env);
   await converse(window, "general", "Is a light on?");
-  const { answer, turns } = await converse(window, "general", "Is a light on?");
-  assert.match(answer, /You have used your questions for today\..*\n\n- Lights on: \*\*/);
-  assert.equal(turns.length, 5);
+  const { events, turns } = await converse(window, "general", "Is a light on?");
+  assert.match(events[0].error, /today's limit/);
+  assert.equal(turns.length, 2);
 });
 
-test("every chat says what can be asked in it", async () => {
-  const { env } = pretendCloudflare({ AI: pretendModel() });
-  const { window } = await page("/floorplan", env);
-  for (const scope of ["general", "floorplan:ground", "dashboard:at_a_glance", "helpers", "settings", `device:${(await (await window.fetch("/api/home")).json()).devices[0].id}`]) {
-    const { turns } = await (await window.fetch(`/api/assistant/transcript/${encodeURIComponent(scope)}`)).json();
-    assert.match(turns[0].body, /^(Ask about|Describe) .*\n\nYour question and the state/, scope);
-  }
-  const refused = await window.fetch("/api/dashboards", { method: "POST" });
-  assert.equal(refused.status, 403);
-  assert.match((await refused.json()).error, /one sample dashboard/);
+/** A page whose model says `answers`, in order. */
+async function saying(...answers) {
+  const asked = [];
+  const { env } = pretendCloudflare({ AI: pretendModel({ asked, answers }), VISITOR_LIMIT: "100" });
+  return { asked, ...(await page("/floorplan", env)) };
+}
+
+const block = (head, text) => `\`\`\`${head}\n${text.replace(/\n?$/, "\n")}\`\`\`\n`;
+
+test("the assistant writes a new dashboard, and one it changes keeps the rest", async () => {
+  const described = block("file:dashboard.json", JSON.stringify(DESCRIPTION));
+  const files = Object.entries(FILES).map(([path, text]) => block(`file:${path}`, text)).join("\n");
+  const { window, asked } = await saying(
+    `Here are your lights.\n${files}`,
+    `Again.\n${files}${described}`,
+    `Now blue.\n${block("edit:style.css", "<<<<\nbutton { color: red }\n====\nbutton { color: blue }\n>>>>")}`,
+  );
+  const { id } = (await api(window, "POST", "/api/dashboards")).body;
+  const first = await converse(window, `dashboard:${id}`, "All my lights");
+  // Without a name of its own it was refused, and the model put that right.
+  assert.match(asked[1].input.messages.at(-1).content, /name of its own/);
+  assert.match(first.answer, /^Here are your lights\.\s+Again\.\s*$/);
+  assert.ok(first.events.some(({ building }) => building?.files[0][0] === "index.html"));
+  assert.deepEqual(first.events.find(({ dashboard }) => dashboard).dashboard, { id, n: 1 });
+  const draft = (await api(window, "GET", `/api/dashboards/${id}/draft`)).body;
+  assert.deepEqual([draft.dashboard.name, draft.files], ["Lights", FILES]);
+
+  const second = await converse(window, `dashboard:${id}`, "Make it blue");
+  assert.deepEqual(second.events.find(({ dashboard }) => dashboard).dashboard, { id, n: 2 });
+  const changed = (await api(window, "GET", `/api/dashboards/${id}/draft`)).body;
+  assert.deepEqual(changed.files, { ...FILES, "style.css": "button { color: blue }\n" });
+  assert.equal((await api(window, "GET", "/api/dashboards")).body.length, 2);
+  assert.equal((await api(window, "DELETE", `/api/dashboards/${id}/draft`)).status, 204);
+  assert.equal((await api(window, "GET", "/api/dashboards")).body.length, 1);
+});
+
+test("a change that can't be made is said to be one, and leaves the dashboard alone", async () => {
+  const wrong = `Done!\n${block("edit:app.js", "<<<<\nno such line\n====\nanother\n>>>>")}`;
+  const { window, asked } = await saying(wrong, wrong, wrong);
+  const { events, turns } = await converse(window, "dashboard:at_a_glance", "Change it");
+  assert.equal(asked.length, 3);
+  assert.match(events.find(({ error }) => error).error, /not in app\.js/);
+  assert.deepEqual(turns, []);
+  assert.equal((await api(window, "GET", "/api/dashboards/at_a_glance/draft")).status, 404);
+});
+
+test("the assistant fills in the helper builder", async () => {
+  const helper = (source) => block("helper", JSON.stringify({ kind: "thresholds", name: "Too warm", settings: { source, above: 26 } }));
+  const { window, asked } = await saying(`It turns on above 26.\n${helper("sensor.nowhere")}`, `Now it does.\n${helper("sensor.outside_temperature")}`);
+  const { events, answer } = await converse(window, "helpers", "Tell me when it is warm");
+  assert.match(asked[1].input.messages.at(-1).content, /not entities in the home: sensor\.nowhere/);
+  assert.deepEqual(events.find((event) => event.helper).helper, {
+    kind: "thresholds",
+    name: "Too warm",
+    settings: { source: "sensor.outside_temperature", above: 26 },
+    entities: ["binary_sensor.too_warm"],
+  });
+  assert.doesNotMatch(answer, /```|thresholds/);
+  assert.equal((await api(window, "GET", "/api/helpers")).body.length, 0);
+});
+
+test("the assistant draws on the plan being edited, and makes the room first", async () => {
+  const rooms = block("rooms", '[{"op":"add_area","name":"Study"},{"op":"remove_area","area":"kitchen"}]');
+  const plan = block("plan", '[{"op":"add_wall","from":[2000,0],"to":[2400,0]},{"op":"trace_area","area":"study","points":[[2000,0],[2400,0],[2400,300]]}]');
+  const { window } = await saying(`A study on the right.\n${rooms}${plan}`);
+  const { floorplan } = (await api(window, "GET", "/api/home")).body;
+  const { events } = await converse(window, "floorplan:ground", "Add a study", { plan: floorplan });
+  const next = events.find((event) => event.plan).plan.floors.ground;
+  assert.equal(next.walls.length, floorplan.floors.ground.walls.length + 1);
+  assert.ok(next.areas.some(({ area }) => area === "study"));
+  assert.deepEqual(events.find(({ confirm }) => confirm).confirm, [{ kind: "area", id: "kitchen", name: "Kitchen" }]);
+  const home = (await api(window, "GET", "/api/home")).body;
+  assert.ok(home.areas.some(({ id }) => id === "study") && home.areas.some(({ id }) => id === "kitchen"));
+  assert.deepEqual(home.floorplan, floorplan);
+});
+
+test("other code in an answer stays in it", async () => {
+  const text = "Use this:\n```toml\nname = 1\n```\nThat is all.";
+  const { window } = await saying(text);
+  assert.equal((await converse(window, "general", "How?")).answer, text);
 });
 
 test("the assistant can't be set up, installed or used elsewhere", async () => {
@@ -505,8 +706,8 @@ test("the assistant can't be set up, installed or used elsewhere", async () => {
   ]) {
     assert.equal((await window.fetch(path, { method })).status, 403, `${method} ${path}`);
   }
-  const { answer } = await converse(window, "new-automation", "Turn it on at sunset");
-  assert.match(answer, /cannot answer here/);
+  const { events } = await converse(window, "new-automation", "Turn it on at sunset");
+  assert.match(events[0].error, /does not exist/);
   assert.equal(asked.length, 0);
 });
 

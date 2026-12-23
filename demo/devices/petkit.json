@@ -263,6 +263,58 @@
       "unique_id": "20001:signal"
     }
   ],
+  "networks": [
+    {
+      "detail": "Via the PetKit cloud",
+      "links": [
+        {
+          "from": "cloud",
+          "medium": "internet",
+          "to": "irori"
+        },
+        {
+          "from": "d10001",
+          "medium": "wifi",
+          "to": "cloud"
+        },
+        {
+          "from": "d20001",
+          "medium": "wifi",
+          "to": "cloud"
+        }
+      ],
+      "name": "PetKit",
+      "nodes": [
+        {
+          "id": "irori",
+          "name": "Irori",
+          "role": "controller"
+        },
+        {
+          "id": "cloud",
+          "medium": "internet",
+          "name": "PetKit cloud",
+          "role": "cloud"
+        },
+        {
+          "detail": "Fresh Element Mini",
+          "device_unique_id": "10001",
+          "id": "d10001",
+          "medium": "wifi",
+          "name": "Cat feeder",
+          "role": "device"
+        },
+        {
+          "detail": "Pura Max",
+          "device_unique_id": "20001",
+          "id": "d20001",
+          "medium": "wifi",
+          "name": "Litter box",
+          "role": "device"
+        }
+      ]
+    }
+  ],
   "states": [
     {
       "attributes": {},

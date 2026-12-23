@@ -110,12 +110,22 @@ pub enum Heard {
 /// The mDNS service a Thread border router announces.
 const MESHCOP: &str = "_meshcop._udp.local.";
 
-/// Listens for border routers announcing themselves. Without mDNS there are none to hear, and
-/// the map still draws: a mesh with none reaches Irori through one it doesn't announce.
-pub fn listen_for_border_routers() -> (
+/// What is heard, and the task that listens.
+pub type Listening = (
     tokio::sync::mpsc::Receiver<Heard>,
     Option<tokio::task::JoinHandle<()>>,
-) {
+);
+
+/// Hears nothing, without listening on the network. A test uses it: what it says must not depend
+/// on the home it runs in, nor show anything of that home.
+#[cfg(test)]
+pub fn hear_nothing() -> Listening {
+    (tokio::sync::mpsc::channel(1).1, None)
+}
+
+/// Listens for border routers announcing themselves. Without mDNS there are none to hear, and
+/// the map still draws: a mesh with none reaches Irori through one it doesn't announce.
+pub fn listen_for_border_routers() -> Listening {
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     let browse = mdns_sd::ServiceDaemon::new()
         .and_then(|daemon| daemon.browse(MESHCOP).map(|browse| (daemon, browse)));

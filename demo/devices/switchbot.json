@@ -134,6 +134,84 @@
       "unique_id": "AABBCCDDEE04:battery"
     }
   ],
+  "networks": [
+    {
+      "detail": "Through SwitchBot's cloud",
+      "links": [
+        {
+          "from": "cloud",
+          "medium": "internet",
+          "to": "irori"
+        },
+        {
+          "from": "AABBCCDDEE01",
+          "medium": "internet",
+          "to": "cloud"
+        },
+        {
+          "from": "AABBCCDDEE02",
+          "medium": "bluetooth",
+          "to": "AABBCCDDEE01"
+        },
+        {
+          "from": "AABBCCDDEE03",
+          "medium": "bluetooth",
+          "to": "AABBCCDDEE01"
+        },
+        {
+          "from": "AABBCCDDEE04",
+          "medium": "bluetooth",
+          "to": "AABBCCDDEE01"
+        }
+      ],
+      "name": "SwitchBot",
+      "nodes": [
+        {
+          "id": "irori",
+          "name": "Irori",
+          "role": "controller"
+        },
+        {
+          "id": "cloud",
+          "medium": "internet",
+          "name": "SwitchBot cloud",
+          "role": "cloud"
+        },
+        {
+          "detail": "Hub Mini",
+          "device_unique_id": "AABBCCDDEE01",
+          "id": "AABBCCDDEE01",
+          "medium": "wifi",
+          "name": "SwitchBot hub",
+          "role": "device"
+        },
+        {
+          "detail": "Meter",
+          "device_unique_id": "AABBCCDDEE02",
+          "id": "AABBCCDDEE02",
+          "medium": "bluetooth",
+          "name": "Pantry meter",
+          "role": "device"
+        },
+        {
+          "detail": "Curtain3",
+          "device_unique_id": "AABBCCDDEE03",
+          "id": "AABBCCDDEE03",
+          "medium": "bluetooth",
+          "name": "Living room curtain",
+          "role": "device"
+        },
+        {
+          "detail": "K10+",
+          "device_unique_id": "AABBCCDDEE04",
+          "id": "AABBCCDDEE04",
+          "medium": "bluetooth",
+          "name": "Robot vacuum",
+          "role": "device"
+        }
+      ]
+    }
+  ],
   "states": [
     {
       "attributes": {},
