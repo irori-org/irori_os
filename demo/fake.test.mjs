@@ -399,6 +399,8 @@ test("there is no terminal, no Claude account, and no assistant unless it was bu
   ]) {
     assert.equal((await window.fetch(path, { method })).status, 403, `${method} ${path}`);
   }
+  const chat = await window.fetch("/api/assistant/transcript/dashboard%3Aat_a_glance");
+  assert.match((await chat.json()).error, /switched off in this demo/);
   assert.deepEqual(await follow(window, "/api/terminal/ws").next(), { closed: 1006 });
   assert.deepEqual(passed, ["/demo/snapshot.json"]);
 });
@@ -448,12 +450,20 @@ test("the whole home and every device fit in a question", async () => {
   const { env } = pretendCloudflare({ AI: pretendModel({ asked }), VISITOR_LIMIT: "1000" });
   const { window } = await page("/floorplan", env);
   const { devices } = await (await window.fetch("/api/home")).json();
-  for (const scope of ["general", ...devices.map(({ id }) => `device:${id}`)]) {
+  const pages = ["general", "floorplan:ground", "dashboard:at_a_glance", "helpers", "settings"];
+  for (const scope of [...pages, ...devices.map(({ id }) => `device:${id}`)]) {
     const { answer } = await converse(window, scope, "What is this?");
     assert.match(answer, /pretend model/, scope);
   }
   const homes = asked.map(({ input }) => input.messages[0].content);
-  assert.ok(homes[0].length < 11_000, `${homes[0].length} characters`);
+  // The relay takes 12,000 characters of the home, and what is over that is cut off.
+  for (const [at, scope] of pages.entries()) {
+    const [, home] = homes[at].split(/The visitor is looking at: .*\n\n/);
+    assert.ok(home.length < 11_500, `${scope}: ${home.length} characters`);
+  }
+  assert.match(homes[2], /In your own Irori I would/);
+  assert.match(homes[3], /which\nhelper to choose/);
+  assert.match(homes[4], /Installed extensions, all running: Demo \d/);
   assert.ok(homes.some((home) => /last 24 hours: lowest/.test(home)));
   const lock = homes.find((home) => home.includes("Foyer door lock, in Foyer:"));
   assert.match(lock, /\* at \d\d:\d\d it became locked, for \d+ min until now\n {2}\* at \d\d:\d\d it became unlocked, for \d+ min\n/);
@@ -467,6 +477,18 @@ test("without the model, the assistant says so and tells the home itself", async
   const { answer, turns } = await converse(window, "general", "Is a light on?");
   assert.match(answer, /You have used your questions for today\..*\n\n- Lights on: \*\*/);
   assert.equal(turns.length, 5);
+});
+
+test("every chat says what can be asked in it", async () => {
+  const { env } = pretendCloudflare({ AI: pretendModel() });
+  const { window } = await page("/floorplan", env);
+  for (const scope of ["general", "floorplan:ground", "dashboard:at_a_glance", "helpers", "settings", `device:${(await (await window.fetch("/api/home")).json()).devices[0].id}`]) {
+    const { turns } = await (await window.fetch(`/api/assistant/transcript/${encodeURIComponent(scope)}`)).json();
+    assert.match(turns[0].body, /^(Ask about|Describe) .*\n\nYour question and the state/, scope);
+  }
+  const refused = await window.fetch("/api/dashboards", { method: "POST" });
+  assert.equal(refused.status, 403);
+  assert.match((await refused.json()).error, /one sample dashboard/);
 });
 
 test("the assistant can't be set up, installed or used elsewhere", async () => {
@@ -483,8 +505,8 @@ test("the assistant can't be set up, installed or used elsewhere", async () => {
   ]) {
     assert.equal((await window.fetch(path, { method })).status, 403, `${method} ${path}`);
   }
-  const { answer } = await converse(window, "settings", "What is wrong?");
-  assert.match(answer, /only answers questions about the home/);
+  const { answer } = await converse(window, "new-automation", "Turn it on at sunset");
+  assert.match(answer, /cannot answer here/);
   assert.equal(asked.length, 0);
 });
 

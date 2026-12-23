@@ -56,7 +56,8 @@ DEMO_ASSISTANT_URL=http://127.0.0.1:8571/ cargo xtask demo
 A static page can't keep a key, so `assistant/worker.mjs` stands between it and the model: a
 Cloudflare Worker that asks a model on Workers AI. It is not deployed anywhere. The assistant
 answers questions about the home and its devices, as Irori's does, and changes nothing. It doesn't
-make dashboards, automations or helpers here.
+make dashboards, automations or helpers here. Asked for a dashboard change or a helper, it says what it
+would make in a real Irori.
 
 A question leaves the browser, with the state of the made-up home and the last few messages. The
 first message of every chat says so. The relay keeps no question and no answer. It counts

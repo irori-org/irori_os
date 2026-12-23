@@ -23,9 +23,17 @@ const demoChat = (relay, send) => {
     "Ask about this demo home, for example \u201cWhich lights are on?\u201d or \u201cIs the house locked?\u201d.";
   const FOR_DEVICE =
     "Ask about this device, for example \u201cWhat changed today?\u201d.";
-  const ELSEWHERE =
-    "In the demo, the assistant only answers questions about the home and its devices. In your "
-    + "own Irori it also helps here. To try it, open a device and select **Ask**.";
+  const FOR_DASHBOARD =
+    "Describe a change to this dashboard, for example \u201cAdd a card for the solar power\u201d. "
+    + "In your own Irori, the assistant redraws the dashboard while you watch, and you save it. "
+    + "In the demo it only tells you what it would draw.";
+  const FOR_HELPER =
+    "Describe the value to store or calculate, for example \u201cTell me when the kitchen is too "
+    + "warm\u201d. In your own Irori, the assistant fills in the form for you. In the demo it only "
+    + "tells you which helper to choose.";
+  const FOR_SETTINGS =
+    "Ask about this Irori, for example \u201cWhich extensions are installed?\u201d.";
+  const ELSEWHERE = "The demo's assistant cannot answer here. Ask about the home or a device instead.";
   const SORRY = {
     visitor: "You have used your questions for today.",
     day: "The demo's questions for today are used up.",
@@ -143,16 +151,63 @@ const demoChat = (relay, send) => {
     return `${device.name}, in ${areaName(home, device.area_id)}:\n${lines.join("\n")}`;
   }
 
-  /** What a conversation is about, or null when the demo has no answers there. */
-  function subject(home, scope, dayOf) {
+  /** What the sample dashboard shows, and how to answer when asked to change it. */
+  const DASHBOARD = `This conversation is about the dashboard "At a glance", a page of the demo home.
+Tab "Home": the time and date, how many lights are on, the thermostats with buttons to set them, what
+the speaker and TV play, then a card for each room with its temperature today and its lights and plugs.
+Tab "Security": the cameras, locks, garage door, doors and other sensors. A bar at the bottom changes tabs.
+In a real Irori the assistant rewrites the page when the person describes a change, and they save it. In
+this demo it cannot. When asked for a change, say in two or three sentences what you would draw, with
+which of the devices below and where on the page. Say "In your own Irori I would", never that it is done.
+
+`;
+
+  /** The helpers there are, in short, and how to answer when asked for one. */
+  const HELPERS = `This conversation is in the helper builder. A helper is a value that Irori keeps or works out.
+Kept: toggle, number, counter, choice from a list, text, button, date, time, date and time, timer, weekly schedule.
+Worked out: group of lights or switches, several sensors combined (mean, least, most, sum), a plug shown as the
+device it powers, a reading above or below a limit, a rising or falling reading, use per day or month, a reading added up over time (power
+into energy), how fast a reading changes, a reading's average over a while, how long or how often
+something had a value, mould risk, one thermostat for a room's valves.
+In a real Irori the assistant fills in the form. In this demo it cannot. Say in two or three sentences which
+helper to choose, with which of the devices below and which settings. Never say that it is made.
+
+`;
+
+  /** What Settings has to say about the demo. */
+  function settings({ health, catalog }) {
+    const installed = catalog.filter((entry) => entry.installed);
+    return `This conversation is about the settings of the demo's Irori, not about its devices. You cannot change
+a setting, and the demo has no button for it either. If asked to, say that settings cannot be changed in the demo.
+
+Irori version ${health.version}, running normally, no errors in the logs.
+Assistant: ${MODEL}, hosted by Cloudflare. In a real Irori the person chooses the model, and it can run at home.
+Installed extensions, all running: ${installed.map(({ name, installed_version }) => `${name} ${installed_version}`).join(", ")}.
+Extensions that can be added: ${catalog.filter((entry) => !entry.installed).map(({ name }) => name).join(", ") || "none"}.
+Irori is free and open source, and keeps the home's data on the computer it runs on.`;
+  }
+
+  /** What a conversation is about, or null when the demo has no answers there. `hello` is what
+      it opens with. */
+  function subject(snapshot, scope, dayOf) {
+    const { home } = snapshot;
     const now = `It is ${new Date().toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" })}.\n\n`;
     const [kind, id] = scope.split(":");
     if (kind === "device") {
       const device = home.devices.find((one) => one.id === id);
-      return device ? { about: device.name, home: now + oneDevice(home, device, dayOf) } : null;
+      return device ? { hello: FOR_DEVICE, about: device.name, home: now + oneDevice(home, device, dayOf) } : null;
     }
     if (kind === "general" || kind === "floorplan") {
-      return { about: "the whole home", home: now + everything(home) };
+      return { hello: FOR_HOME, about: "the whole home", home: now + everything(home) };
+    }
+    if (kind === "dashboard") {
+      return { hello: FOR_DASHBOARD, about: "a dashboard", home: DASHBOARD + now + everything(home) };
+    }
+    if (kind === "helpers") {
+      return { hello: FOR_HELPER, about: "a new helper", home: HELPERS + now + everything(home) };
+    }
+    if (kind === "settings") {
+      return { hello: FOR_SETTINGS, about: "Irori's settings", home: now + settings(snapshot) };
     }
     return null;
   }
@@ -218,11 +273,12 @@ const demoChat = (relay, send) => {
   const past = (scope) => said.get(scope) ?? [];
 
   /** Answers with a stream, as Irori does. */
-  function turn(home, dayOf, { scope, message }) {
+  function turn(snapshot, dayOf, { scope, message }) {
+    const { home } = snapshot;
     const encoder = new TextEncoder();
     const stopping = new AbortController();
     answering.set(scope, stopping);
-    const about = subject(home, scope, dayOf);
+    const about = subject(snapshot, scope, dayOf);
     const body = new ReadableStream({
       async start(controller) {
         const say = (event) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
@@ -300,18 +356,18 @@ const demoChat = (relay, send) => {
 
   /** The answer to a request about the assistant, or null for one the demo refuses. `dayOf`
       gives an entity's last day. */
-  return async function answer(request, path, home, dayOf) {
+  return async function answer(request, path, snapshot, dayOf) {
     if (request.method === "GET" && path === "/api/assistant") return json(STATUS);
     if (request.method === "POST" && path === "/api/assistant/turns") {
-      return turn(home, dayOf, await request.json());
+      return turn(snapshot, dayOf, await request.json());
     }
     const about = /^\/api\/assistant\/(transcript|turns)\/([^/]+)(\/stop)?$/.exec(path);
     if (!about) return null;
     const scope = decodeURIComponent(about[2]);
     switch (`${request.method} ${about[1]}${about[3] ?? ""}`) {
       case "GET transcript": {
-        const about = scope.startsWith("device:") ? FOR_DEVICE : FOR_HOME;
-        const hello = subject(home, scope, () => []) ? `${about}\n\n${HELLO}` : ELSEWHERE;
+        const about = subject(snapshot, scope, () => []);
+        const hello = about ? `${about.hello}\n\n${HELLO}` : ELSEWHERE;
         return json({ turns: [{ role: "assistant", body: hello }, ...past(scope)], pending: null, context: null });
       }
       case "DELETE transcript":

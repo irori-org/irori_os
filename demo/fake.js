@@ -17,6 +17,11 @@
 
   const SNAPSHOT_URL = "/demo/snapshot.json";
   const REFUSED = "This is not available in the demo.";
+  /** Said in every chat of a demo built without a relay. */
+  const NO_ASSISTANT =
+    "The assistant is switched off in this demo. In your own Irori, it draws and changes dashboards from a description, and answers questions about your home.";
+  const NO_NEW_DASHBOARD =
+    "The demo has one sample dashboard. In your own Irori, you describe a screen here and the assistant draws it.";
 
   const realFetch = window.fetch.bind(window);
   const RealWebSocket = window.WebSocket;
@@ -482,9 +487,10 @@
     const snapshot = await load();
     const past = request.method === "GET" && /^\/api\/history\/([a-z0-9_.]+?)(\/summary)?$/.exec(path);
     if (past) return lastDay(snapshot, past[1], past[2], searchParams);
+    if (!chat && /^\/api\/assistant\/(transcript|turns)\b/.test(path)) return refuse(403, NO_ASSISTANT);
     if (chat && path.startsWith("/api/assistant")) {
       const { home } = snapshot;
-      const said = await chat(request, path, home, (id) => dayOf(home, id));
+      const said = await chat(request, path, snapshot, (id) => dayOf(home, id));
       return said ?? refuse(403, REFUSED);
     }
     // The page reads the log of what's installed, to mark an extension that has trouble.
@@ -510,6 +516,8 @@
         return json(snapshot.apps);
       case "GET /api/catalog":
         return json(snapshot.catalog);
+      case "POST /api/dashboards":
+        return refuse(403, NO_NEW_DASHBOARD);
       case "POST /api/command":
         return carryOut(snapshot, await request.json());
       default:

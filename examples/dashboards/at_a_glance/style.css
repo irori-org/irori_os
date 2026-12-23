@@ -25,12 +25,19 @@ header { display: flex; justify-content: space-between; align-items: end; gap: 1
 .greeting { color: var(--muted, #a89e96); font-size: 1.05rem; }
 .clock { font-size: clamp(3rem, 9vw, 5.5rem); font-weight: 250; letter-spacing: -.045em; line-height: 1; font-variant-numeric: tabular-nums; }
 .date { font-size: 1.05rem; margin-top: .25rem; }
-.aside { display: flex; gap: .5rem; flex-wrap: wrap; }
+.aside { display: flex; align-items: center; justify-content: end; gap: .6rem 1rem; flex-wrap: wrap; }
 .chips { display: flex; gap: .5rem; flex-wrap: wrap; }
 .chip, .ask { padding: .5rem 1rem; border-radius: 999px; font-size: .95rem; color: inherit;
               background: var(--card, #241e1a); border: 1px solid var(--line, #3a322d); }
 .chip.warn { color: var(--warn, #e8a05c); border-color: currentColor; }
-.ask { background: none; color: var(--muted, #a89e96); }
+/* The words go when the button does, for somebody who can't change the dashboard. */
+.make { text-wrap: balance; display: flex; align-items: center; gap: .75rem; font-size: .9rem; color: var(--muted, #a89e96); }
+html:not([data-irori-can-ask]) .make { display: none; }
+.ask { display: flex; align-items: center; gap: .4rem; flex: none; font-weight: 600; color: #fff;
+       background: var(--ember, #e8743b); border-color: transparent; }
+.ask .solid { width: 1.1rem; }
+.ask:hover { filter: brightness(1.1); }
+@media (max-width: 40rem) { .aside, .make { width: 100%; justify-content: space-between; } }
 
 .card { border-radius: var(--radius); padding: 1.1rem 1.2rem; background: var(--card, #241e1a); border: 1px solid var(--line, #3a322d); }
 h2 { font-size: 1.08rem; font-weight: 600; }
