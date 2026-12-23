@@ -947,8 +947,9 @@ fn handle_host_line(
         // Engine traffic is read by `engine::run`, not by a protocol extension's `serve`.
         // A line that arrives here is consumed so the reader stays up; the same messages
         // were ignored by the reader this replaced.
+        // The answer to a question this protocol asked another extension (`ask_extension`).
+        ToExt::Answer { id, value, error } => pending.complete_ask(id, value, error),
         ToExt::Hello { .. }
-        | ToExt::Answer { .. }
         | ToExt::StateChanged { .. }
         | ToExt::RegistryChanged { .. }
         | ToExt::AppRequest { from: None, .. } => {}
@@ -1011,12 +1012,15 @@ fn enqueue_json(tx: &mpsc::Sender<String>, value: &impl Serialize) {
 }
 
 type LoadReply = oneshot::Sender<Result<Option<serde_json::Value>, Rejected>>;
+type AskReply = oneshot::Sender<Result<serde_json::Value, String>>;
 
 #[derive(Default)]
 struct Pending {
     next_id: AtomicU64,
     replies: Mutex<HashMap<u64, Reply>>,
     loads: Mutex<HashMap<u64, LoadReply>>,
+    /// Questions to other extensions, waiting for the core's `answer`.
+    asks: Mutex<HashMap<u64, AskReply>>,
     /// Each live stream's forwarder, by the host's stream number, so `live_stop` can end it.
     live: Arc<Mutex<HashMap<u64, tokio::task::AbortHandle>>>,
     /// Where live video lines go: their own queue (see `serve`). Unset in tests, which read
@@ -1228,6 +1232,22 @@ impl Pending {
                     .insert(id, reply);
                 Some(FromExt::Store { id, key, value })
             }
+            Op::Ask(extension, method, params, reply) => {
+                let mut asks = self
+                    .asks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // An asker that gave up (timed out) leaves its entry; drop those here so a core
+                // that never answers can't grow this without bound.
+                asks.retain(|_, reply| !reply.is_closed());
+                asks.insert(id, reply);
+                Some(FromExt::AskExtension {
+                    id,
+                    extension,
+                    method,
+                    params,
+                })
+            }
         }
     }
 
@@ -1243,6 +1263,20 @@ impl Pending {
                 Some(message) => Err(Rejected(message)),
             };
             let _ = reply.send(result);
+        }
+    }
+
+    fn complete_ask(&self, id: u64, value: Option<serde_json::Value>, error: Option<String>) {
+        if let Some(reply) = self
+            .asks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id)
+        {
+            let _ = reply.send(match error {
+                None => Ok(value.unwrap_or(serde_json::Value::Null)),
+                Some(error) => Err(error),
+            });
         }
     }
 
@@ -1879,6 +1913,77 @@ mod tests {
         assert_eq!(control, ReadControl::Continue);
         let busy = out_rx.try_recv().expect("a full queue answers immediately");
         assert!(busy.contains("cannot take this action yet"));
+    }
+
+    /// A protocol asking another extension: the question goes out as `ask_extension`, and the
+    /// core's `answer` with the same id comes back to it, value or error.
+    #[tokio::test]
+    async fn a_protocol_asks_another_extension_and_gets_the_answer() {
+        let pending = Pending::default();
+        let (reply, answer) = oneshot::channel();
+        let asked = irori_types::ExtensionId::try_from("esphome").expect("valid");
+        let line = pending
+            .encode_op(Op::Ask(
+                asked,
+                "bluetooth.adverts".into(),
+                serde_json::json!({ "since": 0 }),
+                reply,
+            ))
+            .expect("goes out");
+        let FromExt::AskExtension {
+            id,
+            extension,
+            method,
+            params,
+        } = line
+        else {
+            panic!("an ask_extension: {line:?}");
+        };
+        assert_eq!(
+            (extension.as_str(), method.as_str()),
+            ("esphome", "bluetooth.adverts")
+        );
+        assert_eq!(params, serde_json::json!({ "since": 0 }));
+
+        let (calls, _calls_rx) = tokio::sync::mpsc::channel(1);
+        let (actions, _actions_rx) = tokio::sync::mpsc::channel(1);
+        let (out_tx, _out_rx) = mpsc::channel(STDOUT_QUEUE);
+        let runtime = tokio::runtime::Handle::current();
+        let control = handle_host_line(
+            &format!(r#"{{"type":"answer","id":{id},"value":{{"cursor":3}}}}"#),
+            &pending,
+            &calls,
+            &actions,
+            &out_tx,
+            &runtime,
+        );
+        assert_eq!(control, ReadControl::Continue);
+        assert_eq!(
+            answer.await.expect("answered"),
+            Ok(serde_json::json!({ "cursor": 3 }))
+        );
+
+        let (reply, answer) = oneshot::channel();
+        let Some(FromExt::AskExtension { id, .. }) = pending.encode_op(Op::Ask(
+            irori_types::ExtensionId::try_from("esphome").expect("valid"),
+            "m".into(),
+            serde_json::Value::Null,
+            reply,
+        )) else {
+            panic!("an ask_extension");
+        };
+        handle_host_line(
+            &format!(r#"{{"type":"answer","id":{id},"error":"`esphome` isn't running"}}"#),
+            &pending,
+            &calls,
+            &actions,
+            &out_tx,
+            &runtime,
+        );
+        assert_eq!(
+            answer.await.expect("answered"),
+            Err("`esphome` isn't running".to_owned())
+        );
     }
 
     /// A page watching a camera: the request reaches the protocol as one, its video comes back

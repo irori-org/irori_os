@@ -20,6 +20,13 @@
       "minimum": 0,
       "x-irori-group": "Bluetooth"
     },
+    "bluetooth_proxies": {
+      "title": "Use ESPHome Bluetooth proxies",
+      "description": "Receive SwitchBot advertisements from the ESPHome Bluetooth proxies listed in the ESPHome\nextension's settings. Extends coverage beyond this machine's Bluetooth range and does not\nrequire a Bluetooth adapter on this machine.",
+      "type": "boolean",
+      "default": true,
+      "x-irori-group": "Bluetooth"
+    },
     "daily_calls": {
       "title": "Daily API calls",
       "description": "The number of the account's 10 000 daily API calls that Irori can use. Other apps that use\nthe same token, such as Home Assistant, share this limit.",

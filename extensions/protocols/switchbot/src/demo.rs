@@ -61,6 +61,7 @@ async fn demo_devices() {
         daily_calls: 5_000,
         bluetooth: false,
         bluetooth_adapter: 0,
+        bluetooth_proxies: false,
     };
     let client = irori_cloud::client("irori-switchbot-demo").expect("a client");
     let account = Cloud::new(client, cloud.base.clone(), account());
@@ -72,6 +73,7 @@ async fn demo_devices() {
         refused: Duration::from_secs(3600),
         heard: Duration::from_secs(600),
         confirm: Duration::from_secs(3600),
+        redraw: Duration::from_secs(3600),
         now: || 1_792_843_200,
     };
     let (ctx, host) = host::connect();

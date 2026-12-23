@@ -107,7 +107,9 @@ pub async fn save(extension: &str, mut host: HostEnd, renamed: &[(&str, &str)]) 
                 | Op::SetUnmodeled(_)
                 | Op::SuggestLayout(_)
                 | Op::SetActionOpen(_, _)
-                | Op::SetAvailableActions(_) => false,
+                | Op::SetAvailableActions(_)
+                // Unanswered: no other extension runs here to ask.
+                | Op::Ask(..) => false,
             },
         };
         if new {
