@@ -65,6 +65,7 @@ pub(super) fn More(
             aria-label=said
             style=format!("left:{x}px;top:{y}px")
             on:mousedown=|event: ev::MouseEvent| event.stop_propagation()
+            on:pointerdown=|event: ev::PointerEvent| event.stop_propagation()
             on:click=|event: ev::MouseEvent| event.stop_propagation()
             on:wheel=|event: ev::WheelEvent| event.stop_propagation()
             on:keydown=move |event: ev::KeyboardEvent| {
@@ -413,6 +414,7 @@ pub(super) fn Peek(
                 format!("left:{x}px;top:{y}px")
             }
             on:mousedown=|event: ev::MouseEvent| event.stop_propagation()
+            on:pointerdown=|event: ev::PointerEvent| event.stop_propagation()
             on:click=|event: ev::MouseEvent| event.stop_propagation()
         >
             <button
