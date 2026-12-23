@@ -99,6 +99,44 @@ test("a visitor and a day have a limit, and a refused question costs nothing", a
   assert.equal(asked.length, 3);
 });
 
+test("the day's answers can't cost more than the allowance", async () => {
+  // Each answer may be 500 tokens, which is 15, and what is asked adds about 5. It takes 13.
+  const { env, kept } = pretendCloudflare({ DAY_NEURONS: "55" });
+  const spent = () => Math.round(kept.get("day").neurons);
+  const [one, two] = [await ask(env), await ask(env, { from: "192.0.2.2" })];
+  assert.ok(spent() > 30);
+  assert.equal((await ask(env, { from: "192.0.2.3" })).status, 429);
+  await Promise.all([one.text(), two.text()]);
+  await new Promise(setImmediate);
+  assert.equal(spent(), 26);
+  assert.equal((await ask(env, { from: "192.0.2.3" })).status, 200);
+
+  // A price that is missing or misspelt stops the assistant, and not the limit.
+  const { env: wrong } = pretendCloudflare({ NEURONS_OUT: undefined });
+  assert.equal((await ask(wrong)).status, 429);
+});
+
+test("an answer that never came costs nothing, and one that broke off all it could", async () => {
+  const down = pretendCloudflare({ AI: { run: async () => { throw new Error("3040"); } } });
+  await ask(down.env);
+  await new Promise(setImmediate);
+  assert.equal(down.kept.get("day").neurons, 0);
+  const broken = pretendCloudflare({ AI: answering('{"response":"Ye"}') });
+  await (await ask(broken.env)).text();
+  await new Promise(setImmediate);
+  assert.ok(broken.kept.get("day").neurons > 15);
+});
+
+test("too many questions at once don't reach the counter", async () => {
+  const keys = [];
+  const BURST = { limit: async ({ key }) => ({ success: keys.push(key) < 2 }) };
+  const { env, kept } = pretendCloudflare({ BURST });
+  assert.equal((await ask(env)).status, 200);
+  assert.equal((await ask(env, { from: "192.0.2.2" })).status, 429);
+  assert.deepEqual(keys, ["192.0.2.1", "192.0.2.2"]);
+  assert.equal(kept.size, 2);
+});
+
 test("a dashboard counts as four questions, and what was wrong goes back to the model", async () => {
   const asked = [];
   const { env } = pretendCloudflare({ AI: pretendModel({ asked }), VISITOR_LIMIT: "7" });

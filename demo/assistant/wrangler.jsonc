@@ -17,8 +17,16 @@
   "durable_objects": { "bindings": [{ "name": "COUNTER", "class_name": "Counter" }] },
   // SQLite is the kind of storage the free plan has.
   "exports": { "Counter": { "type": "durable-object", "storage": "sqlite" } },
+  // One visitor's questions in a minute.
+  "ratelimits": [{ "name": "BURST", "namespace_id": "8570", "simple": { "limit": 10, "period": 60 } }],
   "vars": {
     "MODEL": "@cf/google/gemma-4-26b-a4b-it",
+    // What the model costs, in Neurons for a million tokens. Another model has other prices:
+    // https://developers.cloudflare.com/workers-ai/platform/pricing/
+    "NEURONS_IN": "9091",
+    "NEURONS_OUT": "27273",
+    // The most the answers of one day may cost. The first 10,000 a day are free on every plan.
+    "DAY_NEURONS": "9000",
     // Other addresses whose pages may ask, separated by commas. The demo on this one always may.
     "ALLOWED_ORIGINS": "",
     // Questions a day, for one visitor and for everybody. One about a dashboard counts as 4.

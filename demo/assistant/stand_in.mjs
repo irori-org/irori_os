@@ -17,8 +17,14 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 /** How many of `words` a line has. */
 const shared = (line, words) => words.filter((word) => line.toLowerCase().includes(word)).length;
 
-/** `asked` gets what each call was given. `answers` are what it says first, in order. */
-export function pretendModel({ pause = 0, asked = [], answers = [] } = {}) {
+/** `asked` gets what each call was given. `answers` are what it says first, in order. `usage` is what each
+    is said to have cost. */
+export function pretendModel({
+  pause = 0,
+  asked = [],
+  answers = [],
+  usage = { prompt_tokens: 1_000, completion_tokens: 100 },
+} = {}) {
   const next = [...answers];
   return {
     async run(model, input) {
@@ -38,7 +44,8 @@ export function pretendModel({ pause = 0, asked = [], answers = [] } = {}) {
         async pull(controller) {
           await wait(pause);
           const part = parts.shift();
-          controller.enqueue(encoder.encode(`data: ${part ? JSON.stringify(part) : "[DONE]"}\n\n`));
+          const end = `${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]`;
+          controller.enqueue(encoder.encode(`data: ${part ? JSON.stringify(part) : end}\n\n`));
           if (!part) controller.close();
         },
       });
@@ -51,6 +58,9 @@ export function pretendCloudflare(settings = {}) {
   const env = {
     AI: pretendModel(),
     MODEL: "pretend",
+    NEURONS_IN: "10000",
+    NEURONS_OUT: "30000",
+    DAY_NEURONS: "9000",
     ALLOWED_ORIGINS: "https://try.example",
     VISITOR_LIMIT: "10",
     DAY_LIMIT: "200",

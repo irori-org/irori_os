@@ -72,10 +72,15 @@ first question comes. The model can't read pictures, so an attached floorplan ge
 
 `assistant/wrangler.jsonc` has the settings: the model, what other sites may ask, and the questions a
 day for one visitor (10) and for everybody (200). A question about a dashboard counts as four, and
-so does each try after the first. Workers AI gives 10,000 Neurons a day for free. By the prices of
-the model set there, an ordinary question takes about 30 and one about a dashboard 150 to 200; neither
-has been measured. On the free plan, more than the allowance fails and costs nothing. When there is
-no answer, the chat shows why.
+so does each try after the first. One visitor may ask 10 times a minute.
+
+Cloudflare has no spending limit for Workers AI, so the relay keeps one: the answers of a day may
+cost `DAY_NEURONS` (9,000). Before it asks the model it takes off the most the answer could cost, and
+afterwards gives back what wasn't used, so many questions at once can't pass the limit either. The
+first 10,000 Neurons a day are free on the free plan and the paid one. Another model needs its own
+prices in `NEURONS_IN` and `NEURONS_OUT`. A `DAY_LIMIT` of 0 turns the assistant off.
+
+When there is no answer, the chat shows why.
 
 ## Publishing it
 
