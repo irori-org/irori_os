@@ -72,7 +72,9 @@ first question comes. The model can't read pictures, so an attached floorplan ge
 
 `assistant/wrangler.jsonc` has the settings: the model, what other sites may ask, and the questions a
 day for one visitor (10) and for everybody (200). A question about a dashboard counts as four, and
-so does each try after the first. One visitor may ask 10 times a minute.
+so does each try after the first. A visitor who asks more
+than 10 times a minute is refused for a while. Cloudflare counts that loosely, and in a trial let
+about 60 quick requests through first: it slows a flood, and the counts above are the real limit.
 
 Cloudflare has no spending limit for Workers AI, so the relay keeps one: the answers of a day may
 cost `DAY_NEURONS` (9,000). Before it asks the model it takes off the most the answer could cost, and

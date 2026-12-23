@@ -17,7 +17,7 @@
   "durable_objects": { "bindings": [{ "name": "COUNTER", "class_name": "Counter" }] },
   // SQLite is the kind of storage the free plan has.
   "exports": { "Counter": { "type": "durable-object", "storage": "sqlite" } },
-  // One visitor's questions in a minute.
+  // One visitor's questions in a minute. Cloudflare counts them loosely.
   "ratelimits": [{ "name": "BURST", "namespace_id": "8570", "simple": { "limit": 10, "period": 60 } }],
   "vars": {
     "MODEL": "@cf/google/gemma-4-26b-a4b-it",
