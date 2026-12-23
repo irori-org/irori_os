@@ -25,6 +25,7 @@ Naming: **IroriOS** is the brand (logo, wordmark); **Irori** / `irori` is the pr
 | `irori-stacked-{a,b}.svg` | stacked lockup |
 | `irori-banner-{a,b}.svg` + `-dark` | README header, 1280×320 |
 | `irori-og-{a,b}.svg` | social / OG card, 1200×630 |
+| `try-irori.svg` | the button in `README.md` that opens the browser demo, on light and dark |
 | `irori-cli-art.txt` | terminal banner design (copied by hand into `crates/irori/src/banner.rs`) |
 
 Tokens: ink `#1c1714` · paper `#faf7f4` · ember `#c4552b` · muted `#9a8f86`.
