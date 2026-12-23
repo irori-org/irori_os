@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "hosts": {
+      "title": "Addresses",
+      "description": "Address of each device that is not discovered automatically, as `device_id=address` pairs\nseparated by commas. Required for devices on another network segment (for example an IoT\nVLAN) and for protocol 3.5 devices that do not broadcast. Accepts a private, loopback or\nlink-local IPv4 address, or a host name under `.local`, `.home.arpa`, `.internal`, `.lan`\nor `.home`.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "keys": {
+      "title": "Local keys",
+      "description": "Local key for each device, as `device_id=key` pairs separated by commas. A discovered or\nconfigured device without a key also shows a key field on the Devices page. The tinytuya\nwizard lists the ID and key of every device on a Smart Life or Tuya account. Re-pairing a\ndevice in the app assigns a new key.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "writeOnly": true
+    },
+    "poll_seconds": {
+      "title": "Full status query interval (seconds)",
+      "description": "Interval in seconds between full status queries, 10 to 3600. Default: 60. State changes\npushed by devices are received immediately regardless of this setting.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "default": null,
+      "maximum": 3600,
+      "minimum": 10
+    },
+    "versions": {
+      "title": "Protocol versions",
+      "description": "Protocol version of each device, as `device_id=3.4` pairs separated by commas. Needed only\nfor devices that are not discovered automatically. If omitted, each version is tried in\nturn.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "3.3",
+              "3.4",
+              "3.5"
+            ]
+          }
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false
+}
