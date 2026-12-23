@@ -3,7 +3,7 @@
 //     cargo build -p irori
 //     node demo/record.mjs <path to irori>
 //
-// The home has the rooms and the floorplan in `seed/`, the Demo extension and all of its
+// The home has the rooms and the floorplan in `seed/`, the sample dashboard, the Demo extension and all of its
 // devices, and the pretend devices in `devices/`. Irori gives those their ids and checks them as
 // it does any extension's, but no other extension runs here: each is replaced by `replay.mjs`,
 // so nothing looks for devices on the network. It listens on this machine only, and its owner's
@@ -11,6 +11,7 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
 import { appendFile, chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -26,6 +27,9 @@ if (!program) {
 const port = process.env.DEMO_PORT ?? "8569";
 const base = `http://127.0.0.1:${port}`;
 const home = await mkdtemp(join(tmpdir(), "irori-demo-"));
+// Also when something goes wrong before Irori runs, or Ctrl-C stops this.
+process.once("exit", () => rmSync(home, { recursive: true, force: true }));
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(1));
 await cp(join(here, "seed"), join(home, "config"), { recursive: true });
 
 /** What a person would have typed into an extension that needs it before it starts. All of it is
@@ -100,6 +104,24 @@ async function standIns() {
 }
 const others = await standIns();
 
+/** The dashboard of the home: the sample one, as `xtask/src/demo.rs` puts it in the build. */
+const DASHBOARD = "at_a_glance";
+await cp(join(checkout, "examples/dashboards", DASHBOARD), join(home, "config/dashboards", DASHBOARD), {
+  recursive: true,
+});
+
+/** What the page asks about dashboards, by address. */
+async function dashboards() {
+  const list = await ask("GET", "/api/dashboards");
+  const one = `/api/dashboards/${DASHBOARD}`;
+  return {
+    // Irori serves each from an address it makes up when it starts. In the build it has its id.
+    "/api/dashboards": list.map((entry) => ({ ...entry, src: `/boards/${entry.id}/` })),
+    [one]: await ask("GET", one),
+    [`${one}/versions`]: await ask("GET", `${one}/versions`),
+  };
+}
+
 const server = spawn(
   resolve(program),
   ["run", "--bind", `127.0.0.1:${port}`, "--data", join(home, "data"), "--config", join(home, "config")],
@@ -109,6 +131,7 @@ const server = spawn(
 let stopped = false;
 const ended = new Promise((done) => server.once("exit", done));
 server.once("exit", () => (stopped = true));
+process.once("exit", () => server.kill());
 
 const headers = { "x-irori-ui": "1", "content-type": "application/json" };
 
@@ -119,6 +142,22 @@ async function ask(method, path, body) {
   const text = await response.text();
   if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
   return text && JSON.parse(text);
+}
+
+/** What each of the Demo's cameras sees, by address: a small drawing, with the time of the Demo's
+    day on it. Null unless that is around noon, so the pictures are light. */
+async function pictures() {
+  const { entities } = await ask("GET", "/api/home");
+  const cameras = entities.filter(({ id, protocol }) => protocol === "demo" && id.startsWith("camera."));
+  const seen = {};
+  for (const { id } of cameras) {
+    const path = `/api/entities/${id}/picture`;
+    const response = await fetch(base + path, { headers });
+    if (response.headers.get("content-type") !== "image/svg+xml") throw new Error(`${path}: no drawing`);
+    seen[path] = await response.text();
+    if (!/· 1[0-4]:\d\d</.test(seen[path])) return null;
+  }
+  return seen;
 }
 
 async function until(what, ready) {
@@ -199,6 +238,8 @@ try {
     health: { ...(await ask("GET", "/api/health")), boot_id: "demo", uptime_ms: 0 },
     apps: await ask("GET", "/api/apps"),
     catalog: await ask("GET", "/api/catalog"),
+    dashboards: await dashboards(),
+    pictures: await until("daylight", pictures),
     home: await ask("GET", "/api/home"),
   };
   await writeFile(join(here, "snapshot.json"), `${JSON.stringify(snapshot, null, 1)}\n`);

@@ -1,5 +1,5 @@
 {
- "recorded_at": "2026-12-22T06:38:16.763Z",
+ "recorded_at": "2026-12-23T02:13:37.723Z",
  "session": {
   "locked": true,
   "user": {
@@ -17,8 +17,8 @@
  "health": {
   "status": "ok",
   "version": "1.9.0-dev",
-  "commit": "37103f5",
-  "built_at": "2026-12-22 04:08 UTC",
+  "commit": "c8d5e8f",
+  "built_at": "2026-12-23 01:59 UTC",
   "boot_id": "demo",
   "uptime_ms": 0,
   "features": [
@@ -961,13 +961,74 @@
    "name": "Automations",
    "category": "automation",
    "description": "Build automations as flows on a canvas, test them before use, and see why a flow did not run.",
-   "version": "0.11.2",
+   "version": "0.12.0",
    "official": true,
    "full_access": false,
    "installed": false,
    "icon": true
   }
  ],
+ "dashboards": {
+  "/api/dashboards": [
+   {
+    "id": "at_a_glance",
+    "name": "At a glance",
+    "description": "Every room on one screen, for a wall tablet: lights, climate, doors, locks and cameras.",
+    "theme": "dark",
+    "bridge": 1,
+    "entities": [
+     "sensor.*",
+     "binary_sensor.*",
+     "camera.*",
+     "lock.*",
+     "climate.*"
+    ],
+    "control": [
+     "light.*",
+     "switch.*"
+    ],
+    "people": [],
+    "version": 0,
+    "saved": true,
+    "src": "/boards/at_a_glance/"
+   }
+  ],
+  "/api/dashboards/at_a_glance": {
+   "id": "at_a_glance",
+   "dashboard": {
+    "name": "At a glance",
+    "description": "Every room on one screen, for a wall tablet: lights, climate, doors, locks and cameras.",
+    "bridge": 1,
+    "theme": "dark",
+    "entities": [
+     "sensor.*",
+     "binary_sensor.*",
+     "camera.*",
+     "lock.*",
+     "climate.*"
+    ],
+    "control": [
+     "light.*",
+     "switch.*"
+    ],
+    "people": []
+   },
+   "files": {
+    "app.js": "// Every room at a glance: the temperature, what is open, a camera still, and a switch for\n// each light. It reads only what dashboard.toml lets it.\nimport { irori } from \"/irori/v1/irori.js\";\n\nconst $ = (id) => document.getElementById(id);\nconst states = new Map();\nlet home = { entities: [], devices: [], areas: [], states: [] };\n\nfunction tick() {\n  const now = new Date();\n  $(\"clock\").textContent = now.toLocaleTimeString([], { hour: \"2-digit\", minute: \"2-digit\" });\n  $(\"date\").textContent = now.toLocaleDateString([], { weekday: \"long\", day: \"numeric\", month: \"long\" });\n}\n\nconst kind = (id) => id.split(\".\")[0];\nconst on = (id) => states.get(id)?.state?.on === true;\nconst available = (id) => states.get(id)?.availability === \"available\";\n\nfunction areaOf(entity) {\n  if (entity.area_id) return entity.area_id;\n  return home.devices.find((device) => device.id === entity.device_id)?.area_id ?? \"\";\n}\n\nfunction rooms() {\n  const byArea = new Map();\n  for (const entity of home.entities) {\n    if (entity.entity_category) continue;\n    const area = areaOf(entity);\n    if (!byArea.has(area)) byArea.set(area, []);\n    byArea.get(area).push(entity);\n  }\n  const named = home.areas.map((area) => ({ id: area.id, name: area.name }));\n  named.push({ id: \"\", name: \"Elsewhere\" });\n  return named\n    .map((area) => ({ ...area, entities: byArea.get(area.id) ?? [] }))\n    .filter((area) => area.entities.length > 0);\n}\n\nfunction temperature(entities) {\n  for (const entity of entities) {\n    const state = states.get(entity.id)?.state;\n    if (kind(entity.id) === \"climate\" && typeof state?.current_temperature === \"number\") return state.current_temperature;\n    if (kind(entity.id) === \"sensor\" && entity.capabilities?.device_class === \"temperature\"\n        && typeof state?.value === \"number\") return state.value;\n  }\n  return null;\n}\n\nfunction alerts(entities) {\n  const out = [];\n  for (const entity of entities) {\n    const state = states.get(entity.id)?.state;\n    const kindOf = kind(entity.id);\n    const cls = entity.capabilities?.device_class;\n    if (kindOf === \"binary_sensor\" && state?.on && [\"door\", \"window\", \"opening\", \"garage_door\"].includes(cls)) out.push(`${entity.name} open`);\n    if (kindOf === \"binary_sensor\" && state?.on && [\"moisture\", \"smoke\", \"gas\"].includes(cls)) out.push(entity.name);\n    if (kindOf === \"lock\" && state?.state === \"unlocked\") out.push(`${entity.name} unlocked`);\n  }\n  return out;\n}\n\nasync function flip(id, button) {\n  button.disabled = true;\n  try {\n    await irori.command(id, \"toggle\");\n  } catch (error) {\n    show(String(error.message ?? error));\n  } finally {\n    button.disabled = !available(id);\n  }\n}\n\nfunction show(text) {\n  $(\"trouble\").hidden = !text;\n  $(\"trouble\").textContent = text ?? \"\";\n}\n\nconst pictures = new Map();\n\nfunction draw() {\n  const main = $(\"rooms\");\n  main.replaceChildren();\n  let lit = 0;\n  let open = 0;\n  for (const room of rooms()) {\n    const card = document.createElement(\"section\");\n    card.className = \"room\";\n    const title = document.createElement(\"h2\");\n    title.textContent = room.name;\n    card.append(title);\n\n    const facts = document.createElement(\"div\");\n    facts.className = \"facts\";\n    const temp = temperature(room.entities);\n    if (temp !== null) {\n      const span = document.createElement(\"span\");\n      span.className = \"temp\";\n      span.textContent = `${temp.toFixed(1)}°`;\n      facts.append(span);\n    }\n    for (const alert of alerts(room.entities)) {\n      const span = document.createElement(\"span\");\n      span.className = \"alert\";\n      span.textContent = alert;\n      facts.append(span);\n      open++;\n    }\n    card.append(facts);\n\n    const camera = room.entities.find((entity) => kind(entity.id) === \"camera\");\n    if (camera) {\n      const img = document.createElement(\"img\");\n      img.alt = camera.name;\n      if (pictures.has(camera.id)) img.src = pictures.get(camera.id);\n      card.append(img);\n    }\n\n    const switches = document.createElement(\"div\");\n    switches.className = \"switches\";\n    for (const entity of room.entities.filter((e) => [\"light\", \"switch\"].includes(kind(e.id)))) {\n      const button = document.createElement(\"button\");\n      button.className = \"switch\";\n      button.setAttribute(\"aria-pressed\", String(on(entity.id)));\n      button.disabled = !available(entity.id);\n      button.innerHTML = '<span class=\"dot\"></span>';\n      button.append(entity.name);\n      button.addEventListener(\"click\", () => flip(entity.id, button));\n      switches.append(button);\n      if (kind(entity.id) === \"light\" && on(entity.id)) {\n        card.classList.add(\"lit\");\n        lit++;\n      }\n    }\n    if (switches.children.length) card.append(switches);\n    // A room with nothing to show or switch is left out.\n    if (card.children.length > 2 || facts.children.length) main.append(card);\n  }\n  const summary = $(\"summary\");\n  summary.replaceChildren();\n  const pill = (text, warn) => {\n    const span = document.createElement(\"span\");\n    span.className = warn ? \"pill warn\" : \"pill\";\n    span.textContent = text;\n    summary.append(span);\n  };\n  pill(lit === 1 ? \"1 light on\" : `${lit} lights on`);\n  if (open) pill(open === 1 ? \"1 thing needs a look\" : `${open} things need a look`, true);\n}\n\nasync function refreshPictures() {\n  for (const camera of home.entities.filter((entity) => kind(entity.id) === \"camera\")) {\n    try {\n      pictures.set(camera.id, await irori.picture(camera.id));\n    } catch {\n      // A camera that has no picture now just shows none.\n    }\n  }\n  draw();\n}\n\nasync function load() {\n  home = await irori.home();\n  states.clear();\n  for (const state of home.states) states.set(state.entity_id, state);\n  draw();\n  refreshPictures();\n}\n\nirori.on(\"state\", ({ entity_id, state }) => {\n  states.set(entity_id, state);\n  draw();\n});\nirori.on(\"changed\", load);\n\ntick();\nsetInterval(tick, 10_000);\nsetInterval(refreshPictures, 60_000);\nload().catch((error) => show(String(error.message ?? error)));\n",
+    "index.html": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>At a glance</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n  <script type=\"module\" src=\"app.js\"></script>\n</head>\n<body>\n  <header>\n    <div>\n      <div id=\"clock\" class=\"clock\">--:--</div>\n      <div id=\"date\" class=\"date\"></div>\n    </div>\n    <div id=\"summary\" class=\"summary\"></div>\n  </header>\n  <main id=\"rooms\" class=\"rooms\" aria-live=\"polite\"></main>\n  <p id=\"trouble\" class=\"trouble\" role=\"alert\" hidden></p>\n</body>\n</html>\n",
+    "style.css": ":root { color-scheme: dark; }\n* { box-sizing: border-box; }\nbody {\n  margin: 0; min-height: 100vh; padding: clamp(1rem, 3vw, 2.5rem);\n  font: 16px/1.4 system-ui, -apple-system, \"Segoe UI\", sans-serif;\n  color: var(--fg, #faf7f4);\n  background:\n    radial-gradient(60rem 40rem at 85% -10%, color-mix(in srgb, var(--ember, #e8743b) 18%, transparent), transparent 70%),\n    var(--bg, #1c1714);\n}\nheader { display: flex; justify-content: space-between; align-items: end; gap: 2rem; flex-wrap: wrap;\n         margin-bottom: clamp(1rem, 3vw, 2.5rem); }\n.clock { font-size: clamp(3.5rem, 11vw, 7.5rem); font-weight: 200; letter-spacing: -.04em; line-height: .9;\n         font-variant-numeric: tabular-nums; }\n.date { color: var(--muted, #a89e96); font-size: 1.15rem; margin-top: .4rem; }\n.summary { display: flex; gap: .6rem; flex-wrap: wrap; justify-content: end; }\n.pill { padding: .45rem .9rem; border-radius: 999px; background: var(--card, #241e1a);\n        border: 1px solid var(--line, #3a322d); font-size: .95rem; }\n.pill.warn { color: var(--warn, #e8a05c); border-color: currentColor; }\n.rooms { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); }\n.room { position: relative; overflow: hidden; border-radius: 22px; padding: 1.1rem 1.2rem 1.2rem;\n        background: var(--card, #241e1a); border: 1px solid var(--line, #3a322d);\n        transition: box-shadow .4s, border-color .4s; }\n.room.lit { border-color: color-mix(in srgb, #ffc46b 45%, var(--line, #3a322d));\n            box-shadow: 0 0 0 1px color-mix(in srgb, #ffc46b 20%, transparent),\n                        0 18px 50px -20px color-mix(in srgb, #ffc46b 45%, transparent); }\n.room h2 { margin: 0; font-size: 1.15rem; font-weight: 600; }\n.room .facts { display: flex; gap: 1rem; color: var(--muted, #a89e96); margin: .35rem 0 .9rem; font-size: .95rem; }\n.room .temp { color: var(--fg, #faf7f4); font-size: 2rem; font-weight: 300; }\n.room img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 14px;\n            margin-bottom: .8rem; background: var(--sunk, #17120f); }\n.switches { display: flex; flex-wrap: wrap; gap: .5rem; }\n.switch { display: inline-flex; align-items: center; gap: .5rem; padding: .55rem .85rem; border-radius: 14px;\n          border: 1px solid var(--line, #3a322d); background: var(--sunk, #17120f); color: inherit;\n          font: inherit; font-size: .95rem; cursor: pointer; min-height: 44px; }\n.switch .dot { width: .7rem; height: .7rem; border-radius: 50%; background: var(--line, #3a322d);\n               transition: background .3s, box-shadow .3s; }\n.switch[aria-pressed=\"true\"] { border-color: color-mix(in srgb, #ffc46b 50%, transparent); }\n.switch[aria-pressed=\"true\"] .dot { background: #ffc46b; box-shadow: 0 0 12px #ffc46b; }\n.switch:disabled { opacity: .45; cursor: default; }\n.alert { color: var(--warn, #e8a05c); }\n.trouble { color: var(--error, #e07a4d); }\n[data-motion=\"off\"] * { transition: none !important; }\n"
+   },
+   "version": 0
+  },
+  "/api/dashboards/at_a_glance/versions": []
+ },
+ "pictures": {
+  "/api/entities/camera.doorbell_camera/picture": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 360\" width=\"640\" height=\"360\" font-family=\"ui-monospace, Menlo, monospace\"><g><rect width=\"640\" height=\"150\" fill=\"#80a7c8\"/><rect y=\"150\" width=\"640\" height=\"210\" fill=\"#53823f\"/><polygon points=\"270,150 370,150 520,360 120,360\" fill=\"#9b9285\"/><rect x=\"40\" y=\"110\" width=\"80\" height=\"60\" fill=\"#3d4a5a\"/><rect x=\"520\" y=\"120\" width=\"60\" height=\"70\" rx=\"4\" fill=\"#5e5348\"/><rect x=\"534\" y=\"104\" width=\"32\" height=\"20\" rx=\"3\" fill=\"#2f2a25\"/><g transform=\"translate(320 330) scale(1.25)\" fill=\"#303742\"><circle cx=\"0\" cy=\"-150\" r=\"18\"/><rect x=\"-24\" y=\"-130\" width=\"48\" height=\"80\" rx=\"18\"/><rect x=\"-20\" y=\"-60\" width=\"16\" height=\"60\" rx=\"7\"/><rect x=\"4\" y=\"-60\" width=\"16\" height=\"60\" rx=\"7\"/></g></g><rect x=\"10\" y=\"10\" width=\"153\" height=\"26\" rx=\"4\" fill=\"#000000\" fill-opacity=\".45\"/><text x=\"18\" y=\"28\" fill=\"#ffffff\" font-size=\"14\">Doorbell · 10:24</text><circle cx=\"574\" cy=\"26\" r=\"6\" fill=\"#e5484d\"/><text x=\"624\" y=\"31\" fill=\"#ffffff\" font-size=\"14\" text-anchor=\"end\">REC</text></svg>",
+  "/api/entities/camera.garage_camera/picture": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 360\" width=\"640\" height=\"360\" font-family=\"ui-monospace, Menlo, monospace\"><g><rect width=\"640\" height=\"360\" fill=\"#a6a29b\"/><polygon points=\"0,250 640,250 640,360 0,360\" fill=\"#716f6c\"/><rect x=\"40\" y=\"60\" width=\"140\" height=\"90\" fill=\"#3a3632\" opacity=\".5\"/><path d=\"M60 75h100M60 100h100M60 125h100\" stroke=\"#2a2724\" stroke-width=\"4\"/><ellipse cx=\"400\" cy=\"300\" rx=\"110\" ry=\"14\" fill=\"#000000\" opacity=\".12\"/></g><rect x=\"10\" y=\"10\" width=\"198\" height=\"26\" rx=\"4\" fill=\"#000000\" fill-opacity=\".45\"/><text x=\"18\" y=\"28\" fill=\"#ffffff\" font-size=\"14\">Garage camera · 10:24</text></svg>",
+  "/api/entities/camera.garden_camera_1/picture": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 360\" width=\"640\" height=\"360\" font-family=\"ui-monospace, Menlo, monospace\"><g><rect width=\"640\" height=\"170\" fill=\"#80a7c8\"/><rect y=\"140\" width=\"640\" height=\"40\" fill=\"#2d5b2c\"/><rect y=\"170\" width=\"640\" height=\"190\" fill=\"#548b3f\"/><rect x=\"470\" y=\"70\" width=\"18\" height=\"110\" fill=\"#5a3f2b\"/><circle cx=\"480\" cy=\"70\" r=\"55\" fill=\"#2d5b2c\"/><rect x=\"90\" y=\"230\" width=\"120\" height=\"10\" rx=\"3\" fill=\"#8a7a62\"/><path d=\"M100 240v30M200 240v30\" stroke=\"#6b5b45\" stroke-width=\"6\"/></g><rect x=\"10\" y=\"10\" width=\"216\" height=\"26\" rx=\"4\" fill=\"#000000\" fill-opacity=\".45\"/><text x=\"18\" y=\"28\" fill=\"#ffffff\" font-size=\"14\">Garden camera 1 · 10:24</text></svg>",
+  "/api/entities/camera.garden_camera_2/picture": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 360\" width=\"640\" height=\"360\" font-family=\"ui-monospace, Menlo, monospace\"><g><rect width=\"640\" height=\"190\" fill=\"#80a7c8\"/><rect y=\"190\" width=\"640\" height=\"170\" fill=\"#5e8946\"/><rect x=\"300\" y=\"110\" width=\"220\" height=\"150\" fill=\"#7b5b3e\"/><polygon points=\"290,115 410,55 530,115\" fill=\"#4a3a30\"/><rect x=\"380\" y=\"170\" width=\"60\" height=\"90\" fill=\"#3b2c22\"/><path d=\"M40 200v-80M80 200v-80M120 200v-80M20 140h120M20 175h120\" stroke=\"#8c7b62\" stroke-width=\"5\"/></g><rect x=\"10\" y=\"10\" width=\"216\" height=\"26\" rx=\"4\" fill=\"#000000\" fill-opacity=\".45\"/><text x=\"18\" y=\"28\" fill=\"#ffffff\" font-size=\"14\">Garden camera 2 · 10:24</text></svg>",
+  "/api/entities/camera.living_room_camera/picture": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 360\" width=\"640\" height=\"360\" font-family=\"ui-monospace, Menlo, monospace\"><g><rect width=\"640\" height=\"360\" fill=\"#d5c9bb\"/><rect y=\"270\" width=\"640\" height=\"90\" fill=\"#977152\"/><rect x=\"440\" y=\"50\" width=\"150\" height=\"130\" fill=\"#91b4d1\" stroke=\"#ece6dc\" stroke-width=\"8\"/><rect x=\"60\" y=\"110\" width=\"200\" height=\"115\" rx=\"4\" fill=\"#141416\"/><rect x=\"150\" y=\"225\" width=\"20\" height=\"25\" fill=\"#2b2b2e\"/><rect x=\"90\" y=\"248\" width=\"140\" height=\"12\" fill=\"#5b4636\"/><rect x=\"300\" y=\"210\" width=\"260\" height=\"70\" rx=\"18\" fill=\"#6c4d3b\"/><rect x=\"300\" y=\"185\" width=\"260\" height=\"40\" rx=\"16\" fill=\"#7b5a46\"/></g><rect x=\"10\" y=\"10\" width=\"243\" height=\"26\" rx=\"4\" fill=\"#000000\" fill-opacity=\".45\"/><text x=\"18\" y=\"28\" fill=\"#ffffff\" font-size=\"14\">Living room camera · 10:24</text></svg>"
+ },
  "home": {
   "devices": [
    {
@@ -4531,11 +4592,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:50.677507Z",
-    "last_updated": "2026-12-22T06:37:50.677507Z",
-    "last_reported": "2026-12-22T06:37:50.677507Z",
+    "last_changed": "2026-12-23T02:13:11.729149Z",
+    "last_updated": "2026-12-23T02:13:11.729149Z",
+    "last_reported": "2026-12-23T02:13:11.729149Z",
     "context": {
-     "id": "01MAE7GY6NJ0P351JTY2Z7KRRF",
+     "id": "01MAGAS2DHNSQ68EMN9R9GYKZF",
      "origin": {
       "type": "device",
       "protocol": "zigbee"
@@ -4549,11 +4610,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:38:15.795128Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:36.824066Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4567,11 +4628,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:38:09.797367Z",
-    "last_updated": "2026-12-22T06:38:09.797367Z",
-    "last_reported": "2026-12-22T06:38:15.795338Z",
+    "last_changed": "2026-12-23T02:13:30.839634Z",
+    "last_updated": "2026-12-23T02:13:30.839634Z",
+    "last_reported": "2026-12-23T02:13:36.824356Z",
     "context": {
-     "id": "01MAE7HGW55N2WPYRA5GVED35A",
+     "id": "01MAGASN2QHMAENDX9TRYCRT69",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4585,11 +4646,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:38:09.797664Z",
-    "last_updated": "2026-12-22T06:38:09.797664Z",
-    "last_reported": "2026-12-22T06:38:15.795537Z",
+    "last_changed": "2026-12-23T02:13:30.839716Z",
+    "last_updated": "2026-12-23T02:13:30.839716Z",
+    "last_reported": "2026-12-23T02:13:36.824912Z",
     "context": {
-     "id": "01MAE7HGW5K1816CWC1S78K3ST",
+     "id": "01MAGASN2Q6DZAGNB5ZRPRACRZ",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4603,11 +4664,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:38:09.798231Z",
-    "last_updated": "2026-12-22T06:38:09.798231Z",
-    "last_reported": "2026-12-22T06:38:15.795655Z",
+    "last_changed": "2026-12-23T02:13:30.839856Z",
+    "last_updated": "2026-12-23T02:13:30.839856Z",
+    "last_reported": "2026-12-23T02:13:36.82513Z",
     "context": {
-     "id": "01MAE7HGW6K4ZTPWK6YP8K2RF8",
+     "id": "01MAGASN2QJM06M5YMEB2KEXZX",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4621,11 +4682,11 @@
      "kind": "binary_sensor",
      "on": true
     },
-    "last_changed": "2026-12-22T06:38:15.79484Z",
-    "last_updated": "2026-12-22T06:38:15.79484Z",
-    "last_reported": "2026-12-22T06:38:15.79484Z",
+    "last_changed": "2026-12-23T02:13:36.823973Z",
+    "last_updated": "2026-12-23T02:13:36.823973Z",
+    "last_reported": "2026-12-23T02:13:36.823973Z",
     "context": {
-     "id": "01MAE7HPQJ8J55MR3FZM28G9VC",
+     "id": "01MAGASTXQBCXX7KAF7EG11BGV",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4639,11 +4700,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -4657,11 +4718,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -4675,11 +4736,11 @@
      "kind": "binary_sensor",
      "on": true
     },
-    "last_changed": "2026-12-22T06:37:50.571557Z",
-    "last_updated": "2026-12-22T06:37:50.571557Z",
-    "last_reported": "2026-12-22T06:37:50.571557Z",
+    "last_changed": "2026-12-23T02:13:11.584209Z",
+    "last_updated": "2026-12-23T02:13:11.584209Z",
+    "last_reported": "2026-12-23T02:13:11.584209Z",
     "context": {
-     "id": "01MAE7GY3BSB8VV9HVDTGTAKHN",
+     "id": "01MAGAS290RGBM1WNPCVHNWGRS",
      "origin": {
       "type": "device",
       "protocol": "esphome"
@@ -4693,11 +4754,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:38:11.797793Z",
-    "last_updated": "2026-12-22T06:38:11.797793Z",
-    "last_reported": "2026-12-22T06:38:15.79603Z",
+    "last_changed": "2026-12-23T02:13:32.824221Z",
+    "last_updated": "2026-12-23T02:13:32.824221Z",
+    "last_reported": "2026-12-23T02:13:36.826097Z",
     "context": {
-     "id": "01MAE7HJTN5PPWJP1AME490K08",
+     "id": "01MAGASQ0R74D7EZ4YZAJ6YD4W",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4711,11 +4772,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:38:11.797897Z",
-    "last_updated": "2026-12-22T06:38:11.797897Z",
-    "last_reported": "2026-12-22T06:38:15.796111Z",
+    "last_changed": "2026-12-23T02:13:32.824344Z",
+    "last_updated": "2026-12-23T02:13:32.824344Z",
+    "last_reported": "2026-12-23T02:13:36.826326Z",
     "context": {
-     "id": "01MAE7HJTNMBVSCMG14T2Y1FTF",
+     "id": "01MAGASQ0RRFPSGETNDPZFNAJH",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4729,11 +4790,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:38:11.798253Z",
-    "last_updated": "2026-12-22T06:38:11.798253Z",
-    "last_reported": "2026-12-22T06:38:11.798253Z",
+    "last_changed": "2026-12-23T02:13:32.824682Z",
+    "last_updated": "2026-12-23T02:13:32.824682Z",
+    "last_reported": "2026-12-23T02:13:32.824682Z",
     "context": {
-     "id": "01MAE7HJTPVPRZKDRN14BT5JX6",
+     "id": "01MAGASQ0R8P3GWHN0807QQPDJ",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4747,11 +4808,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:38:15.79643Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:36.82685Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4765,11 +4826,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:59.798556Z",
-    "last_updated": "2026-12-22T06:37:59.798556Z",
-    "last_reported": "2026-12-22T06:37:59.798556Z",
+    "last_changed": "2026-12-23T02:13:20.825892Z",
+    "last_updated": "2026-12-23T02:13:20.825892Z",
+    "last_reported": "2026-12-23T02:13:20.825892Z",
     "context": {
-     "id": "01MAE7H73P9HYHD9WE53XN6X1H",
+     "id": "01MAGASB9SER7P531BXMW28QN0",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4783,11 +4844,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4801,11 +4862,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:38:09.803018Z",
-    "last_updated": "2026-12-22T06:38:09.803018Z",
-    "last_reported": "2026-12-22T06:38:09.803018Z",
+    "last_changed": "2026-12-23T02:13:30.841288Z",
+    "last_updated": "2026-12-23T02:13:30.841288Z",
+    "last_reported": "2026-12-23T02:13:30.841288Z",
     "context": {
-     "id": "01MAE7HGWBQPCQPT49SW1XMWGP",
+     "id": "01MAGASN2SMVHN7TR8DNHKVEM1",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4819,11 +4880,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:38:15.797473Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:36.828341Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4837,11 +4898,11 @@
      "kind": "binary_sensor",
      "on": true
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:38:15.797576Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:36.828614Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4855,11 +4916,11 @@
      "kind": "binary_sensor",
      "on": true
     },
-    "last_changed": "2026-12-22T06:38:15.797711Z",
-    "last_updated": "2026-12-22T06:38:15.797711Z",
-    "last_reported": "2026-12-22T06:38:15.797711Z",
+    "last_changed": "2026-12-23T02:13:36.828791Z",
+    "last_updated": "2026-12-23T02:13:36.828791Z",
+    "last_reported": "2026-12-23T02:13:36.828791Z",
     "context": {
-     "id": "01MAE7HPQNN0QGXZ481JH1PWPB",
+     "id": "01MAGASTXWDNFE8FNNDSBDJ7Y8",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4873,11 +4934,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:50.677507Z",
-    "last_updated": "2026-12-22T06:37:50.677507Z",
-    "last_reported": "2026-12-22T06:37:50.677507Z",
+    "last_changed": "2026-12-23T02:13:11.729149Z",
+    "last_updated": "2026-12-23T02:13:11.729149Z",
+    "last_reported": "2026-12-23T02:13:11.729149Z",
     "context": {
-     "id": "01MAE7GY6NJ0P351JTY2Z7KRRF",
+     "id": "01MAGAS2DHNSQ68EMN9R9GYKZF",
      "origin": {
       "type": "device",
       "protocol": "zigbee"
@@ -4891,11 +4952,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:50.621783Z",
-    "last_updated": "2026-12-22T06:37:50.621783Z",
-    "last_reported": "2026-12-22T06:37:50.621783Z",
+    "last_changed": "2026-12-23T02:13:11.65175Z",
+    "last_updated": "2026-12-23T02:13:11.65175Z",
+    "last_reported": "2026-12-23T02:13:11.65175Z",
     "context": {
-     "id": "01MAE7GY4XN7ABJYP5YWEQ9NQG",
+     "id": "01MAGAS2B3ZYN3P9E9VDTZHP6Y",
      "origin": {
       "type": "device",
       "protocol": "onvif"
@@ -4909,11 +4970,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:50.621783Z",
-    "last_updated": "2026-12-22T06:37:50.621783Z",
-    "last_reported": "2026-12-22T06:37:50.621783Z",
+    "last_changed": "2026-12-23T02:13:11.65175Z",
+    "last_updated": "2026-12-23T02:13:11.65175Z",
+    "last_reported": "2026-12-23T02:13:11.65175Z",
     "context": {
-     "id": "01MAE7GY4XN7ABJYP5YWEQ9NQG",
+     "id": "01MAGAS2B3ZYN3P9E9VDTZHP6Y",
      "origin": {
       "type": "device",
       "protocol": "onvif"
@@ -4927,11 +4988,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -4945,11 +5006,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -4963,11 +5024,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -4981,11 +5042,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4999,11 +5060,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:50.648407Z",
-    "last_updated": "2026-12-22T06:37:50.648407Z",
-    "last_reported": "2026-12-22T06:37:50.648407Z",
+    "last_changed": "2026-12-23T02:13:11.688309Z",
+    "last_updated": "2026-12-23T02:13:11.688309Z",
+    "last_reported": "2026-12-23T02:13:11.688309Z",
     "context": {
-     "id": "01MAE7GY5R2BK9KR81CF4AHGFM",
+     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -5017,11 +5078,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:38:15.797055Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:36.827565Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5032,11 +5093,11 @@
     "entity_id": "button.petkit_10001_serve",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "system"
      }
@@ -5046,11 +5107,11 @@
     "entity_id": "button.petkit_20001_clean",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "system"
      }
@@ -5060,11 +5121,11 @@
     "entity_id": "button.petkit_20001_dump_litter",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "system"
      }
@@ -5074,11 +5135,11 @@
     "entity_id": "button.petkit_20001_level_litter",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "system"
      }
@@ -5088,11 +5149,11 @@
     "entity_id": "button.petkit_20001_pause",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "system"
      }
@@ -5102,11 +5163,11 @@
     "entity_id": "button.petkit_20001_resume",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "system"
      }
@@ -5116,11 +5177,11 @@
     "entity_id": "button.petkit_20001_stop",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "system"
      }
@@ -5130,11 +5191,11 @@
     "entity_id": "button.smoke_detector_test",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "system"
      }
@@ -5148,11 +5209,11 @@
      "state": "recording",
      "motion_detection": true
     },
-    "last_changed": "2026-12-22T06:38:15.794452Z",
-    "last_updated": "2026-12-22T06:38:15.794452Z",
-    "last_reported": "2026-12-22T06:38:15.794452Z",
+    "last_changed": "2026-12-23T02:13:36.82373Z",
+    "last_updated": "2026-12-23T02:13:36.82373Z",
+    "last_reported": "2026-12-23T02:13:36.82373Z",
     "context": {
-     "id": "01MAE7HPQJK626X8SSYYDXPW8A",
+     "id": "01MAGASTXQZCXSWFYJMDGZKA2Y",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5167,11 +5228,11 @@
      "state": "idle",
      "motion_detection": true
     },
-    "last_changed": "2026-12-22T06:38:11.798199Z",
-    "last_updated": "2026-12-22T06:38:11.798199Z",
-    "last_reported": "2026-12-22T06:38:11.798199Z",
+    "last_changed": "2026-12-23T02:13:32.82462Z",
+    "last_updated": "2026-12-23T02:13:32.82462Z",
+    "last_reported": "2026-12-23T02:13:32.82462Z",
     "context": {
-     "id": "01MAE7HJTPNS70J1CASS86YQZ8",
+     "id": "01MAGASQ0R85TCQV510XJVRDDM",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5186,11 +5247,11 @@
      "state": "idle",
      "motion_detection": true
     },
-    "last_changed": "2026-12-22T06:37:59.798419Z",
-    "last_updated": "2026-12-22T06:37:59.798419Z",
-    "last_reported": "2026-12-22T06:37:59.798419Z",
+    "last_changed": "2026-12-23T02:13:20.825751Z",
+    "last_updated": "2026-12-23T02:13:20.825751Z",
+    "last_reported": "2026-12-23T02:13:20.825751Z",
     "context": {
-     "id": "01MAE7H73PCRVT68XEPWVW2MMM",
+     "id": "01MAGASB9S42FDAEBV0Y8F2V95",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5205,11 +5266,11 @@
      "state": "idle",
      "motion_detection": true
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5224,11 +5285,11 @@
      "state": "idle",
      "motion_detection": true
     },
-    "last_changed": "2026-12-22T06:38:09.802903Z",
-    "last_updated": "2026-12-22T06:38:09.802903Z",
-    "last_reported": "2026-12-22T06:38:09.802903Z",
+    "last_changed": "2026-12-23T02:13:30.841242Z",
+    "last_updated": "2026-12-23T02:13:30.841242Z",
+    "last_reported": "2026-12-23T02:13:30.841242Z",
     "context": {
-     "id": "01MAE7HGWA1RQ9PZSCR4F8N5D9",
+     "id": "01MAGASN2SFHN14ZFX15HSNQRC",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5252,11 +5313,11 @@
       }
      ]
     },
-    "last_changed": "2026-12-22T06:37:50.621783Z",
-    "last_updated": "2026-12-22T06:37:50.621783Z",
-    "last_reported": "2026-12-22T06:37:50.621783Z",
+    "last_changed": "2026-12-23T02:13:11.65175Z",
+    "last_updated": "2026-12-23T02:13:11.65175Z",
+    "last_reported": "2026-12-23T02:13:11.65175Z",
     "context": {
-     "id": "01MAE7GY4XN7ABJYP5YWEQ9NQG",
+     "id": "01MAGAS2B3ZYN3P9E9VDTZHP6Y",
      "origin": {
       "type": "device",
       "protocol": "onvif"
@@ -5272,11 +5333,11 @@
      "current_temperature": 19.5,
      "target_temperature": 21
     },
-    "last_changed": "2026-12-22T06:37:50.597454Z",
-    "last_updated": "2026-12-22T06:37:50.597454Z",
-    "last_reported": "2026-12-22T06:37:50.597454Z",
+    "last_changed": "2026-12-23T02:13:11.618082Z",
+    "last_updated": "2026-12-23T02:13:11.618082Z",
+    "last_reported": "2026-12-23T02:13:11.618082Z",
     "context": {
-     "id": "01MAE7GY45634CVZ9DR8SAXWHA",
+     "id": "01MAGAS2A26246DFD0CG6ECJKP",
      "origin": {
       "type": "device",
       "protocol": "matter"
@@ -5294,11 +5355,11 @@
      "target_temperature": 21,
      "preset_mode": "comfort"
     },
-    "last_changed": "2026-12-22T06:38:15.797145Z",
-    "last_updated": "2026-12-22T06:38:15.797145Z",
-    "last_reported": "2026-12-22T06:38:15.797145Z",
+    "last_changed": "2026-12-23T02:13:36.827681Z",
+    "last_updated": "2026-12-23T02:13:36.827681Z",
+    "last_reported": "2026-12-23T02:13:36.827681Z",
     "context": {
-     "id": "01MAE7HPQN2S0C67H0J2Q1NH40",
+     "id": "01MAGASTXVDPX62TJAH4B4XG0Q",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5313,11 +5374,11 @@
      "state": "closed",
      "position": 0
     },
-    "last_changed": "2026-12-22T06:37:50.58444Z",
-    "last_updated": "2026-12-22T06:37:50.58444Z",
-    "last_reported": "2026-12-22T06:37:50.58444Z",
+    "last_changed": "2026-12-23T02:13:11.600737Z",
+    "last_updated": "2026-12-23T02:13:11.600737Z",
+    "last_reported": "2026-12-23T02:13:11.600737Z",
     "context": {
-     "id": "01MAE7GY3R7GVMP1QZHKY5XGPB",
+     "id": "01MAGAS29GC0VKPCC1P66NHDWA",
      "origin": {
       "type": "device",
       "protocol": "homeassistant"
@@ -5332,11 +5393,11 @@
      "state": "closed",
      "position": 0
     },
-    "last_changed": "2026-12-22T06:38:15.796382Z",
-    "last_updated": "2026-12-22T06:38:15.796382Z",
-    "last_reported": "2026-12-22T06:38:15.796382Z",
+    "last_changed": "2026-12-23T02:13:36.82678Z",
+    "last_updated": "2026-12-23T02:13:36.82678Z",
+    "last_reported": "2026-12-23T02:13:36.82678Z",
     "context": {
-     "id": "01MAE7HPQMJD0MA5TY8AG1CG1R",
+     "id": "01MAGASTXT6E43BG1ZHQ92BV20",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5351,11 +5412,11 @@
      "state": "open",
      "position": 100
     },
-    "last_changed": "2026-12-22T06:37:50.648407Z",
-    "last_updated": "2026-12-22T06:37:50.648407Z",
-    "last_reported": "2026-12-22T06:37:50.648407Z",
+    "last_changed": "2026-12-23T02:13:11.688309Z",
+    "last_updated": "2026-12-23T02:13:11.688309Z",
+    "last_reported": "2026-12-23T02:13:11.688309Z",
     "context": {
-     "id": "01MAE7GY5R2BK9KR81CF4AHGFM",
+     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -5366,11 +5427,11 @@
     "entity_id": "event.doorbell_ring",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "system"
      }
@@ -5386,11 +5447,11 @@
      "color_mode": "color_temp",
      "color_temp_kelvin": 2703
     },
-    "last_changed": "2026-12-22T06:37:50.571557Z",
-    "last_updated": "2026-12-22T06:37:50.571557Z",
-    "last_reported": "2026-12-22T06:37:50.571557Z",
+    "last_changed": "2026-12-23T02:13:11.584209Z",
+    "last_updated": "2026-12-23T02:13:11.584209Z",
+    "last_reported": "2026-12-23T02:13:11.584209Z",
     "context": {
-     "id": "01MAE7GY3BSB8VV9HVDTGTAKHN",
+     "id": "01MAGAS290RGBM1WNPCVHNWGRS",
      "origin": {
       "type": "device",
       "protocol": "esphome"
@@ -5405,11 +5466,11 @@
      "on": false,
      "brightness": 180
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5423,11 +5484,11 @@
      "kind": "light",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5442,12 +5503,12 @@
      "on": true,
      "brightness": 180
     },
-    "last_changed": "2026-12-22T06:38:14.028933Z",
-    "last_updated": "2026-12-22T06:38:14.028933Z",
-    "last_reported": "2026-12-22T06:38:14.028933Z",
+    "last_changed": "2026-12-23T02:13:35.059206Z",
+    "last_updated": "2026-12-23T02:13:35.059206Z",
+    "last_reported": "2026-12-23T02:13:35.059206Z",
     "context": {
-     "id": "01MAE7HN0CMGC3NVJB64CF8DG0",
-     "parent_id": "01MAE7HN0CN5GBE0M9JXMV4NAK",
+     "id": "01MAGASS6KP7Y3VQ2YNVS2VZJA",
+     "parent_id": "01MAGASS6J96QKTK3430KD8WPD",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5464,11 +5525,11 @@
      "color_mode": "color_temp",
      "color_temp_kelvin": 2702
     },
-    "last_changed": "2026-12-22T06:37:50.677507Z",
-    "last_updated": "2026-12-22T06:37:50.677507Z",
-    "last_reported": "2026-12-22T06:37:50.677507Z",
+    "last_changed": "2026-12-23T02:13:11.729149Z",
+    "last_updated": "2026-12-23T02:13:11.729149Z",
+    "last_reported": "2026-12-23T02:13:11.729149Z",
     "context": {
-     "id": "01MAE7GY6NJ0P351JTY2Z7KRRF",
+     "id": "01MAGAS2DHNSQ68EMN9R9GYKZF",
      "origin": {
       "type": "device",
       "protocol": "zigbee"
@@ -5482,11 +5543,11 @@
      "kind": "light",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5503,12 +5564,12 @@
      "color_mode": "color_temp",
      "color_temp_kelvin": 2700
     },
-    "last_changed": "2026-12-22T06:38:14.025223Z",
-    "last_updated": "2026-12-22T06:38:14.025223Z",
-    "last_reported": "2026-12-22T06:38:14.025223Z",
+    "last_changed": "2026-12-23T02:13:35.057481Z",
+    "last_updated": "2026-12-23T02:13:35.057481Z",
+    "last_reported": "2026-12-23T02:13:35.057481Z",
     "context": {
-     "id": "01MAE7HN09SSQK762PV90JPNHS",
-     "parent_id": "01MAE7HN05YHNNDMSCVMGMZ1Z7",
+     "id": "01MAGASS6HKFAQWGJ87E9S07Z8",
+     "parent_id": "01MAGASS6G4Y5Z777DQ0RHDZ4G",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5523,11 +5584,11 @@
      "on": false,
      "brightness": 180
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5543,11 +5604,11 @@
      "color_mode": "color_temp",
      "color_temp_kelvin": 2703
     },
-    "last_changed": "2026-12-22T06:37:50.597454Z",
-    "last_updated": "2026-12-22T06:37:50.597454Z",
-    "last_reported": "2026-12-22T06:37:50.597454Z",
+    "last_changed": "2026-12-23T02:13:11.618082Z",
+    "last_updated": "2026-12-23T02:13:11.618082Z",
+    "last_reported": "2026-12-23T02:13:11.618082Z",
     "context": {
-     "id": "01MAE7GY45634CVZ9DR8SAXWHA",
+     "id": "01MAGAS2A26246DFD0CG6ECJKP",
      "origin": {
       "type": "device",
       "protocol": "matter"
@@ -5563,11 +5624,11 @@
      "brightness": 160,
      "color_temp_kelvin": 2700
     },
-    "last_changed": "2026-12-22T06:37:50.58444Z",
-    "last_updated": "2026-12-22T06:37:50.58444Z",
-    "last_reported": "2026-12-22T06:37:50.58444Z",
+    "last_changed": "2026-12-23T02:13:11.600737Z",
+    "last_updated": "2026-12-23T02:13:11.600737Z",
+    "last_reported": "2026-12-23T02:13:11.600737Z",
     "context": {
-     "id": "01MAE7GY3R7GVMP1QZHKY5XGPB",
+     "id": "01MAGAS29GC0VKPCC1P66NHDWA",
      "origin": {
       "type": "device",
       "protocol": "homeassistant"
@@ -5581,12 +5642,12 @@
      "kind": "lock",
      "state": "locked"
     },
-    "last_changed": "2026-12-22T06:38:16.223677Z",
-    "last_updated": "2026-12-22T06:38:16.223677Z",
-    "last_reported": "2026-12-22T06:38:16.223677Z",
+    "last_changed": "2026-12-23T02:13:37.173457Z",
+    "last_updated": "2026-12-23T02:13:37.173457Z",
+    "last_reported": "2026-12-23T02:13:37.173457Z",
     "context": {
-     "id": "01MAE7HQ4ZCA7PA88BD1R36GGW",
-     "parent_id": "01MAE7HQ4ZM4FBHDR7CH70GBB6",
+     "id": "01MAGASV8N0T87CBQH7NN5RTR2",
+     "parent_id": "01MAGASV8M36D5TKYEEJCZ4PD0",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5600,11 +5661,11 @@
      "kind": "lock",
      "state": "locked"
     },
-    "last_changed": "2026-12-22T06:37:50.597454Z",
-    "last_updated": "2026-12-22T06:37:50.597454Z",
-    "last_reported": "2026-12-22T06:37:50.597454Z",
+    "last_changed": "2026-12-23T02:13:11.618082Z",
+    "last_updated": "2026-12-23T02:13:11.618082Z",
+    "last_reported": "2026-12-23T02:13:11.618082Z",
     "context": {
-     "id": "01MAE7GY45634CVZ9DR8SAXWHA",
+     "id": "01MAGAS2A26246DFD0CG6ECJKP",
      "origin": {
       "type": "device",
       "protocol": "matter"
@@ -5624,11 +5685,11 @@
      "content_type": "video",
      "position": 1
     },
-    "last_changed": "2026-12-22T06:37:50.541404Z",
-    "last_updated": "2026-12-22T06:37:50.541404Z",
-    "last_reported": "2026-12-22T06:37:50.541404Z",
+    "last_changed": "2026-12-23T02:13:11.549351Z",
+    "last_updated": "2026-12-23T02:13:11.549351Z",
+    "last_reported": "2026-12-23T02:13:11.549351Z",
     "context": {
-     "id": "01MAE7GY2D7BE1A7XHK86W5T2V",
+     "id": "01MAGAS27XYTBB5ZGREZBZX49C",
      "origin": {
       "type": "device",
       "protocol": "cast"
@@ -5644,11 +5705,11 @@
      "volume": 20,
      "muted": false
     },
-    "last_changed": "2026-12-22T06:37:50.541404Z",
-    "last_updated": "2026-12-22T06:37:50.541404Z",
-    "last_reported": "2026-12-22T06:37:50.541404Z",
+    "last_changed": "2026-12-23T02:13:11.549351Z",
+    "last_updated": "2026-12-23T02:13:11.549351Z",
+    "last_reported": "2026-12-23T02:13:11.549351Z",
     "context": {
-     "id": "01MAE7GY2D7BE1A7XHK86W5T2V",
+     "id": "01MAGAS27XYTBB5ZGREZBZX49C",
      "origin": {
       "type": "device",
       "protocol": "cast"
@@ -5665,11 +5726,11 @@
      "muted": false,
      "title": "The evening news"
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:38:16.236898Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:37.193698Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5683,11 +5744,11 @@
      "kind": "number",
      "value": 70
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5701,11 +5762,11 @@
      "kind": "number",
      "value": 50
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5719,11 +5780,11 @@
      "kind": "number",
      "value": 41
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -5737,11 +5798,11 @@
      "kind": "number",
      "value": 60
     },
-    "last_changed": "2026-12-22T06:37:50.571557Z",
-    "last_updated": "2026-12-22T06:37:50.571557Z",
-    "last_reported": "2026-12-22T06:37:50.571557Z",
+    "last_changed": "2026-12-23T02:13:11.584209Z",
+    "last_updated": "2026-12-23T02:13:11.584209Z",
+    "last_reported": "2026-12-23T02:13:11.584209Z",
     "context": {
-     "id": "01MAE7GY3BSB8VV9HVDTGTAKHN",
+     "id": "01MAGAS290RGBM1WNPCVHNWGRS",
      "origin": {
       "type": "device",
       "protocol": "esphome"
@@ -5755,11 +5816,11 @@
      "kind": "number",
      "value": 30
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5773,11 +5834,11 @@
      "kind": "number",
      "value": 10
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -5791,11 +5852,11 @@
      "kind": "select",
      "option": "co2"
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5809,11 +5870,11 @@
      "kind": "select",
      "option": "Ding-dong"
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5827,11 +5888,11 @@
      "kind": "select",
      "option": "Previous"
     },
-    "last_changed": "2026-12-22T06:37:50.597454Z",
-    "last_updated": "2026-12-22T06:37:50.597454Z",
-    "last_reported": "2026-12-22T06:37:50.597454Z",
+    "last_changed": "2026-12-23T02:13:11.618082Z",
+    "last_updated": "2026-12-23T02:13:11.618082Z",
+    "last_reported": "2026-12-23T02:13:11.618082Z",
     "context": {
-     "id": "01MAE7GY45634CVZ9DR8SAXWHA",
+     "id": "01MAGAS2A26246DFD0CG6ECJKP",
      "origin": {
       "type": "device",
       "protocol": "matter"
@@ -5845,11 +5906,11 @@
      "kind": "sensor",
      "value": 612
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5863,11 +5924,11 @@
      "kind": "sensor",
      "value": 43
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5881,11 +5942,11 @@
      "kind": "sensor",
      "value": 43
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5899,11 +5960,11 @@
      "kind": "sensor",
      "value": 1
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5917,11 +5978,11 @@
      "kind": "sensor",
      "value": 442
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5935,11 +5996,11 @@
      "kind": "sensor",
      "value": 3
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5953,11 +6014,11 @@
      "kind": "sensor",
      "value": 8
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5971,11 +6032,11 @@
      "kind": "sensor",
      "value": 7
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5989,11 +6050,11 @@
      "kind": "sensor",
      "value": 6.4
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -6007,11 +6068,11 @@
      "kind": "sensor",
      "value": -52
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -6025,11 +6086,11 @@
      "kind": "sensor",
      "value": 21.87
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -6043,11 +6104,11 @@
      "kind": "sensor",
      "value": 21.87
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -6061,11 +6122,11 @@
      "kind": "sensor",
      "value": 100
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -6079,11 +6140,11 @@
      "kind": "sensor",
      "value": "printing"
     },
-    "last_changed": "2026-12-22T06:37:50.526605Z",
-    "last_updated": "2026-12-22T06:37:50.526605Z",
-    "last_reported": "2026-12-22T06:37:50.526605Z",
+    "last_changed": "2026-12-23T02:13:11.532163Z",
+    "last_updated": "2026-12-23T02:13:11.532163Z",
+    "last_reported": "2026-12-23T02:13:11.532163Z",
     "context": {
-     "id": "01MAE7GY1YCV6K43JJ72VRBR5G",
+     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6097,11 +6158,11 @@
      "kind": "sensor",
      "value": 60
     },
-    "last_changed": "2026-12-22T06:37:50.526605Z",
-    "last_updated": "2026-12-22T06:37:50.526605Z",
-    "last_reported": "2026-12-22T06:37:50.526605Z",
+    "last_changed": "2026-12-23T02:13:11.532163Z",
+    "last_updated": "2026-12-23T02:13:11.532163Z",
+    "last_reported": "2026-12-23T02:13:11.532163Z",
     "context": {
-     "id": "01MAE7GY1YCV6K43JJ72VRBR5G",
+     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6119,11 +6180,11 @@
      "color": "#C2552D",
      "remaining_percent": 80
     },
-    "last_changed": "2026-12-22T06:37:50.526605Z",
-    "last_updated": "2026-12-22T06:37:50.526605Z",
-    "last_reported": "2026-12-22T06:37:50.526605Z",
+    "last_changed": "2026-12-23T02:13:11.532163Z",
+    "last_updated": "2026-12-23T02:13:11.532163Z",
+    "last_reported": "2026-12-23T02:13:11.532163Z",
     "context": {
-     "id": "01MAE7GY1YCV6K43JJ72VRBR5G",
+     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6141,11 +6202,11 @@
      "color": "#FFFFFF",
      "remaining_percent": 35
     },
-    "last_changed": "2026-12-22T06:37:50.526605Z",
-    "last_updated": "2026-12-22T06:37:50.526605Z",
-    "last_reported": "2026-12-22T06:37:50.526605Z",
+    "last_changed": "2026-12-23T02:13:11.532163Z",
+    "last_updated": "2026-12-23T02:13:11.532163Z",
+    "last_reported": "2026-12-23T02:13:11.532163Z",
     "context": {
-     "id": "01MAE7GY1YCV6K43JJ72VRBR5G",
+     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6163,11 +6224,11 @@
      "color": "#2B2622",
      "remaining_percent": 60
     },
-    "last_changed": "2026-12-22T06:37:50.526605Z",
-    "last_updated": "2026-12-22T06:37:50.526605Z",
-    "last_reported": "2026-12-22T06:37:50.526605Z",
+    "last_changed": "2026-12-23T02:13:11.532163Z",
+    "last_updated": "2026-12-23T02:13:11.532163Z",
+    "last_reported": "2026-12-23T02:13:11.532163Z",
     "context": {
-     "id": "01MAE7GY1YCV6K43JJ72VRBR5G",
+     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6181,11 +6242,11 @@
      "kind": "sensor",
      "value": "empty"
     },
-    "last_changed": "2026-12-22T06:37:50.526605Z",
-    "last_updated": "2026-12-22T06:37:50.526605Z",
-    "last_reported": "2026-12-22T06:37:50.526605Z",
+    "last_changed": "2026-12-23T02:13:11.532163Z",
+    "last_updated": "2026-12-23T02:13:11.532163Z",
+    "last_reported": "2026-12-23T02:13:11.532163Z",
     "context": {
-     "id": "01MAE7GY1YCV6K43JJ72VRBR5G",
+     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6199,11 +6260,11 @@
      "kind": "sensor",
      "value": 48
     },
-    "last_changed": "2026-12-22T06:37:50.526605Z",
-    "last_updated": "2026-12-22T06:37:50.526605Z",
-    "last_reported": "2026-12-22T06:37:50.526605Z",
+    "last_changed": "2026-12-23T02:13:11.532163Z",
+    "last_updated": "2026-12-23T02:13:11.532163Z",
+    "last_reported": "2026-12-23T02:13:11.532163Z",
     "context": {
-     "id": "01MAE7GY1YCV6K43JJ72VRBR5G",
+     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6217,11 +6278,11 @@
      "kind": "sensor",
      "value": 219.5
     },
-    "last_changed": "2026-12-22T06:37:50.526605Z",
-    "last_updated": "2026-12-22T06:37:50.526605Z",
-    "last_reported": "2026-12-22T06:37:50.526605Z",
+    "last_changed": "2026-12-23T02:13:11.532163Z",
+    "last_updated": "2026-12-23T02:13:11.532163Z",
+    "last_reported": "2026-12-23T02:13:11.532163Z",
     "context": {
-     "id": "01MAE7GY1YCV6K43JJ72VRBR5G",
+     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6235,11 +6296,11 @@
      "kind": "sensor",
      "value": 40
     },
-    "last_changed": "2026-12-22T06:37:50.526605Z",
-    "last_updated": "2026-12-22T06:37:50.526605Z",
-    "last_reported": "2026-12-22T06:37:50.526605Z",
+    "last_changed": "2026-12-23T02:13:11.532163Z",
+    "last_updated": "2026-12-23T02:13:11.532163Z",
+    "last_reported": "2026-12-23T02:13:11.532163Z",
     "context": {
-     "id": "01MAE7GY1YCV6K43JJ72VRBR5G",
+     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6253,11 +6314,11 @@
      "kind": "sensor",
      "value": 75
     },
-    "last_changed": "2026-12-22T06:37:50.526605Z",
-    "last_updated": "2026-12-22T06:37:50.526605Z",
-    "last_reported": "2026-12-22T06:37:50.526605Z",
+    "last_changed": "2026-12-23T02:13:11.532163Z",
+    "last_updated": "2026-12-23T02:13:11.532163Z",
+    "last_reported": "2026-12-23T02:13:11.532163Z",
     "context": {
-     "id": "01MAE7GY1YCV6K43JJ72VRBR5G",
+     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6271,11 +6332,11 @@
      "kind": "sensor",
      "value": 120
     },
-    "last_changed": "2026-12-22T06:37:50.526605Z",
-    "last_updated": "2026-12-22T06:37:50.526605Z",
-    "last_reported": "2026-12-22T06:37:50.526605Z",
+    "last_changed": "2026-12-23T02:13:11.532163Z",
+    "last_updated": "2026-12-23T02:13:11.532163Z",
+    "last_reported": "2026-12-23T02:13:11.532163Z",
     "context": {
-     "id": "01MAE7GY1YCV6K43JJ72VRBR5G",
+     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6289,11 +6350,11 @@
      "kind": "sensor",
      "value": 88
     },
-    "last_changed": "2026-12-22T06:37:50.677507Z",
-    "last_updated": "2026-12-22T06:37:50.677507Z",
-    "last_reported": "2026-12-22T06:37:50.677507Z",
+    "last_changed": "2026-12-23T02:13:11.729149Z",
+    "last_updated": "2026-12-23T02:13:11.729149Z",
+    "last_reported": "2026-12-23T02:13:11.729149Z",
     "context": {
-     "id": "01MAE7GY6NJ0P351JTY2Z7KRRF",
+     "id": "01MAGAS2DHNSQ68EMN9R9GYKZF",
      "origin": {
       "type": "device",
       "protocol": "zigbee"
@@ -6307,11 +6368,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-22T06:38:15.795028Z",
-    "last_updated": "2026-12-22T06:38:15.795028Z",
-    "last_reported": "2026-12-22T06:38:15.795028Z",
+    "last_changed": "2026-12-23T02:13:36.822943Z",
+    "last_updated": "2026-12-23T02:13:36.822943Z",
+    "last_reported": "2026-12-23T02:13:36.822943Z",
     "context": {
-     "id": "01MAE7HPQK7QPY9AY82QF146A4",
+     "id": "01MAGASTXPP924NMJNXZZDGNP0",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6325,11 +6386,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-22T06:38:15.795208Z",
-    "last_updated": "2026-12-22T06:38:15.795208Z",
-    "last_reported": "2026-12-22T06:38:15.795208Z",
+    "last_changed": "2026-12-23T02:13:36.824237Z",
+    "last_updated": "2026-12-23T02:13:36.824237Z",
+    "last_reported": "2026-12-23T02:13:36.824237Z",
     "context": {
-     "id": "01MAE7HPQKA1FYNMZWZHQD7KH3",
+     "id": "01MAGASTXRKBS0D4WCVQ6RSH9C",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6340,11 +6401,11 @@
     "entity_id": "sensor.dining_room_presence_sensor_target_distance",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-22T06:38:09.797498Z",
-    "last_updated": "2026-12-22T06:38:09.797498Z",
-    "last_reported": "2026-12-22T06:38:15.795478Z",
+    "last_changed": "2026-12-23T02:13:30.839674Z",
+    "last_updated": "2026-12-23T02:13:30.839674Z",
+    "last_reported": "2026-12-23T02:13:36.82445Z",
     "context": {
-     "id": "01MAE7HGW5QDMMXSZNH1X1Q85W",
+     "id": "01MAGASN2Q68A1H7W3ZP6QKKJW",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6358,11 +6419,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-22T06:38:15.795591Z",
-    "last_updated": "2026-12-22T06:38:15.795591Z",
-    "last_reported": "2026-12-22T06:38:15.795591Z",
+    "last_changed": "2026-12-23T02:13:36.825022Z",
+    "last_updated": "2026-12-23T02:13:36.825022Z",
+    "last_reported": "2026-12-23T02:13:36.825022Z",
     "context": {
-     "id": "01MAE7HPQKVA8XF0KTKCRK2EC8",
+     "id": "01MAGASTXSS37QPBNTTA7RTNRP",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6376,11 +6437,11 @@
      "kind": "sensor",
      "value": 0
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:38:15.795736Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:36.825226Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6394,11 +6455,11 @@
      "kind": "sensor",
      "value": 0.01
     },
-    "last_changed": "2026-12-22T06:38:05.799811Z",
-    "last_updated": "2026-12-22T06:38:05.799811Z",
-    "last_reported": "2026-12-22T06:38:15.795789Z",
+    "last_changed": "2026-12-23T02:13:26.823996Z",
+    "last_updated": "2026-12-23T02:13:26.823996Z",
+    "last_reported": "2026-12-23T02:13:36.825523Z",
     "context": {
-     "id": "01MAE7HCZ7PTR88CRS1X5YXSDX",
+     "id": "01MAGASH57AM3Q40BPG9E77CKB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6412,11 +6473,11 @@
      "kind": "sensor",
      "value": 0.8
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:38:15.795827Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:36.825621Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6430,11 +6491,11 @@
      "kind": "sensor",
      "value": 232.1
     },
-    "last_changed": "2026-12-22T06:38:15.795919Z",
-    "last_updated": "2026-12-22T06:38:15.795919Z",
-    "last_reported": "2026-12-22T06:38:15.795919Z",
+    "last_changed": "2026-12-23T02:13:36.825713Z",
+    "last_updated": "2026-12-23T02:13:36.825713Z",
+    "last_reported": "2026-12-23T02:13:36.825713Z",
     "context": {
-     "id": "01MAE7HPQKMDPQBC8CTFXSWJMC",
+     "id": "01MAGASTXSVF6NX9J74080PQ7V",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6448,11 +6509,11 @@
      "kind": "sensor",
      "value": 1204.5
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6466,11 +6527,11 @@
      "kind": "sensor",
      "value": 240
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6484,11 +6545,11 @@
      "kind": "sensor",
      "value": 370
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6502,11 +6563,11 @@
      "kind": "sensor",
      "value": 62
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6520,11 +6581,11 @@
      "kind": "sensor",
      "value": 2310.4
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6538,11 +6599,11 @@
      "kind": "sensor",
      "value": 1840
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6556,11 +6617,11 @@
      "kind": "sensor",
      "value": 3.4
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6574,11 +6635,11 @@
      "kind": "sensor",
      "value": 3
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6592,11 +6653,11 @@
      "kind": "sensor",
      "value": 6402.1
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6610,11 +6671,11 @@
      "kind": "sensor",
      "value": 1120.3
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6628,11 +6689,11 @@
      "kind": "sensor",
      "value": 640
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6646,11 +6707,11 @@
      "kind": "sensor",
      "value": 100.6
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6664,11 +6725,11 @@
      "kind": "sensor",
      "value": 100.3
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6682,11 +6743,11 @@
      "kind": "sensor",
      "value": 21.5
     },
-    "last_changed": "2026-12-22T06:37:50.571557Z",
-    "last_updated": "2026-12-22T06:37:50.571557Z",
-    "last_reported": "2026-12-22T06:37:50.571557Z",
+    "last_changed": "2026-12-23T02:13:11.584209Z",
+    "last_updated": "2026-12-23T02:13:11.584209Z",
+    "last_reported": "2026-12-23T02:13:11.584209Z",
     "context": {
-     "id": "01MAE7GY3BSB8VV9HVDTGTAKHN",
+     "id": "01MAGAS290RGBM1WNPCVHNWGRS",
      "origin": {
       "type": "device",
       "protocol": "esphome"
@@ -6700,11 +6761,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-22T06:38:15.795983Z",
-    "last_updated": "2026-12-22T06:38:15.795983Z",
-    "last_reported": "2026-12-22T06:38:15.795983Z",
+    "last_changed": "2026-12-23T02:13:36.825914Z",
+    "last_updated": "2026-12-23T02:13:36.825914Z",
+    "last_reported": "2026-12-23T02:13:36.825914Z",
     "context": {
-     "id": "01MAE7HPQKSW8XW2Q8WFKRA1PN",
+     "id": "01MAGASTXSZGQBQ2TARXTCNMKQ",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6718,11 +6779,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-22T06:38:15.796066Z",
-    "last_updated": "2026-12-22T06:38:15.796066Z",
-    "last_reported": "2026-12-22T06:38:15.796066Z",
+    "last_changed": "2026-12-23T02:13:36.826259Z",
+    "last_updated": "2026-12-23T02:13:36.826259Z",
+    "last_reported": "2026-12-23T02:13:36.826259Z",
     "context": {
-     "id": "01MAE7HPQM13W3FPK1J0X0E39P",
+     "id": "01MAGASTXTB89TR9NG029V7AGN",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6736,11 +6797,11 @@
      "kind": "sensor",
      "value": 0.01
     },
-    "last_changed": "2026-12-22T06:38:15.796148Z",
-    "last_updated": "2026-12-22T06:38:15.796148Z",
-    "last_reported": "2026-12-22T06:38:15.796148Z",
+    "last_changed": "2026-12-23T02:13:36.82642Z",
+    "last_updated": "2026-12-23T02:13:36.82642Z",
+    "last_reported": "2026-12-23T02:13:36.82642Z",
     "context": {
-     "id": "01MAE7HPQMR27MRKA6K8S5N4F8",
+     "id": "01MAGASTXT73Y8Q07P4KN03EBY",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6754,11 +6815,11 @@
      "kind": "sensor",
      "value": 0.55
     },
-    "last_changed": "2026-12-22T06:38:15.796192Z",
-    "last_updated": "2026-12-22T06:38:15.796192Z",
-    "last_reported": "2026-12-22T06:38:15.796192Z",
+    "last_changed": "2026-12-23T02:13:36.826541Z",
+    "last_updated": "2026-12-23T02:13:36.826541Z",
+    "last_reported": "2026-12-23T02:13:36.826541Z",
     "context": {
-     "id": "01MAE7HPQMDF2WR9M5Y5KST8W5",
+     "id": "01MAGASTXTQTGTM7F2M3348QN9",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6772,11 +6833,11 @@
      "kind": "sensor",
      "value": 3
     },
-    "last_changed": "2026-12-22T06:38:15.796272Z",
-    "last_updated": "2026-12-22T06:38:15.796272Z",
-    "last_reported": "2026-12-22T06:38:15.796272Z",
+    "last_changed": "2026-12-23T02:13:36.826604Z",
+    "last_updated": "2026-12-23T02:13:36.826604Z",
+    "last_reported": "2026-12-23T02:13:36.826604Z",
     "context": {
-     "id": "01MAE7HPQMP7B63HS87ZBFAQK9",
+     "id": "01MAGASTXTHRD168VFANH53RDR",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6790,11 +6851,11 @@
      "kind": "sensor",
      "value": 232.1
     },
-    "last_changed": "2026-12-22T06:38:15.796333Z",
-    "last_updated": "2026-12-22T06:38:15.796333Z",
-    "last_reported": "2026-12-22T06:38:15.796333Z",
+    "last_changed": "2026-12-23T02:13:36.826707Z",
+    "last_updated": "2026-12-23T02:13:36.826707Z",
+    "last_reported": "2026-12-23T02:13:36.826707Z",
     "context": {
-     "id": "01MAE7HPQM3M61X188KS1ANZQF",
+     "id": "01MAGASTXTG76QZ83J81FZZEG7",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6808,11 +6869,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-22T06:38:15.796476Z",
-    "last_updated": "2026-12-22T06:38:15.796476Z",
-    "last_reported": "2026-12-22T06:38:15.796476Z",
+    "last_changed": "2026-12-23T02:13:36.826978Z",
+    "last_updated": "2026-12-23T02:13:36.826978Z",
+    "last_reported": "2026-12-23T02:13:36.826978Z",
     "context": {
-     "id": "01MAE7HPQMDEH8F6GG26F6ACQV",
+     "id": "01MAGASTXTXD3JENQZP4M5ENND",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6826,11 +6887,11 @@
      "kind": "sensor",
      "value": 70.3
     },
-    "last_changed": "2026-12-22T06:38:15.796527Z",
-    "last_updated": "2026-12-22T06:38:15.796527Z",
-    "last_reported": "2026-12-22T06:38:15.796527Z",
+    "last_changed": "2026-12-23T02:13:36.827042Z",
+    "last_updated": "2026-12-23T02:13:36.827042Z",
+    "last_reported": "2026-12-23T02:13:36.827042Z",
     "context": {
-     "id": "01MAE7HPQMBRDXEP74XQ2FFDAG",
+     "id": "01MAGASTXVN9M4MH4XCTJNXJWS",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6844,11 +6905,11 @@
      "kind": "sensor",
      "value": 11.2
     },
-    "last_changed": "2026-12-22T06:38:15.796581Z",
-    "last_updated": "2026-12-22T06:38:15.796581Z",
-    "last_reported": "2026-12-22T06:38:15.796581Z",
+    "last_changed": "2026-12-23T02:13:36.827098Z",
+    "last_updated": "2026-12-23T02:13:36.827098Z",
+    "last_reported": "2026-12-23T02:13:36.827098Z",
     "context": {
-     "id": "01MAE7HPQMT6X17X2HK3V0S16X",
+     "id": "01MAGASTXVCZM2SGZS0RN2DPMS",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6862,11 +6923,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-22T06:38:15.796628Z",
-    "last_updated": "2026-12-22T06:38:15.796628Z",
-    "last_reported": "2026-12-22T06:38:15.796628Z",
+    "last_changed": "2026-12-23T02:13:36.827153Z",
+    "last_updated": "2026-12-23T02:13:36.827153Z",
+    "last_reported": "2026-12-23T02:13:36.827153Z",
     "context": {
-     "id": "01MAE7HPQMR1MAKZPXQM9NESNE",
+     "id": "01MAGASTXVP24K4Q3XRYT6PNZG",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6880,11 +6941,11 @@
      "kind": "sensor",
      "value": 18719
     },
-    "last_changed": "2026-12-22T06:38:15.796681Z",
-    "last_updated": "2026-12-22T06:38:15.796681Z",
-    "last_reported": "2026-12-22T06:38:15.796681Z",
+    "last_changed": "2026-12-23T02:13:36.827204Z",
+    "last_updated": "2026-12-23T02:13:36.827204Z",
+    "last_reported": "2026-12-23T02:13:36.827204Z",
     "context": {
-     "id": "01MAE7HPQMPMPWT09ZAHN6DNBX",
+     "id": "01MAGASTXVDH44AXGEKQKXC9EG",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6895,11 +6956,11 @@
     "entity_id": "sensor.irori_backup_age",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-22T06:37:43.434826Z",
-    "last_updated": "2026-12-22T06:37:43.434826Z",
-    "last_reported": "2026-12-22T06:37:43.434826Z",
+    "last_changed": "2026-12-23T02:13:04.613849Z",
+    "last_updated": "2026-12-23T02:13:04.613849Z",
+    "last_reported": "2026-12-23T02:13:04.613849Z",
     "context": {
-     "id": "01MAE7GQ4AFR96YMH70CPXR6VZ",
+     "id": "01MAGARVF5KFNKZ4J30TWHRMC9",
      "origin": {
       "type": "system"
      }
@@ -6912,11 +6973,11 @@
      "kind": "sensor",
      "value": "none"
     },
-    "last_changed": "2026-12-22T06:37:43.485716Z",
-    "last_updated": "2026-12-22T06:37:43.485716Z",
-    "last_reported": "2026-12-22T06:38:13.529578Z",
+    "last_changed": "2026-12-23T02:13:04.675668Z",
+    "last_updated": "2026-12-23T02:13:04.675668Z",
+    "last_reported": "2026-12-23T02:13:34.670772Z",
     "context": {
-     "id": "01MAE7GQ5XTDP4WDPS3EDZKK73",
+     "id": "01MAGARVH38JZ4BHJS84D2RMKW",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -6928,13 +6989,13 @@
     "availability": "available",
     "state": {
      "kind": "sensor",
-     "value": 47.3
+     "value": 41.4
     },
-    "last_changed": "2026-12-22T06:38:13.529628Z",
-    "last_updated": "2026-12-22T06:38:13.529628Z",
-    "last_reported": "2026-12-22T06:38:13.529628Z",
+    "last_changed": "2026-12-23T02:13:34.670841Z",
+    "last_updated": "2026-12-23T02:13:34.670841Z",
+    "last_reported": "2026-12-23T02:13:34.670841Z",
     "context": {
-     "id": "01MAE7HMGSGCSC8AK6EP0TW562",
+     "id": "01MAGASRTE56QNAAB4C87YB43Z",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -6946,13 +7007,13 @@
     "availability": "available",
     "state": {
      "kind": "sensor",
-     "value": 93.6
+     "value": 91.2
     },
-    "last_changed": "2026-12-22T06:37:43.48577Z",
-    "last_updated": "2026-12-22T06:37:43.48577Z",
-    "last_reported": "2026-12-22T06:38:13.529655Z",
+    "last_changed": "2026-12-23T02:13:04.675734Z",
+    "last_updated": "2026-12-23T02:13:04.675734Z",
+    "last_reported": "2026-12-23T02:13:34.670884Z",
     "context": {
-     "id": "01MAE7GQ5X119VTCSNC513KMPR",
+     "id": "01MAGARVH3PWNQ36YQAVM66KS9",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -6964,13 +7025,13 @@
     "availability": "available",
     "state": {
      "kind": "sensor",
-     "value": 84.3
+     "value": 83.9
     },
-    "last_changed": "2026-12-22T06:38:13.529664Z",
-    "last_updated": "2026-12-22T06:38:13.529664Z",
-    "last_reported": "2026-12-22T06:38:13.529664Z",
+    "last_changed": "2026-12-23T02:13:34.670901Z",
+    "last_updated": "2026-12-23T02:13:34.670901Z",
+    "last_reported": "2026-12-23T02:13:34.670901Z",
     "context": {
-     "id": "01MAE7HMGS1YBK4JX5V199MP2V",
+     "id": "01MAGASRTE87XR17HCJEJ74D55",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -6984,11 +7045,11 @@
      "kind": "sensor",
      "value": 0
     },
-    "last_changed": "2026-12-22T06:37:43.436978Z",
-    "last_updated": "2026-12-22T06:37:43.436978Z",
-    "last_reported": "2026-12-22T06:38:13.5297Z",
+    "last_changed": "2026-12-23T02:13:04.675773Z",
+    "last_updated": "2026-12-23T02:13:04.675773Z",
+    "last_reported": "2026-12-23T02:13:34.671003Z",
     "context": {
-     "id": "01MAE7GQ4C1C8F22JCK6M02RPS",
+     "id": "01MAGARVH383GSEWM2T62HAND3",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -7002,11 +7063,11 @@
      "kind": "sensor",
      "value": "0.0.0"
     },
-    "last_changed": "2026-12-22T06:37:43.436776Z",
-    "last_updated": "2026-12-22T06:37:43.436776Z",
-    "last_reported": "2026-12-22T06:37:43.436776Z",
+    "last_changed": "2026-12-23T02:13:04.615867Z",
+    "last_updated": "2026-12-23T02:13:04.615867Z",
+    "last_reported": "2026-12-23T02:13:04.615867Z",
     "context": {
-     "id": "01MAE7GQ4C0YY9B9KXZS09EW94",
+     "id": "01MAGARVF7JCS2TGX85DPAWAC5",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -7020,11 +7081,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-22T06:38:15.797203Z",
-    "last_updated": "2026-12-22T06:38:15.797203Z",
-    "last_reported": "2026-12-22T06:38:15.797203Z",
+    "last_changed": "2026-12-23T02:13:36.827758Z",
+    "last_updated": "2026-12-23T02:13:36.827758Z",
+    "last_reported": "2026-12-23T02:13:36.827758Z",
     "context": {
-     "id": "01MAE7HPQNPVTQ5ZJ6G8X6CHFD",
+     "id": "01MAGASTXV31NYKZ8X1A9CF48H",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7038,11 +7099,11 @@
      "kind": "sensor",
      "value": 48.1
     },
-    "last_changed": "2026-12-22T06:38:15.797251Z",
-    "last_updated": "2026-12-22T06:38:15.797251Z",
-    "last_reported": "2026-12-22T06:38:15.797251Z",
+    "last_changed": "2026-12-23T02:13:36.827903Z",
+    "last_updated": "2026-12-23T02:13:36.827903Z",
+    "last_reported": "2026-12-23T02:13:36.827903Z",
     "context": {
-     "id": "01MAE7HPQNNVT6WX0YF3VF8BJ4",
+     "id": "01MAGASTXVM2R6T4A0H8A295Z3",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7056,11 +7117,11 @@
      "kind": "sensor",
      "value": 21.1
     },
-    "last_changed": "2026-12-22T06:38:15.797297Z",
-    "last_updated": "2026-12-22T06:38:15.797297Z",
-    "last_reported": "2026-12-22T06:38:15.797297Z",
+    "last_changed": "2026-12-23T02:13:36.828024Z",
+    "last_updated": "2026-12-23T02:13:36.828024Z",
+    "last_reported": "2026-12-23T02:13:36.828024Z",
     "context": {
-     "id": "01MAE7HPQNWSBFK4KGHYK6K2X7",
+     "id": "01MAGASTXWPEJB1N06ZVCJC4GM",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7074,11 +7135,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-22T06:38:15.797421Z",
-    "last_updated": "2026-12-22T06:38:15.797421Z",
-    "last_reported": "2026-12-22T06:38:15.797421Z",
+    "last_changed": "2026-12-23T02:13:36.82817Z",
+    "last_updated": "2026-12-23T02:13:36.82817Z",
+    "last_reported": "2026-12-23T02:13:36.82817Z",
     "context": {
-     "id": "01MAE7HPQNKDHJXFPJZW5QNWQ6",
+     "id": "01MAGASTXW0PSBKCXAEP7P89JM",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7092,11 +7153,11 @@
      "kind": "sensor",
      "value": 1.3
     },
-    "last_changed": "2026-12-22T06:38:15.797536Z",
-    "last_updated": "2026-12-22T06:38:15.797536Z",
-    "last_reported": "2026-12-22T06:38:15.797536Z",
+    "last_changed": "2026-12-23T02:13:36.828453Z",
+    "last_updated": "2026-12-23T02:13:36.828453Z",
+    "last_reported": "2026-12-23T02:13:36.828453Z",
     "context": {
-     "id": "01MAE7HPQNDJHG6DV0N09YAQBP",
+     "id": "01MAGASTXWTAT4XSA5E9KB6TW4",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7110,11 +7171,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-22T06:38:15.797669Z",
-    "last_updated": "2026-12-22T06:38:15.797669Z",
-    "last_reported": "2026-12-22T06:38:15.797669Z",
+    "last_changed": "2026-12-23T02:13:36.828725Z",
+    "last_updated": "2026-12-23T02:13:36.828725Z",
+    "last_reported": "2026-12-23T02:13:36.828725Z",
     "context": {
-     "id": "01MAE7HPQNKK6MS54XPXXPSP7T",
+     "id": "01MAGASTXW3R3C5VPPBHA4FZHC",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7128,11 +7189,11 @@
      "kind": "sensor",
      "value": 6.5
     },
-    "last_changed": "2026-12-22T06:37:50.58444Z",
-    "last_updated": "2026-12-22T06:37:50.58444Z",
-    "last_reported": "2026-12-22T06:37:50.58444Z",
+    "last_changed": "2026-12-23T02:13:11.600737Z",
+    "last_updated": "2026-12-23T02:13:11.600737Z",
+    "last_reported": "2026-12-23T02:13:11.600737Z",
     "context": {
-     "id": "01MAE7GY3R7GVMP1QZHKY5XGPB",
+     "id": "01MAGAS29GC0VKPCC1P66NHDWA",
      "origin": {
       "type": "device",
       "protocol": "homeassistant"
@@ -7146,11 +7207,11 @@
      "kind": "sensor",
      "value": 21
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7164,11 +7225,11 @@
      "kind": "sensor",
      "value": "none"
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7182,11 +7243,11 @@
      "kind": "sensor",
      "value": 20
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7200,11 +7261,11 @@
      "kind": "sensor",
      "value": 40
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7218,11 +7279,11 @@
      "kind": "sensor",
      "value": -58
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7236,11 +7297,11 @@
      "kind": "sensor",
      "value": "none"
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7254,11 +7315,11 @@
      "kind": "sensor",
      "value": 64
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7272,11 +7333,11 @@
      "kind": "sensor",
      "value": 7.3
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7290,11 +7351,11 @@
      "kind": "sensor",
      "value": 30
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7308,11 +7369,11 @@
      "kind": "sensor",
      "value": "idle"
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7326,11 +7387,11 @@
      "kind": "sensor",
      "value": 4
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7344,11 +7405,11 @@
      "kind": "sensor",
      "value": -53
     },
-    "last_changed": "2026-12-22T06:37:50.634681Z",
-    "last_updated": "2026-12-22T06:37:50.634681Z",
-    "last_reported": "2026-12-22T06:37:50.634681Z",
+    "last_changed": "2026-12-23T02:13:11.667136Z",
+    "last_updated": "2026-12-23T02:13:11.667136Z",
+    "last_reported": "2026-12-23T02:13:11.667136Z",
     "context": {
-     "id": "01MAE7GY5AT04731Q3FDSWJK31",
+     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7362,11 +7423,11 @@
      "kind": "sensor",
      "value": 412
     },
-    "last_changed": "2026-12-22T06:37:50.60874Z",
-    "last_updated": "2026-12-22T06:37:50.60874Z",
-    "last_reported": "2026-12-22T06:37:50.60874Z",
+    "last_changed": "2026-12-23T02:13:11.634389Z",
+    "last_updated": "2026-12-23T02:13:11.634389Z",
+    "last_reported": "2026-12-23T02:13:11.634389Z",
     "context": {
-     "id": "01MAE7GY4GZSGD8EGE6Q57F50P",
+     "id": "01MAGAS2AJM5CVTT949ERDBX07",
      "origin": {
       "type": "device",
       "protocol": "mqtt"
@@ -7380,11 +7441,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-22T06:38:15.797095Z",
-    "last_updated": "2026-12-22T06:38:15.797095Z",
-    "last_reported": "2026-12-22T06:38:15.797095Z",
+    "last_changed": "2026-12-23T02:13:36.827619Z",
+    "last_updated": "2026-12-23T02:13:36.827619Z",
+    "last_reported": "2026-12-23T02:13:36.827619Z",
     "context": {
-     "id": "01MAE7HPQN6RMGZVRETS7CHK13",
+     "id": "01MAGASTXVC3DSF9WGHNRJVHKV",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7398,11 +7459,11 @@
      "kind": "sensor",
      "value": 70.3
     },
-    "last_changed": "2026-12-22T06:38:15.79678Z",
-    "last_updated": "2026-12-22T06:38:15.79678Z",
-    "last_reported": "2026-12-22T06:38:15.79678Z",
+    "last_changed": "2026-12-23T02:13:36.827312Z",
+    "last_updated": "2026-12-23T02:13:36.827312Z",
+    "last_reported": "2026-12-23T02:13:36.827312Z",
     "context": {
-     "id": "01MAE7HPQMRXQQND2F31QR94SC",
+     "id": "01MAGASTXVDP734YRPKWJD4TTB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7416,11 +7477,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-22T06:38:15.796732Z",
-    "last_updated": "2026-12-22T06:38:15.796732Z",
-    "last_reported": "2026-12-22T06:38:15.796732Z",
+    "last_changed": "2026-12-23T02:13:36.827258Z",
+    "last_updated": "2026-12-23T02:13:36.827258Z",
+    "last_reported": "2026-12-23T02:13:36.827258Z",
     "context": {
-     "id": "01MAE7HPQM27E0CNN03PH0ZF89",
+     "id": "01MAGASTXVVZ365KKZ8AE3S2DC",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7434,11 +7495,11 @@
      "kind": "sensor",
      "value": 43.3
     },
-    "last_changed": "2026-12-22T06:38:15.796897Z",
-    "last_updated": "2026-12-22T06:38:15.796897Z",
-    "last_reported": "2026-12-22T06:38:15.796897Z",
+    "last_changed": "2026-12-23T02:13:36.827364Z",
+    "last_updated": "2026-12-23T02:13:36.827364Z",
+    "last_reported": "2026-12-23T02:13:36.827364Z",
     "context": {
-     "id": "01MAE7HPQMPF0PYEF9G2811X19",
+     "id": "01MAGASTXVH7ZCS9ET4TAWHPBS",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7452,11 +7513,11 @@
      "kind": "sensor",
      "value": 10.6
     },
-    "last_changed": "2026-12-22T06:38:15.796961Z",
-    "last_updated": "2026-12-22T06:38:15.796961Z",
-    "last_reported": "2026-12-22T06:38:15.796961Z",
+    "last_changed": "2026-12-23T02:13:36.827418Z",
+    "last_updated": "2026-12-23T02:13:36.827418Z",
+    "last_reported": "2026-12-23T02:13:36.827418Z",
     "context": {
-     "id": "01MAE7HPQMQK4TEQF2QFGR8TX2",
+     "id": "01MAGASTXV6SBG19PPEQP3KAVC",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7470,11 +7531,11 @@
      "kind": "sensor",
      "value": 90
     },
-    "last_changed": "2026-12-22T06:37:50.648407Z",
-    "last_updated": "2026-12-22T06:37:50.648407Z",
-    "last_reported": "2026-12-22T06:37:50.648407Z",
+    "last_changed": "2026-12-23T02:13:11.688309Z",
+    "last_updated": "2026-12-23T02:13:11.688309Z",
+    "last_reported": "2026-12-23T02:13:11.688309Z",
     "context": {
-     "id": "01MAE7GY5R2BK9KR81CF4AHGFM",
+     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -7488,11 +7549,11 @@
      "kind": "sensor",
      "value": 52
     },
-    "last_changed": "2026-12-22T06:37:50.648407Z",
-    "last_updated": "2026-12-22T06:37:50.648407Z",
-    "last_reported": "2026-12-22T06:37:50.648407Z",
+    "last_changed": "2026-12-23T02:13:11.688309Z",
+    "last_updated": "2026-12-23T02:13:11.688309Z",
+    "last_reported": "2026-12-23T02:13:11.688309Z",
     "context": {
-     "id": "01MAE7GY5R2BK9KR81CF4AHGFM",
+     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -7506,11 +7567,11 @@
      "kind": "sensor",
      "value": 18.5
     },
-    "last_changed": "2026-12-22T06:37:50.648407Z",
-    "last_updated": "2026-12-22T06:37:50.648407Z",
-    "last_reported": "2026-12-22T06:37:50.648407Z",
+    "last_changed": "2026-12-23T02:13:11.688309Z",
+    "last_updated": "2026-12-23T02:13:11.688309Z",
+    "last_reported": "2026-12-23T02:13:11.688309Z",
     "context": {
-     "id": "01MAE7GY5R2BK9KR81CF4AHGFM",
+     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -7524,11 +7585,11 @@
      "kind": "sensor",
      "value": 74
     },
-    "last_changed": "2026-12-22T06:37:50.648407Z",
-    "last_updated": "2026-12-22T06:37:50.648407Z",
-    "last_reported": "2026-12-22T06:37:50.648407Z",
+    "last_changed": "2026-12-23T02:13:11.688309Z",
+    "last_updated": "2026-12-23T02:13:11.688309Z",
+    "last_reported": "2026-12-23T02:13:11.688309Z",
     "context": {
-     "id": "01MAE7GY5R2BK9KR81CF4AHGFM",
+     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -7542,11 +7603,11 @@
      "kind": "sensor",
      "value": 100
     },
-    "last_changed": "2026-12-22T06:37:50.648407Z",
-    "last_updated": "2026-12-22T06:37:50.648407Z",
-    "last_reported": "2026-12-22T06:37:50.648407Z",
+    "last_changed": "2026-12-23T02:13:11.688309Z",
+    "last_updated": "2026-12-23T02:13:11.688309Z",
+    "last_reported": "2026-12-23T02:13:11.688309Z",
     "context": {
-     "id": "01MAE7GY5R2BK9KR81CF4AHGFM",
+     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -7560,11 +7621,11 @@
      "kind": "sensor",
      "value": 24.6
     },
-    "last_changed": "2026-12-22T06:37:50.60874Z",
-    "last_updated": "2026-12-22T06:37:50.60874Z",
-    "last_reported": "2026-12-22T06:37:50.60874Z",
+    "last_changed": "2026-12-23T02:13:11.634389Z",
+    "last_updated": "2026-12-23T02:13:11.634389Z",
+    "last_reported": "2026-12-23T02:13:11.634389Z",
     "context": {
-     "id": "01MAE7GY4GZSGD8EGE6Q57F50P",
+     "id": "01MAGAS2AJM5CVTT949ERDBX07",
      "origin": {
       "type": "device",
       "protocol": "mqtt"
@@ -7578,11 +7639,11 @@
      "kind": "sensor",
      "value": 0.412
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7596,11 +7657,11 @@
      "kind": "sensor",
      "value": 1.5
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7614,11 +7675,11 @@
      "kind": "sensor",
      "value": 80.5
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7632,11 +7693,11 @@
      "kind": "sensor",
      "value": -48
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7650,11 +7711,11 @@
      "kind": "sensor",
      "value": 300
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7668,11 +7729,11 @@
      "kind": "sensor",
      "value": 241.2
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7686,11 +7747,11 @@
      "kind": "sensor",
      "value": 0.4
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7704,11 +7765,11 @@
      "kind": "sensor",
      "value": 0
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7722,11 +7783,11 @@
      "kind": "sensor",
      "value": 0.4
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7740,11 +7801,11 @@
      "kind": "sensor",
      "value": 11.4
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7758,11 +7819,11 @@
      "kind": "sensor",
      "value": -61
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7776,11 +7837,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-22T06:38:15.797007Z",
-    "last_updated": "2026-12-22T06:38:15.797007Z",
-    "last_reported": "2026-12-22T06:38:15.797007Z",
+    "last_changed": "2026-12-23T02:13:36.827471Z",
+    "last_updated": "2026-12-23T02:13:36.827471Z",
+    "last_reported": "2026-12-23T02:13:36.827471Z",
     "context": {
-     "id": "01MAE7HPQNH9A0S0RZDWAB08H2",
+     "id": "01MAGASTXV2SRYD39GSNSPVESZ",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7794,11 +7855,11 @@
      "kind": "sensor",
      "value": 11.5
     },
-    "last_changed": "2026-12-22T06:37:50.58444Z",
-    "last_updated": "2026-12-22T06:37:50.58444Z",
-    "last_reported": "2026-12-22T06:37:50.58444Z",
+    "last_changed": "2026-12-23T02:13:11.600737Z",
+    "last_updated": "2026-12-23T02:13:11.600737Z",
+    "last_reported": "2026-12-23T02:13:11.600737Z",
     "context": {
-     "id": "01MAE7GY3R7GVMP1QZHKY5XGPB",
+     "id": "01MAGAS29GC0VKPCC1P66NHDWA",
      "origin": {
       "type": "device",
       "protocol": "homeassistant"
@@ -7812,11 +7873,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-22T06:37:50.509621Z",
-    "last_updated": "2026-12-22T06:37:50.509621Z",
-    "last_reported": "2026-12-22T06:37:50.509621Z",
+    "last_changed": "2026-12-23T02:13:11.516572Z",
+    "last_updated": "2026-12-23T02:13:11.516572Z",
+    "last_reported": "2026-12-23T02:13:11.516572Z",
     "context": {
-     "id": "01MAE7GY1DVNA2568RG7ANEGZE",
+     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -7830,11 +7891,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7848,11 +7909,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-22T06:37:50.571557Z",
-    "last_updated": "2026-12-22T06:37:50.571557Z",
-    "last_reported": "2026-12-22T06:37:50.571557Z",
+    "last_changed": "2026-12-23T02:13:11.584209Z",
+    "last_updated": "2026-12-23T02:13:11.584209Z",
+    "last_reported": "2026-12-23T02:13:11.584209Z",
     "context": {
-     "id": "01MAE7GY3BSB8VV9HVDTGTAKHN",
+     "id": "01MAGAS290RGBM1WNPCVHNWGRS",
      "origin": {
       "type": "device",
       "protocol": "esphome"
@@ -7866,11 +7927,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7884,11 +7945,11 @@
      "kind": "switch",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7902,11 +7963,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-22T06:37:50.60874Z",
-    "last_updated": "2026-12-22T06:37:50.60874Z",
-    "last_reported": "2026-12-22T06:37:50.60874Z",
+    "last_changed": "2026-12-23T02:13:11.634389Z",
+    "last_updated": "2026-12-23T02:13:11.634389Z",
+    "last_reported": "2026-12-23T02:13:11.634389Z",
     "context": {
-     "id": "01MAE7GY4GZSGD8EGE6Q57F50P",
+     "id": "01MAGAS2AJM5CVTT949ERDBX07",
      "origin": {
       "type": "device",
       "protocol": "mqtt"
@@ -7920,11 +7981,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7938,11 +7999,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7956,11 +8017,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7974,11 +8035,11 @@
      "kind": "switch",
      "on": false
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7992,11 +8053,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-22T06:37:50.663436Z",
-    "last_updated": "2026-12-22T06:37:50.663436Z",
-    "last_reported": "2026-12-22T06:37:50.663436Z",
+    "last_changed": "2026-12-23T02:13:11.709382Z",
+    "last_updated": "2026-12-23T02:13:11.709382Z",
+    "last_reported": "2026-12-23T02:13:11.709382Z",
     "context": {
-     "id": "01MAE7GY676PZ52E0CXETBG0CF",
+     "id": "01MAGAS2CXBFXW70MRDADF940B",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -8015,11 +8076,11 @@
      "title": "Foyer door lock firmware",
      "release_summary": "Fixes a rare reboot and uses a little less power."
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -8036,11 +8097,11 @@
      "in_progress": false,
      "title": "Irori"
     },
-    "last_changed": "2026-12-22T06:37:43.436961Z",
-    "last_updated": "2026-12-22T06:37:43.436961Z",
-    "last_reported": "2026-12-22T06:37:43.436961Z",
+    "last_changed": "2026-12-23T02:13:04.618939Z",
+    "last_updated": "2026-12-23T02:13:04.618939Z",
+    "last_reported": "2026-12-23T02:13:04.618939Z",
     "context": {
-     "id": "01MAE7GQ4CKPA0RXV9148TS83E",
+     "id": "01MAGARVFAF2B92M1W9EVETETK",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8058,11 +8119,11 @@
      "in_progress": false,
      "title": "AirGradient extension"
     },
-    "last_changed": "2026-12-22T06:38:13.459753Z",
-    "last_updated": "2026-12-22T06:38:13.459753Z",
-    "last_reported": "2026-12-22T06:38:13.459753Z",
+    "last_changed": "2026-12-23T02:13:04.620355Z",
+    "last_updated": "2026-12-23T02:13:04.620355Z",
+    "last_reported": "2026-12-23T02:13:04.620355Z",
     "context": {
-     "id": "01MAE7HMEK5VMGCMS8D0NV6DT8",
+     "id": "01MAGARVFCAEQ4HYXSP6746M08",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8080,11 +8141,11 @@
      "in_progress": false,
      "title": "Bambu Lab extension"
     },
-    "last_changed": "2026-12-22T06:38:13.460258Z",
-    "last_updated": "2026-12-22T06:38:13.460258Z",
-    "last_reported": "2026-12-22T06:38:13.460258Z",
+    "last_changed": "2026-12-23T02:13:04.620404Z",
+    "last_updated": "2026-12-23T02:13:04.620404Z",
+    "last_reported": "2026-12-23T02:13:04.620404Z",
     "context": {
-     "id": "01MAE7HMEMGP85K6GTPYQHRXF1",
+     "id": "01MAGARVFC8HMT51MNWTN809CR",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8102,11 +8163,11 @@
      "in_progress": false,
      "title": "Google Cast extension"
     },
-    "last_changed": "2026-12-22T06:38:13.458029Z",
-    "last_updated": "2026-12-22T06:38:13.458029Z",
-    "last_reported": "2026-12-22T06:38:13.458029Z",
+    "last_changed": "2026-12-23T02:13:04.619963Z",
+    "last_updated": "2026-12-23T02:13:04.619963Z",
+    "last_reported": "2026-12-23T02:13:04.619963Z",
     "context": {
-     "id": "01MAE7HMEJZN1EWGN1P2KQ0Q1B",
+     "id": "01MAGARVFB3FMWWXE8C2GC38KD",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8124,11 +8185,11 @@
      "in_progress": false,
      "title": "Demo extension"
     },
-    "last_changed": "2026-12-22T06:38:13.456895Z",
-    "last_updated": "2026-12-22T06:38:13.456895Z",
-    "last_reported": "2026-12-22T06:38:13.456895Z",
+    "last_changed": "2026-12-23T02:13:34.670921Z",
+    "last_updated": "2026-12-23T02:13:34.670921Z",
+    "last_reported": "2026-12-23T02:13:34.670921Z",
     "context": {
-     "id": "01MAE7HMEG6NDAY6BBWWDFR10E",
+     "id": "01MAGASRTEYJMXGDBJKP8XADBF",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8146,11 +8207,11 @@
      "in_progress": false,
      "title": "ECHONET Lite extension"
     },
-    "last_changed": "2026-12-22T06:38:13.461115Z",
-    "last_updated": "2026-12-22T06:38:13.461115Z",
-    "last_reported": "2026-12-22T06:38:13.461115Z",
+    "last_changed": "2026-12-23T02:13:04.620544Z",
+    "last_updated": "2026-12-23T02:13:04.620544Z",
+    "last_reported": "2026-12-23T02:13:04.620544Z",
     "context": {
-     "id": "01MAE7HMENWXREDFGJMK9S5CK1",
+     "id": "01MAGARVFCQG4Z8RSDMYXT7N8Y",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8168,11 +8229,11 @@
      "in_progress": false,
      "title": "ESPHome extension"
     },
-    "last_changed": "2026-12-22T06:38:13.457513Z",
-    "last_updated": "2026-12-22T06:38:13.457513Z",
-    "last_reported": "2026-12-22T06:38:13.457513Z",
+    "last_changed": "2026-12-23T02:13:04.61942Z",
+    "last_updated": "2026-12-23T02:13:04.61942Z",
+    "last_reported": "2026-12-23T02:13:04.61942Z",
     "context": {
-     "id": "01MAE7HMEHNTQXKJQVDQWWPX8T",
+     "id": "01MAGARVFBCSRYYWSH53WRSGPP",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8190,11 +8251,11 @@
      "in_progress": false,
      "title": "Home Assistant extension"
     },
-    "last_changed": "2026-12-22T06:38:13.458884Z",
-    "last_updated": "2026-12-22T06:38:13.458884Z",
-    "last_reported": "2026-12-22T06:38:13.458884Z",
+    "last_changed": "2026-12-23T02:13:04.620114Z",
+    "last_updated": "2026-12-23T02:13:04.620114Z",
+    "last_reported": "2026-12-23T02:13:04.620114Z",
     "context": {
-     "id": "01MAE7HMEJP4JB1K67BSM8VRV2",
+     "id": "01MAGARVFCJK0NQA2J4CKAXY23",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8212,11 +8273,11 @@
      "in_progress": false,
      "title": "Matter extension"
     },
-    "last_changed": "2026-12-22T06:38:13.462755Z",
-    "last_updated": "2026-12-22T06:38:13.462755Z",
-    "last_reported": "2026-12-22T06:38:13.462755Z",
+    "last_changed": "2026-12-23T02:13:04.620701Z",
+    "last_updated": "2026-12-23T02:13:04.620701Z",
+    "last_reported": "2026-12-23T02:13:04.620701Z",
     "context": {
-     "id": "01MAE7HMEPM61Y57YXZVNHJ1SN",
+     "id": "01MAGARVFC30RR5FKPYYKWENJA",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8234,11 +8295,11 @@
      "in_progress": false,
      "title": "MQTT extension"
     },
-    "last_changed": "2026-12-22T06:38:13.458113Z",
-    "last_updated": "2026-12-22T06:38:13.458113Z",
-    "last_reported": "2026-12-22T06:38:13.458113Z",
+    "last_changed": "2026-12-23T02:13:04.62009Z",
+    "last_updated": "2026-12-23T02:13:04.62009Z",
+    "last_reported": "2026-12-23T02:13:04.62009Z",
     "context": {
-     "id": "01MAE7HMEJTWTR63QGQ4YZEAB6",
+     "id": "01MAGARVFC6670Y0A4M3HWAP71",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8256,11 +8317,11 @@
      "in_progress": false,
      "title": "ONVIF Cameras extension"
     },
-    "last_changed": "2026-12-22T06:38:13.457777Z",
-    "last_updated": "2026-12-22T06:38:13.457777Z",
-    "last_reported": "2026-12-22T06:38:13.457777Z",
+    "last_changed": "2026-12-23T02:13:04.619901Z",
+    "last_updated": "2026-12-23T02:13:04.619901Z",
+    "last_reported": "2026-12-23T02:13:04.619901Z",
     "context": {
-     "id": "01MAE7HMEHPWME75Q8F33KQ2ZB",
+     "id": "01MAGARVFBRY8RY28Q8FF6JSS6",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8278,11 +8339,11 @@
      "in_progress": false,
      "title": "PetKit extension"
     },
-    "last_changed": "2026-12-22T06:38:13.529672Z",
-    "last_updated": "2026-12-22T06:38:13.529672Z",
-    "last_reported": "2026-12-22T06:38:13.529672Z",
+    "last_changed": "2026-12-23T02:13:04.675754Z",
+    "last_updated": "2026-12-23T02:13:04.675754Z",
+    "last_reported": "2026-12-23T02:13:04.675754Z",
     "context": {
-     "id": "01MAE7HMGS42CWXVNDFP2MN1DZ",
+     "id": "01MAGARVH34V40JQ6GMTYZSE03",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8300,11 +8361,11 @@
      "in_progress": false,
      "title": "SwitchBot extension"
     },
-    "last_changed": "2026-12-22T06:38:13.46355Z",
-    "last_updated": "2026-12-22T06:38:13.46355Z",
-    "last_reported": "2026-12-22T06:38:13.46355Z",
+    "last_changed": "2026-12-23T02:13:04.621468Z",
+    "last_updated": "2026-12-23T02:13:04.621468Z",
+    "last_reported": "2026-12-23T02:13:04.621468Z",
     "context": {
-     "id": "01MAE7HMEQ1NBTBJP1DHR4ZDGF",
+     "id": "01MAGARVFD9B1WZ371S0AGR0SW",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8322,11 +8383,11 @@
      "in_progress": false,
      "title": "TP-Link Tapo and Kasa extension"
     },
-    "last_changed": "2026-12-22T06:38:13.459188Z",
-    "last_updated": "2026-12-22T06:38:13.459188Z",
-    "last_reported": "2026-12-22T06:38:13.459188Z",
+    "last_changed": "2026-12-23T02:13:04.620203Z",
+    "last_updated": "2026-12-23T02:13:04.620203Z",
+    "last_reported": "2026-12-23T02:13:04.620203Z",
     "context": {
-     "id": "01MAE7HMEKQX887KQG81H8FYAH",
+     "id": "01MAGARVFC82RXVEEF6H3EN1XS",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8344,11 +8405,11 @@
      "in_progress": false,
      "title": "Zigbee extension"
     },
-    "last_changed": "2026-12-22T06:38:13.461591Z",
-    "last_updated": "2026-12-22T06:38:13.461591Z",
-    "last_reported": "2026-12-22T06:38:13.461591Z",
+    "last_changed": "2026-12-23T02:13:04.620582Z",
+    "last_updated": "2026-12-23T02:13:04.620582Z",
+    "last_reported": "2026-12-23T02:13:04.620582Z",
     "context": {
-     "id": "01MAE7HMENHAC5Y8Z8TBTAD1EP",
+     "id": "01MAGARVFC616BX25GMF5C03C3",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8367,11 +8428,11 @@
      "title": "Thermostat firmware",
      "release_summary": "Fixes a rare reboot and uses a little less power."
     },
-    "last_changed": "2026-12-22T06:37:49.969402Z",
-    "last_updated": "2026-12-22T06:37:49.969402Z",
-    "last_reported": "2026-12-22T06:37:49.969402Z",
+    "last_changed": "2026-12-23T02:13:10.97271Z",
+    "last_updated": "2026-12-23T02:13:10.97271Z",
+    "last_reported": "2026-12-23T02:13:10.97271Z",
     "context": {
-     "id": "01MAE7GXGH8P8HWS7YHXZ3SC90",
+     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -8385,11 +8446,11 @@
      "kind": "vacuum",
      "activity": "docked"
     },
-    "last_changed": "2026-12-22T06:37:50.648407Z",
-    "last_updated": "2026-12-22T06:37:50.648407Z",
-    "last_reported": "2026-12-22T06:37:50.648407Z",
+    "last_changed": "2026-12-23T02:13:11.688309Z",
+    "last_updated": "2026-12-23T02:13:11.688309Z",
+    "last_reported": "2026-12-23T02:13:11.688309Z",
     "context": {
-     "id": "01MAE7GY5R2BK9KR81CF4AHGFM",
+     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -8405,11 +8466,11 @@
      "current_temperature": 62,
      "target_temperature": 65
     },
-    "last_changed": "2026-12-22T06:37:50.556508Z",
-    "last_updated": "2026-12-22T06:37:50.556508Z",
-    "last_reported": "2026-12-22T06:37:50.556508Z",
+    "last_changed": "2026-12-23T02:13:11.565796Z",
+    "last_updated": "2026-12-23T02:13:11.565796Z",
+    "last_reported": "2026-12-23T02:13:11.565796Z",
     "context": {
-     "id": "01MAE7GY2W4M3J58KHKEQ3P10J",
+     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -8425,11 +8486,11 @@
      "current_temperature": 55,
      "target_temperature": 55
     },
-    "last_changed": "2026-12-22T06:37:55.795019Z",
-    "last_updated": "2026-12-22T06:37:55.795019Z",
-    "last_reported": "2026-12-22T06:37:55.795019Z",
+    "last_changed": "2026-12-23T02:13:16.822711Z",
+    "last_updated": "2026-12-23T02:13:16.822711Z",
+    "last_reported": "2026-12-23T02:13:16.822711Z",
     "context": {
-     "id": "01MAE7H36K43D9R10V0E0X0950",
+     "id": "01MAGAS7CPFG0DAY17SM61VR8Q",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -8754,8 +8815,8 @@
    },
    "helpers": {
     "name": "Helpers",
-    "description": "Values Irori keeps itself rather than a device reporting them, for flows to use and people to set: toggles, numbers, counters, choices, texts, buttons, dates and times, timers, schedules, and values worked out from other entities.",
-    "version": "0.4.0",
+    "description": "Values Irori keeps itself rather than a device reporting them, for flows to use and people to set: toggles, numbers, counters, choices, texts, buttons, dates and times, timers, schedules, values worked out from other entities, and room thermostats.",
+    "version": "0.5.0",
     "entity_kinds": [
      "switch",
      "number",
@@ -8771,8 +8832,12 @@
      "light",
      "fan",
      "cover",
+     "valve",
+     "lock",
+     "siren",
      "binary_sensor",
-     "sensor"
+     "sensor",
+     "climate"
     ],
     "iot_class": "local_push",
     "has_icon": true,
@@ -9404,14 +9469,85 @@
       },
       "Period": {
        "description": "How often a meter starts again from nought.",
-       "enum": [
-        "hour",
-        "day",
-        "week",
-        "month",
-        "year"
+       "oneOf": [
+        {
+         "enum": [
+          "hour",
+          "day",
+          "week",
+          "month",
+          "year"
+         ],
+         "type": "string"
+        },
+        {
+         "const": "quarter_hour",
+         "description": "Every 15 minutes, on the quarter hour.",
+         "type": "string"
+        },
+        {
+         "const": "quarter",
+         "description": "Every three months: January, April, July and October.",
+         "type": "string"
+        }
+       ]
+      },
+      "RoomThermostat": {
+       "additionalProperties": false,
+       "properties": {
+        "heater": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/EntityId"
+          },
+          {
+           "type": "null"
+          }
+         ],
+         "default": null,
+         "description": "A switch for the heater (a boiler, a pump), on while a valve asks for heat. Several room\nthermostats can name the same one: it is on while any of them asks for heat."
+        },
+        "min_interval": {
+         "default": 600,
+         "description": "The least time, in seconds, between two target changes sent to one valve. 10 minutes\nunless said. Turning a valve off for an open window is not held back by it.",
+         "format": "double",
+         "type": "number"
+        },
+        "name": {
+         "$ref": "#/$defs/Name"
+        },
+        "room_temperature": {
+         "$ref": "#/$defs/EntityId",
+         "description": "The room's own temperature, away from the radiators: a `sensor` in °C."
+        },
+        "valves": {
+         "description": "The radiator valves it steers: `climate` entities that take one target temperature.",
+         "items": {
+          "$ref": "#/$defs/EntityId"
+         },
+         "type": "array"
+        },
+        "window_delay": {
+         "default": 30,
+         "description": "How long, in seconds, a window has to stay open before the heating goes off: a door\nthat is only walked through then costs the valves nothing. 30 seconds unless said; it\nis acted on within a minute of running out.",
+         "format": "double",
+         "type": "number"
+        },
+        "windows": {
+         "default": [],
+         "description": "Windows and doors that turn the heating off while any is open: `binary_sensor`s, on\nwhile open.",
+         "items": {
+          "$ref": "#/$defs/EntityId"
+         },
+         "type": "array"
+        }
+       },
+       "required": [
+        "name",
+        "valves",
+        "room_temperature"
        ],
-       "type": "string"
+       "type": "object"
       },
       "Schedule": {
        "additionalProperties": false,
@@ -9590,12 +9726,22 @@
          "const": "mean",
          "description": "The average over the time, each reading counting for as long as it held.",
          "type": "string"
+        },
+        {
+         "const": "median",
+         "description": "The middle of the readings in the window: half are above it and half below.",
+         "type": "string"
+        },
+        {
+         "const": "change",
+         "description": "How much it changed over the window: the last reading less the one it started from.",
+         "type": "string"
         }
        ]
       },
       "StatisticsSettings": {
        "additionalProperties": false,
-       "description": "`[statistics.<id>]`: the average, least or most of a reading over the last `over` seconds.",
+       "description": "`[statistics.<id>]`: the average, least, most, middle or change of a reading over the last\n`over` seconds.",
        "properties": {
         "field": {
          "anyOf": [
@@ -9981,6 +10127,16 @@
        "patternProperties": {
         "^[a-z0-9]+(_[a-z0-9]+)*$": {
          "$ref": "#/$defs/Number"
+        }
+       },
+       "type": "object"
+      },
+      "room_thermostats": {
+       "additionalProperties": false,
+       "description": "One thermostat for a room's radiator valves, steered by the room's own sensor:\n`climate.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/RoomThermostat"
         }
        },
        "type": "object"

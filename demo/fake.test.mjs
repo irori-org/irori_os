@@ -334,6 +334,62 @@ test("buttons do what they say", async () => {
   assert.equal((await valueOf("binary_sensor.smoke_detector_smoke")).on, false);
 });
 
+test("a switch flips, whichever way it is", async () => {
+  const { command, tell } = await page();
+  assert.equal((await tell(LAMP, "turn_on")).on, true);
+  assert.equal((await tell(LAMP, "toggle")).on, false);
+  assert.equal((await tell(LAMP, "toggle")).on, true);
+  assert.equal((await command({ entity_id: "media_player.tv", command: "toggle" })).status, 403);
+});
+
+test("the dashboard is there to look at, and not to change", async () => {
+  const { window } = await page();
+  const list = await (await window.fetch("/api/dashboards")).json();
+  assert.deepEqual(list.map(({ id, src, saved }) => [id, src, saved]), [
+    ["at_a_glance", "/boards/at_a_glance/", true],
+  ]);
+  const { files } = await (await window.fetch("/api/dashboards/at_a_glance")).json();
+  const example = join(import.meta.dirname, "../examples/dashboards/at_a_glance/app.js");
+  assert.equal(files["app.js"], await readFile(example, "utf8"));
+  for (const [method, path] of [
+    ["POST", "/api/dashboards"],
+    ["PUT", "/api/dashboards/at_a_glance"],
+    ["DELETE", "/api/dashboards/at_a_glance"],
+    ["GET", "/api/dashboards/at_a_glance/draft"],
+  ]) {
+    assert.equal((await window.fetch(path, { method })).status, 403, `${method} ${path}`);
+  }
+});
+
+test("every camera of the Demo has a picture for the dashboard", async () => {
+  const { window } = await page();
+  const { entities } = await (await window.fetch("/api/home")).json();
+  const cameras = entities.filter(({ id, protocol }) => protocol === "demo" && id.startsWith("camera."));
+  assert.equal(cameras.length, 5);
+  for (const { id } of cameras) {
+    const picture = await window.fetch(`/api/entities/${id}/picture`);
+    assert.equal(picture.headers.get("content-type"), "image/svg+xml", id);
+    assert.match(await picture.text(), /^<svg /);
+  }
+});
+
+test("there is no terminal, no assistant and no Claude account", async () => {
+  const { window, passed } = await page();
+  for (const [method, path] of [
+    ["POST", "/api/terminal"],
+    ["GET", "/api/assistant"],
+    ["PUT", "/api/assistant"],
+    ["POST", "/api/assistant/turns"],
+    ["POST", "/api/assistant/install"],
+    ["POST", "/api/assistant/claude/check"],
+    ["POST", "/api/assistant/claude/install"],
+  ]) {
+    assert.equal((await window.fetch(path, { method })).status, 403, `${method} ${path}`);
+  }
+  assert.deepEqual(await follow(window, "/api/terminal/ws").next(), { closed: 1006 });
+  assert.deepEqual(passed, ["/demo/snapshot.json"]);
+});
+
 test("a setting takes only the choices it has", async () => {
   const { command, tell } = await page();
   const id = "select.airgradient_0a1b2c3d4e5f_led_bar_mode";

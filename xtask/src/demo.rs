@@ -8,6 +8,9 @@ use anyhow::{Context as _, bail};
 /// Where it goes. Build output, so not in the repository.
 const OUT: &str = "demo/dist";
 
+/// The home's dashboard, one of `examples/dashboards`. `demo/record.mjs` names it too.
+const DASHBOARD: &str = "at_a_glance";
+
 /// What the demo needs of `extensions/official.toml`.
 #[derive(serde::Deserialize)]
 struct Official {
@@ -27,7 +30,7 @@ pub fn run() -> anyhow::Result<()> {
     build(&root, &out)?;
     println!(
         "demo built in {}\nIt has to be served from the root of its address. To try it here:\n\n    \
-         python3 -m http.server 8570 --bind 127.0.0.1 --directory {OUT}\n\n\
+         node demo/serve.mjs\n\n\
          then open http://127.0.0.1:8570/",
         out.display()
     );
@@ -77,6 +80,24 @@ fn build(root: &Path, out: &Path) -> anyhow::Result<()> {
         )
         .with_context(|| format!("the icon of {}", extension.id))?;
     }
+    // A dashboard is a page of its own in a frame, which loads its files and Irori's script
+    // without the fake. What it says to the home goes through the page around it.
+    let board = out.join("boards").join(DASHBOARD);
+    std::fs::create_dir_all(&board)?;
+    let files = root.join("examples/dashboards").join(DASHBOARD);
+    for entry in std::fs::read_dir(&files).with_context(|| files.display().to_string())? {
+        let entry = entry?;
+        // Irori doesn't serve a dashboard's description either.
+        if entry.file_name() != "dashboard.toml" {
+            std::fs::copy(entry.path(), board.join(entry.file_name()))?;
+        }
+    }
+    let script = out.join("irori/v1");
+    std::fs::create_dir_all(&script)?;
+    std::fs::copy(
+        root.join("crates/irori/dashboards/irori.js"),
+        script.join("irori.js"),
+    )?;
     Ok(())
 }
 
@@ -156,6 +177,9 @@ mod tests {
         write("crates/irori/ui/app.js.br", "1")?;
         write("demo/fake.js", "1")?;
         write("demo/snapshot.json", "{}")?;
+        write("examples/dashboards/at_a_glance/index.html", "<p>")?;
+        write("examples/dashboards/at_a_glance/dashboard.toml", "")?;
+        write("crates/irori/dashboards/irori.js", "1")?;
         write("extensions/demo/icon.svg", "<svg/>")?;
         write("extensions/protocols/zigbee/icon.svg", "<svg/>")?;
         write(
@@ -172,10 +196,13 @@ mod tests {
             "demo/snapshot.json",
             "api/extensions/demo/icon.svg",
             "api/extensions/zigbee/icon.svg",
+            "boards/at_a_glance/index.html",
+            "irori/v1/irori.js",
         ] {
             assert!(out.join(file).is_file(), "{file}");
         }
         assert!(!out.join("app.js.br").exists());
+        assert!(!out.join("boards/at_a_glance/dashboard.toml").exists());
         Ok(())
     }
 }

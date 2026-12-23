@@ -8,8 +8,8 @@
 // Whatever isn't listed in `answer` is refused, so an address added to Irori later is refused
 // here until somebody adds it.
 //
-// An `<img>` doesn't go through `fetch`. Pictures the page loads that way (an extension's icon)
-// are files in the build, at the address the server has them.
+// An `<img>` or an `<iframe>` doesn't go through `fetch`. What the page loads that way (an
+// extension's icon, a dashboard) are files in the build, at the address the server has them.
 (() => {
   "use strict";
 
@@ -424,11 +424,14 @@
       pressed(home);
       return json(state);
     }
+    // Irori turns this into one of the other two, from the value it has now.
+    const flip = command === "toggle" && typeof before.state?.on === "boolean";
+    const told = flip ? (before.state.on ? "turn_off" : "turn_on") : command;
     const answers = KINDS.get(before.state?.kind);
-    const value = answers?.(before.state, capabilities, command, data ?? {}, memoryOf(id));
+    const value = answers?.(before.state, capabilities, told, data ?? {}, memoryOf(id));
     if (!value) return refuse(403, REFUSED);
     const state = put(home, id, value, by);
-    carryOn(home, id, command);
+    carryOn(home, id, told);
     return json(state);
   }
 
@@ -451,6 +454,13 @@
     const log = request.method === "GET" && /^\/api\/extensions\/([a-z]+)\/log$/.exec(path);
     if (log && snapshot.catalog.some((entry) => entry.id === log[1] && entry.installed)) {
       return json({ lines: [] });
+    }
+    if (request.method === "GET" && Object.hasOwn(snapshot.dashboards, path)) {
+      return json(snapshot.dashboards[path]);
+    }
+    // For a dashboard, which asks for a camera's picture with `fetch`.
+    if (request.method === "GET" && Object.hasOwn(snapshot.pictures, path)) {
+      return new Response(snapshot.pictures[path], { headers: { "content-type": "image/svg+xml" } });
     }
     switch (`${request.method} ${path}`) {
       case "GET /api/session":
