@@ -196,6 +196,11 @@ slug_id!(
     "rule id"
 );
 slug_id!(
+    /// Identifies a dashboard (`docs/specs/dashboards.md`), e.g. `living_room`.
+    DashboardId,
+    "dashboard id"
+);
+slug_id!(
     /// Identifies an API access token (not the secret itself).
     TokenId,
     "token id"

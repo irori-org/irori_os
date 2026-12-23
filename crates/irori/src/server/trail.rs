@@ -113,6 +113,12 @@ pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("PATCH", "/api/floors/{id}", Later("floor_changed")),
     ("DELETE", "/api/floors/{id}", Later("floor_removed")),
     ("PUT", "/api/floorplan", Later("floorplan_saved")),
+    ("POST", "/api/dashboards", Later("dashboard_started")),
+    ("PUT", "/api/dashboards/{id}", Later("dashboard_saved")),
+    ("PATCH", "/api/dashboards/{id}", Later("dashboard_renamed")),
+    ("DELETE", "/api/dashboards/{id}", Later("dashboard_deleted")),
+    ("POST", "/api/dashboards/{id}/versions/{version}/restore", Later("dashboard_restored")),
+    ("DELETE", "/api/dashboards/{id}/draft", Later("dashboard_draft_discarded")),
     ("POST", "/api/devices/add", Later("devices_added")),
     ("PATCH", "/api/devices/{id}", Later("device_changed")),
     ("DELETE", "/api/devices/{id}", Later("device_removed")),
@@ -274,7 +280,11 @@ mod tests {
     /// an address somebody adds shows up here without anyone remembering to say so.
     fn routed() -> std::collections::BTreeSet<(String, String)> {
         let mut found = std::collections::BTreeSet::new();
-        for source in [include_str!("../server.rs"), include_str!("backups.rs")] {
+        for source in [
+            include_str!("../server.rs"),
+            include_str!("backups.rs"),
+            include_str!("dashboards.rs"),
+        ] {
             for after in source.split(".route(").skip(1) {
                 let Some(after) = after.trim_start().strip_prefix('"') else {
                     continue;

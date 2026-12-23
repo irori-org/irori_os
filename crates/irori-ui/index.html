@@ -150,12 +150,38 @@
     html[data-nav="to-list"] { --away: 16px 0; --from: -32px 0; }
     html[data-nav="fade"] { --away: 0 0; --from: 0 0; }
     html[data-nav="tile"] { --away: 0 0; --from: 0 24px; }
+    html[data-nav="create"] { --away: 0 0; --from: 0 0; }
     @keyframes page-away { to { opacity: 0; translate: var(--away); } }
     @keyframes page-arrive { from { opacity: 0; translate: var(--from); } }
     /* A Start tile, clicked, grows into the heading of the page it opens: the tile is `hero`
        for the change (transition.rs), and so is the new page's heading row — the browser grows
        one into the other while the rest of the page rises in behind. */
     html[data-nav="tile"] .page-head { view-transition-name: hero; }
+    /* Create dashboard: the assistant's heading row and chat card stay where they are and turn
+       into the new dashboard's, rather than the page fading out and a chat rising again. Each
+       picture keeps its size, cut to the box as it changes, so the text is never stretched. */
+    html[data-nav="create"] .page-head,
+    html[data-nav="create"] .studio-intro { view-transition-name: create-head; }
+    html[data-nav="create"] .chat-page .chat,
+    html[data-nav="create"] .studio.centered .studio-chat .chat { view-transition-name: create-card; }
+    html[data-nav="create"] .studio.centered .studio-chat { animation: none; }
+    html[data-nav="create"]::view-transition-image-pair(create-head),
+    html[data-nav="create"]::view-transition-image-pair(create-card) { overflow: clip; }
+    html[data-nav="create"]::view-transition-old(create-head),
+    html[data-nav="create"]::view-transition-new(create-head) {
+        height: 100%; object-fit: none; object-position: left center; }
+    html[data-nav="create"]::view-transition-old(create-card),
+    html[data-nav="create"]::view-transition-new(create-card) {
+        height: 100%; object-fit: none; object-position: center top; }
+    /* The heading's words go quickly and the new ones come in after, so the two are never read
+       on top of each other. The card stays solid: the new one, opaque, comes in over the old. */
+    html[data-nav="create"]::view-transition-old(create-head) {
+        animation: page-away var(--dur-fast) var(--ease-out) both; }
+    html[data-nav="create"]::view-transition-new(create-head) {
+        animation: page-arrive var(--dur-expressive) var(--ease-emphasized) var(--dur-fast) both; }
+    html[data-nav="create"]::view-transition-old(create-card) { animation: none; }
+    html[data-nav="create"]::view-transition-new(create-card) {
+        animation: page-arrive var(--dur-base) var(--ease-out) both; }
 
     /* The shell: a sidebar that folds down to icons, and the page beside it. The same on every
        page, so nothing moves when you switch. */
@@ -218,6 +244,11 @@
                      font-size: .95rem; white-space: nowrap; border-left: 2px solid transparent;
                      transition: color var(--dur-fast), background-color var(--dur-fast),
                                  border-color var(--dur-base) var(--ease-out); }
+    /* A dashboard just started: its tab opens up, moving the ones below it down. */
+    .sidebar nav a.arriving { overflow: hidden;
+        animation: tab-arrive var(--dur-expressive) var(--ease-emphasized) both; }
+    @keyframes tab-arrive { from { max-height: 0; padding-block: 0; opacity: 0; }
+                            to { max-height: 3rem; } }
     .sidebar nav a svg, .sidebar nav a img { width: 1.25rem; height: 1.25rem; flex: none; }
     .sidebar nav a:hover { color: var(--fg); background: var(--sunk); }
     .sidebar nav a[aria-current="page"] { color: var(--fg); background: var(--sunk);
@@ -2005,13 +2036,155 @@
     /* The Floorplan: a canvas that takes the whole page, with its controls floating over it.
        Everything drawn is in centimetres of the home; only the transform on each group turns
        those into pixels, so walls, grid and markers can't disagree about where anything is. */
-    main.full { max-width: none; padding: 0; position: relative; display: flex;
+    main.full, main:has(> .studio) { max-width: none; padding: 0; position: relative; display: flex;
                 flex-direction: column; }
     /* An extension's own page (app_frame.rs): the whole of what the sidebar leaves. */
     .app-frame { flex: 1; width: 100%; min-height: 100vh; border: 0; display: block;
                  background: var(--bg); }
     .app-frame.hidden { display: none; }
-    main.full > .card { margin: 2rem auto; max-width: 40rem; }
+    /* A dashboard full-screen (`/d/<id>?kiosk`): nothing of the shell around it, for a wall
+       tablet or a phone's home screen. */
+    html.kiosk .shell, html.kiosk .shell.folded { grid-template-columns: 1fr; }
+    html.kiosk .sidebar { display: none; }
+    html.kiosk .dashboard-frame, html.kiosk .studio { min-height: 100dvh; }
+    /* Above a dashboard: the way back, its name, and the page's own buttons, as on a device's
+       page. Nothing of it in full screen. */
+    .dashboard-head { flex-wrap: wrap; gap: .6rem; margin: 0; padding: 1.1rem 1.5rem .9rem; }
+    .dashboard-head h1 { font-size: 1.25rem; }
+    .dashboard-back { color: var(--muted); font-size: .9rem; text-decoration: none; }
+    a.dashboard-back:hover { color: var(--ember); }
+    .dashboard-draft { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap;
+                       margin: 0 1.5rem .9rem; }
+    .dashboard-draft > span { margin-right: auto; }
+    .dashboard-draft .add { margin-left: 0; }
+    main.full > .banner, main:has(> .studio) > .banner { margin: 0 1.5rem .9rem; }
+    html.kiosk .dashboard-head, html.kiosk .dashboard-draft { display: none; }
+    /* A dashboard and its chat (`DashboardPage`). A dashboard with nothing in it yet has only
+       its chat, where the assistant's page has its own, rising into place. Once something is asked the chat travels to
+       the right, `--shift` being how far it has to go, and the page comes in on the left. */
+    .studio { position: relative; display: flex; flex: 1; min-height: 100vh; min-width: 0; }
+    .studio-stage { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .studio-chat { display: flex; flex-direction: column; gap: .75rem; min-height: 0; }
+    .studio-chat .chat { flex: 1; min-height: 0; }
+    .studio.centered .studio-chat .chat { flex: none; height: min(42rem, calc(100vh - 9rem)); }
+    .studio.centered .studio-intro { min-height: 2.25rem; }
+    /* Started, with nothing in it yet: the heading and the chat sit just where the assistant's
+       page has its heading and chat, in the same column, so Create dashboard moves nothing. */
+    .studio.centered { display: block;
+        padding: 2rem max(1.25rem, calc((100% - 56rem) / 2 + 1.25rem)) 4rem; }
+    .studio.centered .studio-stage { display: none; }
+    .studio.centered .chat-head { display: none; }
+    .studio.centered .studio-chat { width: min(44rem, 100%); gap: 1.25rem;
+        animation: studio-rise var(--dur-expressive, .6s) cubic-bezier(.2, .8, .2, 1) both; }
+    .create-dashboard { display: inline-flex; align-items: center; gap: .45rem; }
+    .create-dashboard svg { width: 1rem; height: 1rem; flex: none; }
+    .studio-intro { display: flex; align-items: center; gap: .6rem; }
+    .studio-tools { display: flex; align-items: center; gap: .5rem; }
+    .studio-tools h1 { margin: 0 auto 0 0; font-size: 1rem; overflow: hidden; text-overflow: ellipsis;
+      white-space: nowrap; }
+    .studio-tools .dashboard-glyph { width: 1.75rem; height: 1.75rem; }
+    .name-editor { display: grid; gap: .7rem; padding: .8rem; border: 1px solid var(--line);
+      border-radius: 12px; background: var(--card); }
+    .name-editor label { display: grid; gap: .3rem; font-size: .85rem; color: var(--muted); }
+    .name-editor input { font: inherit; color: var(--fg); background: var(--sunk);
+      border: 1px solid var(--line); border-radius: 8px; padding: .45rem .6rem; }
+    .name-editor fieldset { border: 0; margin: 0; padding: 0; }
+    .name-editor legend { font-size: .85rem; color: var(--muted); margin-bottom: .3rem; }
+    .glyph-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(2.4rem, 1fr));
+      gap: .35rem; }
+    .glyph-choice { display: grid; place-items: center; height: 2.4rem; border-radius: 8px;
+      border: 1px solid var(--line); background: var(--sunk); color: var(--muted); cursor: pointer; }
+    .glyph-choice svg { width: 1.2rem; height: 1.2rem; }
+    .glyph-choice:hover { color: var(--fg); }
+    .glyph-choice.on { color: var(--ember); border-color: var(--ember); }
+    .name-editor-actions { display: flex; gap: .5rem; }
+    .studio-stage { position: relative; }
+    .studio-ask { position: absolute; right: 1rem; bottom: 1rem; z-index: 2;
+      box-shadow: 0 6px 18px rgba(0,0,0,.25); }
+    .studio-intro h1 { margin: 0; font-size: 1.35rem; margin-right: auto; }
+    .studio-glyph, .dashboard-glyph { display: inline-grid; place-items: center; width: 2rem;
+        height: 2rem; border-radius: .5rem; color: var(--ember);
+        background: color-mix(in srgb, var(--ember) 12%, transparent); }
+    .studio-glyph svg, .dashboard-glyph svg { width: 1.25rem; height: 1.25rem; }
+    .studio.docked .studio-chat { flex: none; width: 26rem; height: 100vh; position: sticky;
+        top: 0; padding: .75rem; border-left: 1px solid var(--line); background: var(--bg);
+        animation: studio-dock .75s cubic-bezier(.2, .8, .2, 1) both; }
+    .studio.docked .studio-chat .chat { box-shadow: none; }
+    .studio.docked .studio-stage {
+        animation: studio-stage-in .8s .12s cubic-bezier(.2, .8, .2, 1) both; }
+    @keyframes studio-rise {
+      from { opacity: 0; transform: translateY(1.5rem) scale(.98); }
+      to { opacity: 1; transform: none; } }
+    @keyframes studio-dock {
+      from { transform: translateX(calc(-1 * var(--shift, -32px))); }
+      to { transform: none; } }
+    @keyframes studio-stage-in {
+      from { opacity: 0; transform: translateX(-2rem) scale(.985); filter: blur(4px); }
+      to { opacity: 1; transform: none; filter: none; } }
+    html[data-motion="off"] .studio-chat, html[data-motion="off"] .studio-stage {
+        animation: none !important; }
+    @media (max-width: 52rem) {
+      .studio.docked { flex-direction: column; }
+      .studio.docked .studio-chat { width: 100%; height: 55vh; position: static;
+          border-left: 0; border-top: 1px solid var(--line); animation: none; }
+      .studio.docked .studio-stage { min-height: 45vh; }
+      /* The frame's own full height would push the chat off the bottom of the screen. */
+      .studio.docked .dashboard-frame { min-height: 45vh; }
+    }
+    /* Questions to start a dashboard from. */
+    .chat-start { margin: auto 0; display: grid; gap: 1rem; }
+    .chat-start .chat-empty { margin: 0 1rem; }
+    .chat-examples { list-style: none; margin: 0; padding: 0 .75rem; display: grid; gap: .5rem;
+        grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); }
+    .chat-examples button { width: 100%; height: 100%; display: flex; gap: .55rem;
+        align-items: flex-start; text-align: left; padding: .7rem .85rem; font: inherit;
+        font-size: .85rem; line-height: 1.4; color: var(--fg); background: var(--card);
+        border: 1px solid var(--line); border-radius: .6rem; cursor: pointer;
+        transition: border-color var(--dur-fast, .15s), transform var(--dur-fast, .15s); }
+    .chat-examples button:hover { border-color: var(--ember); transform: translateY(-1px); }
+    .chat-examples .spark { flex: none; width: .95rem; height: .95rem; margin-top: .15rem;
+        color: var(--ember); }
+    /* While the first draft is on its way: panes waiting to be filled. */
+    .dashboard-building { flex: 1; display: grid; gap: 1rem; padding: 1.5rem;
+        grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); align-content: start; }
+    .dashboard-building p { grid-column: 1 / -1; margin: 0; color: var(--muted);
+        font-size: .9rem; }
+    .dashboard-building-pane { height: 9rem; border-radius: .9rem; border: 1px solid var(--line);
+        background: linear-gradient(100deg, var(--card) 30%,
+            color-mix(in srgb, var(--ember) 10%, var(--card)) 50%, var(--card) 70%);
+        background-size: 250% 100%; animation: studio-shimmer 1.6s ease-in-out infinite; }
+    .dashboard-building-pane:nth-child(2) { animation-delay: .2s; }
+    .dashboard-building-pane:nth-child(3) { animation-delay: .4s; }
+    @keyframes studio-shimmer { from { background-position: 100% 0; }
+                                to { background-position: 0 0; } }
+    html[data-motion="off"] .dashboard-building-pane { animation: none; }
+    /* The page as it is being written, changed in place as it grows. */
+    .dashboard-preview { position: relative; flex: 1; min-height: 70vh; }
+    .dashboard-preview iframe { position: absolute; inset: 0; height: 100%; min-height: 0; }
+    .dashboard-preview-badge { position: absolute; top: .75rem; right: .75rem; display: flex;
+        align-items: center; gap: .4rem; padding: .3rem .65rem; border-radius: 999px;
+        font-size: .75rem; color: var(--fg); background: var(--card);
+        border: 1px solid var(--line); box-shadow: 0 .2rem .8rem rgba(28, 23, 20, .15); }
+    .dashboard-preview-badge::before { content: ""; width: .45rem; height: .45rem;
+        border-radius: 50%; background: var(--ember);
+        animation: studio-pulse 1.1s ease-in-out infinite; }
+    @keyframes studio-pulse { 50% { opacity: .3; transform: scale(.7); } }
+    html[data-motion="off"] .dashboard-preview-badge::before { animation: none; }
+    /* The list: cards like the Extensions page's, a little shorter, since a dashboard has
+       less to say. */
+    .dashboard-card { min-height: 11rem; }
+    .dashboard-card .name { color: var(--fg); text-decoration: none; font-weight: 600; }
+    .dashboard-card .name:hover { color: var(--ember); }
+    .dashboard-reach { margin: 0; }
+    .dashboard-card .ext-actions .add { flex: 1 1 auto; margin-left: 0; text-align: center;
+                                        text-decoration: none; }
+    .ext-more h3 { margin: .4rem 0 0; font-size: .9rem; }
+    .dashboard-waiting { margin: 0; color: var(--ember); font-size: .8rem; }
+    .dashboard-versions ul { list-style: none; padding: 0; margin: 0; display: grid; gap: .5rem; }
+    .dashboard-versions li { display: flex; gap: .75rem; align-items: center; }
+    .dashboard-versions li { font-size: .9rem; }
+    .dashboard-versions li > :last-child { margin-left: auto; }
+    main.full > .card, main:has(> .studio) > .card { margin: 2rem auto; max-width: 40rem; }
     .floorplan { position: relative; flex: 1; min-height: 24rem; overflow: hidden;
                  background: var(--bg); }
     .floorplan .canvas { position: absolute; inset: 0; cursor: grab; touch-action: none;

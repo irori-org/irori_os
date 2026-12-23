@@ -1896,7 +1896,7 @@ pub async fn setup_restore_backup(name: &str, key: &str) -> Result<BackupVerifie
 
 /// One hour of a sensor that measures or counts. `value` is the average, or how much a counter
 /// changed during that hour.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SummaryPoint {
     pub start: irori_types::Timestamp,
     pub value: f64,
@@ -2118,6 +2118,12 @@ pub enum Streamed {
     /// The model suggested a new version of the automation open in the editor. Nothing
     /// has been saved; the canvas takes it for the person to change, backtest and Save.
     Flow(serde_json::Value),
+    /// The model wrote a draft of a dashboard: `{id, n}`. Nothing has been saved; the
+    /// dashboard's page shows it for the person to Save or discard.
+    Dashboard(serde_json::Value),
+    /// The dashboard as the model is writing it: `{files: [[path, text, open]], bytes}`. Not
+    /// checked and not kept: only for showing it take shape.
+    Building(serde_json::Value),
     Failed(String),
     Done,
 }
@@ -2432,6 +2438,10 @@ impl Events {
                 events.push(Streamed::Helper(helper.clone()));
             } else if let Some(flow) = value.get("flow") {
                 events.push(Streamed::Flow(flow.clone()));
+            } else if let Some(draft) = value.get("dashboard") {
+                events.push(Streamed::Dashboard(draft.clone()));
+            } else if let Some(building) = value.get("building") {
+                events.push(Streamed::Building(building.clone()));
             } else if value["done"] == true {
                 events.push(Streamed::Done);
             }
@@ -2874,4 +2884,226 @@ pub async fn zone_at(latitude: f64, longitude: f64) -> Option<String> {
     let answer: Answer = response.json().await.ok()?;
     // Out at sea it answers "GMT", which is nobody's home.
     answer.timezone.contains('/').then_some(answer.timezone)
+}
+
+// --- Dashboards (`docs/specs/dashboards.md`) -------------------------------------------------
+
+/// One dashboard this person may open, from `/api/dashboards`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DashboardEntry {
+    pub id: irori_types::DashboardId,
+    pub name: String,
+    /// What the screen is for, in a sentence. May be empty.
+    #[serde(default)]
+    pub description: String,
+    /// Its glyph in the sidebar: SVG path data, checked by the server. May be empty.
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub theme: irori_types::dashboard::Theme,
+    pub bridge: u32,
+    #[serde(default)]
+    pub entities: Vec<String>,
+    #[serde(default)]
+    pub control: Vec<String>,
+    /// Who may open it besides the owner. Only an owner is told.
+    #[serde(default)]
+    pub people: Vec<irori_types::UserId>,
+    /// The newest version Irori kept: 0 for a draft that was never saved, and for a dashboard
+    /// put in its folder by hand.
+    #[serde(default)]
+    pub version: u32,
+    /// Whether it is saved, rather than only a draft of the assistant's.
+    #[serde(default)]
+    pub saved: bool,
+    /// Where its page is framed.
+    pub src: String,
+    /// Which draft of it the assistant has waiting, if any. Only an owner is told.
+    #[serde(default)]
+    pub draft: Option<u32>,
+}
+
+impl DashboardEntry {
+    /// Its `dashboard.toml`, for checking what its page asks for.
+    pub fn as_dashboard(&self) -> irori_types::dashboard::Dashboard {
+        irori_types::dashboard::Dashboard {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            icon: self.icon.clone(),
+            bridge: self.bridge,
+            theme: self.theme,
+            entities: self.entities.clone(),
+            control: self.control.clone(),
+            people: self.people.clone(),
+        }
+    }
+}
+
+/// One kept version of a dashboard.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DashboardVersion {
+    pub version: u32,
+    /// RFC 3339.
+    pub saved_at: String,
+    #[serde(default)]
+    pub by: Option<irori_types::UserId>,
+}
+
+pub async fn fetch_dashboards() -> Result<Vec<DashboardEntry>, String> {
+    read(
+        Request::get("/api/dashboards")
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+pub async fn dashboard_versions(
+    id: &irori_types::DashboardId,
+) -> Result<Vec<DashboardVersion>, String> {
+    read(
+        Request::get(&format!("/api/dashboards/{id}/versions"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+pub async fn restore_dashboard(id: &irori_types::DashboardId, version: u32) -> Result<(), String> {
+    checked(
+        post(&format!("/api/dashboards/{id}/versions/{version}/restore"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+pub async fn delete_dashboard(id: &irori_types::DashboardId) -> Result<(), String> {
+    checked(
+        delete(&format!("/api/dashboards/{id}"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+/// Throws the assistant's draft of a dashboard away.
+/// Starts a new, empty dashboard for the assistant to write. Answers its id.
+pub async fn create_dashboard() -> Result<irori_types::DashboardId, String> {
+    #[derive(Deserialize)]
+    struct Created {
+        id: irori_types::DashboardId,
+    }
+    let created: Created = read(post("/api/dashboards").send().await.map_err(unreachable)?).await?;
+    Ok(created.id)
+}
+
+pub async fn discard_dashboard_draft(id: &irori_types::DashboardId) -> Result<(), String> {
+    checked(
+        delete(&format!("/api/dashboards/{id}/draft"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+/// What a camera sees now, as a `data:` URL a sandboxed page can put in an `<img>`.
+pub async fn picture_data_url(entity_id: &EntityId) -> Result<String, String> {
+    let response = Request::get(&format!("/api/entities/{entity_id}/picture"))
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if !response.ok() {
+        let status = response.status();
+        return Err(match response.json::<Refused>().await {
+            Ok(refused) => refused.error,
+            Err(_) => format!("Irori refused that ({status})"),
+        });
+    }
+    let kind = response
+        .headers()
+        .get("content-type")
+        .unwrap_or_else(|| "image/jpeg".to_owned());
+    let bytes = response
+        .binary()
+        .await
+        .map_err(|e| format!("The picture could not be read: {e}"))?;
+    Ok(format!("data:{kind};base64,{}", base64(&bytes)))
+}
+
+/// The assistant's draft of a dashboard, not saved yet.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DashboardDraft {
+    pub n: u32,
+    pub dashboard: irori_types::dashboard::Dashboard,
+    pub files: std::collections::BTreeMap<String, String>,
+    pub src: String,
+}
+
+/// A saved dashboard, whole: its description and its files.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SavedDashboard {
+    pub dashboard: irori_types::dashboard::Dashboard,
+    pub files: std::collections::BTreeMap<String, String>,
+    pub version: u32,
+}
+
+pub async fn read_dashboard(id: &irori_types::DashboardId) -> Result<SavedDashboard, String> {
+    read(
+        Request::get(&format!("/api/dashboards/{id}"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+pub async fn dashboard_draft(id: &irori_types::DashboardId) -> Result<DashboardDraft, String> {
+    read(
+        Request::get(&format!("/api/dashboards/{id}/draft"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+/// Saves the draft as the dashboard. Irori drops the draft once it is saved.
+/// A new name or icon for a dashboard, by hand. Irori changes the saved dashboard (a new
+/// version) and any draft waiting to be saved.
+pub async fn rename_dashboard(
+    id: &irori_types::DashboardId,
+    name: &str,
+    icon: &str,
+) -> Result<(), String> {
+    checked(
+        patch(&format!("/api/dashboards/{id}"))
+            .json(&serde_json::json!({ "name": name, "icon": icon }))
+            .map_err(|error| error.to_string())?
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+pub async fn save_dashboard_draft(
+    id: &irori_types::DashboardId,
+    draft: &DashboardDraft,
+) -> Result<(), String> {
+    let body = serde_json::json!({ "dashboard": draft.dashboard, "files": draft.files });
+    checked(
+        put(&format!("/api/dashboards/{id}"))
+            .json(&body)
+            .map_err(|error| error.to_string())?
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
 }

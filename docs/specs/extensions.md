@@ -193,8 +193,8 @@ One list per contribution kind, written as TOML arrays of tables (`[[contributes
 | Kind | Status | What it is |
 |---|---|---|
 | `protocol` | **Phase 1**, specified below and in [protocols.md](protocols.md) | Brings in devices and entities — MQTT, ESPHome, Zigbee, Matter, or a vendor API |
-| `dashboard` | Reserved for Phase 2c (ROADMAP §6.4) | A pre-built view that binds to matching devices |
-| `card` | Reserved for Phase 2c | A visualization used inside dashboards |
+| `dashboard` | Reserved. Dashboards themselves are specified in [dashboards.md](dashboards.md); an extension can't ship one yet | A dashboard packaged with an extension |
+| `card` | Reserved | A visualization used inside dashboards |
 | `app` | **Specified** in [automations.md](automations.md) §B1, §B3 | A page of its own in the sidebar, served from the package |
 | `automation` | **Specified** in [automations.md](automations.md) §B1, §B2 | An automation engine. The core does not ship one; engines are installed as extensions |
 
