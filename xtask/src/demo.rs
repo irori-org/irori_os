@@ -25,8 +25,8 @@ const SCRIPTS: [&str; 5] = [
 const RULES: &str = "demo/rules/Cargo.toml";
 const TARGET: &str = "wasm32-unknown-unknown";
 
-/// Names the address of the assistant's relay (`demo/assistant/worker.mjs`). Without it the demo
-/// has no assistant.
+/// Names the address of the assistant's relay (`demo/assistant/worker.mjs`), or its path when it is
+/// on the demo's own address. Without it the demo has no assistant.
 const RELAY: &str = "DEMO_ASSISTANT_URL";
 
 /// What the demo needs of `extensions/official.toml`.
@@ -110,6 +110,12 @@ fn build(root: &Path, out: &Path, relay: Option<&str>, rules: &Path) -> anyhow::
     // GitHub Pages serves this for an address with no file, such as `/devices/demo_lamp`: the
     // page reads the address and shows the right screen.
     std::fs::write(out.join("404.html"), &index)?;
+    // Cloudflare reads this and doesn't serve it. A dashboard's frame is another origin to the
+    // browser, and loads its files from here.
+    std::fs::write(
+        out.join("_headers"),
+        "/*\n  Access-Control-Allow-Origin: *\n",
+    )?;
     std::fs::copy(
         root.join("demo/snapshot.json"),
         out.join("demo/snapshot.json"),
@@ -158,11 +164,12 @@ fn build(root: &Path, out: &Path, relay: Option<&str>, rules: &Path) -> anyhow::
 /// clear, except to this machine.
 fn relay_address(relay: Option<&str>) -> anyhow::Result<String> {
     if let Some(url) = relay
+        && !(url.starts_with('/') && !url.starts_with("//"))
         && !["https://", "http://127.0.0.1:", "http://localhost:"]
             .iter()
             .any(|start| url.starts_with(start))
     {
-        bail!("{RELAY} has to start with https://");
+        bail!("{RELAY} has to start with https://, or with / for the demo's own address");
     }
     Ok(serde_json::to_string(&relay)?)
 }
@@ -233,7 +240,9 @@ mod tests {
     #[test]
     fn questions_are_not_sent_in_the_clear() {
         assert!(relay_address(Some("http://relay.example/")).is_err());
+        assert!(relay_address(Some("//relay.example/")).is_err());
         assert!(relay_address(Some("http://127.0.0.1:8571/")).is_ok());
+        assert!(relay_address(Some("/demo/ask")).is_ok());
     }
 
     #[test]
@@ -274,6 +283,7 @@ mod tests {
         for file in [
             "index.html",
             "404.html",
+            "_headers",
             "app.js",
             "demo/snapshot.json",
             "demo/rules.wasm",

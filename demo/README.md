@@ -3,12 +3,12 @@
 Irori's real web UI with its server faked inside the browser, so somebody can click through a
 home without installing anything. It is a folder of static files: there is no server behind it.
 
-This is a proof of the idea. The pages are Irori's own, unchanged: whatever is different comes from
+It is published at <https://try.irori-org.workers.dev>. The pages are Irori's own, unchanged: whatever is different comes from
 the server not being there. The floorplan, every official extension that has devices, the network
 map, dashboards, helpers and rooms are there, and the devices do as they're told. The terminal and
 the Claude account are refused, and stay so. Cameras have a picture on the dashboard only, firmware
 doesn't update, and Automations isn't installed. What else a page asks for answers "This is not
-available in the demo." It isn't published anywhere.
+available in the demo."
 
 ## Build and open it
 
@@ -20,9 +20,9 @@ node demo/serve.mjs
 
 Then open <http://127.0.0.1:8570/>. The UI's addresses start at `/`, so the folder has to be
 served from the root of its address, not from a path under it. A host has to do two things more,
-as GitHub Pages and `serve.mjs` do: answer `404.html` for an address with no file, so a page such
-as `/devices` can be reloaded, and send `Access-Control-Allow-Origin: *`, without which the
-dashboard stays empty.
+as `serve.mjs` does: answer the page (`index.html`, or its copy `404.html`) for an address with no
+file, so a page such as `/devices` can be reloaded, and send `Access-Control-Allow-Origin: *`,
+without which the dashboard stays empty.
 
 ## What is here
 
@@ -37,7 +37,7 @@ dashboard stays empty.
 | `assistant/` | The relay to a model that `chat.js` asks, with its limits |
 | `snapshot.json` | What it answers from, recorded from a real Irori |
 | `record.mjs` | Records it again |
-| `serve.mjs` | Serves the build on this machine, as GitHub Pages would |
+| `serve.mjs` | Serves the build on this machine |
 | `devices/` | What each of the other extensions says about its pretend devices |
 | `capture.rs` | Writes `devices/`, from a test in each extension (`src/demo.rs`) |
 | `replay.mjs` | Says `devices/` to Irori in the extension's place while recording |
@@ -60,7 +60,7 @@ Irori's does: answers questions about the home and its devices, writes and chang
 in the helper builder, and draws on the floorplan.
 
 A static page can't keep a key, so `assistant/worker.mjs` stands between it and the model: a
-Cloudflare Worker that asks a model on Workers AI. No relay for the public is deployed. Irori gives
+Cloudflare Worker that asks a model on Workers AI. Irori gives
 a model tools to call. Here the model writes what it wants done as blocks in its answer, which
 `chat.js` takes out, checks with Irori's rules and carries out. When something is wrong with them,
 the model is told what and tries again, up to twice.
@@ -70,15 +70,31 @@ says so, in the words Irori has for a model in the cloud. The relay keeps no que
 It counts visitors under a salted hash of their address, and deletes the counts when a new day's
 first question comes. The model can't read pictures, so an attached floorplan gets an error.
 
-`assistant/wrangler.jsonc` has the settings: the model, the sites that may ask, and the questions a
+`assistant/wrangler.jsonc` has the settings: the model, what other sites may ask, and the questions a
 day for one visitor (10) and for everybody (200). A question about a dashboard counts as four, and
 so does each try after the first. Workers AI gives 10,000 Neurons a day for free. By the prices of
 the model set there, an ordinary question takes about 30 and one about a dashboard 150 to 200; neither
 has been measured. On the free plan, more than the allowance fails and costs nothing. When there is
 no answer, the chat shows why.
 
-To deploy it, somebody with the Cloudflare account sets `ALLOWED_ORIGINS`, runs `npx wrangler
-deploy` in `demo/assistant`, and builds the demo with the address that prints.
+## Publishing it
+
+One Cloudflare Worker, named `try`, has the demo's files and the relay, which is at `/demo/ask` on
+the same address. Nothing publishes it on its own: after a change, somebody with the Cloudflare
+account runs
+
+```sh
+export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
+cargo xtask ui
+DEMO_ASSISTANT_URL=/demo/ask cargo xtask demo
+cd demo/assistant && npx wrangler deploy
+```
+
+Without the first line, the compiled files have the paths of the folders they were built in, and so
+the name of whoever built them. For the first minute at a new address, some requests get an error.
+
+Requests for files are free and have no limit. Only what the Worker answers itself counts towards
+the free plan's 100,000 requests a day.
 
 ## Recording the snapshot
 

@@ -1,5 +1,7 @@
 // The relay between "Try Irori" and a model on Cloudflare Workers AI.
 //
+// It also serves the demo's own files where it is published with them (`wrangler.jsonc`).
+//
 // The demo is a static page, so it can't hold a key: this Worker has the model instead, and
 // decides how much of it a visitor gets. It keeps two counts for each day: how often one
 // visitor asked, and how often everybody did. When either is used up it answers 429, and the
@@ -113,8 +115,11 @@ dashboard.json too, by writing all of it.`,
 
 export default {
   async fetch(request, env) {
+    const here = new URL(request.url);
+    // Only what Cloudflare found no file for, and didn't take for a visit to a page, comes here.
+    if (env.ASSETS && here.pathname !== "/demo/ask") return env.ASSETS.fetch(request);
     const origin = request.headers.get("origin");
-    const allowed = env.ALLOWED_ORIGINS.split(",").map((one) => one.trim());
+    const allowed = [here.origin, ...env.ALLOWED_ORIGINS.split(",").map((one) => one.trim())];
     // Another site's page can't use it from a browser. What isn't a browser can say anything
     // here, which is what the counts are for.
     if (!origin || !allowed.includes(origin)) return refuse(403, "origin");

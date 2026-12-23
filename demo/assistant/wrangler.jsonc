@@ -1,16 +1,26 @@
 {
-  // The relay for the demo's assistant. See "The assistant" in demo/README.md.
-  "name": "try-irori-assistant",
+  // "Try Irori" as it is published: the demo's files, and the relay for its assistant at
+  // /demo/ask. See "Publishing it" in demo/README.md.
+  "name": "try",
   "main": "worker.mjs",
   "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "../dist",
+    "binding": "ASSETS",
+    // The page reads the address and shows the right screen, such as /devices/demo_lamp.
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/demo/ask"]
+  },
   "ai": { "binding": "AI" },
   "durable_objects": { "bindings": [{ "name": "COUNTER", "class_name": "Counter" }] },
   // SQLite is the kind of storage the free plan has.
   "exports": { "Counter": { "type": "durable-object", "storage": "sqlite" } },
   "vars": {
     "MODEL": "@cf/google/gemma-4-26b-a4b-it",
-    // Where the demo is served from, separated by commas. Nothing else may ask.
-    "ALLOWED_ORIGINS": "https://irori-org.github.io",
+    // Other addresses whose pages may ask, separated by commas. The demo on this one always may.
+    "ALLOWED_ORIGINS": "",
     // Questions a day, for one visitor and for everybody. One about a dashboard counts as 4.
     "VISITOR_LIMIT": "10",
     "DAY_LIMIT": "200"

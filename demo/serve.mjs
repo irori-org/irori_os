@@ -1,4 +1,4 @@
-// Serves `dist/` on this machine the way GitHub Pages does, to try it before it is published:
+// Serves `dist/` on this machine the way its host does, to try it before it is published:
 //
 //     node demo/serve.mjs [port]
 //

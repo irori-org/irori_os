@@ -73,6 +73,15 @@ test("only the demo's page may ask, and only what it would ask", async () => {
   assert.equal(asked.length, 0);
 });
 
+test("published with the demo, it answers the demo's own page and leaves the files alone", async () => {
+  const { env } = pretendCloudflare({ ALLOWED_ORIGINS: "", ASSETS: { fetch: async () => new Response("a file") } });
+  const at = (path, origin) =>
+    relay.fetch(new Request(`https://demo.example${path}`, { method: "POST", headers: { origin }, body: JSON.stringify(QUESTION) }), env);
+  assert.equal((await at("/demo/ask", "https://demo.example")).status, 200);
+  assert.equal((await at("/demo/ask", "https://other.example")).status, 403);
+  assert.equal(await (await at("/assistant", "https://other.example")).text(), "a file");
+});
+
 test("a visitor and a day have a limit, and a refused question costs nothing", async () => {
   const asked = [];
   const { env } = pretendCloudflare({ AI: pretendModel({ asked }), VISITOR_LIMIT: "2", DAY_LIMIT: "3" });
