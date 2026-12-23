@@ -3,9 +3,11 @@
 //! for what's out of range.
 
 pub mod advert;
+pub mod proxies;
 mod radio;
 
 pub use advert::{Advert, parse};
+pub use proxies::Proxy;
 pub use radio::listen;
 
 /// What the radio says.
@@ -13,7 +15,17 @@ pub use radio::listen;
 pub enum Radio {
     /// Scanning started: Bluetooth works, whether or not anything is heard.
     Listening,
+    /// From the machine's own radio.
     Advert(Advert),
+    /// Through an ESPHome Bluetooth proxy, by its id in ESPHome, `age` after the proxy heard it.
+    Proxied {
+        advert: Advert,
+        proxy: String,
+        age: std::time::Duration,
+    },
+    /// The ESPHome Bluetooth proxies there are, each time ESPHome is asked. When it can't be
+    /// asked, the last ones known, offline.
+    Proxies(Vec<Proxy>),
     /// Bluetooth can't be used, in words for a person. It's tried again a minute later.
     Failed(String),
 }

@@ -23,6 +23,8 @@ pub struct Member {
     pub online: bool,
     /// Its Wi-Fi signal, in dBm, as its sensor last said.
     pub rssi: Option<i64>,
+    /// A Bluetooth proxy Irori listens through, with its mDNS host (empty when it has none).
+    pub proxy: Option<String>,
 }
 
 /// The map, from every device connected to.
@@ -61,6 +63,12 @@ pub fn draw(members: &[Member]) -> Network {
         let id = node_id(&member.device, &taken);
         taken.insert(id.clone());
         let mut detail = member.model.clone().unwrap_or_default();
+        if member.proxy.is_some() {
+            if !detail.is_empty() {
+                detail.push_str(", ");
+            }
+            detail.push_str("Bluetooth proxy");
+        }
         if !member.online {
             if !detail.is_empty() {
                 detail.push_str(", ");
@@ -74,7 +82,8 @@ pub fn draw(members: &[Member]) -> Network {
             medium: Some(NetworkMedium::Wifi),
             device_unique_id: Some(member.device.clone()),
             detail: (!detail.is_empty()).then(|| cut(&detail, 200)),
-            host: None,
+            // A proxy's host joins it to the node a Bluetooth extension's map draws for it.
+            host: member.proxy.clone().filter(|host| !host.is_empty()),
         });
         links.push(NetworkLink {
             from: id,
@@ -116,6 +125,7 @@ pub fn worth_sending(last: Option<&[Member]>, now: &[Member]) -> bool {
             || was.name != is.name
             || was.model != is.model
             || was.online != is.online
+            || was.proxy != is.proxy
             || moved
     })
 }
@@ -162,6 +172,7 @@ mod tests {
             model: Some("esp32dev".to_owned()),
             online: true,
             rssi,
+            proxy: None,
         }
     }
 

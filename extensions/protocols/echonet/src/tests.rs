@@ -111,6 +111,7 @@ async fn world_kept(
                 | host::Op::SetUnmodeled(_)
                 | host::Op::SuggestLayout(_)
                 | host::Op::SetActionOpen(_, _)
+                | host::Op::Ask(..)
                 | host::Op::SetAvailableActions(_)
                 | host::Op::SetNetworks(_) => {}
                 host::Op::Load(key, reply) => {

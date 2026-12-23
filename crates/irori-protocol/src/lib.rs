@@ -699,6 +699,45 @@ pub struct ProtocolContext {
 
 const CORE_GONE: &str = "the core is shutting down";
 
+/// How long [`Asker::ask`] waits for an answer: the core gives the one asked 20 seconds, and
+/// this covers a core that never answers at all.
+const ASK_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// Asks other extensions questions they answer this protocol: only one whose manifest names
+/// this protocol in `answers` is asked (spec §5.5). Cheap to clone. A core older than 1.9.0
+/// doesn't know the message, so a protocol that asks says `irori = ">=1.9.0"`.
+#[derive(Debug, Clone)]
+pub struct Asker {
+    ops: mpsc::Sender<host::Op>,
+}
+
+impl Asker {
+    /// Asks `extension` `method` with `params`, and waits for its answer, or why there's none:
+    /// it isn't installed or running, doesn't answer this protocol, or didn't answer in time.
+    pub async fn ask(
+        &self,
+        extension: &irori_types::ExtensionId,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let (reply, answer) = oneshot::channel();
+        self.ops
+            .send(host::Op::Ask(
+                extension.clone(),
+                method.to_owned(),
+                params,
+                reply,
+            ))
+            .await
+            .map_err(|_| CORE_GONE.to_owned())?;
+        match tokio::time::timeout(ASK_WAIT, answer).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => Err(CORE_GONE.to_owned()),
+            Err(_) => Err(format!("`{extension}` did not respond in time")),
+        }
+    }
+}
+
 impl ProtocolContext {
     /// The rest of the home: other entities, their states and history, and calls to them.
     /// Only for a built-in whose manifest asks for API scopes; `None` for every other.
@@ -755,6 +794,14 @@ impl ProtocolContext {
     pub async fn set_health(&self, health: Health) {
         // If the core is gone there's nobody to tell.
         let _ = self.ops.send(host::Op::SetHealth(health)).await;
+    }
+
+    /// A handle for asking other extensions questions they answer this one (spec §5.5), which
+    /// can be cloned into the protocol's own tasks.
+    pub fn asker(&self) -> Asker {
+        Asker {
+            ops: self.ops.clone(),
+        }
     }
 
     /// Reads a value it stored earlier, or `None` if there isn't one (spec §5). Kept across
@@ -1220,6 +1267,14 @@ pub mod host {
         ),
         /// `None` forgets the key.
         Store(String, Option<serde_json::Value>, Reply),
+        /// Asks another extension something it answers this one (spec §5.5): the extension, the
+        /// method and its params, and where the answer goes.
+        Ask(
+            irori_types::ExtensionId,
+            String,
+            serde_json::Value,
+            oneshot::Sender<Result<serde_json::Value, String>>,
+        ),
     }
 
     /// Bounded, so a runaway protocol waits instead of growing the core's memory.

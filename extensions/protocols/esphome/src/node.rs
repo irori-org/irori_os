@@ -12,7 +12,8 @@ use std::time::Duration;
 use esphome_client::EspHomeClient;
 use esphome_client::error::ClientError;
 use esphome_client::types::{
-    EspHomeMessage, ListEntitiesRequest, PingResponse, SubscribeStatesRequest,
+    BluetoothLeRawAdvertisement, EspHomeMessage, ListEntitiesRequest, PingResponse,
+    SubscribeBluetoothLeAdvertisementsRequest, SubscribeStatesRequest,
 };
 use irori_protocol::types::WaterHeaterMode;
 use irori_protocol::types::units::{Conversion, TemperatureUnit};
@@ -24,6 +25,7 @@ use irori_protocol::{IncomingCall, ServiceError};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::bluetooth::{self, Wanted};
 use crate::map;
 use crate::settings::Key;
 
@@ -72,6 +74,19 @@ pub enum Event {
         device: UniqueId,
         why: String,
     },
+    /// The device is one of the Bluetooth proxies the owner named, and is listening for
+    /// adverts now (`docs/specs/protocols.md` §5.7).
+    Proxy {
+        connection: Connection,
+        device: UniqueId,
+        proxy: bluetooth::Proxy,
+    },
+    /// Adverts a proxy heard, as it sent them.
+    Adverts {
+        connection: Connection,
+        device: UniqueId,
+        adverts: Vec<BluetoothLeRawAdvertisement>,
+    },
     /// Couldn't connect at all, and this device was never introduced. Logged, not registered:
     /// there's nothing to show yet.
     Unreachable { connection: Connection, why: String },
@@ -105,6 +120,7 @@ const CAUSED_BY_WINDOW: Duration = Duration::from_secs(10);
 pub async fn run(
     connection: Connection,
     key: Option<Key>,
+    wanted: Wanted,
     events: mpsc::Sender<Event>,
     mut calls: mpsc::Receiver<IncomingCall>,
 ) {
@@ -122,6 +138,7 @@ pub async fn run(
         let ended = session(
             connection,
             key.as_ref(),
+            &wanted,
             &events,
             &mut calls,
             &mut known,
@@ -246,6 +263,7 @@ fn opening_failed(address: SocketAddr, keyed: bool, error: ClientError) -> Openi
 async fn session(
     connection: Connection,
     key: Option<&Key>,
+    wanted: &Wanted,
     events: &mpsc::Sender<Event>,
     calls: &mut mpsc::Receiver<IncomingCall>,
     known: &mut Option<UniqueId>,
@@ -332,6 +350,7 @@ async fn session(
     );
     *known = Some(device_unique_id.clone());
     *connected = true;
+    let proxy_name = description.name.as_str().to_owned();
     let sent = events
         .send(Event::Arrived {
             connection,
@@ -348,6 +367,40 @@ async fn session(
         .try_write(SubscribeStatesRequest {})
         .await
         .map_err(|e| format!("cannot subscribe to state from {address}: {e}"))?;
+
+    // One of the Bluetooth proxies the owner named: listen to what it hears. Subscribing takes
+    // its adverts from whoever had them (Home Assistant), which is why only named ones are.
+    if wanted.wants(&device.name, &device.mac_address) {
+        if device.bluetooth_proxy_feature_flags & bluetooth::RAW_ADVERTISEMENTS == 0 {
+            tracing::warn!(device = %device_unique_id, name = %proxy_name,
+                "listed in bluetooth_proxies but does not support raw Bluetooth advertisements; \
+                 requires `bluetooth_proxy:` in its configuration (raw advertisements: ESPHome 2025.8 or later)");
+        } else {
+            client
+                .try_write(SubscribeBluetoothLeAdvertisementsRequest {
+                    flags: bluetooth::SUBSCRIBE_RAW,
+                })
+                .await
+                .map_err(|e| {
+                    format!("failed to subscribe to Bluetooth advertisements from {address}: {e}")
+                })?;
+            tracing::info!(device = %device_unique_id, name = %proxy_name,
+                "subscribed to Bluetooth advertisements from this proxy");
+            let proxy = Event::Proxy {
+                connection,
+                device: device_unique_id.clone(),
+                proxy: bluetooth::Proxy {
+                    name: proxy_name,
+                    host: irori_protocol::types::host_name(&format!("{}.local", device.name))
+                        .filter(|_| !device.name.is_empty()),
+                    online: true,
+                },
+            };
+            if events.send(proxy).await.is_err() {
+                return Ok(Ended::Stopping);
+            }
+        }
+    }
 
     // Which entity a command is still waiting on, so the state it produces can be traced back
     // to whoever asked for it.
@@ -375,6 +428,18 @@ async fn session(
                     EspHomeMessage::DisconnectRequest(_) => {
                         // A polite goodbye, e.g. the device is rebooting after an update.
                         return Ok(Ended::Disconnected(format!("{address} closed the connection")));
+                    }
+                    EspHomeMessage::BluetoothLeRawAdvertisementsResponse(batch) => {
+                        // Adverts come again and again; when the run loop is behind, a batch
+                        // is dropped rather than held up behind.
+                        let event = Event::Adverts {
+                            connection,
+                            device: device_unique_id.clone(),
+                            adverts: batch.advertisements,
+                        };
+                        if let Err(mpsc::error::TrySendError::Closed(_)) = events.try_send(event) {
+                            return Ok(Ended::Stopping);
+                        }
                     }
                     message => {
                         if let Some(report) = report(&message, &by_key, &mut learned, &mut commanded) {
@@ -1043,7 +1108,13 @@ mod tests {
         let (events_tx, mut events) = mpsc::channel(64);
         let (_calls_tx, calls_rx) = mpsc::channel(8);
         let key = key.map(|key| key.parse().expect("a valid key"));
-        let task = tokio::spawn(run(Connection { id: 1, address }, key, events_tx, calls_rx));
+        let task = tokio::spawn(run(
+            Connection { id: 1, address },
+            key,
+            Wanted::default(),
+            events_tx,
+            calls_rx,
+        ));
         let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("the task said something")
@@ -1091,7 +1162,13 @@ mod tests {
         let (events_tx, mut events) = mpsc::channel(64);
         let (calls_tx, calls_rx) = mpsc::channel(8);
         let connection = Connection { id: 1, address };
-        let task = tokio::spawn(run(connection, None, events_tx, calls_rx));
+        let task = tokio::spawn(run(
+            connection,
+            None,
+            Wanted::default(),
+            events_tx,
+            calls_rx,
+        ));
 
         // What it has. The fake device also offers a camera, which Irori has no kind for.
         let Some(Event::Arrived {
@@ -1266,6 +1343,58 @@ mod tests {
             .expect("it stops without panicking");
     }
 
+    /// A board the owner named as a Bluetooth proxy is listened through, and what it hears comes
+    /// back as adverts; one nobody named isn't touched, so Home Assistant keeps it.
+    #[tokio::test]
+    async fn a_named_proxy_is_listened_through_and_an_unnamed_one_left_alone() {
+        let (address, asked) = fake_device::start().await;
+        let (events_tx, mut events) = mpsc::channel(64);
+        let (_calls_tx, calls_rx) = mpsc::channel(8);
+        let wanted = Wanted::new(&["fake".to_owned()]);
+        let task = tokio::spawn(run(
+            Connection { id: 1, address },
+            None,
+            wanted,
+            events_tx,
+            calls_rx,
+        ));
+        let mut proxy = None;
+        let mut heard = None;
+        while proxy.is_none() || heard.is_none() {
+            match events.recv().await.expect("the device task is running") {
+                Event::Proxy { proxy: said, .. } => proxy = Some(said),
+                Event::Adverts { adverts, .. } => heard = Some(adverts),
+                _ => {}
+            }
+        }
+        let proxy = proxy.expect("said");
+        assert_eq!(proxy.name, "Fake device");
+        assert_eq!(proxy.host.as_deref(), Some("fake.local"));
+        let heard = heard.expect("heard");
+        assert_eq!(heard[0].address, fake_device::HEARD);
+        assert_eq!(
+            asked.lock().expect("not poisoned").bluetooth,
+            [bluetooth::SUBSCRIBE_RAW]
+        );
+        task.abort();
+
+        let (address, asked) = fake_device::start().await;
+        let (events_tx, mut events) = mpsc::channel(64);
+        let (_calls_tx, calls_rx) = mpsc::channel(8);
+        let task = tokio::spawn(run(
+            Connection { id: 2, address },
+            None,
+            Wanted::new(&["kitchen-proxy".to_owned()]),
+            events_tx,
+            calls_rx,
+        ));
+        assert!(matches!(events.recv().await, Some(Event::Arrived { .. })));
+        // Its states come next; a subscription would have been sent before them.
+        let _ = tokio::time::timeout(Duration::from_millis(200), events.recv()).await;
+        assert!(asked.lock().expect("not poisoned").bluetooth.is_empty());
+        task.abort();
+    }
+
     /// A command for a device that isn't answering is refused with a reason. Dropping it would
     /// reach the caller as "the protocol dropped the call", which says nothing useful.
     #[tokio::test]
@@ -1275,7 +1404,13 @@ mod tests {
         let (events_tx, mut events) = mpsc::channel(8);
         let (calls_tx, calls_rx) = mpsc::channel(8);
         let connection = Connection { id: 1, address };
-        let task = tokio::spawn(run(connection, None, events_tx, calls_rx));
+        let task = tokio::spawn(run(
+            connection,
+            None,
+            Wanted::default(),
+            events_tx,
+            calls_rx,
+        ));
 
         match events.recv().await {
             Some(Event::Unreachable { connection: at, .. }) => assert_eq!(at.address, address),
