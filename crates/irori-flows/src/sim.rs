@@ -14,6 +14,16 @@ use crate::engine::{Arm, CountingIds, Effect, Engine};
 /// How many timers a simulation follows before it decides the flow won't settle.
 const MAX_TICKS: usize = 100_000;
 
+/// What else a dry run needs when flows run flows.
+#[derive(Debug, Clone, Default)]
+pub struct With<'a> {
+    /// The flows its `run` steps may reach ([`crate::validate::called_flows`]). They run dry
+    /// too, from their `called` trigger only.
+    pub callees: &'a [Flow],
+    /// For a callable flow fired at its `called` trigger: its inputs.
+    pub inputs: BTreeMap<String, serde_json::Value>,
+}
+
 /// A dry run: `trigger` fires now against `states` with `overrides` applied, time
 /// fast-forwards, and nothing in the home changes meanwhile. The record says what it had to
 /// assume.
@@ -24,6 +34,27 @@ pub fn dry_run(
     overrides: &BTreeMap<EntityId, serde_json::Value>,
     place: Option<Place>,
     now: Timestamp,
+) -> Result<RunRecord, String> {
+    dry_run_with(
+        flow,
+        trigger,
+        states,
+        overrides,
+        place,
+        now,
+        With::default(),
+    )
+}
+
+/// As [`dry_run`], with the flows it runs and its inputs.
+pub fn dry_run_with(
+    flow: &Flow,
+    trigger: &NodeId,
+    states: Vec<EntityState>,
+    overrides: &BTreeMap<EntityId, serde_json::Value>,
+    place: Option<Place>,
+    now: Timestamp,
+    with: With<'_>,
 ) -> Result<RunRecord, String> {
     let mut flow = flow.clone();
     flow.enabled = true;
@@ -41,20 +72,36 @@ pub fn dry_run(
     }
     engine.load_states(states.into_values());
     let id = flow.id.clone();
-    engine.set_flows(
-        vec![Arm {
-            flow,
-            problems: Vec::new(),
-        }],
-        now,
-    );
-    engine.fire(&id, trigger, Some(TestKind::Dry), now)?;
-    let mut records = settle(&mut engine, None);
+    load(&mut engine, flow, with.callees, now);
+    let started = engine
+        .fire_with(&id, trigger, Some(TestKind::Dry), None, with.inputs, now)?
+        .ok_or_else(|| "the flow's mode did not start a run".to_owned())?;
+    let records = settle(&mut engine, None);
     let mut record = records
-        .pop()
+        .into_iter()
+        .find(|record| record.run_id == started)
         .ok_or_else(|| "the run did not complete".to_owned())?;
     record.assumptions = assumptions(&record);
     Ok(record)
+}
+
+/// Puts `flow` and the flows it calls in `engine`. Nothing but a `run` step starts the called
+/// ones: their other triggers stay, for a join to count, but don't fire.
+fn load(engine: &mut Engine, flow: Flow, callees: &[Flow], now: Timestamp) {
+    let callees: Vec<Flow> = callees
+        .iter()
+        .filter(|callee| callee.id != flow.id)
+        .cloned()
+        .collect();
+    engine.only_when_called(callees.iter().map(|callee| callee.id.clone()));
+    let arms = std::iter::once(flow)
+        .chain(callees)
+        .map(|flow| Arm {
+            flow,
+            problems: Vec::new(),
+        })
+        .collect();
+    engine.set_flows(arms, now);
 }
 
 /// Replays `history` — each entity's states, oldest first — through `flow`, and answers the
@@ -73,6 +120,19 @@ pub fn backtest(
     baseline: &[EntityState],
     place: Option<Place>,
     to: Timestamp,
+) -> (Vec<RunRecord>, usize) {
+    backtest_with(flow, history, baseline, place, to, &[])
+}
+
+/// As [`backtest`], with the flows its `run` steps may reach: they run as called runs, and only
+/// as those.
+pub fn backtest_with(
+    flow: &Flow,
+    history: &BTreeMap<EntityId, Vec<EntityState>>,
+    baseline: &[EntityState],
+    place: Option<Place>,
+    to: Timestamp,
+    callees: &[Flow],
 ) -> (Vec<RunRecord>, usize) {
     let mut flow = flow.clone();
     flow.enabled = true;
@@ -106,13 +166,8 @@ pub fn backtest(
         });
     engine.load_states(initial);
     engine.set_place(place, start);
-    engine.set_flows(
-        vec![Arm {
-            flow,
-            problems: Vec::new(),
-        }],
-        start,
-    );
+    let id = flow.id.clone();
+    load(&mut engine, flow, callees, start);
     let replayed = changes.len();
     let mut records = Vec::new();
     for (at, state) in changes {
@@ -126,6 +181,7 @@ pub fn backtest(
     for run in engine.active(None) {
         records.push(run.record);
     }
+    records.retain(|record| record.flow_id == id);
     (records, replayed)
 }
 
@@ -163,24 +219,31 @@ fn finished(engine: &mut Engine) -> Vec<RunRecord> {
         .collect()
 }
 
-/// What a dry run couldn't know and so assumed.
+/// What a dry run couldn't know and so assumed, in the runs it called too.
 fn assumptions(record: &RunRecord) -> Vec<String> {
     let mut said = Vec::new();
-    for step in &record.steps {
-        if step.port == Some(Port::Timeout) {
-            said.push(format!(
-                "{}: nothing changes during a dry run, so this waited its full time. In real \
-                 life it may have gone on sooner.",
-                step.node
-            ));
-        }
-        if let Some(call) = &step.call
-            && call.simulated
-        {
-            said.push(format!(
-                "{}: {} {} was recorded, not sent, and assumed to work.",
-                step.node, call.service, call.entity_id
-            ));
+    for run in record.nested() {
+        for step in &run.steps {
+            // A step of a flow it ran is named with that flow.
+            let node = if run.run_id == record.run_id {
+                step.node.to_string()
+            } else {
+                format!("{} in {}", step.node, run.flow_id)
+            };
+            if step.port == Some(Port::Timeout) {
+                said.push(format!(
+                    "{node}: nothing changes during a dry run, so this waited its full time. \
+                     In real life it may have gone on sooner."
+                ));
+            }
+            if let Some(call) = &step.call
+                && call.simulated
+            {
+                said.push(format!(
+                    "{node}: {} {} was recorded, not sent, and assumed to work.",
+                    call.service, call.entity_id
+                ));
+            }
         }
     }
     if matches!(record.outcome, Some(Outcome::Error { .. })) {

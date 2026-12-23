@@ -17,7 +17,7 @@ is a graph, not a list.
 
 | # | Decision | Why |
 |---|---|---|
-| F1 | **A flow is a directed acyclic graph** of nodes and wires, drawn freely on a canvas. | Several triggers, branches, parallel paths and merges fit in one picture (pillar 1). Acyclic keeps every run finite and every trace readable. |
+| F1 | **A flow is a directed graph** of nodes and wires, drawn freely on a canvas. A wire may lead back to an earlier step, so steps can go round a **circle** (§2.3.1): blink a light while a door is open, retry until something answers. A run takes at most 256 steps however it goes round; a circle with no way out is warned about. Flows that run other flows (§2.2.2) don't run each other in a ring. | Several triggers, branches, parallel paths, merges and loops fit in one picture (pillar 1). The step limit keeps every run finite; the trace lists each time round in order. |
 | F2 | **One trigger firing is one run.** Every path it takes carries the same `run_id`. | A trace is one object with one outcome, even when paths fork (pillar 4). |
 | F3 | **Mode is per flow**: `single` (default), `restart`, `queued { max }`, `parallel { max }`, max 1–32. | Same as rules.md K7. With several triggers, a door-open firing in `restart` cancels the motion run's wait: one flow, one thing going on. |
 | F4 | **Fork is implicit, merge is explicit.** A port with several wires runs them all. Paths that forked meet again only through a `join` (`all` or `first`); the validator warns otherwise. Paths that split at *different ports of one exclusive node* (a gate's yes/no, a wait's matched/timeout, a switch's cases) never both run, so they rejoin freely. | Node-RED's "a node runs once per message that arrives" is what multiplies runs nobody meant to have. |
@@ -72,6 +72,7 @@ same file the canvas saves (rules.md D18).
 | `wires` | array of `[from, to]`, 0–512 | no | `[]` | `from` is `node` or `node:port`; `to` is a node id |
 | `layout` | map of node id → `[x, y]` | no | `{}` | Canvas position, finite numbers. Not part of the version |
 | `groups` | map of node id → `Name` | no | `{}` | Names given to the canvas's branch backgrounds, by the node each starts at (a branch by its first trigger, a part of one by its first node). Not part of the version |
+| `callable` | `{ inputs? }` | no | | Other flows may run this one from a `run` step (§2.2.2). `inputs`: map of name (`ObjectId` slug, not `round`) → `"text"`, `"number"` or `"bool"`, or `{ "type": …, "default": … }` for one a caller may leave out; at most 16. Such a flow has one `called` trigger. Part of the version |
 | `home_assistant` | `{ entity_id, id }` | no | | The Home Assistant automation the flow was brought over from: its twin (§8). Home Assistant goes on running it while the flow is off; turning the flow on switches it off there. Set only by bringing one over; a save keeps what the saved flow had, whatever the page sends, and so does `enabled` for such a flow: it's turned on only by `flows.enable` with `hand_over`. Absent for a flow made in Irori. Not part of the version |
 
 Unknown fields are rejected everywhere.
@@ -80,7 +81,7 @@ Unknown fields are rejected everywhere.
 
 | `type` | Fields | Output ports | Does |
 |---|---|---|---|
-| `trigger` | `trigger`: a rules.md §5 trigger (`state`, `time`, `sun`, `event`, `startup`) | `out` | Starts a run. Has no inputs |
+| `trigger` | `trigger`: a rules.md §5 trigger (`state`, `time`, `sun`, `event`, `startup`), or `called` | `out` | Starts a run. Has no inputs. `called` (`{ "type": "called" }`) is where a run from another flow's `run` step starts; only a callable flow has one, and only one (§2.2.2) |
 | `gate` | `condition`: a rules.md §6 condition (incl. `all`/`any`/`not`) | `yes`, `no` | Checks once, now |
 | `switch` | `cases`: 1–16 conditions | `case_1` … `case_N`, `else` | The first case that holds |
 | `call` | `service`, `entity`, `data?` (rules.md §7.1, and §2.2.1) | `out`, `error` | Calls a service. A failure goes to `error`; if nothing is wired there, the run ends with `error` |
@@ -89,6 +90,7 @@ Unknown fields are rejected everywhere.
 | `wait` | `until`: a rules.md §7.3 matcher, `timeout`: duration | `matched`, `timeout` | Waits for a level to hold (for `for`, if given) |
 | `join` | `mode`: `all` \| `first`; `timeout` (required for `all`) | `out`, and `timeout` for `all` | Merges paths of one run |
 | `stop` | `reason?` | — | Ends the whole run, `completed` |
+| `run` | `flow`: a callable flow's id; `inputs?`: name → value; `repeat?`: `{ times }` or `{ until, at_most }` | `out`, `error` | Runs that flow and waits for it to end (§2.2.2), round after round with `repeat`. Its `stop` or a normal end goes to `out`; an error, or not being able to run, goes to `error`; if nothing is wired there, the run ends with `error` |
 
 `from` without a port means `out`; naming `out` on a node that has no `out` port is an error.
 
@@ -146,6 +148,51 @@ front_door = "4321"
 - A dry run or a backtest never reads it: nothing it does is sent.
 - A change to the table restarts the extension, which reads it again.
 
+#### 2.2.2 Flows that run flows
+
+A flow marked `callable` is one other flows can run, the way a script is in other systems:
+"announce", "feed the cats", "blink a light". It starts at its `called` trigger, and a `run` step
+of another flow runs it:
+
+```json
+"callable": { "inputs": { "level": "number", "room": { "type": "text", "default": "hall" } } },
+"nodes": { "called": { "type": "trigger", "trigger": { "type": "called" } }, … }
+```
+
+```json
+"announce": { "type": "run", "flow": "announce", "inputs": { "level": { "expr": "var('level')" } } }
+```
+
+- **Inputs.** Each is written down (text, a number, true or false) or worked out from an
+  expression when the step runs (`{ "expr": … }`, as a call's settings are, §2.2.1, but of any of
+  the three kinds). An input left out takes its default; one without a default has to be given.
+  In the called flow each is read with `var('name')`, as a `set` value is, on the paths from its
+  `called` trigger. Every called run also has `var('round')`: 1, or the round of a repeat.
+- **One run.** The called run is part of the caller's run: it has its own run id, and its record
+  goes into the `run` step's trace (§6), not into the called flow's own list of runs. The called
+  flow's `mode` is about its own triggers: it doesn't turn a caller away, and each caller gets
+  its own run.
+- **How it ends.** `completed`, or `stopped` by a `stop` node, sends the caller on by `out`. An
+  `error`, or the called run being cut short (the called flow turned off, edited or deleted
+  while it ran), goes to `error`. So does a flow that can't run when the step comes: turned off,
+  not armed, or gone. Cancelling or superseding the caller cuts the called run short with it.
+- **Access.** A person's flow runs only that person's own flows. The home's flows run any flow.
+  A called flow is armed as its own owner (§4), so it never reaches more than the flow that runs
+  it.
+- **Repeat.** `"repeat": { "times": 3 }` runs the flow 3 times, one round after another.
+  `"repeat": { "until": <condition>, "at_most": 10 }` runs it until the condition (a §5 condition
+  of rules.md, as a `gate` takes) holds, checked in the caller after each round; if it still
+  doesn't after `at_most` rounds, the step ends by `error`. `times` and `at_most` are 1–100. A
+  round starts only when the one before ended by `out`; a round that ends in an error ends the
+  repeat by `error` ("round 2: …"). In the step's inputs and `until`, `var('round')` is the
+  round (the one starting, for inputs; the one just ended, for `until`), and each round's run
+  has it too. Every round's record goes into the step, in order. The shared step budget
+  (§2.3) bounds a repeat as it does any run. Steps in one flow can also go round a circle
+  (§2.3.1); a repeat is the way to loop over a whole other flow.
+- **No rings, not too deep.** Flows that run each other in a ring are refused, naming the ring.
+  At most **5** flows run one inside another below a run a trigger started, checked when a flow
+  is checked and again when a step runs.
+
 ### 2.3 How a run goes
 
 1. A trigger fires (§3). The mode decides whether a run starts; if not, that's a near-miss
@@ -158,15 +205,45 @@ front_door = "4321"
    - `all`: waits until a token has come in on **every** incoming wire, then passes one token.
      `timeout` fires the `timeout` port instead. If every other token of the run has ended and
      the join can never complete, it gives up at once through `timeout` — the trace names the
-     path that didn't arrive.
+     path that didn't arrive. A second token on a wire that already has one waiting here (a
+     circle before the join sent it) ends there, and the trace says so.
 5. The run ends when no token is left: `completed`, or `error` if a token ended at an unwired
    `error` port, or `stopped` by a `stop` node. A run takes at most **256 steps**; the 257th ends
-   it with `error` ("too many steps"), a guard against fan-out, since cycles can't exist.
+   it with `error` ("too many steps"), a guard against fan-out and circles gone round too often. A run
+   and the runs its `run` steps start take at most **2,048 steps** together, for the same reason.
+7. A token arriving at a `run` step starts the called run (§2.2.2) and waits there until it ends,
+   or until its last round ends.
 6. `restart` supersedes a run (outcome `superseded`); disabling, editing or removing the flow
    aborts it (`aborted`, with `disabled`, `changed` or `removed`); `cancel` from the page aborts it
    with `cancelled`. A run that is waiting carries on across a restart (§6.1).
 
 Tokens run in a deterministic order: by time, then by the order they were created.
+
+#### 2.3.1 Circles
+
+A wire may go back to a step the run already passed, and the token runs that step again: a
+circle. Nothing else changes: each time round is more steps in the same run, in the trace in the
+order they ran, and the 256-step limit ends a run that goes round too often.
+
+```json
+"wires": [["motion", "start"], ["start", "on"], ["on", "lit"], ["lit", "off"], ["off", "dark"],
+          ["dark", "count"], ["count", "more"], ["more:yes", "on"], ["more:no", "done"]]
+```
+
+Here `count` adds one to `var('count')` and `more` checks `var('count') < 3`: the light blinks
+three times, then the run goes on to `done`.
+
+- **A way out.** A circle should have a port, other than `error`, that leads out of it or to no
+  wire (the path ends there), or a `stop`. Usually that's the other answer of a condition, or a
+  wait's `timeout`. A circle with none is a warning: only the step limit would end it.
+- **No joins in a circle.** A `join` lets a run's paths through once (§2.3, 4), so the second
+  time round would end there. A join inside a circle is refused.
+- **Variables.** "Set on every path" (§2.4) counts every way into a step, the wire coming back
+  round the circle and each way in from outside it alike: a run can come in by any of them, and
+  the first time round it hasn't come back yet. A variable a step further round sets is not yet
+  set the first time, and reading it at the top of the circle is a problem.
+- **Merges** (F4) work as before: two paths of one run that forked and meet inside a circle
+  still need a join, and that join can't be in the circle, so put it before.
 
 ### 2.4 Variables
 
@@ -230,12 +307,25 @@ Any trigger can also be fired by hand (§7).
 Layer 3 graph checks:
 
 - every wire's nodes exist; its port exists on that node; no duplicate wires;
-- no cycles; nothing wired into a trigger; at least one trigger;
+- nothing wired into a trigger; at least one trigger;
+- a circle (§2.3.1) holds no `join`; one with no way out other than `error` is a warning;
 - every non-trigger node is reachable from a trigger (warning otherwise: "never runs");
 - a `join` has at least two incoming wires; a `join` with `all` has a `timeout`;
-- variables: set on every path before being read (§2.4), one type each;
+- variables: set on every path before being read (§2.4), one type each; a callable flow's inputs
+  and `round` are set on the paths from its `called` trigger, and no `set` there is named `round`;
+  a repeating `run` step's inputs and `until` may read `round`, and a flow with one has no `set`
+  named `round`;
+- a callable flow has one `called` trigger, and a flow that isn't callable has none;
 - **merge warning** (F4): a node, other than a `join`, reached by two paths of one run that
   forked at a port with several wires.
+
+Layer 3 checks each `run` step against the other flows, as its flow's owner may run them
+(§2.2.2): the flow is there and callable (another person's reads exactly as one that isn't
+there); every input without a default is given, none is unknown, and each is of its kind, a
+worked-out one typed like any expression; the flows don't run each other in a ring (named:
+"a → b → a") or more than 5 deep; and the called flow has no errors of its own, as its owner has
+the home, so a flow that can't run fails the flows that run it closed. A called flow that is
+turned off is a warning: the step fails until it is turned on.
 
 Layer 3 home checks reuse `irori-rules`: entities exist and are the right kind for `from`/`to`/`is`,
 services fit the entity and its capabilities, expressions parse inside the allowed surface and
@@ -277,7 +367,9 @@ A **run record**:
 | `started_at`, `finished_at` | |
 | `outcome` | `completed` \| `error` \| `stopped` \| `superseded` \| `aborted` (with `reason`) |
 | `ended_at` | The nodes (and ports) its tokens ended at: the one-line summary ("ended at dark → no") |
-| `steps` | In order: `seq`, `node`, `token`, `via` (the wire it came in on), `at`, `port`, `reads` (`entity_id`, `availability`, `value`, and `field` when it read one of the entity's other values), and per node kind: the expression and its result or error, the call and its answer, the wait's end (`matched` / `timeout` / `gave_up`), a join's arrivals |
+| `steps` | In order: `seq`, `node`, `token`, `via` (the wire it came in on), `at`, `port`, `reads` (`entity_id`, `availability`, `value`, and `field` when it read one of the entity's other values), and per node kind: the expression and its result or error, the call and its answer, the wait's end (`matched` / `timeout` / `gave_up`), a join's arrivals, and for a `run` step `called`: the record of each run it started, as far as each got |
+| `inputs` | For a run of a callable flow: its inputs, defaults filled in |
+| `round` | For a round of a repeating `run` step: which round, from 1. Absent otherwise |
 
 A **near-miss**: `at`, `flow_id`, `version`, `node`, `kind`, a sentence, and the reads.
 Deliberately narrow, so the log keeps the few that matter:
@@ -344,6 +436,15 @@ extension back, or the power coming back.
   light on, and off when it closes" would, in `restart` mode, replace the resumed run with one
   that turns the light on again, and in `parallel` or `queued` mode run twice. A real change
   of value starts a run as usual.
+- **A run and the runs it called go together.** A called run is kept beside its caller, and
+  waiting for it counts as waiting. At the next start they go on together, or end together if
+  any of them can't (each record saying why, the called ones inside their callers' steps). They
+  also settle together: none goes on until every one of them has its entities back (or the 2
+  minutes are up), and if any still can't arm by then, they all end `interrupted`. If a called
+  run ends meanwhile (its flow is turned off), its caller takes `error` only once the rest have
+  settled. A run
+  waiting for a called run that isn't in the file ends `interrupted` too. A stop with warning
+  that finds any of them calling ends them all.
 - A file from before runs could be resumed holds the records alone: those runs end `interrupted`.
   A file that doesn't read is set aside as `running.json.unreadable`, and the extension starts
   without it.
@@ -354,7 +455,7 @@ extension back, or the power coming back.
 
 ## 7. Testing and backtest
 
-**Fire a trigger** (`test { flow, trigger, dry, overrides }`):
+**Fire a trigger** (`test { flow, trigger, dry, overrides, inputs }`):
 
 - *Live* (`dry: false`): the saved, armed flow runs for real from that trigger, as if it fired
   now. The mode applies. The run is marked `test: live`.
@@ -362,14 +463,19 @@ extension back, or the power coming back.
   against a snapshot of current states with `overrides` applied (`{ "sensor.x": 20 }`). Calls
   are recorded, not sent. Time fast-forwards through delays and waits. Nothing changes during a
   dry run, so a wait whose condition doesn't already hold ends in `timeout`, and the result says
-  that it *assumed nothing changed* — "light off after 10m" there is not a prediction.
+  that it *assumed nothing changed* — "light off after 10m" there is not a prediction. The flows
+  its `run` steps reach run dry with it, as they are saved, from their `called` trigger only.
+  Their other triggers don't fire, but a `join` still counts the wires from them, as it does live.
+- A callable flow fired at its `called` trigger, live or dry, takes `inputs` (name → value), as a
+  `run` step gives them.
 
 **Backtest** (`backtest { flow }`): replays the last day of history of every entity the draft
 watches through a throw-away engine, in the order of the states' own timestamps, and returns the
 runs it would have made. Next to them, the runs the saved flow actually made in that window. The
 answer names the window it really covered: the core keeps at most 2,000 changes per entity, so a
 chatty sensor may cover less than a day. Calls in a backtest don't feed back into state (the
-history already holds what really happened). A backtest that finds more runs than one answer can
+history already holds what really happened). The flows its `run` steps reach run as called runs,
+and their entities' history is replayed too. A backtest that finds more runs than one answer can
 carry (8 MiB, `docs/specs/protocols.md` Framing; thousands of runs) answers with an error saying
 it was too large, and the engine and its flows carry on; the timeline does the same.
 
@@ -386,7 +492,7 @@ says what it is about, and a test fails for one that does not. The assistant cal
 
 | Method | Params | Answer |
 |---|---|---|
-| `flows.list` | — | Each flow: id, name, enabled, armed, problems count, last run, near-miss count, and for an owner whose each is (`owner`). In a home with Home Assistant (as `home_assistant.automations` says), `home_assistant: true`, so the page offers its automations and lists flows by who runs them; a home without it is answered as before |
+| `flows.list` | — | Each flow: id, name, enabled, armed, problems count, last run, near-miss count, `callable` (what it takes, for a `run` step to offer), and for an owner whose each is (`owner`). In a home with Home Assistant (as `home_assistant.automations` says), `home_assistant: true`, so the page offers its automations and lists flows by who runs them; a home without it is answered as before |
 | `flows.get` | `id` | Definition, version, problems |
 | `flows.validate` | `flow` | Problems |
 | `flow.source` | `id` | The saved flow for the assistant to read and rewrite: the definition without `layout`, `groups` or `enabled`. Missing flow is an error. The core never opens the file |
@@ -518,10 +624,11 @@ still read, so that a check names every reason and entity.
 
 ## 9. Limits
 
-128 nodes, 512 wires, 16 switch cases, 256 steps per run, `queued`/`parallel` max 32, expressions
-512 characters, durations 1 ms – 7 days (rules.md §4.3).
+128 nodes, 512 wires, 16 switch cases, 256 steps per run, 2,048 steps for a run and the runs it
+calls together, flows 5 deep, 16 inputs, 100 rounds of a repeat, `queued`/`parallel` max 32,
+expressions 512 characters, durations 1 ms – 7 days (rules.md §4.3).
 
 ## 10. Not in this spec
 
-Flows calling flows; loops; custom protocol services; events from protocols; backtests longer
+Custom protocol services; events from protocols; backtests longer
 than a day (C18). The shell tells a page the home changed (`docs/specs/automations.md` §B4).

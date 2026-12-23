@@ -1,0 +1,1 @@
+an input is text, a number, true/false

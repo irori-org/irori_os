@@ -6,6 +6,7 @@
 //! address after `#`, so the shell's back button and deep links work.
 
 mod api;
+mod calls;
 mod canvas;
 mod checks;
 mod clock_forms;
