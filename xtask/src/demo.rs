@@ -41,7 +41,10 @@ fn build(root: &Path, out: &Path) -> anyhow::Result<()> {
     let ui = root.join("crates/irori/ui");
     let index = std::fs::read_to_string(ui.join("index.html"))
         .context("the UI isn't built: run `cargo xtask ui` first")?;
-    let fake = std::fs::read_to_string(root.join("demo/fake.js"))?;
+    let fake = ["demo/history.js", "demo/fake.js"]
+        .map(|file| std::fs::read_to_string(root.join(file)))
+        .into_iter()
+        .collect::<Result<String, _>>()?;
     let index = with_fake(&index, &fake)?;
 
     if out.exists() {
@@ -175,6 +178,7 @@ mod tests {
         write("crates/irori/ui/index.html", "<head></head>")?;
         write("crates/irori/ui/app.js", "1")?;
         write("crates/irori/ui/app.js.br", "1")?;
+        write("demo/history.js", "1")?;
         write("demo/fake.js", "1")?;
         write("demo/snapshot.json", "{}")?;
         write("examples/dashboards/at_a_glance/index.html", "<p>")?;

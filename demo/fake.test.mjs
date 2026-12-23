@@ -79,7 +79,7 @@ async function page(path = "/floorplan") {
     },
     URL, Response, Event, EventTarget, MessageEvent, crypto,
   };
-  vm.runInNewContext(await read("fake.js"), context);
+  vm.runInNewContext((await read("history.js")) + (await read("fake.js")), context);
   const command = (body) =>
     window.fetch("/api/command", { method: "POST", body: JSON.stringify(body) });
   /** Sends a command and returns the entity's value after it. */
@@ -388,6 +388,61 @@ test("there is no terminal, no assistant and no Claude account", async () => {
   }
   assert.deepEqual(await follow(window, "/api/terminal/ws").next(), { closed: 1006 });
   assert.deepEqual(passed, ["/demo/snapshot.json"]);
+});
+
+test("everything has a day behind it that ends at what it says now", async () => {
+  const { window } = await page();
+  const { entities, states } = await (await window.fetch("/api/home")).json();
+  let charts = 0;
+  for (const now of states) {
+    const id = now.entity_id;
+    const { entity, states: day } = await (await window.fetch(`/api/history/${id}`)).json();
+    assert.equal(entity, id);
+    if (!now.state) continue;
+    assert.deepEqual(day.at(-1), now, id);
+    const times = day.map((state) => Date.parse(state.last_changed));
+    assert.ok(times.every((at, i) => i === 0 || at > times[i - 1]), `${id} is in order`);
+    assert.ok(times.at(-1) - times[0] <= 24 * 3_600_000, id);
+    for (const { state } of day) {
+      assert.equal(state.kind, now.state.kind, id);
+      assert.equal(typeof state.value, typeof now.state.value, id);
+      if (typeof state.value !== "number") continue;
+      assert.ok(Number.isFinite(state.value), id);
+      const { unit } = entities.find((entity) => entity.id === id).capabilities;
+      if (unit === "%") assert.ok(state.value >= 0 && state.value <= 100, `${id} ${state.value}`);
+      if (["W", "lx", "ppm", "kWh"].includes(unit)) assert.ok(state.value >= 0, `${id} ${state.value}`);
+    }
+    if (day.length > 20) charts += 1;
+  }
+  assert.ok(charts > 40, `${charts} have a chart worth looking at`);
+});
+
+test("sensors have hours for the week, the month and the year, and nothing else has", async () => {
+  const { window } = await page();
+  const ago = (days) => encodeURIComponent(new Date(Date.now() - days * 86_400_000).toISOString());
+  const hours = async (id, days) =>
+    (await (await window.fetch(`/api/history/${id}/summary?since=${ago(days)}`)).json()).points;
+  for (const [days, least] of [[7, 166], [30, 718], [365, 8758]]) {
+    const points = await hours("sensor.outside_temperature", days);
+    assert.ok(points.length >= least && points.length <= least + 2, `${days}: ${points.length}`);
+    assert.ok(points.every(({ value, min, max }) => min <= value + 0.01 && value <= max + 0.01));
+  }
+  const made = await hours("sensor.echonet_fe00000b02020202020202020202020202_027901_energy_generat", 7);
+  assert.ok(made.every(({ value }) => value >= 0) && made.some(({ value }) => value > 0.5));
+  assert.ok(made.some(({ value }) => value === 0), "no sun at night");
+  assert.deepEqual(await hours(LAMP, 7), []);
+  assert.equal((await window.fetch("/api/history/sensor.power/summary")).status, 422);
+  assert.equal((await window.fetch("/api/history/sensor.nowhere")).status, 404);
+});
+
+test("what a visitor does is added to the day", async () => {
+  const { window, tell } = await page();
+  const day = async () => (await (await window.fetch(`/api/history/${LAMP}`)).json()).states;
+  const before = await day();
+  await tell(LAMP, "toggle");
+  const after = await day();
+  assert.equal(after.length, before.length + 1);
+  assert.equal(after.at(-1).state.on, !before.at(-1).state.on);
 });
 
 test("a setting takes only the choices it has", async () => {

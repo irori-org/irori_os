@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>At a glance</title>
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
@@ -10,12 +10,45 @@
 <body>
   <header>
     <div>
-      <div id="clock" class="clock">--:--</div>
-      <div id="date" class="date"></div>
+      <p id="greeting" class="greeting"></p>
+      <h1 id="clock" class="clock">--:--</h1>
+      <p id="date" class="date"></p>
     </div>
-    <div id="summary" class="summary"></div>
+    <div class="aside">
+      <div id="chips" class="chips"></div>
+      <button class="ask" data-irori-ask aria-label="Change this dashboard">Change</button>
+    </div>
   </header>
-  <main id="rooms" class="rooms" aria-live="polite"></main>
+
   <p id="trouble" class="trouble" role="alert" hidden></p>
+
+  <main>
+    <section id="panel-home" role="tabpanel" aria-labelledby="tab-home">
+      <div id="climate" class="climate"></div>
+      <div id="playing" class="playing"></div>
+      <div id="rooms" class="rooms"></div>
+    </section>
+    <section id="panel-security" role="tabpanel" aria-labelledby="tab-security" hidden>
+      <div id="security"></div>
+    </section>
+  </main>
+
+  <nav class="bar" role="tablist" aria-label="Dashboard">
+    <span class="thumb" aria-hidden="true"></span>
+    <button id="tab-home" role="tab" aria-controls="panel-home" aria-selected="true">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM9.5 20v-6h5v6"/></svg>
+      <span>Home</span>
+    </button>
+    <button id="tab-security" role="tab" aria-controls="panel-security" aria-selected="false" tabindex="-1">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8-7.5 9.5-4.3-1.5-7.5-4.9-7.5-9.5V6zM9 12l2.2 2.2L15.2 10"/></svg>
+      <span>Security</span>
+      <span id="badge" class="badge" hidden></span>
+    </button>
+  </nav>
+
+  <dialog id="viewer" class="viewer" aria-label="Camera">
+    <img alt="">
+    <button class="close">Close</button>
+  </dialog>
 </body>
 </html>

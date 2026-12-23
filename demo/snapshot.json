@@ -1,5 +1,5 @@
 {
- "recorded_at": "2026-12-23T02:13:37.723Z",
+ "recorded_at": "2026-12-23T03:25:31.374Z",
  "session": {
   "locked": true,
   "user": {
@@ -973,19 +973,22 @@
    {
     "id": "at_a_glance",
     "name": "At a glance",
-    "description": "Every room on one screen, for a wall tablet: lights, climate, doors, locks and cameras.",
-    "theme": "dark",
+    "description": "The whole home for a phone or a wall tablet: rooms and climate on one tab, cameras, locks and doors on the other.",
+    "icon": "M4 11l8-7 8 7v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM9 20v-6h6v6",
+    "theme": "auto",
     "bridge": 1,
     "entities": [
      "sensor.*",
      "binary_sensor.*",
-     "camera.*",
-     "lock.*",
-     "climate.*"
+     "camera.*"
     ],
     "control": [
      "light.*",
-     "switch.*"
+     "switch.*",
+     "climate.*",
+     "cover.*",
+     "media_player.*",
+     "lock.*"
     ],
     "people": [],
     "version": 0,
@@ -997,26 +1000,29 @@
    "id": "at_a_glance",
    "dashboard": {
     "name": "At a glance",
-    "description": "Every room on one screen, for a wall tablet: lights, climate, doors, locks and cameras.",
+    "description": "The whole home for a phone or a wall tablet: rooms and climate on one tab, cameras, locks and doors on the other.",
+    "icon": "M4 11l8-7 8 7v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM9 20v-6h6v6",
     "bridge": 1,
-    "theme": "dark",
+    "theme": "auto",
     "entities": [
      "sensor.*",
      "binary_sensor.*",
-     "camera.*",
-     "lock.*",
-     "climate.*"
+     "camera.*"
     ],
     "control": [
      "light.*",
-     "switch.*"
+     "switch.*",
+     "climate.*",
+     "cover.*",
+     "media_player.*",
+     "lock.*"
     ],
     "people": []
    },
    "files": {
-    "app.js": "// Every room at a glance: the temperature, what is open, a camera still, and a switch for\n// each light. It reads only what dashboard.toml lets it.\nimport { irori } from \"/irori/v1/irori.js\";\n\nconst $ = (id) => document.getElementById(id);\nconst states = new Map();\nlet home = { entities: [], devices: [], areas: [], states: [] };\n\nfunction tick() {\n  const now = new Date();\n  $(\"clock\").textContent = now.toLocaleTimeString([], { hour: \"2-digit\", minute: \"2-digit\" });\n  $(\"date\").textContent = now.toLocaleDateString([], { weekday: \"long\", day: \"numeric\", month: \"long\" });\n}\n\nconst kind = (id) => id.split(\".\")[0];\nconst on = (id) => states.get(id)?.state?.on === true;\nconst available = (id) => states.get(id)?.availability === \"available\";\n\nfunction areaOf(entity) {\n  if (entity.area_id) return entity.area_id;\n  return home.devices.find((device) => device.id === entity.device_id)?.area_id ?? \"\";\n}\n\nfunction rooms() {\n  const byArea = new Map();\n  for (const entity of home.entities) {\n    if (entity.entity_category) continue;\n    const area = areaOf(entity);\n    if (!byArea.has(area)) byArea.set(area, []);\n    byArea.get(area).push(entity);\n  }\n  const named = home.areas.map((area) => ({ id: area.id, name: area.name }));\n  named.push({ id: \"\", name: \"Elsewhere\" });\n  return named\n    .map((area) => ({ ...area, entities: byArea.get(area.id) ?? [] }))\n    .filter((area) => area.entities.length > 0);\n}\n\nfunction temperature(entities) {\n  for (const entity of entities) {\n    const state = states.get(entity.id)?.state;\n    if (kind(entity.id) === \"climate\" && typeof state?.current_temperature === \"number\") return state.current_temperature;\n    if (kind(entity.id) === \"sensor\" && entity.capabilities?.device_class === \"temperature\"\n        && typeof state?.value === \"number\") return state.value;\n  }\n  return null;\n}\n\nfunction alerts(entities) {\n  const out = [];\n  for (const entity of entities) {\n    const state = states.get(entity.id)?.state;\n    const kindOf = kind(entity.id);\n    const cls = entity.capabilities?.device_class;\n    if (kindOf === \"binary_sensor\" && state?.on && [\"door\", \"window\", \"opening\", \"garage_door\"].includes(cls)) out.push(`${entity.name} open`);\n    if (kindOf === \"binary_sensor\" && state?.on && [\"moisture\", \"smoke\", \"gas\"].includes(cls)) out.push(entity.name);\n    if (kindOf === \"lock\" && state?.state === \"unlocked\") out.push(`${entity.name} unlocked`);\n  }\n  return out;\n}\n\nasync function flip(id, button) {\n  button.disabled = true;\n  try {\n    await irori.command(id, \"toggle\");\n  } catch (error) {\n    show(String(error.message ?? error));\n  } finally {\n    button.disabled = !available(id);\n  }\n}\n\nfunction show(text) {\n  $(\"trouble\").hidden = !text;\n  $(\"trouble\").textContent = text ?? \"\";\n}\n\nconst pictures = new Map();\n\nfunction draw() {\n  const main = $(\"rooms\");\n  main.replaceChildren();\n  let lit = 0;\n  let open = 0;\n  for (const room of rooms()) {\n    const card = document.createElement(\"section\");\n    card.className = \"room\";\n    const title = document.createElement(\"h2\");\n    title.textContent = room.name;\n    card.append(title);\n\n    const facts = document.createElement(\"div\");\n    facts.className = \"facts\";\n    const temp = temperature(room.entities);\n    if (temp !== null) {\n      const span = document.createElement(\"span\");\n      span.className = \"temp\";\n      span.textContent = `${temp.toFixed(1)}°`;\n      facts.append(span);\n    }\n    for (const alert of alerts(room.entities)) {\n      const span = document.createElement(\"span\");\n      span.className = \"alert\";\n      span.textContent = alert;\n      facts.append(span);\n      open++;\n    }\n    card.append(facts);\n\n    const camera = room.entities.find((entity) => kind(entity.id) === \"camera\");\n    if (camera) {\n      const img = document.createElement(\"img\");\n      img.alt = camera.name;\n      if (pictures.has(camera.id)) img.src = pictures.get(camera.id);\n      card.append(img);\n    }\n\n    const switches = document.createElement(\"div\");\n    switches.className = \"switches\";\n    for (const entity of room.entities.filter((e) => [\"light\", \"switch\"].includes(kind(e.id)))) {\n      const button = document.createElement(\"button\");\n      button.className = \"switch\";\n      button.setAttribute(\"aria-pressed\", String(on(entity.id)));\n      button.disabled = !available(entity.id);\n      button.innerHTML = '<span class=\"dot\"></span>';\n      button.append(entity.name);\n      button.addEventListener(\"click\", () => flip(entity.id, button));\n      switches.append(button);\n      if (kind(entity.id) === \"light\" && on(entity.id)) {\n        card.classList.add(\"lit\");\n        lit++;\n      }\n    }\n    if (switches.children.length) card.append(switches);\n    // A room with nothing to show or switch is left out.\n    if (card.children.length > 2 || facts.children.length) main.append(card);\n  }\n  const summary = $(\"summary\");\n  summary.replaceChildren();\n  const pill = (text, warn) => {\n    const span = document.createElement(\"span\");\n    span.className = warn ? \"pill warn\" : \"pill\";\n    span.textContent = text;\n    summary.append(span);\n  };\n  pill(lit === 1 ? \"1 light on\" : `${lit} lights on`);\n  if (open) pill(open === 1 ? \"1 thing needs a look\" : `${open} things need a look`, true);\n}\n\nasync function refreshPictures() {\n  for (const camera of home.entities.filter((entity) => kind(entity.id) === \"camera\")) {\n    try {\n      pictures.set(camera.id, await irori.picture(camera.id));\n    } catch {\n      // A camera that has no picture now just shows none.\n    }\n  }\n  draw();\n}\n\nasync function load() {\n  home = await irori.home();\n  states.clear();\n  for (const state of home.states) states.set(state.entity_id, state);\n  draw();\n  refreshPictures();\n}\n\nirori.on(\"state\", ({ entity_id, state }) => {\n  states.set(entity_id, state);\n  draw();\n});\nirori.on(\"changed\", load);\n\ntick();\nsetInterval(tick, 10_000);\nsetInterval(refreshPictures, 60_000);\nload().catch((error) => show(String(error.message ?? error)));\n",
-    "index.html": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>At a glance</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n  <script type=\"module\" src=\"app.js\"></script>\n</head>\n<body>\n  <header>\n    <div>\n      <div id=\"clock\" class=\"clock\">--:--</div>\n      <div id=\"date\" class=\"date\"></div>\n    </div>\n    <div id=\"summary\" class=\"summary\"></div>\n  </header>\n  <main id=\"rooms\" class=\"rooms\" aria-live=\"polite\"></main>\n  <p id=\"trouble\" class=\"trouble\" role=\"alert\" hidden></p>\n</body>\n</html>\n",
-    "style.css": ":root { color-scheme: dark; }\n* { box-sizing: border-box; }\nbody {\n  margin: 0; min-height: 100vh; padding: clamp(1rem, 3vw, 2.5rem);\n  font: 16px/1.4 system-ui, -apple-system, \"Segoe UI\", sans-serif;\n  color: var(--fg, #faf7f4);\n  background:\n    radial-gradient(60rem 40rem at 85% -10%, color-mix(in srgb, var(--ember, #e8743b) 18%, transparent), transparent 70%),\n    var(--bg, #1c1714);\n}\nheader { display: flex; justify-content: space-between; align-items: end; gap: 2rem; flex-wrap: wrap;\n         margin-bottom: clamp(1rem, 3vw, 2.5rem); }\n.clock { font-size: clamp(3.5rem, 11vw, 7.5rem); font-weight: 200; letter-spacing: -.04em; line-height: .9;\n         font-variant-numeric: tabular-nums; }\n.date { color: var(--muted, #a89e96); font-size: 1.15rem; margin-top: .4rem; }\n.summary { display: flex; gap: .6rem; flex-wrap: wrap; justify-content: end; }\n.pill { padding: .45rem .9rem; border-radius: 999px; background: var(--card, #241e1a);\n        border: 1px solid var(--line, #3a322d); font-size: .95rem; }\n.pill.warn { color: var(--warn, #e8a05c); border-color: currentColor; }\n.rooms { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); }\n.room { position: relative; overflow: hidden; border-radius: 22px; padding: 1.1rem 1.2rem 1.2rem;\n        background: var(--card, #241e1a); border: 1px solid var(--line, #3a322d);\n        transition: box-shadow .4s, border-color .4s; }\n.room.lit { border-color: color-mix(in srgb, #ffc46b 45%, var(--line, #3a322d));\n            box-shadow: 0 0 0 1px color-mix(in srgb, #ffc46b 20%, transparent),\n                        0 18px 50px -20px color-mix(in srgb, #ffc46b 45%, transparent); }\n.room h2 { margin: 0; font-size: 1.15rem; font-weight: 600; }\n.room .facts { display: flex; gap: 1rem; color: var(--muted, #a89e96); margin: .35rem 0 .9rem; font-size: .95rem; }\n.room .temp { color: var(--fg, #faf7f4); font-size: 2rem; font-weight: 300; }\n.room img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 14px;\n            margin-bottom: .8rem; background: var(--sunk, #17120f); }\n.switches { display: flex; flex-wrap: wrap; gap: .5rem; }\n.switch { display: inline-flex; align-items: center; gap: .5rem; padding: .55rem .85rem; border-radius: 14px;\n          border: 1px solid var(--line, #3a322d); background: var(--sunk, #17120f); color: inherit;\n          font: inherit; font-size: .95rem; cursor: pointer; min-height: 44px; }\n.switch .dot { width: .7rem; height: .7rem; border-radius: 50%; background: var(--line, #3a322d);\n               transition: background .3s, box-shadow .3s; }\n.switch[aria-pressed=\"true\"] { border-color: color-mix(in srgb, #ffc46b 50%, transparent); }\n.switch[aria-pressed=\"true\"] .dot { background: #ffc46b; box-shadow: 0 0 12px #ffc46b; }\n.switch:disabled { opacity: .45; cursor: default; }\n.alert { color: var(--warn, #e8a05c); }\n.trouble { color: var(--error, #e07a4d); }\n[data-motion=\"off\"] * { transition: none !important; }\n"
+    "app.js": "// The whole home in two tabs: rooms and climate, then cameras, locks and doors. It names no\n// entity of its own, so it fits any home: what it shows comes from the rooms, the kinds of\n// entity and what each one says about itself. It reads only what dashboard.toml lets it.\nimport { irori } from \"/irori/v1/irori.js\";\n\nconst $ = (id) => document.getElementById(id);\nconst states = new Map();\nlet home = { entities: [], devices: [], areas: [], states: [] };\n\n// ---- The home ----------------------------------------------------------------------------\n\nconst kind = (entity) => entity.id.split(\".\")[0];\nconst cls = (entity) => entity.capabilities?.device_class;\nconst value = (entity) => states.get(entity.id)?.state ?? null;\nconst available = (entity) => states.get(entity.id)?.availability === \"available\";\nconst isOn = (entity) => value(entity)?.on === true;\n\nconst deviceOf = (entity) => home.devices.find((device) => device.id === entity.device_id);\nconst areaOf = (entity) => entity.area_id ?? deviceOf(entity)?.area_id ?? \"\";\nconst areaName = (entity) => home.areas.find((area) => area.id === areaOf(entity))?.name ?? \"\";\n\n/** A sensor is often called just \"Motion\" or \"Contact\": then its device says which one it is. */\nfunction nameOf(entity) {\n  const device = deviceOf(entity)?.name;\n  return device && kind(entity) !== \"light\" ? device : entity.name;\n}\n\nconst OPENINGS = [\"door\", \"window\", \"opening\", \"garage_door\"];\nconst HAZARDS = [\"smoke\", \"gas\", \"carbon_monoxide\", \"moisture\", \"tamper\"];\nconst MOVEMENT = [\"motion\", \"occupancy\", \"presence\", \"vibration\"];\n// The covers that let somebody in. The others belong with the rooms.\nconst ENTRANCES = [\"garage\", \"gate\", \"door\"];\n\nconst all = (...kinds) => home.entities.filter((e) => !e.entity_category && kinds.includes(kind(e)));\nconst binary = (classes) => all(\"binary_sensor\").filter((e) => classes.includes(cls(e)));\nconst entrances = () => all(\"cover\").filter((e) => ENTRANCES.includes(cls(e)));\n\n/** What somebody should look at: a door left open, a lock undone, water where there is none. */\nfunction alerts() {\n  const out = [];\n  for (const e of binary(HAZARDS)) if (isOn(e)) out.push({ text: nameOf(e), urgent: true });\n  for (const e of all(\"lock\")) if (value(e) && value(e).state !== \"locked\") out.push({ text: `${nameOf(e)} unlocked` });\n  for (const e of entrances()) if (value(e) && value(e).state !== \"closed\") out.push({ text: `${nameOf(e)} open` });\n  for (const e of binary(OPENINGS)) if (isOn(e)) out.push({ text: `${nameOf(e)} open` });\n  return out;\n}\n\n// ---- Drawing -------------------------------------------------------------------------------\n\nconst ICONS = {\n  light: \"M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z\",\n  switch: \"M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4\",\n  media_player: \"M4 5h16v11H4zM9 20h6\",\n  cover: \"M4 4h16M6 4v13M18 4v13M6 8h12M6 12h12M6 16h12\",\n  lock: \"M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3\",\n  unlocked: \"M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 6.8-1.2\",\n  door: \"M6 21V4h12v17M4 21h16M14.5 12.5v.01\",\n  motion: \"M12 12v.01M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.5 5.5a9.2 9.2 0 0 0 0 13M18.5 5.5a9.2 9.2 0 0 1 0 13\",\n  hazard: \"M12 4l9 16H3zM12 10v4M12 17v.01\",\n  shield: \"M12 3l7.5 3v5.5c0 4.6-3.2 8-7.5 9.5-4.3-1.5-7.5-4.9-7.5-9.5V6zM9 12l2.2 2.2L15.2 10\",\n};\n\n/** An element: its attributes, `on…` for what a press does, then what is in it. */\nfunction h(tag, attributes = {}, ...inside) {\n  const element = document.createElement(tag);\n  for (const [name, given] of Object.entries(attributes)) {\n    if (name.startsWith(\"on\")) element.addEventListener(name.slice(2), given);\n    else if (given === true) element.setAttribute(name, \"\");\n    else if (given !== false && given != null) element.setAttribute(name, given);\n  }\n  element.append(...inside.filter((child) => child != null));\n  return element;\n}\n\nconst SVG = \"http://www.w3.org/2000/svg\";\nfunction svg(attributes, ...paths) {\n  const element = document.createElementNS(SVG, \"svg\");\n  for (const [name, given] of Object.entries(attributes)) element.setAttribute(name, given);\n  for (const [d, className] of paths) {\n    const path = document.createElementNS(SVG, \"path\");\n    path.setAttribute(\"d\", d);\n    if (className) path.setAttribute(\"class\", className);\n    element.append(path);\n  }\n  return element;\n}\nconst icon = (name) => svg({ viewBox: \"0 0 24 24\", \"aria-hidden\": \"true\", class: \"icon\" }, [ICONS[name]]);\n\n// What to redraw when an entity changes. Cards stay where they are and only their words and\n// colours change, so a press keeps its focus and a colour can fade.\nconst watchers = new Map();\nfunction watch(entities, redraw) {\n  for (const { id } of entities) {\n    if (!watchers.has(id)) watchers.set(id, new Set());\n    watchers.get(id).add(redraw);\n  }\n  redraw();\n}\n\nfunction show(problem) {\n  $(\"trouble\").hidden = !problem;\n  $(\"trouble\").textContent = problem ?? \"\";\n}\n\nasync function tell(entity, command, data) {\n  show(null);\n  try {\n    await irori.command(entity.id, command, data);\n  } catch (error) {\n    show(`${nameOf(entity)}: ${error.message ?? error}`);\n  }\n}\n\nconst degrees = (number) => (typeof number === \"number\" ? `${number.toFixed(1)}°` : \"–\");\n\nfunction ago(entity) {\n  const since = Date.parse(states.get(entity.id)?.last_changed ?? \"\");\n  if (Number.isNaN(since)) return \"\";\n  const minutes = Math.max(0, Math.round((Date.now() - since) / 60_000));\n  if (minutes < 1) return \"just now\";\n  if (minutes < 60) return `${minutes} min ago`;\n  if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h ago`;\n  return `${Math.round(minutes / 1440)} days ago`;\n}\n\n// ---- The last day as a line --------------------------------------------------------------------\n\nconst days = new Map();\n/** An entity's last day as [time, number], asked for once and kept for ten minutes. */\nfunction dayOf(entity) {\n  const kept = days.get(entity.id);\n  if (kept && Date.now() - kept.at < 600_000) return kept.points;\n  const points = irori\n    .history(entity.id)\n    .then((past) => past\n      .map((record) => [Date.parse(record.last_changed), record.state?.value ?? record.state?.current_temperature])\n      .filter(([, number]) => typeof number === \"number\"))\n    .catch(() => []);\n  days.set(entity.id, { at: Date.now(), points });\n  return points;\n}\n\n/** Draws an entity's last day into `holder`: a line over a fading area. Nothing without one. */\nasync function spark(holder, entity) {\n  const points = await dayOf(entity);\n  if (points.length < 3) return;\n  const [width, height] = [300, 60];\n  const until = Date.now();\n  const from = until - 86_400_000;\n  const numbers = points.map(([, number]) => number);\n  const low = Math.min(...numbers);\n  // A steady reading is a flat line, not a mountain range of tenths.\n  const span = Math.max(1.5, Math.max(...numbers) - low);\n  const x = (at) => ((Math.max(from, at) - from) / (until - from)) * width;\n  const y = (number) => height - 4 - ((number - low) / span) * (height - 10);\n  const line = [...points, [until, numbers.at(-1)]]\n    .map(([at, number], i) => `${i ? \"L\" : \"M\"}${x(at).toFixed(1)} ${y(number).toFixed(1)}`)\n    .join(\"\");\n  const label = `Last 24 hours: from ${degrees(low)} to ${degrees(Math.max(...numbers))}`;\n  holder.replaceChildren(svg(\n    { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: \"none\", role: \"img\", \"aria-label\": label },\n    [`${line}L${width} ${height}L${x(points[0][0]).toFixed(1)} ${height}Z`, \"area\"],\n    [line, \"line\"],\n  ));\n}\n\n// ---- The Home tab --------------------------------------------------------------------------------\n\nfunction thermostat(entity) {\n  const { min_temp: min = 5, max_temp: max = 35, target_temperature_step: step = 0.5 } = entity.capabilities;\n  const now = h(\"span\", { class: \"now\" });\n  const doing = h(\"span\", { class: \"doing\" });\n  const target = h(\"output\", { class: \"target\" });\n  const turn = (by) => () => {\n    const wanted = value(entity)?.target_temperature;\n    if (typeof wanted !== \"number\") return;\n    tell(entity, \"set_temperature\", { temperature: Math.min(max, Math.max(min, wanted + by)) });\n  };\n  const less = h(\"button\", { \"aria-label\": `Lower ${nameOf(entity)}`, onclick: turn(-step) }, \"−\");\n  const more = h(\"button\", { \"aria-label\": `Raise ${nameOf(entity)}`, onclick: turn(step) }, \"+\");\n  const chart = h(\"div\", { class: \"spark\" });\n  const card = h(\"article\", { class: \"card thermostat\" },\n    h(\"div\", { class: \"row\" }, h(\"h2\", {}, nameOf(entity)), doing),\n    h(\"div\", { class: \"row\" }, now, h(\"div\", { class: \"stepper\" }, less, target, more)),\n    chart);\n  watch([entity], () => {\n    const state = value(entity);\n    const off = !state || state.hvac_mode === \"off\";\n    const heating = state?.hvac_action === \"heating\"\n      || (state?.hvac_action == null && state?.hvac_mode === \"heat\" && state.current_temperature < state.target_temperature);\n    now.textContent = degrees(state?.current_temperature);\n    target.textContent = off ? \"Off\" : degrees(state.target_temperature);\n    doing.textContent = off ? \"Off\" : heating ? \"Heating\" : state.hvac_action === \"cooling\" ? \"Cooling\" : \"Holding\";\n    card.classList.toggle(\"warm\", !off && heating);\n    less.disabled = more.disabled = off || typeof state.target_temperature !== \"number\" || !available(entity);\n  });\n  spark(chart, entity);\n  return card;\n}\n\n/** What is playing, wherever it is. Gone when nothing is. */\nfunction player(entity) {\n  const title = h(\"strong\");\n  const detail = h(\"span\", { class: \"muted\" });\n  const button = h(\"button\", { class: \"round\", onclick: () => tell(entity, \"media_play_pause\") });\n  const card = h(\"article\", { class: \"card player\" }, icon(\"media_player\"), h(\"div\", { class: \"grow\" }, title, detail), button);\n  watch([entity], () => {\n    const state = value(entity);\n    const playing = state?.state === \"playing\";\n    card.hidden = !playing && state?.state !== \"paused\";\n    title.textContent = state?.title ?? state?.app ?? nameOf(entity);\n    detail.textContent = [nameOf(entity), areaName(entity)].filter(Boolean).join(\" · \");\n    button.setAttribute(\"aria-label\", `${playing ? \"Pause\" : \"Play\"} ${nameOf(entity)}`);\n    button.replaceChildren(svg({ viewBox: \"0 0 24 24\", \"aria-hidden\": \"true\", class: \"solid\" },\n      [playing ? \"M7 5h3.5v14H7zM13.5 5H17v14h-3.5z\" : \"M8 5l11 7-11 7z\"]));\n  });\n  return card;\n}\n\nfunction tile(entity) {\n  const cover = kind(entity) === \"cover\";\n  const word = h(\"span\", { class: \"muted\" });\n  const press = () => {\n    if (!cover) return tell(entity, \"toggle\");\n    return tell(entity, value(entity)?.state === \"closed\" ? \"open\" : \"close\");\n  };\n  const button = h(\"button\", { class: `tile ${kind(entity)}`, onclick: press },\n    icon(kind(entity)), h(\"span\", { class: \"words\" }, h(\"span\", { class: \"name\" }, entity.name === \"Contact\" ? nameOf(entity) : entity.name), word));\n  watch([entity], () => {\n    const state = value(entity);\n    const active = cover ? state != null && state.state !== \"closed\" : isOn(entity);\n    button.disabled = !available(entity);\n    button.setAttribute(\"aria-pressed\", String(active));\n    const dimmed = active && state.brightness ? `${Math.round((state.brightness / 255) * 100)}%` : \"On\";\n    if (!available(entity)) word.textContent = \"Unavailable\";\n    else if (cover) word.textContent = state ? state.state[0].toUpperCase() + state.state.slice(1) : \"\";\n    else word.textContent = active ? dimmed : \"Off\";\n  });\n  return button;\n}\n\nconst byName = (a, b) => a.name.localeCompare(b.name);\n\nfunction room(area) {\n  const here = home.entities.filter((e) => !e.entity_category && areaOf(e) === area.id);\n  const of = (name) => here.filter((e) => kind(e) === \"sensor\" && cls(e) === name && typeof value(e)?.value === \"number\");\n  // A room sensor before a printer's nozzle: the one whose device also measures humidity.\n  const humid = of(\"humidity\");\n  const airs = of(\"temperature\").filter((e) => value(e).value > -40 && value(e).value < 50);\n  const temperature = airs.find((e) => humid.some((other) => other.device_id === e.device_id))\n    ?? airs.find((e) => /^(room )?temperature$/i.test(e.name))\n    ?? here.find((e) => kind(e) === \"climate\");\n  const humidity = temperature && humid.find((e) => e.device_id === temperature.device_id);\n  const lights = here.filter((e) => kind(e) === \"light\").sort(byName);\n  const others = here.filter((e) => kind(e) === \"switch\").sort(byName);\n  const covers = here.filter((e) => kind(e) === \"cover\" && !ENTRANCES.includes(cls(e)));\n  const tiles = [...lights, ...covers, ...others];\n  if (!tiles.length && !temperature) return null;\n\n  const card = h(\"article\", { class: \"card room\" });\n  const reading = h(\"span\", { class: \"reading\" });\n  const off = h(\"button\", { class: \"quiet\", onclick: () => lights.filter(isOn).forEach((light) => tell(light, \"turn_off\")) }, \"Lights off\");\n  const chart = h(\"div\", { class: \"spark\" });\n  card.append(h(\"div\", { class: \"row\" }, h(\"h2\", {}, area.name), off, reading));\n  if (temperature) {\n    card.append(chart);\n    spark(chart, temperature);\n  }\n  if (tiles.length) card.append(h(\"div\", { class: \"tiles\" }, ...tiles.map(tile)));\n  watch([temperature, humidity, ...lights].filter(Boolean), () => {\n    const degreesNow = temperature && (value(temperature)?.value ?? value(temperature)?.current_temperature);\n    reading.replaceChildren(...(temperature ? [degrees(degreesNow)] : []),\n      ...(humidity ? [h(\"small\", {}, ` ${Math.round(value(humidity)?.value ?? 0)}%`)] : []));\n    const lit = lights.some(isOn);\n    card.classList.toggle(\"lit\", lit);\n    off.hidden = !lit;\n  });\n  return card;\n}\n\n// ---- The Security tab ------------------------------------------------------------------------------\n\nconst pictures = new Map();\n\nfunction camera(entity) {\n  const image = h(\"img\", { alt: \"\" });\n  const empty = h(\"span\", { class: \"empty\" }, \"No picture\");\n  const live = h(\"span\", { class: \"live\" }, \"Recording\");\n  const button = h(\"button\", { class: \"camera\", \"aria-label\": `${nameOf(entity)}: show it larger`, onclick: () => enlarge(entity) },\n    image, empty, h(\"span\", { class: \"caption\" }, h(\"span\", {}, nameOf(entity)), live));\n  const draw = () => {\n    const picture = pictures.get(entity.id);\n    image.hidden = !picture;\n    empty.hidden = !!picture;\n    button.disabled = !picture;\n    if (picture && image.getAttribute(\"src\") !== picture) image.src = picture;\n    live.hidden = value(entity)?.state !== \"recording\";\n  };\n  watch([entity], draw);\n  return button;\n}\n\nfunction enlarge(entity) {\n  const image = $(\"viewer\").querySelector(\"img\");\n  image.src = pictures.get(entity.id);\n  image.alt = nameOf(entity);\n  $(\"viewer\").showModal();\n}\n\nasync function refreshPictures() {\n  await Promise.all(all(\"camera\").map(async (entity) => {\n    try {\n      pictures.set(entity.id, await irori.picture(entity.id));\n    } catch {\n      // A camera that has no picture now keeps the last one.\n    }\n    watchers.get(entity.id)?.forEach((redraw) => redraw());\n  }));\n}\n\n/** A lock or an entrance, with one button. To let somebody in takes a second press. */\nfunction entry(entity) {\n  const lock = kind(entity) === \"lock\";\n  const glyph = h(\"span\", { class: \"glyph\" });\n  const word = h(\"span\", { class: \"muted\" });\n  const button = h(\"button\", { class: \"act\" });\n  const line = h(\"li\", {}, glyph, h(\"div\", { class: \"grow\" }, h(\"strong\", {}, nameOf(entity)), word), button);\n  let sure = null;\n  const shut = () => value(entity)?.state === (lock ? \"locked\" : \"closed\");\n  const draw = () => {\n    const state = value(entity)?.state ?? \"unknown\";\n    line.classList.toggle(\"open\", !shut());\n    glyph.replaceChildren(icon(lock ? (shut() ? \"lock\" : \"unlocked\") : \"door\"));\n    word.textContent = [state[0].toUpperCase() + state.slice(1), areaName(entity)].filter(Boolean).join(\" · \");\n    const action = shut() ? (lock ? \"Unlock\" : \"Open\") : lock ? \"Lock\" : \"Close\";\n    button.textContent = sure ? \"Press again\" : action;\n    button.setAttribute(\"aria-label\", `${sure ? `Press again to ${action.toLowerCase()}` : action} ${nameOf(entity)}`);\n    button.classList.toggle(\"sure\", !!sure);\n    button.disabled = !available(entity);\n  };\n  button.addEventListener(\"click\", () => {\n    const letsIn = shut();\n    if (letsIn && !sure) {\n      sure = setTimeout(() => { sure = null; draw(); }, 4000);\n      return draw();\n    }\n    clearTimeout(sure);\n    sure = null;\n    draw();\n    return tell(entity, letsIn ? (lock ? \"unlock\" : \"open\") : lock ? \"lock\" : \"close\");\n  });\n  watch([entity], draw);\n  return line;\n}\n\nfunction sensor(entity, glyphName, yes, no) {\n  const word = h(\"span\", { class: \"muted\" });\n  const line = h(\"li\", {}, h(\"span\", { class: \"glyph\" }, icon(glyphName)),\n    h(\"div\", { class: \"grow\" }, h(\"strong\", {}, nameOf(entity)), h(\"span\", { class: \"muted\" }, areaName(entity))), word);\n  watch([entity], () => {\n    line.classList.toggle(\"open\", isOn(entity) && glyphName !== \"motion\");\n    line.classList.toggle(\"moving\", isOn(entity) && glyphName === \"motion\");\n    word.textContent = !available(entity) ? \"Unavailable\" : isOn(entity) ? yes : `${no}${glyphName === \"motion\" ? ` ${ago(entity)}` : \"\"}`;\n  });\n  return line;\n}\n\nfunction group(title, lines) {\n  return lines.length ? h(\"article\", { class: \"card\" }, h(\"h2\", {}, title), h(\"ul\", { class: \"list\" }, ...lines)) : null;\n}\n\nfunction security() {\n  const status = h(\"div\", { class: \"status\" });\n  const cameras = all(\"camera\").sort((a, b) => nameOf(a).localeCompare(nameOf(b)));\n  const watched = [...binary(HAZARDS), ...binary(OPENINGS), ...all(\"lock\"), ...entrances()];\n  watch(watched, () => {\n    const found = alerts();\n    status.classList.toggle(\"alarmed\", found.length > 0);\n    status.replaceChildren(icon(found.length ? \"hazard\" : \"shield\"), h(\"div\", {},\n      h(\"strong\", {}, found.length ? (found.length === 1 ? \"1 thing to look at\" : `${found.length} things to look at`) : \"All secure\"),\n      h(\"span\", { class: \"muted\" }, found.length ? found.map(({ text }) => text).join(\", \") : \"Everything is closed and locked.\")));\n  });\n  const lines = [\n    group(\"Locks and entrances\", [...all(\"lock\"), ...entrances()].map(entry)),\n    group(\"Doors and windows\", binary(OPENINGS).map((e) => sensor(e, \"door\", \"Open\", \"Closed\"))),\n    group(\"Movement\", binary(MOVEMENT).map((e) => sensor(e, \"motion\", \"Now\", \"Last\"))),\n    group(\"Smoke and water\", binary(HAZARDS).map((e) => sensor(e, \"hazard\", \"Alarm\", \"Clear\"))),\n  ].filter(Boolean);\n  return [\n    ...(watched.length ? [status] : []),\n    ...(cameras.length ? [h(\"div\", { class: \"cameras\" }, ...cameras.map(camera))] : []),\n    h(\"div\", { class: \"groups\" }, ...lines),\n  ];\n}\n\n// ---- The whole page ----------------------------------------------------------------------------------\n\nfunction chips() {\n  const lights = all(\"light\");\n  const lit = h(\"span\", { class: \"chip\" });\n  watch(lights, () => {\n    const count = lights.filter(isOn).length;\n    lit.textContent = count === 0 ? \"All lights off\" : count === 1 ? \"1 light on\" : `${count} lights on`;\n  });\n  const guard = h(\"button\", { class: \"chip\", onclick: () => choose(\"security\", true) });\n  watch([...binary(HAZARDS), ...binary(OPENINGS), ...all(\"lock\"), ...entrances()], () => {\n    const count = alerts().length;\n    guard.textContent = count ? (count === 1 ? \"1 thing to look at\" : `${count} things to look at`) : \"All secure\";\n    guard.classList.toggle(\"warn\", count > 0);\n    $(\"badge\").hidden = !count;\n    $(\"badge\").textContent = count;\n  });\n  return [...(lights.length ? [lit] : []), guard];\n}\n\nfunction draw() {\n  watchers.clear();\n  $(\"chips\").replaceChildren(...chips());\n  $(\"climate\").replaceChildren(...all(\"climate\").map(thermostat));\n  $(\"playing\").replaceChildren(...all(\"media_player\").map(player));\n  const areas = [...home.areas].sort(byName);\n  $(\"rooms\").replaceChildren(...[...areas, { id: \"\", name: \"Elsewhere\" }].map(room).filter(Boolean));\n  $(\"security\").replaceChildren(...security());\n}\n\nconst TABS = [\"home\", \"security\"];\nfunction choose(name, focus) {\n  for (const tab of TABS) {\n    const chosen = tab === name;\n    $(`tab-${tab}`).setAttribute(\"aria-selected\", String(chosen));\n    $(`tab-${tab}`).tabIndex = chosen ? 0 : -1;\n    $(`panel-${tab}`).hidden = !chosen;\n  }\n  document.body.dataset.tab = name;\n  if (focus) $(`tab-${name}`).focus();\n  scrollTo(0, 0);\n  if (name === \"security\") refreshPictures();\n}\nfor (const tab of TABS) {\n  $(`tab-${tab}`).addEventListener(\"click\", () => choose(tab));\n  $(`tab-${tab}`).addEventListener(\"keydown\", (event) => {\n    if ([\"ArrowLeft\", \"ArrowRight\"].includes(event.key)) choose(TABS.find((other) => other !== tab), true);\n  });\n}\n\n$(\"viewer\").querySelector(\".close\").addEventListener(\"click\", () => $(\"viewer\").close());\n$(\"viewer\").addEventListener(\"click\", (event) => {\n  if (event.target === $(\"viewer\")) $(\"viewer\").close();\n});\n\nfunction tick() {\n  const now = new Date();\n  const hour = now.getHours();\n  $(\"greeting\").textContent = hour < 5 ? \"Good night\" : hour < 12 ? \"Good morning\" : hour < 18 ? \"Good afternoon\" : \"Good evening\";\n  $(\"clock\").textContent = now.toLocaleTimeString([], { hour: \"numeric\", minute: \"2-digit\" });\n  $(\"date\").textContent = now.toLocaleDateString([], { weekday: \"long\", day: \"numeric\", month: \"long\" });\n}\n\nasync function load() {\n  home = await irori.home();\n  states.clear();\n  for (const state of home.states) states.set(state.entity_id, state);\n  draw();\n  refreshPictures();\n}\n\nirori.on(\"state\", ({ entity_id, state }) => {\n  states.set(entity_id, state);\n  watchers.get(entity_id)?.forEach((redraw) => redraw());\n});\nirori.on(\"changed\", load);\n\ntick();\nchoose(\"home\");\nsetInterval(tick, 10_000);\n// Pictures, the lines and \"5 min ago\" grow old; the states don't.\nsetInterval(refreshPictures, 60_000);\nsetInterval(draw, 600_000);\nload().catch((error) => show(String(error.message ?? error)));\n",
+    "index.html": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n  <title>At a glance</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n  <script type=\"module\" src=\"app.js\"></script>\n</head>\n<body>\n  <header>\n    <div>\n      <p id=\"greeting\" class=\"greeting\"></p>\n      <h1 id=\"clock\" class=\"clock\">--:--</h1>\n      <p id=\"date\" class=\"date\"></p>\n    </div>\n    <div class=\"aside\">\n      <div id=\"chips\" class=\"chips\"></div>\n      <button class=\"ask\" data-irori-ask aria-label=\"Change this dashboard\">Change</button>\n    </div>\n  </header>\n\n  <p id=\"trouble\" class=\"trouble\" role=\"alert\" hidden></p>\n\n  <main>\n    <section id=\"panel-home\" role=\"tabpanel\" aria-labelledby=\"tab-home\">\n      <div id=\"climate\" class=\"climate\"></div>\n      <div id=\"playing\" class=\"playing\"></div>\n      <div id=\"rooms\" class=\"rooms\"></div>\n    </section>\n    <section id=\"panel-security\" role=\"tabpanel\" aria-labelledby=\"tab-security\" hidden>\n      <div id=\"security\"></div>\n    </section>\n  </main>\n\n  <nav class=\"bar\" role=\"tablist\" aria-label=\"Dashboard\">\n    <span class=\"thumb\" aria-hidden=\"true\"></span>\n    <button id=\"tab-home\" role=\"tab\" aria-controls=\"panel-home\" aria-selected=\"true\">\n      <svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 11l8-7 8 7v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM9.5 20v-6h5v6\"/></svg>\n      <span>Home</span>\n    </button>\n    <button id=\"tab-security\" role=\"tab\" aria-controls=\"panel-security\" aria-selected=\"false\" tabindex=\"-1\">\n      <svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 3l7.5 3v5.5c0 4.6-3.2 8-7.5 9.5-4.3-1.5-7.5-4.9-7.5-9.5V6zM9 12l2.2 2.2L15.2 10\"/></svg>\n      <span>Security</span>\n      <span id=\"badge\" class=\"badge\" hidden></span>\n    </button>\n  </nav>\n\n  <dialog id=\"viewer\" class=\"viewer\" aria-label=\"Camera\">\n    <img alt=\"\">\n    <button class=\"close\">Close</button>\n  </dialog>\n</body>\n</html>\n",
+    "style.css": "/* Irori's own colours come as variables, for a dark or a light dashboard alike. */\n:root { --glow: #ffb84d; --good: #6fb07f; --radius: 24px; }\n[data-theme=\"light\"] { --glow: #d98300; --good: #2f7d46; }\n* { box-sizing: border-box; }\n[hidden] { display: none !important; }\nbody {\n  margin: 0; min-height: 100vh; min-height: 100dvh;\n  padding: clamp(1.1rem, 3vw, 2.5rem) clamp(1rem, 3vw, 2.5rem) calc(7rem + env(safe-area-inset-bottom));\n  font: 16px/1.4 var(--sans, system-ui, sans-serif); color: var(--fg, #faf7f4);\n  background:\n    radial-gradient(70rem 36rem at 90% -12rem, color-mix(in srgb, var(--ember, #e8743b) 20%, transparent), transparent 70%) no-repeat,\n    var(--bg, #1c1714);\n}\nh1, h2, p, ul { margin: 0; padding: 0; }\nbutton { font: inherit; color: inherit; cursor: pointer; }\nbutton:disabled { cursor: default; }\n:focus-visible { outline: 2px solid var(--ember, #e8743b); outline-offset: 2px; }\n.muted { color: var(--muted, #a89e96); }\n.grow { flex: 1; min-width: 0; display: grid; }\n.row { display: flex; align-items: center; gap: .75rem; }\n.icon { width: 1.35rem; height: 1.35rem; flex: none; fill: none; stroke: currentColor;\n        stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }\n\nheader { display: flex; justify-content: space-between; align-items: end; gap: 1rem 2rem; flex-wrap: wrap; margin-bottom: 1.5rem; }\n.greeting { color: var(--muted, #a89e96); font-size: 1.05rem; }\n.clock { font-size: clamp(3rem, 9vw, 5.5rem); font-weight: 250; letter-spacing: -.045em; line-height: 1; font-variant-numeric: tabular-nums; }\n.date { font-size: 1.05rem; margin-top: .25rem; }\n.aside { display: flex; gap: .5rem; flex-wrap: wrap; }\n.chips { display: flex; gap: .5rem; flex-wrap: wrap; }\n.chip, .ask { padding: .5rem 1rem; border-radius: 999px; font-size: .95rem; color: inherit;\n              background: var(--card, #241e1a); border: 1px solid var(--line, #3a322d); }\n.chip.warn { color: var(--warn, #e8a05c); border-color: currentColor; }\n.ask { background: none; color: var(--muted, #a89e96); }\n\n.card { border-radius: var(--radius); padding: 1.1rem 1.2rem; background: var(--card, #241e1a); border: 1px solid var(--line, #3a322d); }\nh2 { font-size: 1.08rem; font-weight: 600; }\n\n/* Climate and what is playing */\n.climate, .playing { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); margin-bottom: 1rem; }\n.climate:empty, .playing:not(:has(> :not([hidden]))) { display: none; }\n.thermostat { position: relative; overflow: hidden; padding-bottom: 4rem; }\n.thermostat .row { justify-content: space-between; }\n.thermostat .now { font-size: 2.6rem; font-weight: 300; letter-spacing: -.03em; }\n.doing { font-size: .9rem; color: var(--muted, #a89e96); }\n.warm .doing { color: var(--ember, #e8743b); }\n.stepper { display: flex; align-items: center; gap: .3rem; padding: .25rem; border-radius: 999px; background: var(--sunk, #17120f); }\n.stepper button, .round { width: 2.75rem; height: 2.75rem; border: 0; border-radius: 50%; font-size: 1.35rem; background: var(--card, #241e1a); }\n.stepper button:active { background: var(--line, #3a322d); }\n.stepper button:disabled { opacity: .4; }\n.target { min-width: 3.6rem; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }\n.player { display: flex; align-items: center; gap: .9rem; }\n.player strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.round { background: var(--ember, #e8743b); color: #fff; display: grid; place-items: center; flex: none; }\n.solid { width: 1.35rem; fill: currentColor; }\n\n.spark { height: 3rem; }\n.spark svg { display: block; width: 100%; height: 100%; }\n.spark .line { fill: none; stroke: var(--ember, #e8743b); stroke-width: 1.8; vector-effect: non-scaling-stroke; stroke-linejoin: round; }\n.spark .area { fill: color-mix(in srgb, var(--ember, #e8743b) 14%, transparent); }\n.thermostat .spark { position: absolute; inset: auto 0 0; }\n\n/* Rooms: columns, so a short room doesn't leave a hole beside a tall one */\n.rooms { columns: 21rem; column-gap: 1rem; }\n.room { break-inside: avoid; margin-bottom: 1rem; transition: border-color .4s, box-shadow .4s; }\n.room.lit { border-color: color-mix(in srgb, var(--glow) 40%, var(--line, #3a322d));\n            box-shadow: 0 16px 44px -26px var(--glow); }\n.room h2 { flex: 1; }\n.reading { font-size: 1.3rem; font-weight: 350; font-variant-numeric: tabular-nums; }\n.reading small { color: var(--muted, #a89e96); font-size: .9rem; }\n.quiet { padding: .35rem .75rem; border: 0; border-radius: 999px; font-size: .85rem; background: var(--sunk, #17120f); color: var(--muted, #a89e96); position: relative; }\n/* Bigger under a finger than it looks. */\n.quiet::after { content: \"\"; position: absolute; inset: -.5rem -.2rem; }\n.room .spark { height: 2.25rem; margin-top: .5rem; opacity: .85; }\n.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.8rem, 1fr)); gap: .6rem; margin-top: .9rem; }\n.tile { display: flex; align-items: center; gap: .7rem; min-height: 4rem; padding: .7rem .8rem; text-align: left;\n        border: 1px solid transparent; border-radius: 18px; background: var(--sunk, #17120f); transition: background .3s, color .3s; }\n.tile .icon { color: var(--muted, #a89e96); transition: color .3s; }\n.tile .words { display: grid; min-width: 0; line-height: 1.25; }\n.tile .name { font-size: .93rem; font-weight: 500; overflow-wrap: anywhere; }\n.tile .muted { font-size: .83rem; }\n.tile:active { transform: scale(.98); }\n.tile:disabled { opacity: .45; }\n.tile[aria-pressed=\"true\"] { background: color-mix(in srgb, var(--glow) 18%, var(--card, #241e1a)); border-color: color-mix(in srgb, var(--glow) 35%, transparent); }\n.tile[aria-pressed=\"true\"] .icon { color: var(--glow); }\n\n/* Security */\n.status { display: flex; align-items: center; gap: 1rem; padding: 1.1rem 1.3rem; margin-bottom: 1rem; border-radius: var(--radius);\n          background: color-mix(in srgb, var(--good) 16%, var(--card, #241e1a)); }\n.status > div { display: grid; }\n.status strong { font-size: 1.15rem; }\n.status .icon { width: 2.1rem; height: 2.1rem; color: var(--good); }\n.status.alarmed { background: color-mix(in srgb, var(--warn, #e8a05c) 18%, var(--card, #241e1a)); }\n.status.alarmed .icon { color: var(--warn, #e8a05c); }\n.cameras { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); margin-bottom: 1rem; }\n.camera { position: relative; display: block; padding: 0; border: 0; border-radius: var(--radius); overflow: hidden; aspect-ratio: 16 / 9;\n          background: var(--sunk, #17120f); }\n.camera img { display: block; width: 100%; height: 100%; object-fit: cover; }\n/* One without a picture goes after those that have one. */\n.camera:disabled { order: 1; }\n.empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted, #a89e96); }\n.caption { position: absolute; inset: auto 0 0; display: flex; justify-content: space-between; align-items: center; padding: 1.8rem 1rem .8rem;\n           color: #fff; font-weight: 600; background: linear-gradient(transparent, rgb(0 0 0 / .65)); }\n.live { display: flex; align-items: center; gap: .4rem; font-size: .85rem; font-weight: 500; }\n.live::before { content: \"\"; width: .55rem; height: .55rem; border-radius: 50%; background: #ff5a4f; }\n.groups { columns: 21rem; column-gap: 1rem; }\n.groups .card { break-inside: avoid; margin-bottom: 1rem; }\n.list { list-style: none; margin-top: .4rem; }\n.list li { display: flex; align-items: center; gap: .9rem; min-height: 3.7rem; padding: .5rem 0; }\n.list li + li { border-top: 1px solid var(--line, #3a322d); }\n.list strong { font-weight: 500; }\n.list .muted { font-size: .88rem; }\n.glyph { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; flex: none; border-radius: 50%; background: var(--sunk, #17120f); color: var(--muted, #a89e96); }\n.open .glyph { color: var(--warn, #e8a05c); background: color-mix(in srgb, var(--warn, #e8a05c) 18%, transparent); }\n.moving .glyph { color: var(--ember, #e8743b); background: color-mix(in srgb, var(--ember, #e8743b) 18%, transparent); }\n.act { min-height: 2.75rem; min-width: 5.5rem; padding: 0 1rem; border: 1px solid var(--line, #3a322d); border-radius: 999px; background: none; font-size: .93rem; }\n.act:disabled { opacity: .45; }\n.act.sure { color: #fff; background: var(--ember, #e8743b); border-color: transparent; }\n\n.viewer { width: min(96vw, 72rem); padding: 0; border: 0; border-radius: var(--radius); overflow: hidden; background: #000; }\n.viewer::backdrop { background: rgb(0 0 0 / .8); }\n.viewer img { display: block; width: 100%; }\n.viewer .close { position: absolute; top: .8rem; right: .8rem; min-height: 2.75rem; padding: 0 1.1rem; border: 0; border-radius: 999px; color: #fff; background: rgb(0 0 0 / .6); }\n\n/* The bar */\n.bar { position: fixed; z-index: 5; left: 50%; bottom: calc(1rem + env(safe-area-inset-bottom)); transform: translateX(-50%);\n       display: grid; grid-template-columns: 1fr 1fr; width: min(21rem, calc(100vw - 2rem)); padding: .35rem; border-radius: 999px;\n       border: 1px solid var(--line, #3a322d); background: color-mix(in srgb, var(--card, #241e1a) 86%, transparent);\n       backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 14px 40px -12px rgb(0 0 0 / .55); }\n.bar button { position: relative; display: flex; align-items: center; justify-content: center; gap: .55rem; min-height: 3rem; border: 0; border-radius: 999px;\n              background: none; font-weight: 550; color: var(--muted, #a89e96); transition: color .25s; }\n.bar svg { width: 1.35rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }\n.bar [aria-selected=\"true\"] { color: #fff; }\n.thumb { position: absolute; top: .35rem; bottom: .35rem; left: .35rem; width: calc(50% - .35rem); border-radius: 999px;\n         background: var(--ember, #e8743b); transition: transform .3s cubic-bezier(.3, .9, .3, 1); }\n[data-tab=\"security\"] .thumb { transform: translateX(100%); }\n.badge { min-width: 1.3rem; padding: 0 .35rem; border-radius: 999px; font-size: .8rem; line-height: 1.3rem; background: var(--warn, #e8a05c); color: #1c1714; }\n.trouble { margin-bottom: 1rem; padding: .8rem 1rem; border-radius: 16px; color: var(--error, #e07a4d); border: 1px solid currentColor; }\n\n@media (max-width: 40rem) {\n  header { margin-bottom: 1.1rem; }\n  .player { padding: .7rem 1rem; }\n  .climate, .playing { gap: .75rem; margin-bottom: .75rem; }\n  .clock { font-size: 3.4rem; }\n  .rooms, .groups { columns: 1; }\n  /* Two beside each other, so the locks aren't a long way down. */\n  .cameras { grid-template-columns: 1fr 1fr; gap: .6rem; }\n  .camera { border-radius: 18px; aspect-ratio: 4 / 3; }\n  .caption { padding: 1.4rem .7rem .55rem; font-size: .85rem; text-align: left; }\n  .live { font-size: 0; }\n  .tiles { grid-template-columns: 1fr 1fr; }\n}\n[data-motion=\"off\"] *, [data-motion=\"off\"] { transition: none !important; }\n"
    },
    "version": 0
   },
@@ -4592,11 +4598,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:11.729149Z",
-    "last_updated": "2026-12-23T02:13:11.729149Z",
-    "last_reported": "2026-12-23T02:13:11.729149Z",
+    "last_changed": "2026-12-23T03:25:05.411475Z",
+    "last_updated": "2026-12-23T03:25:05.411475Z",
+    "last_reported": "2026-12-23T03:25:05.411475Z",
     "context": {
-     "id": "01MAGAS2DHNSQ68EMN9R9GYKZF",
+     "id": "01MAGEWQ034PMP1RC6N0Z2M1C3",
      "origin": {
       "type": "device",
       "protocol": "zigbee"
@@ -4610,11 +4616,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:36.824066Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:30.524739Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4628,11 +4634,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:30.839634Z",
-    "last_updated": "2026-12-23T02:13:30.839634Z",
-    "last_reported": "2026-12-23T02:13:36.824356Z",
+    "last_changed": "2026-12-23T03:25:24.523787Z",
+    "last_updated": "2026-12-23T03:25:24.523787Z",
+    "last_reported": "2026-12-23T03:25:30.524945Z",
     "context": {
-     "id": "01MAGASN2QHMAENDX9TRYCRT69",
+     "id": "01MAGEX9NBD2KB572XDXQYE1FW",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4646,11 +4652,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:30.839716Z",
-    "last_updated": "2026-12-23T02:13:30.839716Z",
-    "last_reported": "2026-12-23T02:13:36.824912Z",
+    "last_changed": "2026-12-23T03:25:24.523955Z",
+    "last_updated": "2026-12-23T03:25:24.523955Z",
+    "last_reported": "2026-12-23T03:25:30.525055Z",
     "context": {
-     "id": "01MAGASN2Q6DZAGNB5ZRPRACRZ",
+     "id": "01MAGEX9NBT5CV4R9SGETP5AG3",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4664,11 +4670,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:30.839856Z",
-    "last_updated": "2026-12-23T02:13:30.839856Z",
-    "last_reported": "2026-12-23T02:13:36.82513Z",
+    "last_changed": "2026-12-23T03:25:24.524041Z",
+    "last_updated": "2026-12-23T03:25:24.524041Z",
+    "last_reported": "2026-12-23T03:25:30.525175Z",
     "context": {
-     "id": "01MAGASN2QJM06M5YMEB2KEXZX",
+     "id": "01MAGEX9NC0VKWV5QXDV6K3YQ8",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4682,11 +4688,11 @@
      "kind": "binary_sensor",
      "on": true
     },
-    "last_changed": "2026-12-23T02:13:36.823973Z",
-    "last_updated": "2026-12-23T02:13:36.823973Z",
-    "last_reported": "2026-12-23T02:13:36.823973Z",
+    "last_changed": "2026-12-23T03:25:30.524544Z",
+    "last_updated": "2026-12-23T03:25:30.524544Z",
+    "last_reported": "2026-12-23T03:25:30.524544Z",
     "context": {
-     "id": "01MAGASTXQBCXX7KAF7EG11BGV",
+     "id": "01MAGEXFGWRBKH2G8YKEP80YY4",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4700,11 +4706,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -4718,11 +4724,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -4736,11 +4742,11 @@
      "kind": "binary_sensor",
      "on": true
     },
-    "last_changed": "2026-12-23T02:13:11.584209Z",
-    "last_updated": "2026-12-23T02:13:11.584209Z",
-    "last_reported": "2026-12-23T02:13:11.584209Z",
+    "last_changed": "2026-12-23T03:25:05.311515Z",
+    "last_updated": "2026-12-23T03:25:05.311515Z",
+    "last_reported": "2026-12-23T03:25:05.311515Z",
     "context": {
-     "id": "01MAGAS290RGBM1WNPCVHNWGRS",
+     "id": "01MAGEWPWZZ0BWPSH34GZC0K6K",
      "origin": {
       "type": "device",
       "protocol": "esphome"
@@ -4754,11 +4760,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:32.824221Z",
-    "last_updated": "2026-12-23T02:13:32.824221Z",
-    "last_reported": "2026-12-23T02:13:36.826097Z",
+    "last_changed": "2026-12-23T03:25:26.526679Z",
+    "last_updated": "2026-12-23T03:25:26.526679Z",
+    "last_reported": "2026-12-23T03:25:30.525577Z",
     "context": {
-     "id": "01MAGASQ0R74D7EZ4YZAJ6YD4W",
+     "id": "01MAGEXBKYCHZPVE14GQ86TJ2C",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4772,11 +4778,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:32.824344Z",
-    "last_updated": "2026-12-23T02:13:32.824344Z",
-    "last_reported": "2026-12-23T02:13:36.826326Z",
+    "last_changed": "2026-12-23T03:25:26.526967Z",
+    "last_updated": "2026-12-23T03:25:26.526967Z",
+    "last_reported": "2026-12-23T03:25:30.525708Z",
     "context": {
-     "id": "01MAGASQ0RRFPSGETNDPZFNAJH",
+     "id": "01MAGEXBKYYT67DZ7ZGSAQWNA1",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4790,11 +4796,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:32.824682Z",
-    "last_updated": "2026-12-23T02:13:32.824682Z",
-    "last_reported": "2026-12-23T02:13:32.824682Z",
+    "last_changed": "2026-12-23T03:25:26.527749Z",
+    "last_updated": "2026-12-23T03:25:26.527749Z",
+    "last_reported": "2026-12-23T03:25:26.527749Z",
     "context": {
-     "id": "01MAGASQ0R8P3GWHN0807QQPDJ",
+     "id": "01MAGEXBKZQMM9KGDHDXESF7F9",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4808,11 +4814,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:36.82685Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:30.526059Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4826,11 +4832,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:20.825892Z",
-    "last_updated": "2026-12-23T02:13:20.825892Z",
-    "last_reported": "2026-12-23T02:13:20.825892Z",
+    "last_changed": "2026-12-23T03:25:14.524975Z",
+    "last_updated": "2026-12-23T03:25:14.524975Z",
+    "last_reported": "2026-12-23T03:25:14.524975Z",
     "context": {
-     "id": "01MAGASB9SER7P531BXMW28QN0",
+     "id": "01MAGEWZWWE911EKQJ62RBQB5D",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4844,11 +4850,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4862,11 +4868,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:30.841288Z",
-    "last_updated": "2026-12-23T02:13:30.841288Z",
-    "last_reported": "2026-12-23T02:13:30.841288Z",
+    "last_changed": "2026-12-23T03:25:24.525614Z",
+    "last_updated": "2026-12-23T03:25:24.525614Z",
+    "last_reported": "2026-12-23T03:25:24.525614Z",
     "context": {
-     "id": "01MAGASN2SMVHN7TR8DNHKVEM1",
+     "id": "01MAGEX9NDDVQP4MYVXHS17XSH",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4880,11 +4886,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:36.828341Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:30.528293Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4898,11 +4904,11 @@
      "kind": "binary_sensor",
      "on": true
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:36.828614Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:30.528449Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4916,11 +4922,11 @@
      "kind": "binary_sensor",
      "on": true
     },
-    "last_changed": "2026-12-23T02:13:36.828791Z",
-    "last_updated": "2026-12-23T02:13:36.828791Z",
-    "last_reported": "2026-12-23T02:13:36.828791Z",
+    "last_changed": "2026-12-23T03:25:30.528751Z",
+    "last_updated": "2026-12-23T03:25:30.528751Z",
+    "last_reported": "2026-12-23T03:25:30.528751Z",
     "context": {
-     "id": "01MAGASTXWDNFE8FNNDSBDJ7Y8",
+     "id": "01MAGEXFH09Y06W28Q4XPV068Q",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -4934,11 +4940,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:11.729149Z",
-    "last_updated": "2026-12-23T02:13:11.729149Z",
-    "last_reported": "2026-12-23T02:13:11.729149Z",
+    "last_changed": "2026-12-23T03:25:05.411475Z",
+    "last_updated": "2026-12-23T03:25:05.411475Z",
+    "last_reported": "2026-12-23T03:25:05.411475Z",
     "context": {
-     "id": "01MAGAS2DHNSQ68EMN9R9GYKZF",
+     "id": "01MAGEWQ034PMP1RC6N0Z2M1C3",
      "origin": {
       "type": "device",
       "protocol": "zigbee"
@@ -4952,11 +4958,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:11.65175Z",
-    "last_updated": "2026-12-23T02:13:11.65175Z",
-    "last_reported": "2026-12-23T02:13:11.65175Z",
+    "last_changed": "2026-12-23T03:25:05.360835Z",
+    "last_updated": "2026-12-23T03:25:05.360835Z",
+    "last_reported": "2026-12-23T03:25:05.360835Z",
     "context": {
-     "id": "01MAGAS2B3ZYN3P9E9VDTZHP6Y",
+     "id": "01MAGEWPYGCB5B5H32JJ4QF6GV",
      "origin": {
       "type": "device",
       "protocol": "onvif"
@@ -4970,11 +4976,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:11.65175Z",
-    "last_updated": "2026-12-23T02:13:11.65175Z",
-    "last_reported": "2026-12-23T02:13:11.65175Z",
+    "last_changed": "2026-12-23T03:25:05.360835Z",
+    "last_updated": "2026-12-23T03:25:05.360835Z",
+    "last_reported": "2026-12-23T03:25:05.360835Z",
     "context": {
-     "id": "01MAGAS2B3ZYN3P9E9VDTZHP6Y",
+     "id": "01MAGEWPYGCB5B5H32JJ4QF6GV",
      "origin": {
       "type": "device",
       "protocol": "onvif"
@@ -4988,11 +4994,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -5006,11 +5012,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -5024,11 +5030,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -5042,11 +5048,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5060,11 +5066,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:11.688309Z",
-    "last_updated": "2026-12-23T02:13:11.688309Z",
-    "last_reported": "2026-12-23T02:13:11.688309Z",
+    "last_changed": "2026-12-23T03:25:05.385557Z",
+    "last_updated": "2026-12-23T03:25:05.385557Z",
+    "last_reported": "2026-12-23T03:25:05.385557Z",
     "context": {
-     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
+     "id": "01MAGEWPZ9Z1TKMCRBTH6GB59A",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -5078,11 +5084,11 @@
      "kind": "binary_sensor",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:36.827565Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:30.527357Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5093,11 +5099,11 @@
     "entity_id": "button.petkit_10001_serve",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "system"
      }
@@ -5107,11 +5113,11 @@
     "entity_id": "button.petkit_20001_clean",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "system"
      }
@@ -5121,11 +5127,11 @@
     "entity_id": "button.petkit_20001_dump_litter",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "system"
      }
@@ -5135,11 +5141,11 @@
     "entity_id": "button.petkit_20001_level_litter",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "system"
      }
@@ -5149,11 +5155,11 @@
     "entity_id": "button.petkit_20001_pause",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "system"
      }
@@ -5163,11 +5169,11 @@
     "entity_id": "button.petkit_20001_resume",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "system"
      }
@@ -5177,11 +5183,11 @@
     "entity_id": "button.petkit_20001_stop",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "system"
      }
@@ -5191,11 +5197,11 @@
     "entity_id": "button.smoke_detector_test",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "system"
      }
@@ -5209,11 +5215,11 @@
      "state": "recording",
      "motion_detection": true
     },
-    "last_changed": "2026-12-23T02:13:36.82373Z",
-    "last_updated": "2026-12-23T02:13:36.82373Z",
-    "last_reported": "2026-12-23T02:13:36.82373Z",
+    "last_changed": "2026-12-23T03:25:30.5243Z",
+    "last_updated": "2026-12-23T03:25:30.5243Z",
+    "last_reported": "2026-12-23T03:25:30.5243Z",
     "context": {
-     "id": "01MAGASTXQZCXSWFYJMDGZKA2Y",
+     "id": "01MAGEXFGWV4T3T79H4NSWD9RH",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5228,11 +5234,11 @@
      "state": "idle",
      "motion_detection": true
     },
-    "last_changed": "2026-12-23T02:13:32.82462Z",
-    "last_updated": "2026-12-23T02:13:32.82462Z",
-    "last_reported": "2026-12-23T02:13:32.82462Z",
+    "last_changed": "2026-12-23T03:25:26.527506Z",
+    "last_updated": "2026-12-23T03:25:26.527506Z",
+    "last_reported": "2026-12-23T03:25:26.527506Z",
     "context": {
-     "id": "01MAGASQ0R85TCQV510XJVRDDM",
+     "id": "01MAGEXBKZ2VY32GGPBSWW0V0D",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5247,11 +5253,11 @@
      "state": "idle",
      "motion_detection": true
     },
-    "last_changed": "2026-12-23T02:13:20.825751Z",
-    "last_updated": "2026-12-23T02:13:20.825751Z",
-    "last_reported": "2026-12-23T02:13:20.825751Z",
+    "last_changed": "2026-12-23T03:25:14.524934Z",
+    "last_updated": "2026-12-23T03:25:14.524934Z",
+    "last_reported": "2026-12-23T03:25:14.524934Z",
     "context": {
-     "id": "01MAGASB9S42FDAEBV0Y8F2V95",
+     "id": "01MAGEWZWW5TF4SX2M21Z48HTY",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5266,11 +5272,11 @@
      "state": "idle",
      "motion_detection": true
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5285,11 +5291,11 @@
      "state": "idle",
      "motion_detection": true
     },
-    "last_changed": "2026-12-23T02:13:30.841242Z",
-    "last_updated": "2026-12-23T02:13:30.841242Z",
-    "last_reported": "2026-12-23T02:13:30.841242Z",
+    "last_changed": "2026-12-23T03:25:24.525576Z",
+    "last_updated": "2026-12-23T03:25:24.525576Z",
+    "last_reported": "2026-12-23T03:25:24.525576Z",
     "context": {
-     "id": "01MAGASN2SFHN14ZFX15HSNQRC",
+     "id": "01MAGEX9NDQSWSF2230S305G5Q",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5313,11 +5319,11 @@
       }
      ]
     },
-    "last_changed": "2026-12-23T02:13:11.65175Z",
-    "last_updated": "2026-12-23T02:13:11.65175Z",
-    "last_reported": "2026-12-23T02:13:11.65175Z",
+    "last_changed": "2026-12-23T03:25:05.360835Z",
+    "last_updated": "2026-12-23T03:25:05.360835Z",
+    "last_reported": "2026-12-23T03:25:05.360835Z",
     "context": {
-     "id": "01MAGAS2B3ZYN3P9E9VDTZHP6Y",
+     "id": "01MAGEWPYGCB5B5H32JJ4QF6GV",
      "origin": {
       "type": "device",
       "protocol": "onvif"
@@ -5333,11 +5339,11 @@
      "current_temperature": 19.5,
      "target_temperature": 21
     },
-    "last_changed": "2026-12-23T02:13:11.618082Z",
-    "last_updated": "2026-12-23T02:13:11.618082Z",
-    "last_reported": "2026-12-23T02:13:11.618082Z",
+    "last_changed": "2026-12-23T03:25:05.337528Z",
+    "last_updated": "2026-12-23T03:25:05.337528Z",
+    "last_reported": "2026-12-23T03:25:05.337528Z",
     "context": {
-     "id": "01MAGAS2A26246DFD0CG6ECJKP",
+     "id": "01MAGEWPXSDZDV75H5QVST49X2",
      "origin": {
       "type": "device",
       "protocol": "matter"
@@ -5355,11 +5361,11 @@
      "target_temperature": 21,
      "preset_mode": "comfort"
     },
-    "last_changed": "2026-12-23T02:13:36.827681Z",
-    "last_updated": "2026-12-23T02:13:36.827681Z",
-    "last_reported": "2026-12-23T02:13:36.827681Z",
+    "last_changed": "2026-12-23T03:25:30.527726Z",
+    "last_updated": "2026-12-23T03:25:30.527726Z",
+    "last_reported": "2026-12-23T03:25:30.527726Z",
     "context": {
-     "id": "01MAGASTXVDPX62TJAH4B4XG0Q",
+     "id": "01MAGEXFGZTZK6ZZQPJDNVZT3T",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5374,11 +5380,11 @@
      "state": "closed",
      "position": 0
     },
-    "last_changed": "2026-12-23T02:13:11.600737Z",
-    "last_updated": "2026-12-23T02:13:11.600737Z",
-    "last_reported": "2026-12-23T02:13:11.600737Z",
+    "last_changed": "2026-12-23T03:25:05.324533Z",
+    "last_updated": "2026-12-23T03:25:05.324533Z",
+    "last_reported": "2026-12-23T03:25:05.324533Z",
     "context": {
-     "id": "01MAGAS29GC0VKPCC1P66NHDWA",
+     "id": "01MAGEWPXCDDN4FEW0QN7MEYC5",
      "origin": {
       "type": "device",
       "protocol": "homeassistant"
@@ -5393,11 +5399,11 @@
      "state": "closed",
      "position": 0
     },
-    "last_changed": "2026-12-23T02:13:36.82678Z",
-    "last_updated": "2026-12-23T02:13:36.82678Z",
-    "last_reported": "2026-12-23T02:13:36.82678Z",
+    "last_changed": "2026-12-23T03:25:30.525993Z",
+    "last_updated": "2026-12-23T03:25:30.525993Z",
+    "last_reported": "2026-12-23T03:25:30.525993Z",
     "context": {
-     "id": "01MAGASTXT6E43BG1ZHQ92BV20",
+     "id": "01MAGEXFGX3A73B00Y8A204WWH",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5412,11 +5418,11 @@
      "state": "open",
      "position": 100
     },
-    "last_changed": "2026-12-23T02:13:11.688309Z",
-    "last_updated": "2026-12-23T02:13:11.688309Z",
-    "last_reported": "2026-12-23T02:13:11.688309Z",
+    "last_changed": "2026-12-23T03:25:05.385557Z",
+    "last_updated": "2026-12-23T03:25:05.385557Z",
+    "last_reported": "2026-12-23T03:25:05.385557Z",
     "context": {
-     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
+     "id": "01MAGEWPZ9Z1TKMCRBTH6GB59A",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -5427,11 +5433,11 @@
     "entity_id": "event.doorbell_ring",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "system"
      }
@@ -5447,11 +5453,11 @@
      "color_mode": "color_temp",
      "color_temp_kelvin": 2703
     },
-    "last_changed": "2026-12-23T02:13:11.584209Z",
-    "last_updated": "2026-12-23T02:13:11.584209Z",
-    "last_reported": "2026-12-23T02:13:11.584209Z",
+    "last_changed": "2026-12-23T03:25:05.311515Z",
+    "last_updated": "2026-12-23T03:25:05.311515Z",
+    "last_reported": "2026-12-23T03:25:05.311515Z",
     "context": {
-     "id": "01MAGAS290RGBM1WNPCVHNWGRS",
+     "id": "01MAGEWPWZZ0BWPSH34GZC0K6K",
      "origin": {
       "type": "device",
       "protocol": "esphome"
@@ -5466,11 +5472,11 @@
      "on": false,
      "brightness": 180
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5484,11 +5490,11 @@
      "kind": "light",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5503,12 +5509,12 @@
      "on": true,
      "brightness": 180
     },
-    "last_changed": "2026-12-23T02:13:35.059206Z",
-    "last_updated": "2026-12-23T02:13:35.059206Z",
-    "last_reported": "2026-12-23T02:13:35.059206Z",
+    "last_changed": "2026-12-23T03:25:29.242194Z",
+    "last_updated": "2026-12-23T03:25:29.242194Z",
+    "last_reported": "2026-12-23T03:25:29.242194Z",
     "context": {
-     "id": "01MAGASS6KP7Y3VQ2YNVS2VZJA",
-     "parent_id": "01MAGASS6J96QKTK3430KD8WPD",
+     "id": "01MAGEXE8T2D09C46F1JC4923F",
+     "parent_id": "01MAGEXE8SCRH61H1BM502RX1K",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5525,11 +5531,11 @@
      "color_mode": "color_temp",
      "color_temp_kelvin": 2702
     },
-    "last_changed": "2026-12-23T02:13:11.729149Z",
-    "last_updated": "2026-12-23T02:13:11.729149Z",
-    "last_reported": "2026-12-23T02:13:11.729149Z",
+    "last_changed": "2026-12-23T03:25:05.411475Z",
+    "last_updated": "2026-12-23T03:25:05.411475Z",
+    "last_reported": "2026-12-23T03:25:05.411475Z",
     "context": {
-     "id": "01MAGAS2DHNSQ68EMN9R9GYKZF",
+     "id": "01MAGEWQ034PMP1RC6N0Z2M1C3",
      "origin": {
       "type": "device",
       "protocol": "zigbee"
@@ -5543,11 +5549,11 @@
      "kind": "light",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5564,12 +5570,12 @@
      "color_mode": "color_temp",
      "color_temp_kelvin": 2700
     },
-    "last_changed": "2026-12-23T02:13:35.057481Z",
-    "last_updated": "2026-12-23T02:13:35.057481Z",
-    "last_reported": "2026-12-23T02:13:35.057481Z",
+    "last_changed": "2026-12-23T03:25:29.240842Z",
+    "last_updated": "2026-12-23T03:25:29.240842Z",
+    "last_reported": "2026-12-23T03:25:29.240842Z",
     "context": {
-     "id": "01MAGASS6HKFAQWGJ87E9S07Z8",
-     "parent_id": "01MAGASS6G4Y5Z777DQ0RHDZ4G",
+     "id": "01MAGEXE8RGN78SY1CFJH0WGHP",
+     "parent_id": "01MAGEXE8QSW8GZ33WEQEVD9HP",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5584,11 +5590,11 @@
      "on": false,
      "brightness": 180
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5604,11 +5610,11 @@
      "color_mode": "color_temp",
      "color_temp_kelvin": 2703
     },
-    "last_changed": "2026-12-23T02:13:11.618082Z",
-    "last_updated": "2026-12-23T02:13:11.618082Z",
-    "last_reported": "2026-12-23T02:13:11.618082Z",
+    "last_changed": "2026-12-23T03:25:05.337528Z",
+    "last_updated": "2026-12-23T03:25:05.337528Z",
+    "last_reported": "2026-12-23T03:25:05.337528Z",
     "context": {
-     "id": "01MAGAS2A26246DFD0CG6ECJKP",
+     "id": "01MAGEWPXSDZDV75H5QVST49X2",
      "origin": {
       "type": "device",
       "protocol": "matter"
@@ -5624,11 +5630,11 @@
      "brightness": 160,
      "color_temp_kelvin": 2700
     },
-    "last_changed": "2026-12-23T02:13:11.600737Z",
-    "last_updated": "2026-12-23T02:13:11.600737Z",
-    "last_reported": "2026-12-23T02:13:11.600737Z",
+    "last_changed": "2026-12-23T03:25:05.324533Z",
+    "last_updated": "2026-12-23T03:25:05.324533Z",
+    "last_reported": "2026-12-23T03:25:05.324533Z",
     "context": {
-     "id": "01MAGAS29GC0VKPCC1P66NHDWA",
+     "id": "01MAGEWPXCDDN4FEW0QN7MEYC5",
      "origin": {
       "type": "device",
       "protocol": "homeassistant"
@@ -5642,12 +5648,12 @@
      "kind": "lock",
      "state": "locked"
     },
-    "last_changed": "2026-12-23T02:13:37.173457Z",
-    "last_updated": "2026-12-23T02:13:37.173457Z",
-    "last_reported": "2026-12-23T02:13:37.173457Z",
+    "last_changed": "2026-12-23T03:25:30.834408Z",
+    "last_updated": "2026-12-23T03:25:30.834408Z",
+    "last_reported": "2026-12-23T03:25:30.834408Z",
     "context": {
-     "id": "01MAGASV8N0T87CBQH7NN5RTR2",
-     "parent_id": "01MAGASV8M36D5TKYEEJCZ4PD0",
+     "id": "01MAGEXFTJ87XEDKMA7YNPSRAK",
+     "parent_id": "01MAGEXFTH2QNZ38RC439G1ETR",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5661,11 +5667,11 @@
      "kind": "lock",
      "state": "locked"
     },
-    "last_changed": "2026-12-23T02:13:11.618082Z",
-    "last_updated": "2026-12-23T02:13:11.618082Z",
-    "last_reported": "2026-12-23T02:13:11.618082Z",
+    "last_changed": "2026-12-23T03:25:05.337528Z",
+    "last_updated": "2026-12-23T03:25:05.337528Z",
+    "last_reported": "2026-12-23T03:25:05.337528Z",
     "context": {
-     "id": "01MAGAS2A26246DFD0CG6ECJKP",
+     "id": "01MAGEWPXSDZDV75H5QVST49X2",
      "origin": {
       "type": "device",
       "protocol": "matter"
@@ -5685,11 +5691,11 @@
      "content_type": "video",
      "position": 1
     },
-    "last_changed": "2026-12-23T02:13:11.549351Z",
-    "last_updated": "2026-12-23T02:13:11.549351Z",
-    "last_reported": "2026-12-23T02:13:11.549351Z",
+    "last_changed": "2026-12-23T03:25:05.286645Z",
+    "last_updated": "2026-12-23T03:25:05.286645Z",
+    "last_reported": "2026-12-23T03:25:05.286645Z",
     "context": {
-     "id": "01MAGAS27XYTBB5ZGREZBZX49C",
+     "id": "01MAGEWPW6CH7Q1YPEDE1XAHED",
      "origin": {
       "type": "device",
       "protocol": "cast"
@@ -5705,11 +5711,11 @@
      "volume": 20,
      "muted": false
     },
-    "last_changed": "2026-12-23T02:13:11.549351Z",
-    "last_updated": "2026-12-23T02:13:11.549351Z",
-    "last_reported": "2026-12-23T02:13:11.549351Z",
+    "last_changed": "2026-12-23T03:25:05.286645Z",
+    "last_updated": "2026-12-23T03:25:05.286645Z",
+    "last_reported": "2026-12-23T03:25:05.286645Z",
     "context": {
-     "id": "01MAGAS27XYTBB5ZGREZBZX49C",
+     "id": "01MAGEWPW6CH7Q1YPEDE1XAHED",
      "origin": {
       "type": "device",
       "protocol": "cast"
@@ -5726,11 +5732,11 @@
      "muted": false,
      "title": "The evening news"
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:37.193698Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:30.850553Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5744,11 +5750,11 @@
      "kind": "number",
      "value": 70
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5762,11 +5768,11 @@
      "kind": "number",
      "value": 50
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5780,11 +5786,11 @@
      "kind": "number",
      "value": 41
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -5798,11 +5804,11 @@
      "kind": "number",
      "value": 60
     },
-    "last_changed": "2026-12-23T02:13:11.584209Z",
-    "last_updated": "2026-12-23T02:13:11.584209Z",
-    "last_reported": "2026-12-23T02:13:11.584209Z",
+    "last_changed": "2026-12-23T03:25:05.311515Z",
+    "last_updated": "2026-12-23T03:25:05.311515Z",
+    "last_reported": "2026-12-23T03:25:05.311515Z",
     "context": {
-     "id": "01MAGAS290RGBM1WNPCVHNWGRS",
+     "id": "01MAGEWPWZZ0BWPSH34GZC0K6K",
      "origin": {
       "type": "device",
       "protocol": "esphome"
@@ -5816,11 +5822,11 @@
      "kind": "number",
      "value": 30
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5834,11 +5840,11 @@
      "kind": "number",
      "value": 10
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -5852,11 +5858,11 @@
      "kind": "select",
      "option": "co2"
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5870,11 +5876,11 @@
      "kind": "select",
      "option": "Ding-dong"
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -5888,11 +5894,11 @@
      "kind": "select",
      "option": "Previous"
     },
-    "last_changed": "2026-12-23T02:13:11.618082Z",
-    "last_updated": "2026-12-23T02:13:11.618082Z",
-    "last_reported": "2026-12-23T02:13:11.618082Z",
+    "last_changed": "2026-12-23T03:25:05.337528Z",
+    "last_updated": "2026-12-23T03:25:05.337528Z",
+    "last_reported": "2026-12-23T03:25:05.337528Z",
     "context": {
-     "id": "01MAGAS2A26246DFD0CG6ECJKP",
+     "id": "01MAGEWPXSDZDV75H5QVST49X2",
      "origin": {
       "type": "device",
       "protocol": "matter"
@@ -5906,11 +5912,11 @@
      "kind": "sensor",
      "value": 612
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5924,11 +5930,11 @@
      "kind": "sensor",
      "value": 43
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5942,11 +5948,11 @@
      "kind": "sensor",
      "value": 43
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5960,11 +5966,11 @@
      "kind": "sensor",
      "value": 1
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5978,11 +5984,11 @@
      "kind": "sensor",
      "value": 442
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -5996,11 +6002,11 @@
      "kind": "sensor",
      "value": 3
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -6014,11 +6020,11 @@
      "kind": "sensor",
      "value": 8
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -6032,11 +6038,11 @@
      "kind": "sensor",
      "value": 7
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -6050,11 +6056,11 @@
      "kind": "sensor",
      "value": 6.4
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -6068,11 +6074,11 @@
      "kind": "sensor",
      "value": -52
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -6086,11 +6092,11 @@
      "kind": "sensor",
      "value": 21.87
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -6104,11 +6110,11 @@
      "kind": "sensor",
      "value": 21.87
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -6122,11 +6128,11 @@
      "kind": "sensor",
      "value": 100
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -6140,11 +6146,11 @@
      "kind": "sensor",
      "value": "printing"
     },
-    "last_changed": "2026-12-23T02:13:11.532163Z",
-    "last_updated": "2026-12-23T02:13:11.532163Z",
-    "last_reported": "2026-12-23T02:13:11.532163Z",
+    "last_changed": "2026-12-23T03:25:05.272606Z",
+    "last_updated": "2026-12-23T03:25:05.272606Z",
+    "last_reported": "2026-12-23T03:25:05.272606Z",
     "context": {
-     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
+     "id": "01MAGEWPVRE1YZM555PBVGBPAA",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6158,11 +6164,11 @@
      "kind": "sensor",
      "value": 60
     },
-    "last_changed": "2026-12-23T02:13:11.532163Z",
-    "last_updated": "2026-12-23T02:13:11.532163Z",
-    "last_reported": "2026-12-23T02:13:11.532163Z",
+    "last_changed": "2026-12-23T03:25:05.272606Z",
+    "last_updated": "2026-12-23T03:25:05.272606Z",
+    "last_reported": "2026-12-23T03:25:05.272606Z",
     "context": {
-     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
+     "id": "01MAGEWPVRE1YZM555PBVGBPAA",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6180,11 +6186,11 @@
      "color": "#C2552D",
      "remaining_percent": 80
     },
-    "last_changed": "2026-12-23T02:13:11.532163Z",
-    "last_updated": "2026-12-23T02:13:11.532163Z",
-    "last_reported": "2026-12-23T02:13:11.532163Z",
+    "last_changed": "2026-12-23T03:25:05.272606Z",
+    "last_updated": "2026-12-23T03:25:05.272606Z",
+    "last_reported": "2026-12-23T03:25:05.272606Z",
     "context": {
-     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
+     "id": "01MAGEWPVRE1YZM555PBVGBPAA",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6202,11 +6208,11 @@
      "color": "#FFFFFF",
      "remaining_percent": 35
     },
-    "last_changed": "2026-12-23T02:13:11.532163Z",
-    "last_updated": "2026-12-23T02:13:11.532163Z",
-    "last_reported": "2026-12-23T02:13:11.532163Z",
+    "last_changed": "2026-12-23T03:25:05.272606Z",
+    "last_updated": "2026-12-23T03:25:05.272606Z",
+    "last_reported": "2026-12-23T03:25:05.272606Z",
     "context": {
-     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
+     "id": "01MAGEWPVRE1YZM555PBVGBPAA",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6224,11 +6230,11 @@
      "color": "#2B2622",
      "remaining_percent": 60
     },
-    "last_changed": "2026-12-23T02:13:11.532163Z",
-    "last_updated": "2026-12-23T02:13:11.532163Z",
-    "last_reported": "2026-12-23T02:13:11.532163Z",
+    "last_changed": "2026-12-23T03:25:05.272606Z",
+    "last_updated": "2026-12-23T03:25:05.272606Z",
+    "last_reported": "2026-12-23T03:25:05.272606Z",
     "context": {
-     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
+     "id": "01MAGEWPVRE1YZM555PBVGBPAA",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6242,11 +6248,11 @@
      "kind": "sensor",
      "value": "empty"
     },
-    "last_changed": "2026-12-23T02:13:11.532163Z",
-    "last_updated": "2026-12-23T02:13:11.532163Z",
-    "last_reported": "2026-12-23T02:13:11.532163Z",
+    "last_changed": "2026-12-23T03:25:05.272606Z",
+    "last_updated": "2026-12-23T03:25:05.272606Z",
+    "last_reported": "2026-12-23T03:25:05.272606Z",
     "context": {
-     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
+     "id": "01MAGEWPVRE1YZM555PBVGBPAA",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6260,11 +6266,11 @@
      "kind": "sensor",
      "value": 48
     },
-    "last_changed": "2026-12-23T02:13:11.532163Z",
-    "last_updated": "2026-12-23T02:13:11.532163Z",
-    "last_reported": "2026-12-23T02:13:11.532163Z",
+    "last_changed": "2026-12-23T03:25:05.272606Z",
+    "last_updated": "2026-12-23T03:25:05.272606Z",
+    "last_reported": "2026-12-23T03:25:05.272606Z",
     "context": {
-     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
+     "id": "01MAGEWPVRE1YZM555PBVGBPAA",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6278,11 +6284,11 @@
      "kind": "sensor",
      "value": 219.5
     },
-    "last_changed": "2026-12-23T02:13:11.532163Z",
-    "last_updated": "2026-12-23T02:13:11.532163Z",
-    "last_reported": "2026-12-23T02:13:11.532163Z",
+    "last_changed": "2026-12-23T03:25:05.272606Z",
+    "last_updated": "2026-12-23T03:25:05.272606Z",
+    "last_reported": "2026-12-23T03:25:05.272606Z",
     "context": {
-     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
+     "id": "01MAGEWPVRE1YZM555PBVGBPAA",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6296,11 +6302,11 @@
      "kind": "sensor",
      "value": 40
     },
-    "last_changed": "2026-12-23T02:13:11.532163Z",
-    "last_updated": "2026-12-23T02:13:11.532163Z",
-    "last_reported": "2026-12-23T02:13:11.532163Z",
+    "last_changed": "2026-12-23T03:25:05.272606Z",
+    "last_updated": "2026-12-23T03:25:05.272606Z",
+    "last_reported": "2026-12-23T03:25:05.272606Z",
     "context": {
-     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
+     "id": "01MAGEWPVRE1YZM555PBVGBPAA",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6314,11 +6320,11 @@
      "kind": "sensor",
      "value": 75
     },
-    "last_changed": "2026-12-23T02:13:11.532163Z",
-    "last_updated": "2026-12-23T02:13:11.532163Z",
-    "last_reported": "2026-12-23T02:13:11.532163Z",
+    "last_changed": "2026-12-23T03:25:05.272606Z",
+    "last_updated": "2026-12-23T03:25:05.272606Z",
+    "last_reported": "2026-12-23T03:25:05.272606Z",
     "context": {
-     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
+     "id": "01MAGEWPVRE1YZM555PBVGBPAA",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6332,11 +6338,11 @@
      "kind": "sensor",
      "value": 120
     },
-    "last_changed": "2026-12-23T02:13:11.532163Z",
-    "last_updated": "2026-12-23T02:13:11.532163Z",
-    "last_reported": "2026-12-23T02:13:11.532163Z",
+    "last_changed": "2026-12-23T03:25:05.272606Z",
+    "last_updated": "2026-12-23T03:25:05.272606Z",
+    "last_reported": "2026-12-23T03:25:05.272606Z",
     "context": {
-     "id": "01MAGAS27CN7F2REJ5F4Z2JD4J",
+     "id": "01MAGEWPVRE1YZM555PBVGBPAA",
      "origin": {
       "type": "device",
       "protocol": "bambu"
@@ -6350,11 +6356,11 @@
      "kind": "sensor",
      "value": 88
     },
-    "last_changed": "2026-12-23T02:13:11.729149Z",
-    "last_updated": "2026-12-23T02:13:11.729149Z",
-    "last_reported": "2026-12-23T02:13:11.729149Z",
+    "last_changed": "2026-12-23T03:25:05.411475Z",
+    "last_updated": "2026-12-23T03:25:05.411475Z",
+    "last_reported": "2026-12-23T03:25:05.411475Z",
     "context": {
-     "id": "01MAGAS2DHNSQ68EMN9R9GYKZF",
+     "id": "01MAGEWQ034PMP1RC6N0Z2M1C3",
      "origin": {
       "type": "device",
       "protocol": "zigbee"
@@ -6368,11 +6374,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-23T02:13:36.822943Z",
-    "last_updated": "2026-12-23T02:13:36.822943Z",
-    "last_reported": "2026-12-23T02:13:36.822943Z",
+    "last_changed": "2026-12-23T03:25:30.523799Z",
+    "last_updated": "2026-12-23T03:25:30.523799Z",
+    "last_reported": "2026-12-23T03:25:30.523799Z",
     "context": {
-     "id": "01MAGASTXPP924NMJNXZZDGNP0",
+     "id": "01MAGEXFGVJGDWXW1BZE04JG44",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6386,11 +6392,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-23T02:13:36.824237Z",
-    "last_updated": "2026-12-23T02:13:36.824237Z",
-    "last_reported": "2026-12-23T02:13:36.824237Z",
+    "last_changed": "2026-12-23T03:25:30.524869Z",
+    "last_updated": "2026-12-23T03:25:30.524869Z",
+    "last_reported": "2026-12-23T03:25:30.524869Z",
     "context": {
-     "id": "01MAGASTXRKBS0D4WCVQ6RSH9C",
+     "id": "01MAGEXFGWF5P9D22T9CWQN4N9",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6401,11 +6407,11 @@
     "entity_id": "sensor.dining_room_presence_sensor_target_distance",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-23T02:13:30.839674Z",
-    "last_updated": "2026-12-23T02:13:30.839674Z",
-    "last_reported": "2026-12-23T02:13:36.82445Z",
+    "last_changed": "2026-12-23T03:25:24.523829Z",
+    "last_updated": "2026-12-23T03:25:24.523829Z",
+    "last_reported": "2026-12-23T03:25:30.524999Z",
     "context": {
-     "id": "01MAGASN2Q68A1H7W3ZP6QKKJW",
+     "id": "01MAGEX9NBVRVH9EGVSD7D012E",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6419,11 +6425,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-23T02:13:36.825022Z",
-    "last_updated": "2026-12-23T02:13:36.825022Z",
-    "last_reported": "2026-12-23T02:13:36.825022Z",
+    "last_changed": "2026-12-23T03:25:30.52511Z",
+    "last_updated": "2026-12-23T03:25:30.52511Z",
+    "last_reported": "2026-12-23T03:25:30.52511Z",
     "context": {
-     "id": "01MAGASTXSS37QPBNTTA7RTNRP",
+     "id": "01MAGEXFGX00MGG26BX2N4Y0VY",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6437,11 +6443,11 @@
      "kind": "sensor",
      "value": 0
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:36.825226Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:30.525225Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6455,11 +6461,11 @@
      "kind": "sensor",
      "value": 0.01
     },
-    "last_changed": "2026-12-23T02:13:26.823996Z",
-    "last_updated": "2026-12-23T02:13:26.823996Z",
-    "last_reported": "2026-12-23T02:13:36.825523Z",
+    "last_changed": "2026-12-23T03:25:20.524055Z",
+    "last_updated": "2026-12-23T03:25:20.524055Z",
+    "last_reported": "2026-12-23T03:25:30.525287Z",
     "context": {
-     "id": "01MAGASH57AM3Q40BPG9E77CKB",
+     "id": "01MAGEX5RCNZDM7X7DC1M2ZKGX",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6473,11 +6479,11 @@
      "kind": "sensor",
      "value": 0.8
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:36.825621Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:30.525343Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6491,11 +6497,11 @@
      "kind": "sensor",
      "value": 232.1
     },
-    "last_changed": "2026-12-23T02:13:36.825713Z",
-    "last_updated": "2026-12-23T02:13:36.825713Z",
-    "last_reported": "2026-12-23T02:13:36.825713Z",
+    "last_changed": "2026-12-23T03:25:30.525391Z",
+    "last_updated": "2026-12-23T03:25:30.525391Z",
+    "last_reported": "2026-12-23T03:25:30.525391Z",
     "context": {
-     "id": "01MAGASTXSVF6NX9J74080PQ7V",
+     "id": "01MAGEXFGXWFBRQ28V7EY13CK1",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6509,11 +6515,11 @@
      "kind": "sensor",
      "value": 1204.5
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6527,11 +6533,11 @@
      "kind": "sensor",
      "value": 240
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6545,11 +6551,11 @@
      "kind": "sensor",
      "value": 370
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6563,11 +6569,11 @@
      "kind": "sensor",
      "value": 62
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6581,11 +6587,11 @@
      "kind": "sensor",
      "value": 2310.4
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6599,11 +6605,11 @@
      "kind": "sensor",
      "value": 1840
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6617,11 +6623,11 @@
      "kind": "sensor",
      "value": 3.4
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6635,11 +6641,11 @@
      "kind": "sensor",
      "value": 3
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6653,11 +6659,11 @@
      "kind": "sensor",
      "value": 6402.1
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6671,11 +6677,11 @@
      "kind": "sensor",
      "value": 1120.3
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6689,11 +6695,11 @@
      "kind": "sensor",
      "value": 640
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6707,11 +6713,11 @@
      "kind": "sensor",
      "value": 100.6
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6725,11 +6731,11 @@
      "kind": "sensor",
      "value": 100.3
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -6743,11 +6749,11 @@
      "kind": "sensor",
      "value": 21.5
     },
-    "last_changed": "2026-12-23T02:13:11.584209Z",
-    "last_updated": "2026-12-23T02:13:11.584209Z",
-    "last_reported": "2026-12-23T02:13:11.584209Z",
+    "last_changed": "2026-12-23T03:25:05.311515Z",
+    "last_updated": "2026-12-23T03:25:05.311515Z",
+    "last_reported": "2026-12-23T03:25:05.311515Z",
     "context": {
-     "id": "01MAGAS290RGBM1WNPCVHNWGRS",
+     "id": "01MAGEWPWZZ0BWPSH34GZC0K6K",
      "origin": {
       "type": "device",
       "protocol": "esphome"
@@ -6761,11 +6767,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-23T02:13:36.825914Z",
-    "last_updated": "2026-12-23T02:13:36.825914Z",
-    "last_reported": "2026-12-23T02:13:36.825914Z",
+    "last_changed": "2026-12-23T03:25:30.52545Z",
+    "last_updated": "2026-12-23T03:25:30.52545Z",
+    "last_reported": "2026-12-23T03:25:30.52545Z",
     "context": {
-     "id": "01MAGASTXSZGQBQ2TARXTCNMKQ",
+     "id": "01MAGEXFGXMTQ44034P1E1AD89",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6779,11 +6785,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-23T02:13:36.826259Z",
-    "last_updated": "2026-12-23T02:13:36.826259Z",
-    "last_reported": "2026-12-23T02:13:36.826259Z",
+    "last_changed": "2026-12-23T03:25:30.525641Z",
+    "last_updated": "2026-12-23T03:25:30.525641Z",
+    "last_reported": "2026-12-23T03:25:30.525641Z",
     "context": {
-     "id": "01MAGASTXTB89TR9NG029V7AGN",
+     "id": "01MAGEXFGX0D3V1TEWDJDBJE1V",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6797,11 +6803,11 @@
      "kind": "sensor",
      "value": 0.01
     },
-    "last_changed": "2026-12-23T02:13:36.82642Z",
-    "last_updated": "2026-12-23T02:13:36.82642Z",
-    "last_reported": "2026-12-23T02:13:36.82642Z",
+    "last_changed": "2026-12-23T03:25:30.525762Z",
+    "last_updated": "2026-12-23T03:25:30.525762Z",
+    "last_reported": "2026-12-23T03:25:30.525762Z",
     "context": {
-     "id": "01MAGASTXT73Y8Q07P4KN03EBY",
+     "id": "01MAGEXFGXMSRG11EK83R4ZG4S",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6815,11 +6821,11 @@
      "kind": "sensor",
      "value": 0.55
     },
-    "last_changed": "2026-12-23T02:13:36.826541Z",
-    "last_updated": "2026-12-23T02:13:36.826541Z",
-    "last_reported": "2026-12-23T02:13:36.826541Z",
+    "last_changed": "2026-12-23T03:25:30.525823Z",
+    "last_updated": "2026-12-23T03:25:30.525823Z",
+    "last_reported": "2026-12-23T03:25:30.525823Z",
     "context": {
-     "id": "01MAGASTXTQTGTM7F2M3348QN9",
+     "id": "01MAGEXFGXCC8PZWF45593GJE9",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6833,11 +6839,11 @@
      "kind": "sensor",
      "value": 3
     },
-    "last_changed": "2026-12-23T02:13:36.826604Z",
-    "last_updated": "2026-12-23T02:13:36.826604Z",
-    "last_reported": "2026-12-23T02:13:36.826604Z",
+    "last_changed": "2026-12-23T03:25:30.525881Z",
+    "last_updated": "2026-12-23T03:25:30.525881Z",
+    "last_reported": "2026-12-23T03:25:30.525881Z",
     "context": {
-     "id": "01MAGASTXTHRD168VFANH53RDR",
+     "id": "01MAGEXFGXMTPXGCGGFCFTVFE8",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6851,11 +6857,11 @@
      "kind": "sensor",
      "value": 232.1
     },
-    "last_changed": "2026-12-23T02:13:36.826707Z",
-    "last_updated": "2026-12-23T02:13:36.826707Z",
-    "last_reported": "2026-12-23T02:13:36.826707Z",
+    "last_changed": "2026-12-23T03:25:30.525939Z",
+    "last_updated": "2026-12-23T03:25:30.525939Z",
+    "last_reported": "2026-12-23T03:25:30.525939Z",
     "context": {
-     "id": "01MAGASTXTG76QZ83J81FZZEG7",
+     "id": "01MAGEXFGX9XJ4PB61AT84HQZ3",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6869,11 +6875,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-23T02:13:36.826978Z",
-    "last_updated": "2026-12-23T02:13:36.826978Z",
-    "last_reported": "2026-12-23T02:13:36.826978Z",
+    "last_changed": "2026-12-23T03:25:30.526124Z",
+    "last_updated": "2026-12-23T03:25:30.526124Z",
+    "last_reported": "2026-12-23T03:25:30.526124Z",
     "context": {
-     "id": "01MAGASTXTXD3JENQZP4M5ENND",
+     "id": "01MAGEXFGYK16AZVR90NAEFNRN",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6887,11 +6893,11 @@
      "kind": "sensor",
      "value": 70.3
     },
-    "last_changed": "2026-12-23T02:13:36.827042Z",
-    "last_updated": "2026-12-23T02:13:36.827042Z",
-    "last_reported": "2026-12-23T02:13:36.827042Z",
+    "last_changed": "2026-12-23T03:25:30.526192Z",
+    "last_updated": "2026-12-23T03:25:30.526192Z",
+    "last_reported": "2026-12-23T03:25:30.526192Z",
     "context": {
-     "id": "01MAGASTXVN9M4MH4XCTJNXJWS",
+     "id": "01MAGEXFGY5X6E0XP6XF5MAM5S",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6905,11 +6911,11 @@
      "kind": "sensor",
      "value": 11.2
     },
-    "last_changed": "2026-12-23T02:13:36.827098Z",
-    "last_updated": "2026-12-23T02:13:36.827098Z",
-    "last_reported": "2026-12-23T02:13:36.827098Z",
+    "last_changed": "2026-12-23T03:25:30.526253Z",
+    "last_updated": "2026-12-23T03:25:30.526253Z",
+    "last_reported": "2026-12-23T03:25:30.526253Z",
     "context": {
-     "id": "01MAGASTXVCZM2SGZS0RN2DPMS",
+     "id": "01MAGEXFGYSVJGMHRKG511F0H5",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6923,11 +6929,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-23T02:13:36.827153Z",
-    "last_updated": "2026-12-23T02:13:36.827153Z",
-    "last_reported": "2026-12-23T02:13:36.827153Z",
+    "last_changed": "2026-12-23T03:25:30.52631Z",
+    "last_updated": "2026-12-23T03:25:30.52631Z",
+    "last_reported": "2026-12-23T03:25:30.52631Z",
     "context": {
-     "id": "01MAGASTXVP24K4Q3XRYT6PNZG",
+     "id": "01MAGEXFGYS6J6K8NJARN1N5EV",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6941,11 +6947,11 @@
      "kind": "sensor",
      "value": 18719
     },
-    "last_changed": "2026-12-23T02:13:36.827204Z",
-    "last_updated": "2026-12-23T02:13:36.827204Z",
-    "last_reported": "2026-12-23T02:13:36.827204Z",
+    "last_changed": "2026-12-23T03:25:30.526505Z",
+    "last_updated": "2026-12-23T03:25:30.526505Z",
+    "last_reported": "2026-12-23T03:25:30.526505Z",
     "context": {
-     "id": "01MAGASTXVDH44AXGEKQKXC9EG",
+     "id": "01MAGEXFGYNQ5NE2PXPV5REDCX",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -6956,11 +6962,11 @@
     "entity_id": "sensor.irori_backup_age",
     "availability": "available",
     "state": null,
-    "last_changed": "2026-12-23T02:13:04.613849Z",
-    "last_updated": "2026-12-23T02:13:04.613849Z",
-    "last_reported": "2026-12-23T02:13:04.613849Z",
+    "last_changed": "2026-12-23T03:24:59.125259Z",
+    "last_updated": "2026-12-23T03:24:59.125259Z",
+    "last_reported": "2026-12-23T03:24:59.125259Z",
     "context": {
-     "id": "01MAGARVF5KFNKZ4J30TWHRMC9",
+     "id": "01MAGEWGVNZEDPWXKNWB7K075F",
      "origin": {
       "type": "system"
      }
@@ -6973,11 +6979,11 @@
      "kind": "sensor",
      "value": "none"
     },
-    "last_changed": "2026-12-23T02:13:04.675668Z",
-    "last_updated": "2026-12-23T02:13:04.675668Z",
-    "last_reported": "2026-12-23T02:13:34.670772Z",
+    "last_changed": "2026-12-23T03:24:59.164487Z",
+    "last_updated": "2026-12-23T03:24:59.164487Z",
+    "last_reported": "2026-12-23T03:25:29.175682Z",
     "context": {
-     "id": "01MAGARVH38JZ4BHJS84D2RMKW",
+     "id": "01MAGEWGWWR53XP39ZQCV15H72",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -6989,13 +6995,13 @@
     "availability": "available",
     "state": {
      "kind": "sensor",
-     "value": 41.4
+     "value": 21.4
     },
-    "last_changed": "2026-12-23T02:13:34.670841Z",
-    "last_updated": "2026-12-23T02:13:34.670841Z",
-    "last_reported": "2026-12-23T02:13:34.670841Z",
+    "last_changed": "2026-12-23T03:25:29.1757Z",
+    "last_updated": "2026-12-23T03:25:29.1757Z",
+    "last_reported": "2026-12-23T03:25:29.1757Z",
     "context": {
-     "id": "01MAGASRTE56QNAAB4C87YB43Z",
+     "id": "01MAGEXE6Q7B9GNC6PG81NY47G",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -7007,13 +7013,13 @@
     "availability": "available",
     "state": {
      "kind": "sensor",
-     "value": 91.2
+     "value": 90.3
     },
-    "last_changed": "2026-12-23T02:13:04.675734Z",
-    "last_updated": "2026-12-23T02:13:04.675734Z",
-    "last_reported": "2026-12-23T02:13:34.670884Z",
+    "last_changed": "2026-12-23T03:24:59.164551Z",
+    "last_updated": "2026-12-23T03:24:59.164551Z",
+    "last_reported": "2026-12-23T03:25:29.175719Z",
     "context": {
-     "id": "01MAGARVH3PWNQ36YQAVM66KS9",
+     "id": "01MAGEWGWW1GD6X3JBK69Z7QNS",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -7025,13 +7031,13 @@
     "availability": "available",
     "state": {
      "kind": "sensor",
-     "value": 83.9
+     "value": 82.7
     },
-    "last_changed": "2026-12-23T02:13:34.670901Z",
-    "last_updated": "2026-12-23T02:13:34.670901Z",
-    "last_reported": "2026-12-23T02:13:34.670901Z",
+    "last_changed": "2026-12-23T03:25:29.175729Z",
+    "last_updated": "2026-12-23T03:25:29.175729Z",
+    "last_reported": "2026-12-23T03:25:29.175729Z",
     "context": {
-     "id": "01MAGASRTE87XR17HCJEJ74D55",
+     "id": "01MAGEXE6Q0V39QYW3Z45GF7Z2",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -7045,11 +7051,11 @@
      "kind": "sensor",
      "value": 0
     },
-    "last_changed": "2026-12-23T02:13:04.675773Z",
-    "last_updated": "2026-12-23T02:13:04.675773Z",
-    "last_reported": "2026-12-23T02:13:34.671003Z",
+    "last_changed": "2026-12-23T03:24:59.164567Z",
+    "last_updated": "2026-12-23T03:24:59.164567Z",
+    "last_reported": "2026-12-23T03:25:29.17576Z",
     "context": {
-     "id": "01MAGARVH383GSEWM2T62HAND3",
+     "id": "01MAGEWGWWEK64DXRH85CJCKAN",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -7063,11 +7069,11 @@
      "kind": "sensor",
      "value": "0.0.0"
     },
-    "last_changed": "2026-12-23T02:13:04.615867Z",
-    "last_updated": "2026-12-23T02:13:04.615867Z",
-    "last_reported": "2026-12-23T02:13:04.615867Z",
+    "last_changed": "2026-12-23T03:24:59.126126Z",
+    "last_updated": "2026-12-23T03:24:59.126126Z",
+    "last_reported": "2026-12-23T03:24:59.126126Z",
     "context": {
-     "id": "01MAGARVF7JCS2TGX85DPAWAC5",
+     "id": "01MAGEWGVPTHXDDNKDK29PBTFH",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -7081,11 +7087,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-23T02:13:36.827758Z",
-    "last_updated": "2026-12-23T02:13:36.827758Z",
-    "last_reported": "2026-12-23T02:13:36.827758Z",
+    "last_changed": "2026-12-23T03:25:30.527799Z",
+    "last_updated": "2026-12-23T03:25:30.527799Z",
+    "last_reported": "2026-12-23T03:25:30.527799Z",
     "context": {
-     "id": "01MAGASTXV31NYKZ8X1A9CF48H",
+     "id": "01MAGEXFGZE5GZGSRCK23S767S",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7099,11 +7105,11 @@
      "kind": "sensor",
      "value": 48.1
     },
-    "last_changed": "2026-12-23T02:13:36.827903Z",
-    "last_updated": "2026-12-23T02:13:36.827903Z",
-    "last_reported": "2026-12-23T02:13:36.827903Z",
+    "last_changed": "2026-12-23T03:25:30.527863Z",
+    "last_updated": "2026-12-23T03:25:30.527863Z",
+    "last_reported": "2026-12-23T03:25:30.527863Z",
     "context": {
-     "id": "01MAGASTXVM2R6T4A0H8A295Z3",
+     "id": "01MAGEXFGZNB5K4Z97NWQCT6W1",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7117,11 +7123,11 @@
      "kind": "sensor",
      "value": 21.1
     },
-    "last_changed": "2026-12-23T02:13:36.828024Z",
-    "last_updated": "2026-12-23T02:13:36.828024Z",
-    "last_reported": "2026-12-23T02:13:36.828024Z",
+    "last_changed": "2026-12-23T03:25:30.528017Z",
+    "last_updated": "2026-12-23T03:25:30.528017Z",
+    "last_reported": "2026-12-23T03:25:30.528017Z",
     "context": {
-     "id": "01MAGASTXWPEJB1N06ZVCJC4GM",
+     "id": "01MAGEXFH08MF6FCJDQMMY3VCQ",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7135,11 +7141,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-23T02:13:36.82817Z",
-    "last_updated": "2026-12-23T02:13:36.82817Z",
-    "last_reported": "2026-12-23T02:13:36.82817Z",
+    "last_changed": "2026-12-23T03:25:30.528152Z",
+    "last_updated": "2026-12-23T03:25:30.528152Z",
+    "last_reported": "2026-12-23T03:25:30.528152Z",
     "context": {
-     "id": "01MAGASTXW0PSBKCXAEP7P89JM",
+     "id": "01MAGEXFH0Y6Q3T5RJ3872291N",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7153,11 +7159,11 @@
      "kind": "sensor",
      "value": 1.3
     },
-    "last_changed": "2026-12-23T02:13:36.828453Z",
-    "last_updated": "2026-12-23T02:13:36.828453Z",
-    "last_reported": "2026-12-23T02:13:36.828453Z",
+    "last_changed": "2026-12-23T03:25:30.528391Z",
+    "last_updated": "2026-12-23T03:25:30.528391Z",
+    "last_reported": "2026-12-23T03:25:30.528391Z",
     "context": {
-     "id": "01MAGASTXWTAT4XSA5E9KB6TW4",
+     "id": "01MAGEXFH0TYMP5WPXSXNWTPZ7",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7171,11 +7177,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-23T02:13:36.828725Z",
-    "last_updated": "2026-12-23T02:13:36.828725Z",
-    "last_reported": "2026-12-23T02:13:36.828725Z",
+    "last_changed": "2026-12-23T03:25:30.528607Z",
+    "last_updated": "2026-12-23T03:25:30.528607Z",
+    "last_reported": "2026-12-23T03:25:30.528607Z",
     "context": {
-     "id": "01MAGASTXW3R3C5VPPBHA4FZHC",
+     "id": "01MAGEXFH0G8GCWYPRBF2KQEZ6",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7189,11 +7195,11 @@
      "kind": "sensor",
      "value": 6.5
     },
-    "last_changed": "2026-12-23T02:13:11.600737Z",
-    "last_updated": "2026-12-23T02:13:11.600737Z",
-    "last_reported": "2026-12-23T02:13:11.600737Z",
+    "last_changed": "2026-12-23T03:25:05.324533Z",
+    "last_updated": "2026-12-23T03:25:05.324533Z",
+    "last_reported": "2026-12-23T03:25:05.324533Z",
     "context": {
-     "id": "01MAGAS29GC0VKPCC1P66NHDWA",
+     "id": "01MAGEWPXCDDN4FEW0QN7MEYC5",
      "origin": {
       "type": "device",
       "protocol": "homeassistant"
@@ -7207,11 +7213,11 @@
      "kind": "sensor",
      "value": 21
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7225,11 +7231,11 @@
      "kind": "sensor",
      "value": "none"
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7243,11 +7249,11 @@
      "kind": "sensor",
      "value": 20
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7261,11 +7267,11 @@
      "kind": "sensor",
      "value": 40
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7279,11 +7285,11 @@
      "kind": "sensor",
      "value": -58
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7297,11 +7303,11 @@
      "kind": "sensor",
      "value": "none"
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7315,11 +7321,11 @@
      "kind": "sensor",
      "value": 64
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7333,11 +7339,11 @@
      "kind": "sensor",
      "value": 7.3
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7351,11 +7357,11 @@
      "kind": "sensor",
      "value": 30
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7369,11 +7375,11 @@
      "kind": "sensor",
      "value": "idle"
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7387,11 +7393,11 @@
      "kind": "sensor",
      "value": 4
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7405,11 +7411,11 @@
      "kind": "sensor",
      "value": -53
     },
-    "last_changed": "2026-12-23T02:13:11.667136Z",
-    "last_updated": "2026-12-23T02:13:11.667136Z",
-    "last_reported": "2026-12-23T02:13:11.667136Z",
+    "last_changed": "2026-12-23T03:25:05.372821Z",
+    "last_updated": "2026-12-23T03:25:05.372821Z",
+    "last_reported": "2026-12-23T03:25:05.372821Z",
     "context": {
-     "id": "01MAGAS2BKGC61Q8AP7PQ31E35",
+     "id": "01MAGEWPYWXF6XK6KKX75A2P67",
      "origin": {
       "type": "device",
       "protocol": "petkit"
@@ -7423,11 +7429,11 @@
      "kind": "sensor",
      "value": 412
     },
-    "last_changed": "2026-12-23T02:13:11.634389Z",
-    "last_updated": "2026-12-23T02:13:11.634389Z",
-    "last_reported": "2026-12-23T02:13:11.634389Z",
+    "last_changed": "2026-12-23T03:25:05.348557Z",
+    "last_updated": "2026-12-23T03:25:05.348557Z",
+    "last_reported": "2026-12-23T03:25:05.348557Z",
     "context": {
-     "id": "01MAGAS2AJM5CVTT949ERDBX07",
+     "id": "01MAGEWPY4VV83KHCN2DDE82M3",
      "origin": {
       "type": "device",
       "protocol": "mqtt"
@@ -7441,11 +7447,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-23T02:13:36.827619Z",
-    "last_updated": "2026-12-23T02:13:36.827619Z",
-    "last_reported": "2026-12-23T02:13:36.827619Z",
+    "last_changed": "2026-12-23T03:25:30.527502Z",
+    "last_updated": "2026-12-23T03:25:30.527502Z",
+    "last_reported": "2026-12-23T03:25:30.527502Z",
     "context": {
-     "id": "01MAGASTXVC3DSF9WGHNRJVHKV",
+     "id": "01MAGEXFGZXMGGC5GCZKQP4G9H",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7459,11 +7465,11 @@
      "kind": "sensor",
      "value": 70.3
     },
-    "last_changed": "2026-12-23T02:13:36.827312Z",
-    "last_updated": "2026-12-23T02:13:36.827312Z",
-    "last_reported": "2026-12-23T02:13:36.827312Z",
+    "last_changed": "2026-12-23T03:25:30.526802Z",
+    "last_updated": "2026-12-23T03:25:30.526802Z",
+    "last_reported": "2026-12-23T03:25:30.526802Z",
     "context": {
-     "id": "01MAGASTXVDP734YRPKWJD4TTB",
+     "id": "01MAGEXFGYYKGY3NA5NGQFFPGG",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7477,11 +7483,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-23T02:13:36.827258Z",
-    "last_updated": "2026-12-23T02:13:36.827258Z",
-    "last_reported": "2026-12-23T02:13:36.827258Z",
+    "last_changed": "2026-12-23T03:25:30.526652Z",
+    "last_updated": "2026-12-23T03:25:30.526652Z",
+    "last_reported": "2026-12-23T03:25:30.526652Z",
     "context": {
-     "id": "01MAGASTXVVZ365KKZ8AE3S2DC",
+     "id": "01MAGEXFGYKNM80NERFFNBK080",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7495,11 +7501,11 @@
      "kind": "sensor",
      "value": 43.3
     },
-    "last_changed": "2026-12-23T02:13:36.827364Z",
-    "last_updated": "2026-12-23T02:13:36.827364Z",
-    "last_reported": "2026-12-23T02:13:36.827364Z",
+    "last_changed": "2026-12-23T03:25:30.526936Z",
+    "last_updated": "2026-12-23T03:25:30.526936Z",
+    "last_reported": "2026-12-23T03:25:30.526936Z",
     "context": {
-     "id": "01MAGASTXVH7ZCS9ET4TAWHPBS",
+     "id": "01MAGEXFGYF3TY0QK9C85JAYPF",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7513,11 +7519,11 @@
      "kind": "sensor",
      "value": 10.6
     },
-    "last_changed": "2026-12-23T02:13:36.827418Z",
-    "last_updated": "2026-12-23T02:13:36.827418Z",
-    "last_reported": "2026-12-23T02:13:36.827418Z",
+    "last_changed": "2026-12-23T03:25:30.527081Z",
+    "last_updated": "2026-12-23T03:25:30.527081Z",
+    "last_reported": "2026-12-23T03:25:30.527081Z",
     "context": {
-     "id": "01MAGASTXV6SBG19PPEQP3KAVC",
+     "id": "01MAGEXFGZ49BH13M07Q9YAE7Q",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7531,11 +7537,11 @@
      "kind": "sensor",
      "value": 90
     },
-    "last_changed": "2026-12-23T02:13:11.688309Z",
-    "last_updated": "2026-12-23T02:13:11.688309Z",
-    "last_reported": "2026-12-23T02:13:11.688309Z",
+    "last_changed": "2026-12-23T03:25:05.385557Z",
+    "last_updated": "2026-12-23T03:25:05.385557Z",
+    "last_reported": "2026-12-23T03:25:05.385557Z",
     "context": {
-     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
+     "id": "01MAGEWPZ9Z1TKMCRBTH6GB59A",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -7549,11 +7555,11 @@
      "kind": "sensor",
      "value": 52
     },
-    "last_changed": "2026-12-23T02:13:11.688309Z",
-    "last_updated": "2026-12-23T02:13:11.688309Z",
-    "last_reported": "2026-12-23T02:13:11.688309Z",
+    "last_changed": "2026-12-23T03:25:05.385557Z",
+    "last_updated": "2026-12-23T03:25:05.385557Z",
+    "last_reported": "2026-12-23T03:25:05.385557Z",
     "context": {
-     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
+     "id": "01MAGEWPZ9Z1TKMCRBTH6GB59A",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -7567,11 +7573,11 @@
      "kind": "sensor",
      "value": 18.5
     },
-    "last_changed": "2026-12-23T02:13:11.688309Z",
-    "last_updated": "2026-12-23T02:13:11.688309Z",
-    "last_reported": "2026-12-23T02:13:11.688309Z",
+    "last_changed": "2026-12-23T03:25:05.385557Z",
+    "last_updated": "2026-12-23T03:25:05.385557Z",
+    "last_reported": "2026-12-23T03:25:05.385557Z",
     "context": {
-     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
+     "id": "01MAGEWPZ9Z1TKMCRBTH6GB59A",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -7585,11 +7591,11 @@
      "kind": "sensor",
      "value": 74
     },
-    "last_changed": "2026-12-23T02:13:11.688309Z",
-    "last_updated": "2026-12-23T02:13:11.688309Z",
-    "last_reported": "2026-12-23T02:13:11.688309Z",
+    "last_changed": "2026-12-23T03:25:05.385557Z",
+    "last_updated": "2026-12-23T03:25:05.385557Z",
+    "last_reported": "2026-12-23T03:25:05.385557Z",
     "context": {
-     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
+     "id": "01MAGEWPZ9Z1TKMCRBTH6GB59A",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -7603,11 +7609,11 @@
      "kind": "sensor",
      "value": 100
     },
-    "last_changed": "2026-12-23T02:13:11.688309Z",
-    "last_updated": "2026-12-23T02:13:11.688309Z",
-    "last_reported": "2026-12-23T02:13:11.688309Z",
+    "last_changed": "2026-12-23T03:25:05.385557Z",
+    "last_updated": "2026-12-23T03:25:05.385557Z",
+    "last_reported": "2026-12-23T03:25:05.385557Z",
     "context": {
-     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
+     "id": "01MAGEWPZ9Z1TKMCRBTH6GB59A",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -7621,11 +7627,11 @@
      "kind": "sensor",
      "value": 24.6
     },
-    "last_changed": "2026-12-23T02:13:11.634389Z",
-    "last_updated": "2026-12-23T02:13:11.634389Z",
-    "last_reported": "2026-12-23T02:13:11.634389Z",
+    "last_changed": "2026-12-23T03:25:05.348557Z",
+    "last_updated": "2026-12-23T03:25:05.348557Z",
+    "last_reported": "2026-12-23T03:25:05.348557Z",
     "context": {
-     "id": "01MAGAS2AJM5CVTT949ERDBX07",
+     "id": "01MAGEWPY4VV83KHCN2DDE82M3",
      "origin": {
       "type": "device",
       "protocol": "mqtt"
@@ -7639,11 +7645,11 @@
      "kind": "sensor",
      "value": 0.412
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7657,11 +7663,11 @@
      "kind": "sensor",
      "value": 1.5
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7675,11 +7681,11 @@
      "kind": "sensor",
      "value": 80.5
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7693,11 +7699,11 @@
      "kind": "sensor",
      "value": -48
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7711,11 +7717,11 @@
      "kind": "sensor",
      "value": 300
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7729,11 +7735,11 @@
      "kind": "sensor",
      "value": 241.2
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7747,11 +7753,11 @@
      "kind": "sensor",
      "value": 0.4
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7765,11 +7771,11 @@
      "kind": "sensor",
      "value": 0
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7783,11 +7789,11 @@
      "kind": "sensor",
      "value": 0.4
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7801,11 +7807,11 @@
      "kind": "sensor",
      "value": 11.4
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7819,11 +7825,11 @@
      "kind": "sensor",
      "value": -61
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7837,11 +7843,11 @@
      "kind": "sensor",
      "value": 57
     },
-    "last_changed": "2026-12-23T02:13:36.827471Z",
-    "last_updated": "2026-12-23T02:13:36.827471Z",
-    "last_reported": "2026-12-23T02:13:36.827471Z",
+    "last_changed": "2026-12-23T03:25:30.527221Z",
+    "last_updated": "2026-12-23T03:25:30.527221Z",
+    "last_reported": "2026-12-23T03:25:30.527221Z",
     "context": {
-     "id": "01MAGASTXV2SRYD39GSNSPVESZ",
+     "id": "01MAGEXFGZP52D5A6J3NSH5GEY",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7855,11 +7861,11 @@
      "kind": "sensor",
      "value": 11.5
     },
-    "last_changed": "2026-12-23T02:13:11.600737Z",
-    "last_updated": "2026-12-23T02:13:11.600737Z",
-    "last_reported": "2026-12-23T02:13:11.600737Z",
+    "last_changed": "2026-12-23T03:25:05.324533Z",
+    "last_updated": "2026-12-23T03:25:05.324533Z",
+    "last_reported": "2026-12-23T03:25:05.324533Z",
     "context": {
-     "id": "01MAGAS29GC0VKPCC1P66NHDWA",
+     "id": "01MAGEWPXCDDN4FEW0QN7MEYC5",
      "origin": {
       "type": "device",
       "protocol": "homeassistant"
@@ -7873,11 +7879,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-23T02:13:11.516572Z",
-    "last_updated": "2026-12-23T02:13:11.516572Z",
-    "last_reported": "2026-12-23T02:13:11.516572Z",
+    "last_changed": "2026-12-23T03:25:05.256673Z",
+    "last_updated": "2026-12-23T03:25:05.256673Z",
+    "last_reported": "2026-12-23T03:25:05.256673Z",
     "context": {
-     "id": "01MAGAS26WFXAXFYKR1HG32J7Z",
+     "id": "01MAGEWPV8B5QJ0637A13QY30B",
      "origin": {
       "type": "device",
       "protocol": "airgradient"
@@ -7891,11 +7897,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7909,11 +7915,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-23T02:13:11.584209Z",
-    "last_updated": "2026-12-23T02:13:11.584209Z",
-    "last_reported": "2026-12-23T02:13:11.584209Z",
+    "last_changed": "2026-12-23T03:25:05.311515Z",
+    "last_updated": "2026-12-23T03:25:05.311515Z",
+    "last_reported": "2026-12-23T03:25:05.311515Z",
     "context": {
-     "id": "01MAGAS290RGBM1WNPCVHNWGRS",
+     "id": "01MAGEWPWZZ0BWPSH34GZC0K6K",
      "origin": {
       "type": "device",
       "protocol": "esphome"
@@ -7927,11 +7933,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7945,11 +7951,11 @@
      "kind": "switch",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -7963,11 +7969,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-23T02:13:11.634389Z",
-    "last_updated": "2026-12-23T02:13:11.634389Z",
-    "last_reported": "2026-12-23T02:13:11.634389Z",
+    "last_changed": "2026-12-23T03:25:05.348557Z",
+    "last_updated": "2026-12-23T03:25:05.348557Z",
+    "last_reported": "2026-12-23T03:25:05.348557Z",
     "context": {
-     "id": "01MAGAS2AJM5CVTT949ERDBX07",
+     "id": "01MAGEWPY4VV83KHCN2DDE82M3",
      "origin": {
       "type": "device",
       "protocol": "mqtt"
@@ -7981,11 +7987,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -7999,11 +8005,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -8017,11 +8023,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -8035,11 +8041,11 @@
      "kind": "switch",
      "on": false
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -8053,11 +8059,11 @@
      "kind": "switch",
      "on": true
     },
-    "last_changed": "2026-12-23T02:13:11.709382Z",
-    "last_updated": "2026-12-23T02:13:11.709382Z",
-    "last_reported": "2026-12-23T02:13:11.709382Z",
+    "last_changed": "2026-12-23T03:25:05.398458Z",
+    "last_updated": "2026-12-23T03:25:05.398458Z",
+    "last_reported": "2026-12-23T03:25:05.398458Z",
     "context": {
-     "id": "01MAGAS2CXBFXW70MRDADF940B",
+     "id": "01MAGEWPZPYN0BRRNF57511QQY",
      "origin": {
       "type": "device",
       "protocol": "tplink"
@@ -8076,11 +8082,11 @@
      "title": "Foyer door lock firmware",
      "release_summary": "Fixes a rare reboot and uses a little less power."
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -8097,11 +8103,11 @@
      "in_progress": false,
      "title": "Irori"
     },
-    "last_changed": "2026-12-23T02:13:04.618939Z",
-    "last_updated": "2026-12-23T02:13:04.618939Z",
-    "last_reported": "2026-12-23T02:13:04.618939Z",
+    "last_changed": "2026-12-23T03:24:59.126251Z",
+    "last_updated": "2026-12-23T03:24:59.126251Z",
+    "last_reported": "2026-12-23T03:24:59.126251Z",
     "context": {
-     "id": "01MAGARVFAF2B92M1W9EVETETK",
+     "id": "01MAGEWGVPF8SEDM0D3RR912EE",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8119,11 +8125,11 @@
      "in_progress": false,
      "title": "AirGradient extension"
     },
-    "last_changed": "2026-12-23T02:13:04.620355Z",
-    "last_updated": "2026-12-23T02:13:04.620355Z",
-    "last_reported": "2026-12-23T02:13:04.620355Z",
+    "last_changed": "2026-12-23T03:25:29.13766Z",
+    "last_updated": "2026-12-23T03:25:29.13766Z",
+    "last_reported": "2026-12-23T03:25:29.13766Z",
     "context": {
-     "id": "01MAGARVFCAEQ4HYXSP6746M08",
+     "id": "01MAGEXE5HSJDH7PAJY3CWP6RM",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8141,11 +8147,11 @@
      "in_progress": false,
      "title": "Bambu Lab extension"
     },
-    "last_changed": "2026-12-23T02:13:04.620404Z",
-    "last_updated": "2026-12-23T02:13:04.620404Z",
-    "last_reported": "2026-12-23T02:13:04.620404Z",
+    "last_changed": "2026-12-23T03:25:29.138391Z",
+    "last_updated": "2026-12-23T03:25:29.138391Z",
+    "last_reported": "2026-12-23T03:25:29.138391Z",
     "context": {
-     "id": "01MAGARVFC8HMT51MNWTN809CR",
+     "id": "01MAGEXE5JTQER4SEKWYJDGFRD",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8163,11 +8169,11 @@
      "in_progress": false,
      "title": "Google Cast extension"
     },
-    "last_changed": "2026-12-23T02:13:04.619963Z",
-    "last_updated": "2026-12-23T02:13:04.619963Z",
-    "last_reported": "2026-12-23T02:13:04.619963Z",
+    "last_changed": "2026-12-23T03:25:29.135882Z",
+    "last_updated": "2026-12-23T03:25:29.135882Z",
+    "last_reported": "2026-12-23T03:25:29.135882Z",
     "context": {
-     "id": "01MAGARVFB3FMWWXE8C2GC38KD",
+     "id": "01MAGEXE5F1AGGBB9RXKHWNRVN",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8185,11 +8191,11 @@
      "in_progress": false,
      "title": "Demo extension"
     },
-    "last_changed": "2026-12-23T02:13:34.670921Z",
-    "last_updated": "2026-12-23T02:13:34.670921Z",
-    "last_reported": "2026-12-23T02:13:34.670921Z",
+    "last_changed": "2026-12-23T03:25:29.134128Z",
+    "last_updated": "2026-12-23T03:25:29.134128Z",
+    "last_reported": "2026-12-23T03:25:29.134128Z",
     "context": {
-     "id": "01MAGASRTEYJMXGDBJKP8XADBF",
+     "id": "01MAGEXE5ETZ76X3VMK30H4GFC",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8207,11 +8213,11 @@
      "in_progress": false,
      "title": "ECHONET Lite extension"
     },
-    "last_changed": "2026-12-23T02:13:04.620544Z",
-    "last_updated": "2026-12-23T02:13:04.620544Z",
-    "last_reported": "2026-12-23T02:13:04.620544Z",
+    "last_changed": "2026-12-23T03:25:29.138778Z",
+    "last_updated": "2026-12-23T03:25:29.138778Z",
+    "last_reported": "2026-12-23T03:25:29.138778Z",
     "context": {
-     "id": "01MAGARVFCQG4Z8RSDMYXT7N8Y",
+     "id": "01MAGEXE5JEW0WRZJ0G7YQEWRV",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8229,11 +8235,11 @@
      "in_progress": false,
      "title": "ESPHome extension"
     },
-    "last_changed": "2026-12-23T02:13:04.61942Z",
-    "last_updated": "2026-12-23T02:13:04.61942Z",
-    "last_reported": "2026-12-23T02:13:04.61942Z",
+    "last_changed": "2026-12-23T03:25:29.135053Z",
+    "last_updated": "2026-12-23T03:25:29.135053Z",
+    "last_reported": "2026-12-23T03:25:29.135053Z",
     "context": {
-     "id": "01MAGARVFBCSRYYWSH53WRSGPP",
+     "id": "01MAGEXE5FBQP2FWQ1CCEQ2T95",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8251,11 +8257,11 @@
      "in_progress": false,
      "title": "Home Assistant extension"
     },
-    "last_changed": "2026-12-23T02:13:04.620114Z",
-    "last_updated": "2026-12-23T02:13:04.620114Z",
-    "last_reported": "2026-12-23T02:13:04.620114Z",
+    "last_changed": "2026-12-23T03:25:29.136682Z",
+    "last_updated": "2026-12-23T03:25:29.136682Z",
+    "last_reported": "2026-12-23T03:25:29.136682Z",
     "context": {
-     "id": "01MAGARVFCJK0NQA2J4CKAXY23",
+     "id": "01MAGEXE5GE1VVQXP45ZRSRE70",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8273,11 +8279,11 @@
      "in_progress": false,
      "title": "Matter extension"
     },
-    "last_changed": "2026-12-23T02:13:04.620701Z",
-    "last_updated": "2026-12-23T02:13:04.620701Z",
-    "last_reported": "2026-12-23T02:13:04.620701Z",
+    "last_changed": "2026-12-23T03:25:29.139748Z",
+    "last_updated": "2026-12-23T03:25:29.139748Z",
+    "last_reported": "2026-12-23T03:25:29.139748Z",
     "context": {
-     "id": "01MAGARVFC30RR5FKPYYKWENJA",
+     "id": "01MAGEXE5K0085Z8087WBR323S",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8295,11 +8301,11 @@
      "in_progress": false,
      "title": "MQTT extension"
     },
-    "last_changed": "2026-12-23T02:13:04.62009Z",
-    "last_updated": "2026-12-23T02:13:04.62009Z",
-    "last_reported": "2026-12-23T02:13:04.62009Z",
+    "last_changed": "2026-12-23T03:25:29.136557Z",
+    "last_updated": "2026-12-23T03:25:29.136557Z",
+    "last_reported": "2026-12-23T03:25:29.136557Z",
     "context": {
-     "id": "01MAGARVFC6670Y0A4M3HWAP71",
+     "id": "01MAGEXE5GQ78EMRQ3WRSPH918",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8317,11 +8323,11 @@
      "in_progress": false,
      "title": "ONVIF Cameras extension"
     },
-    "last_changed": "2026-12-23T02:13:04.619901Z",
-    "last_updated": "2026-12-23T02:13:04.619901Z",
-    "last_reported": "2026-12-23T02:13:04.619901Z",
+    "last_changed": "2026-12-23T03:25:29.135484Z",
+    "last_updated": "2026-12-23T03:25:29.135484Z",
+    "last_reported": "2026-12-23T03:25:29.135484Z",
     "context": {
-     "id": "01MAGARVFBRY8RY28Q8FF6JSS6",
+     "id": "01MAGEXE5FSPAXNXGXY13SN2P8",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8339,11 +8345,11 @@
      "in_progress": false,
      "title": "PetKit extension"
     },
-    "last_changed": "2026-12-23T02:13:04.675754Z",
-    "last_updated": "2026-12-23T02:13:04.675754Z",
-    "last_reported": "2026-12-23T02:13:04.675754Z",
+    "last_changed": "2026-12-23T03:25:29.175741Z",
+    "last_updated": "2026-12-23T03:25:29.175741Z",
+    "last_reported": "2026-12-23T03:25:29.175741Z",
     "context": {
-     "id": "01MAGARVH34V40JQ6GMTYZSE03",
+     "id": "01MAGEXE6QNB8ZXTVS1VQACPF6",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8361,11 +8367,11 @@
      "in_progress": false,
      "title": "SwitchBot extension"
     },
-    "last_changed": "2026-12-23T02:13:04.621468Z",
-    "last_updated": "2026-12-23T02:13:04.621468Z",
-    "last_reported": "2026-12-23T02:13:04.621468Z",
+    "last_changed": "2026-12-23T03:25:29.139872Z",
+    "last_updated": "2026-12-23T03:25:29.139872Z",
+    "last_reported": "2026-12-23T03:25:29.139872Z",
     "context": {
-     "id": "01MAGARVFD9B1WZ371S0AGR0SW",
+     "id": "01MAGEXE5K1YCJPVW6X1H8FGWF",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8383,11 +8389,11 @@
      "in_progress": false,
      "title": "TP-Link Tapo and Kasa extension"
     },
-    "last_changed": "2026-12-23T02:13:04.620203Z",
-    "last_updated": "2026-12-23T02:13:04.620203Z",
-    "last_reported": "2026-12-23T02:13:04.620203Z",
+    "last_changed": "2026-12-23T03:25:29.137197Z",
+    "last_updated": "2026-12-23T03:25:29.137197Z",
+    "last_reported": "2026-12-23T03:25:29.137197Z",
     "context": {
-     "id": "01MAGARVFC82RXVEEF6H3EN1XS",
+     "id": "01MAGEXE5H0T6C80PFDHQE7QYM",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8405,11 +8411,11 @@
      "in_progress": false,
      "title": "Zigbee extension"
     },
-    "last_changed": "2026-12-23T02:13:04.620582Z",
-    "last_updated": "2026-12-23T02:13:04.620582Z",
-    "last_reported": "2026-12-23T02:13:04.620582Z",
+    "last_changed": "2026-12-23T03:25:29.139135Z",
+    "last_updated": "2026-12-23T03:25:29.139135Z",
+    "last_reported": "2026-12-23T03:25:29.139135Z",
     "context": {
-     "id": "01MAGARVFC616BX25GMF5C03C3",
+     "id": "01MAGEXE5K1H2C1XJYYP5HREPG",
      "origin": {
       "type": "device",
       "protocol": "irori"
@@ -8428,11 +8434,11 @@
      "title": "Thermostat firmware",
      "release_summary": "Fixes a rare reboot and uses a little less power."
     },
-    "last_changed": "2026-12-23T02:13:10.97271Z",
-    "last_updated": "2026-12-23T02:13:10.97271Z",
-    "last_reported": "2026-12-23T02:13:10.97271Z",
+    "last_changed": "2026-12-23T03:25:04.706128Z",
+    "last_updated": "2026-12-23T03:25:04.706128Z",
+    "last_reported": "2026-12-23T03:25:04.706128Z",
     "context": {
-     "id": "01MAGAS1NWV1R4DBDVKWXRXC76",
+     "id": "01MAGEWPA212W209ECPYDC8PYB",
      "origin": {
       "type": "device",
       "protocol": "demo"
@@ -8446,11 +8452,11 @@
      "kind": "vacuum",
      "activity": "docked"
     },
-    "last_changed": "2026-12-23T02:13:11.688309Z",
-    "last_updated": "2026-12-23T02:13:11.688309Z",
-    "last_reported": "2026-12-23T02:13:11.688309Z",
+    "last_changed": "2026-12-23T03:25:05.385557Z",
+    "last_updated": "2026-12-23T03:25:05.385557Z",
+    "last_reported": "2026-12-23T03:25:05.385557Z",
     "context": {
-     "id": "01MAGAS2C8339NAY9Z3DQZ99QY",
+     "id": "01MAGEWPZ9Z1TKMCRBTH6GB59A",
      "origin": {
       "type": "device",
       "protocol": "switchbot"
@@ -8466,11 +8472,11 @@
      "current_temperature": 62,
      "target_temperature": 65
     },
-    "last_changed": "2026-12-23T02:13:11.565796Z",
-    "last_updated": "2026-12-23T02:13:11.565796Z",
-    "last_reported": "2026-12-23T02:13:11.565796Z",
+    "last_changed": "2026-12-23T03:25:05.298558Z",
+    "last_updated": "2026-12-23T03:25:05.298558Z",
+    "last_reported": "2026-12-23T03:25:05.298558Z",
     "context": {
-     "id": "01MAGAS28DR8ZNCH7WG8XG2APG",
+     "id": "01MAGEWPWJ4KP9ZMDJNMV1B5N3",
      "origin": {
       "type": "device",
       "protocol": "echonet"
@@ -8486,11 +8492,11 @@
      "current_temperature": 55,
      "target_temperature": 55
     },
-    "last_changed": "2026-12-23T02:13:16.822711Z",
-    "last_updated": "2026-12-23T02:13:16.822711Z",
-    "last_reported": "2026-12-23T02:13:16.822711Z",
+    "last_changed": "2026-12-23T03:25:10.523939Z",
+    "last_updated": "2026-12-23T03:25:10.523939Z",
+    "last_reported": "2026-12-23T03:25:10.523939Z",
     "context": {
-     "id": "01MAGAS7CPFG0DAY17SM61VR8Q",
+     "id": "01MAGEWVZVQQC8JS0SH5KMMBFY",
      "origin": {
       "type": "device",
       "protocol": "demo"

@@ -20,6 +20,8 @@
   const RealWebSocket = window.WebSocket;
   const started = Date.now();
   const sockets = new Set();
+  /** What each entity's state was when the page opened, and each change since. */
+  const changes = new Map();
 
   // --- The home ---------------------------------------------------------------------------
 
@@ -32,9 +34,14 @@
       const by = started - Date.parse(snapshot.recorded_at);
       for (const state of snapshot.home.states) {
         for (const key of ["last_changed", "last_updated", "last_reported"]) {
-          state[key] = new Date(Date.parse(state[key]) + by).toISOString();
+          state[key] = new Date(Math.min(started, Date.parse(state[key]) + by)).toISOString();
         }
       }
+      snapshot.home.states = snapshot.home.states.map((state) => {
+        const opened = demoHistory.opening(entityOf(snapshot.home, state.entity_id), state, started);
+        changes.set(state.entity_id, [opened]);
+        return opened;
+      });
       return snapshot;
     });
     return loading;
@@ -405,6 +412,7 @@
       context: { id: contextId(), origin },
     };
     home.states[at] = state;
+    if (changed) changes.get(id).push(state);
     for (const socket of sockets) socket.say({ type: "state", entity_id: id, state });
     return state;
   }
@@ -448,8 +456,24 @@
     return json({ error }, status);
   }
 
-  async function answer(request, path) {
+  /** An entity's last day, or with `/summary` its hours since a time. The past is made up; what
+      happened since the page opened is what happened. */
+  function lastDay({ home }, id, summary, search) {
+    const entity = entityOf(home, id);
+    if (!entity || !changes.has(id)) return refuse(404, `there is no entity \`${id}\``);
+    const [opened, ...since] = changes.get(id);
+    if (!summary) {
+      return json({ entity: id, states: [...demoHistory.day(entity, opened, started), ...since] });
+    }
+    const from = Date.parse(search.get("since"));
+    if (Number.isNaN(from)) return refuse(422, "say how far back, as since=2026-01-01T00:00:00Z");
+    return json({ entity: id, points: demoHistory.hours(entity, opened, from, started) });
+  }
+
+  async function answer(request, { pathname: path, searchParams }) {
     const snapshot = await load();
+    const past = request.method === "GET" && /^\/api\/history\/([a-z0-9_.]+?)(\/summary)?$/.exec(path);
+    if (past) return lastDay(snapshot, past[1], past[2], searchParams);
     // The page reads the log of what's installed, to mark an extension that has trouble.
     const log = request.method === "GET" && /^\/api\/extensions\/([a-z]+)\/log$/.exec(path);
     if (log && snapshot.catalog.some((entry) => entry.id === log[1] && entry.installed)) {
@@ -487,7 +511,7 @@
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     if (!ours(url)) return realFetch(input, init);
-    return answer(new Request(input, init), url.pathname);
+    return answer(new Request(input, init), url);
   };
 
   // --- The live socket --------------------------------------------------------------------
@@ -567,6 +591,11 @@
         padding: .35rem .8rem; border-radius: 2rem; white-space: nowrap;
         background: var(--ink); color: var(--paper); font: .8rem var(--sans);
         box-shadow: 0 2px 10px rgb(0 0 0 / .25); }
+      /* On a phone it would stay on top of something: it says so, and goes. */
+      @media (max-width: 40rem) {
+        .demo-banner { animation: demo-banner 0s 6s forwards; }
+        @keyframes demo-banner { to { visibility: hidden; } }
+      }
       @media (prefers-color-scheme: dark) {
         .demo-banner { box-shadow: 0 0 0 1px var(--line), 0 2px 10px rgb(0 0 0 / .5); }
       }`;

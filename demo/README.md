@@ -28,6 +28,7 @@ dashboard stays empty.
 
 | | |
 |---|---|
+| `history.js` | Makes up a past for every device: a day of changes, and hourly values for up to a year. Worked out from the time and the entity's id, never recorded |
 | `fake.js` | Runs before the page and replaces `fetch` and `WebSocket`. Answers a short list of addresses under `/api/` and refuses the rest. Adds the banner |
 | `snapshot.json` | What it answers from, recorded from a real Irori |
 | `record.mjs` | Records it again |
