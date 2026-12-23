@@ -412,15 +412,48 @@ no template helper.
 |---|---|---|---|
 | `[groups.<id>]` | `<kind>.<id>` | `kind` (`light`, `switch`, `fan`, `cover`, `binary_sensor`, `sensor`), `members`, `all`, `of` (sensors: as `[combined]`) | On while any member is (every one, with `all`); a call to it goes to each member |
 | `[combined.<id>]` | `sensor.<id>` | `sources` (sensors or numbers), `of` (`mean`, `median`, `min`, `max`, `range`, `sum`, `last`; `mean` if left out) | Their readings as one, in the first source's unit. `last` is whichever changed most recently |
-| `[switch_as.<id>]` | `<as>.<id>` | `switch`, `as` (`light`, `fan`, `cover`, `valve`, `lock`, `siren`), `invert` | A switch shown as what it powers. On is on, open, sounding or locked (off, with `invert`). Turning on, opening or locking it turns the switch on, and the opposite turns it off; anything else (a brightness, a position) is refused. The switch stays an entity of its own |
+| `[switch_as.<id>]` | `<as>.<id>` | `switch`, `as` (`light`, `fan`, `cover`, `valve`, `lock`, `siren`), `invert` | A switch shown as what it powers. On is on, open, sounding or locked (off, with `invert`). Turning on, opening or locking it turns the switch on, and the opposite turns it off. Anything else (a brightness, a colour, a position) is refused. It is in the switch's room, so a room's lights include it. The switch stays an entity of its own |
 | `[thresholds.<id>]` | `binary_sensor.<id>` | `source`, `field`, `above`, `below`, `hysteresis` | On while the reading is past the line, or between the two |
 | `[trends.<id>]` | `binary_sensor.<id>` | `source`, `field`, `direction` (`rising`, `falling`), `by`, `over` (seconds) | On while it changed by at least `by` over the last `over` |
-| `[meters.<id>]` | `sensor.<id>` | `source`, `every` (`hour`, `day`, `week`, `month`, `year`) | What a counting reading went up by since the period began on the home's clock; a device's count starting again is followed. Kept through restarts |
+| `[meters.<id>]` | `sensor.<id>` | `source`, `every` (`quarter_hour`, `hour`, `day`, `week`, `month`, `quarter`, `year`) | What a counting reading went up by since the period began on the home's clock; a device's count starting again is followed. Kept through restarts |
 | `[integrals.<id>]` | `sensor.<id>` | `source`, `field`, `per` (`second`, `minute`, `hour`) | The area under the reading, trapezoid by trapezoid: W into Wh. Kept through restarts |
 | `[derivatives.<id>]` | `sensor.<id>` | `source`, `field`, `per`, `over` | How fast it changes, per `per`, over the last `over` seconds |
-| `[statistics.<id>]` | `sensor.<id>` | `source`, `field`, `of` (`mean`, `min`, `max`), `over` | Over the last `over` seconds; the mean counts each reading for as long as it held |
+| `[statistics.<id>]` | `sensor.<id>` | `source`, `field`, `of` (`mean`, `min`, `max`, `median`, `change`), `over` | Over the last `over` seconds; the mean counts each reading for as long as it held, the median is the middle reading, and the change is the last reading less the one the window started from |
 | `[history.<id>]` | `sensor.<id>` | `source`, `is` (`true`, `false` or a text), `measure` (`time` in hours, `count`, `ratio` in %), `over` | Since midnight at home, or over the last `over` seconds |
 | `[mould_risk.<id>]` | `sensor.<id>` | `indoor_temperature`, `indoor_humidity`, `outdoor_temperature`, `calibration_factor` (1 or more) | The relative humidity, in %, at the coldest spot of an outside wall: the room's air cooled to it without losing water (the Magnus formula). The spot is `outdoor + (indoor − outdoor) / calibration_factor`, the factor measured once on a cold day. From about 70 % mould can grow. Home Assistant's mould indicator |
+| `[room_thermostats.<id>]` | `climate.<id>` | `valves` (climate entities), `room_temperature` (a sensor in °C), `windows` (binary sensors, on while open), `heater` (a switch), `min_interval` (seconds; 600 if left out), `window_delay` (seconds; 30 if left out) | One thermostat for a room's radiator valves, off or heat with one target (5 to 30 °C, kept through restarts). It acts on its own, unlike the others: see below. Home Assistant's Better Thermostat |
+
+**A room thermostat steers its valves itself.** A radiator valve measures the air right beside
+the radiator, which is warmer than the room. The room thermostat sets each valve to the target
+plus how much warmer the valve reads than the room sensor, rounded to the valve's step and kept
+within its range. So the room, not the radiator, reaches the target.
+
+- **Batteries.** A valve's target is sent only when the wanted target is three quarters of a step
+  or more from the valve's (so readings on a rounding edge don't move it back and forth), and a
+  correction (the room's reading moving) at most once per `min_interval` per valve. A target a
+  person sets goes at once, and so does a correction that replaces one worked out from a reading
+  not reported since Irori started (it may have been older than the others). The same write is
+  not sent again within a minute, while the valve has not reported it yet.
+- **Windows.** While any window is open, the valves are turned off at once and the heater with
+  them, and the thermostat's `problem` names the window. When all are closed, the valves heat
+  again. A window counts only once it has been open `window_delay` (30 seconds unless
+  said; acted on within a minute), so a door walked through doesn't wake the valves. A target set while a
+  window is open goes when it closes.
+- **Heater.** The heater switch is on while the thermostat heats and a valve asks for heat: its
+  `hvac_action` says heating, or, for a valve that doesn't say, the room is 0.3 °C or more below
+  the target. Several room thermostats can name one heater: it is on while any of them asks, and
+  off once none does. It is switched at most once a minute, whichever room it is for.
+- **A heater let go of.** When the last thermostat with a heater is deleted, or given another
+  heater, Irori turns the old one off, trying again until it says it is off, and then leaves it to
+  people. The valves are left as they were set, and go on by their own sensors. While the helpers
+  don't run (Irori is stopped, or `helpers.toml` has a mistake in it) nothing is switched, so a
+  heater stays as it was: a boiler needs its own safety limits.
+- **No room reading.** While the room sensor is unavailable or has no number, the valves get the
+  plain target and keep the room by their own sensors, as they would without this helper; the
+  `problem` says so. A correction already sent is taken back as soon as the valve has had a minute
+  to report it, without waiting `min_interval`. A valve that can't be reached, or is no longer in
+  the home, is left alone, named, and asks for no heat. A valve can be in one room thermostat only.
+- **Off.** Turned off, it turns the valves and the heater off.
 
 Windows are a week at most. Helpers that read each other in a ring are refused, naming the
 ring. Their unit follows the source's where it has one (`Wh` from `W`, `°C/h`).

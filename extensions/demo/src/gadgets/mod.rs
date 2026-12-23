@@ -639,6 +639,7 @@ pub(crate) async fn describe(ctx: &ProtocolContext) -> Result<(), ProtocolError>
         .await?;
         for entity in gadget.entities() {
             ctx.describe_entity(EntityDescription {
+                room_of: None,
                 table: None,
                 description: None,
                 unique_id: id(entity.unique_id)?,

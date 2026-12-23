@@ -570,7 +570,7 @@ pub enum HelperKind {
     Integral,
     /// How fast a reading changes: `--set source=… --set over=…`.
     Derivative,
-    /// A reading's mean, min or max: `--set source=… --set of=mean --set over=…`.
+    /// A reading's mean, min, max, median or change: `--set source=… --set of=mean --set over=…`.
     Statistics,
     /// How long, how often or how much of the time something was a value:
     /// `--set source=… --set is=true --set measure=time`.
@@ -578,6 +578,10 @@ pub enum HelperKind {
     /// How damp an outside wall's coldest spot is: `--set indoor_temperature=…
     /// --set indoor_humidity=… --set outdoor_temperature=… --set calibration_factor=2`.
     MouldRisk,
+    /// One thermostat for a room's radiator valves, steered by the room's own sensor:
+    /// `--set valves='["climate.valve"]' --set room_temperature=sensor.room
+    /// --set windows='["binary_sensor.window"]' --set heater=switch.boiler`.
+    RoomThermostat,
 }
 
 impl HelperKind {
@@ -606,6 +610,7 @@ impl HelperKind {
             Self::Statistics => "statistics",
             Self::History => "history",
             Self::MouldRisk => "mould_risk",
+            Self::RoomThermostat => "room_thermostats",
         }
     }
 }

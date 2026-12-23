@@ -14,7 +14,7 @@ use leptos_router::components::A;
 
 use crate::api::Home;
 
-mod builder;
+pub(crate) mod builder;
 mod controls;
 pub(crate) use controls::moment::when;
 mod grouping;

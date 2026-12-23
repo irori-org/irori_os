@@ -781,6 +781,7 @@ impl World {
         if !known.described {
             for entity in map::entities(known.family) {
                 let description = EntityDescription {
+                    room_of: None,
                     unique_id: entity_id(&known.listed.id, entity.key)?,
                     name: Name::try_from(entity.name).ok(),
                     device_unique_id: Some(device_id.clone()),

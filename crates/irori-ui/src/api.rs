@@ -1106,6 +1106,26 @@ pub async fn preview_helper(
     response.json().await.map_err(|e| e.to_string())
 }
 
+/// A helper as `GET /api/helpers` lists it: enough to tell which switches are already shown
+/// as something else.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ListedHelper {
+    pub kind: String,
+    #[serde(default)]
+    pub entity_id: Option<String>,
+    /// A `switch_as` helper's switch.
+    #[serde(default)]
+    pub switch: Option<String>,
+}
+
+pub async fn fetch_helpers() -> Result<Vec<ListedHelper>, String> {
+    let response = Request::get("/api/helpers")
+        .send()
+        .await
+        .map_err(unreachable)?;
+    read(response).await
+}
+
 /// Removes a helper by its kind's table and the id it was made with.
 pub async fn remove_helper(table: &str, id: &str) -> Result<(), String> {
     let response = delete(&format!("/api/helpers/{table}/{id}"))
