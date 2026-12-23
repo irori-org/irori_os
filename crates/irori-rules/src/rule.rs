@@ -92,6 +92,15 @@ impl Rule {
         if self.triggers.is_empty() {
             return Err(inv("a rule needs at least one trigger"));
         }
+        if self
+            .triggers
+            .iter()
+            .any(|trigger| matches!(trigger, Trigger::Called {}))
+        {
+            return Err(inv(
+                "a rule can't be called from another flow; only a flow can have a `called` trigger",
+            ));
+        }
         if self.triggers.len() > MAX_TRIGGERS {
             return Err(inv(format!(
                 "a rule can have at most {MAX_TRIGGERS} triggers"
@@ -221,6 +230,9 @@ pub enum Trigger {
         data: Option<BTreeMap<AttributeKey, EventDatum>>,
     },
     Startup {},
+    /// Started by a `run` step of another flow, with the inputs the flow declares
+    /// (`docs/specs/flows.md` §2.2). Only a flow marked callable has one; a rule can't be called.
+    Called {},
 }
 
 impl Trigger {
@@ -280,7 +292,7 @@ impl Trigger {
                 Ok(())
             }
             Self::Event { data, .. } => check_event_data(data.as_ref()),
-            Self::Startup {} => Ok(()),
+            Self::Startup {} | Self::Called {} => Ok(()),
         }
     }
 }

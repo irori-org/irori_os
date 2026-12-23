@@ -353,6 +353,7 @@ fn kind(node: &Node) -> &'static str {
         Node::Wait { .. } => "wait until",
         Node::Join { .. } => "join",
         Node::Stop { .. } => "stop",
+        Node::Run { .. } => "run flow",
     }
 }
 

@@ -96,6 +96,7 @@ fn sensor(
     capabilities: SensorCapabilities,
 ) -> Result<EntityDescription, String> {
     Ok(EntityDescription {
+        room_of: None,
         table: None,
         description: None,
         unique_id: id(unique_id)?,

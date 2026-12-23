@@ -17,16 +17,25 @@ use tokio::sync::mpsc;
 /// A service call's answer, on its way.
 pub type Answer = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
+/// One thing that changed in the home.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// An entity's state, as it is now.
+    State(Box<EntityState>),
+    /// An entity is no longer in the home: what it last said no longer holds.
+    Removed(EntityId),
+}
+
 /// The home, as a built-in reads it. Implemented by the core.
 pub trait Home: Send + Sync + std::fmt::Debug {
     /// Every entity (`registry:read`).
     fn entities(&self) -> Vec<Entity>;
     /// Every entity's state now (`states:read`).
     fn states(&self) -> Vec<EntityState>;
-    /// Every state change from now on, oldest first (`states:read`). A listener that falls far
-    /// behind misses changes rather than holding the home up; the next change of an entity says
-    /// where it is now.
-    fn watch(&self) -> mpsc::UnboundedReceiver<EntityState>;
+    /// Every state change and every entity removed from now on, oldest first (`states:read`). A
+    /// listener that falls far behind misses changes rather than holding the home up; the next
+    /// change of an entity says where it is now, and [`Home::entities`] which are still there.
+    fn watch(&self) -> mpsc::UnboundedReceiver<Change>;
     /// An entity's states since `since`, oldest first (`history:read`).
     fn history(&self, entity_id: &EntityId, since: Timestamp) -> Vec<EntityState>;
     /// Where the home is and its time zone, for anything that keeps to its clock. Always

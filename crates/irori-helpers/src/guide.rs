@@ -113,8 +113,8 @@ pub const GUIDE: &[Guide] = &[
     },
     Guide {
         table: "meters",
-        what: "How much a counting reading (an energy total, a water meter) went up since the hour, day, week, month or year began: sensor.<id>.",
-        settings: "source (a total that only goes up), every (hour, day, week, month or year)",
+        what: "How much a counting reading (an energy total, a water meter) went up since the quarter hour, hour, day, week, month, quarter or year began: sensor.<id>.",
+        settings: "source (a total that only goes up), every (quarter_hour, hour, day, week, month, quarter or year)",
         example: r#"{"name": "Energy today", "source": "sensor.house_energy", "every": "day"}"#,
     },
     Guide {
@@ -131,8 +131,8 @@ pub const GUIDE: &[Guide] = &[
     },
     Guide {
         table: "statistics",
-        what: "A reading's average, least or most over the last `over` seconds: sensor.<id>.",
-        settings: "source, field (optional), of (mean, min or max), over (seconds)",
+        what: "A reading's average, least, most, middle or change over the last `over` seconds: sensor.<id>.",
+        settings: "source, field (optional), of (mean, min, max, median or change: the last reading less the first), over (seconds)",
         example: r#"{"name": "Average outside temperature", "source": "sensor.outside_temperature", "of": "mean", "over": 3600}"#,
     },
     Guide {
@@ -146,6 +146,12 @@ pub const GUIDE: &[Guide] = &[
         what: "How damp the coldest spot of an outside wall is, in %, from the room's temperature and humidity and the temperature outside: sensor.<id>. From about 70 % mould can grow; at 100 % water condenses. Home Assistant's mould indicator.",
         settings: "indoor_temperature, indoor_humidity, outdoor_temperature (entity ids of sensors or numbers, temperatures in °C), calibration_factor (1 or more: the room's difference from outside divided by the coldest spot's, measured once on a cold day)",
         example: r#"{"name": "Bedroom wall mould risk", "indoor_temperature": "sensor.bedroom_temperature", "indoor_humidity": "sensor.bedroom_humidity", "outdoor_temperature": "sensor.outside_temperature", "calibration_factor": 2.0}"#,
+    },
+    Guide {
+        table: "room_thermostats",
+        what: "One thermostat for a room's radiator valves, steered by a sensor in the room: climate.<id>, off or heat, with one target. Each valve's target is moved by how much warmer it reads than the room; the valves turn off while a window is open; a heater switch is on while a valve asks for heat, and rooms can share one. A valve is in one room thermostat only. Writes to a valve are limited to save its battery. Without the room's reading the valves get the plain target. Home Assistant's Better Thermostat.",
+        settings: "valves (climate entity ids), room_temperature (a sensor in °C), windows (optional binary_sensor ids, on while open), heater (optional switch id), min_interval (optional, seconds between target changes sent to one valve; default 600), window_delay (optional, seconds a window must stay open before the heating goes off; default 30)",
+        example: r#"{"name": "Living room heating", "valves": ["climate.living_room_valve"], "room_temperature": "sensor.living_room_temperature", "windows": ["binary_sensor.living_room_window"], "heater": "switch.boiler"}"#,
     },
 ];
 

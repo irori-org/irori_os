@@ -1753,42 +1753,45 @@ async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
     let (mut service, _answers) = Service::start(client, store).await.expect("starts");
 
     // The page asks; the request reaches the service as its loop would hand it over.
-    let mut ask = async |service: &mut Service, id: u64, caller: Caller| -> serde_json::Value {
-        to_engine
-            .send(ToExt::AppRequest {
-                id,
-                method: "home_assistant.bring_over".into(),
-                params: serde_json::json!({ "entity_id": "automation.hall_light" }),
-                caller: Some(caller.clone()),
-                from: None,
-            })
-            .expect("sent");
-        let request = incoming.recv().await.expect("the request");
-        assert!(service.incoming(request).await);
-        if caller.owner {
-            assert!(
-                service.finish_one_fetched().await,
-                "Home Assistant answered"
-            );
-        }
-        match answers.recv().await.expect("an answer") {
-            FromExt::AppAnswer {
-                id: answered,
-                value,
-                error,
-            } => {
-                assert_eq!(answered, id);
-                match error {
-                    Some(error) => serde_json::json!({ "error": error }),
-                    None => value.unwrap_or_default(),
-                }
+    let mut ask =
+        async |service: &mut Service, id: u64, caller: Caller, method: &str| -> serde_json::Value {
+            to_engine
+                .send(ToExt::AppRequest {
+                    id,
+                    method: method.into(),
+                    params: serde_json::json!({ "entity_id": "automation.hall_light" }),
+                    caller: Some(caller.clone()),
+                    from: None,
+                })
+                .expect("sent");
+            let request = incoming.recv().await.expect("the request");
+            assert!(service.incoming(request).await);
+            if caller.owner {
+                assert!(
+                    service.finish_one_fetched().await,
+                    "Home Assistant answered"
+                );
             }
-            other => panic!("answered with {other:?}"),
-        }
-    };
+            match answers.recv().await.expect("an answer") {
+                FromExt::AppAnswer {
+                    id: answered,
+                    value,
+                    error,
+                } => {
+                    assert_eq!(answered, id);
+                    match error {
+                        Some(error) => serde_json::json!({ "error": error }),
+                        None => value.unwrap_or_default(),
+                    }
+                }
+                other => panic!("answered with {other:?}"),
+            }
+        };
 
     // Someone who isn't the owner is turned away, and Home Assistant isn't asked.
-    let refused = ask(&mut service, 1, leo()).await;
+    const BRING: &str = "home_assistant.bring_over";
+    const CHECK: &str = "home_assistant.check";
+    let refused = ask(&mut service, 1, leo(), BRING).await;
     assert!(
         refused["error"].as_str().unwrap_or("").contains("owner"),
         "{refused}"
@@ -1798,8 +1801,43 @@ async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
         "nothing was asked of Home Assistant"
     );
 
-    let made = ask(&mut service, 2, Caller::owner()).await;
+    // A check reads it as bringing over would, and writes nothing.
+    let checked = ask(&mut service, 10, Caller::owner(), CHECK).await;
+    assert_eq!(
+        checked,
+        serde_json::json!({
+            "entity_id": "automation.hall_light",
+            "status": "ready",
+            "reasons": [],
+            "entities": [
+                { "home_assistant": "binary_sensor.hall_motion", "match": "matched", "entity": MOTION },
+                { "home_assistant": "light.hall_ceiling", "match": "matched", "entity": LIGHT },
+            ],
+        })
+    );
+    assert_eq!(asked.recv().await.as_deref(), Some("automations.list"));
+    assert_eq!(asked.recv().await.as_deref(), Some("automation.setup"));
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("flows"))
+            .expect("the flows")
+            .count(),
+        0,
+        "a check writes nothing"
+    );
+    let refused = ask(&mut service, 11, leo(), CHECK).await;
+    assert!(
+        refused["error"].as_str().unwrap_or("").contains("owner"),
+        "{refused}"
+    );
+
+    let made = ask(&mut service, 2, Caller::owner(), BRING).await;
     assert_eq!(made, serde_json::json!({ "flow": "hall_light" }));
+    assert_eq!(asked.recv().await.as_deref(), Some("automations.list"));
+    assert_eq!(asked.recv().await.as_deref(), Some("automation.setup"));
+    // Checked again, it says it was added.
+    let checked = ask(&mut service, 12, Caller::owner(), CHECK).await;
+    assert_eq!(checked["status"], "added", "{checked}");
+    assert_eq!(checked["flow"], "hall_light", "{checked}");
     assert_eq!(asked.recv().await.as_deref(), Some("automations.list"));
     assert_eq!(asked.recv().await.as_deref(), Some("automation.setup"));
     let flow = rpc::handle(
@@ -1818,7 +1856,7 @@ async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
     );
 
     // A second time makes nothing.
-    let again = ask(&mut service, 3, Caller::owner()).await;
+    let again = ask(&mut service, 3, Caller::owner(), BRING).await;
     assert_eq!(
         again,
         serde_json::json!({ "flow": "hall_light", "already": true })
@@ -2022,4 +2060,141 @@ async fn codes_are_in_place_before_startup_and_resumed_calls_run() {
         assert!(!saved.contains("4321"), "{flow_id} leaked front_door code");
         assert!(!saved.contains("9876"), "{flow_id} leaked side_door code");
     }
+}
+
+/// A callable flow: turns the hall light on, at `level`.
+fn glow(id: &str, owner: Option<&str>) -> serde_json::Value {
+    let mut flow = serde_json::json!({
+        "id": id,
+        "name": "Glow",
+        "callable": { "inputs": { "level": "number" } },
+        "nodes": {
+            "called": { "type": "trigger", "trigger": { "type": "called" } },
+            "on": { "type": "call", "service": "light.turn_on", "entity": LIGHT,
+                    "data": { "brightness_pct": { "expr": "var('level')" } } }
+        },
+        "wires": [["called", "on"]]
+    });
+    if let Some(owner) = owner {
+        flow["owner"] = owner.into();
+    }
+    flow
+}
+
+/// Motion runs `target` at 30.
+fn runs(id: &str, target: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "name": "Runs a flow",
+        "nodes": {
+            "motion": { "type": "trigger", "trigger": { "type": "state", "entity": MOTION, "to": true } },
+            "glow": { "type": "run", "flow": target, "inputs": { "level": 30 } }
+        },
+        "wires": [["motion", "glow"]]
+    })
+}
+
+async fn errors_of(service: &mut Service, who: &Caller, flow: serde_json::Value) -> Vec<String> {
+    let problems = rpc::handle(
+        service,
+        who,
+        "flows.validate",
+        serde_json::json!({ "flow": flow }),
+    )
+    .await
+    .expect("checks");
+    problems
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|p| p["severity"] == "error")
+        .map(|p| p["message"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// A person's flow runs only their own flows: the home's reads as no flow at all, exactly as
+/// one that was never there. The home's flow runs anyone's. A called flow is checked as its own
+/// owner, and a dry run of its caller runs it dry too.
+#[tokio::test]
+async fn a_person_runs_only_their_own_flows_and_a_dry_run_runs_the_called_flow_too() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    std::fs::create_dir_all(dir.path().join("flows")).expect("mkdir");
+    for (id, owner) in [("glow", None), ("leos_glow", Some("leo"))] {
+        std::fs::write(
+            dir.path().join(format!("flows/{id}.json")),
+            glow(id, owner).to_string(),
+        )
+        .expect("wrote the flow");
+    }
+    let people = People::default();
+    people
+        .lock()
+        .expect("people")
+        .insert("leo".into(), person("Leo", &[MOTION, LIGHT]));
+    let (mut service, _notes) = started_on(dir.path(), &people).await;
+
+    let homes = errors_of(&mut service, &leo(), runs("mine", "glow")).await;
+    let nowhere = errors_of(&mut service, &leo(), runs("mine", "zq_nothing")).await;
+    assert_eq!(homes, ["there is no flow `glow` to run"]);
+    assert_eq!(
+        nowhere
+            .iter()
+            .map(|e| e.replace("zq_nothing", "glow"))
+            .collect::<Vec<_>>(),
+        homes,
+        "the home's flow reads as one that isn't there"
+    );
+    assert!(
+        errors_of(&mut service, &leo(), runs("mine", "leos_glow"))
+            .await
+            .is_empty()
+    );
+    let owner = Caller::owner();
+    assert!(
+        errors_of(&mut service, &owner, runs("hall", "leos_glow"))
+            .await
+            .is_empty(),
+        "the home's flow runs a person's"
+    );
+
+    // Leo can't reach the light any more: his callable flow can't run, and so neither can the
+    // home's flow that runs it.
+    people
+        .lock()
+        .expect("people")
+        .insert("leo".into(), person("Leo", &[MOTION]));
+    service.refresh_people().await;
+    let errors = errors_of(&mut service, &owner, runs("hall", "leos_glow")).await;
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.starts_with("`leos_glow` can't run: on: ")),
+        "{errors:?}"
+    );
+
+    // A dry run of the home's caller runs `glow` dry, inside its step.
+    let record = rpc::handle(
+        &mut service,
+        &owner,
+        "test",
+        serde_json::json!({ "id": "hall", "trigger": "motion", "dry": true, "flow": runs("hall", "glow") }),
+    )
+    .await
+    .expect("a dry run");
+    let called = &record["steps"][1]["called"][0];
+    assert_eq!(called["flow_id"], "glow");
+    assert_eq!(called["inputs"], serde_json::json!({ "level": 30 }));
+    assert_eq!(called["steps"][1]["call"]["simulated"], true);
+    assert_eq!(called["steps"][1]["call"]["data"]["brightness_pct"], 30);
+
+    // And the callable flow fired by hand takes its inputs.
+    let record = rpc::handle(
+        &mut service,
+        &owner,
+        "test",
+        serde_json::json!({ "id": "glow", "trigger": "called", "dry": true, "inputs": { "level": 12 } }),
+    )
+    .await
+    .expect("a dry run");
+    assert_eq!(record["steps"][1]["call"]["data"]["brightness_pct"], 12);
 }

@@ -871,7 +871,12 @@ impl Core {
     /// someone editing the files (`irori-config`). The core itself never touches the disk.
     pub fn apply_settings(&self, settings: Settings) {
         let stamp = self.stamp();
-        let events = write(&self.0.home).apply_settings(settings, &stamp);
+        let events = {
+            let mut home = write(&self.0.home);
+            let mut events = home.apply_settings(settings, &stamp);
+            events.extend(home.follow_rooms());
+            events
+        };
         self.keep_known();
         self.publish(events);
     }
@@ -940,8 +945,10 @@ impl Core {
         {
             tracing::warn!(%error, "could not delete expired device records");
         }
+        let mut events = restored.events;
+        events.extend(write(&self.0.home).follow_rooms());
         self.keep_known();
-        self.publish(restored.events);
+        self.publish(events);
     }
 
     /// Writes what changed in what the home keeps of itself (`home::known`), soon: a moment later, together
@@ -2270,7 +2277,18 @@ impl Core {
         f: impl FnOnce(&mut Home, &Stamp) -> Result<Vec<Event>, Rejected>,
     ) -> Result<(), Rejected> {
         let stamp = self.stamp();
-        let events = f(&mut write(&self.0.home), &stamp)?;
+        let events = {
+            let mut home = write(&self.0.home);
+            let mut events = f(&mut home, &stamp)?;
+            // A reading moves no room: only a change to the registry can.
+            if events
+                .iter()
+                .any(|event| !matches!(event, Event::StateChanged { .. }))
+            {
+                events.extend(home.follow_rooms());
+            }
+            events
+        };
         self.keep_known();
         self.publish(events);
         Ok(())
@@ -2441,7 +2459,12 @@ impl Core {
 
     /// Removes every device this protocol brought in, including ignored ones.
     pub fn remove_protocol(&self, protocol: &ProtocolId) {
-        let mut events = write(&self.0.home).remove_protocol(protocol);
+        let mut events = {
+            let mut home = write(&self.0.home);
+            let mut events = home.remove_protocol(protocol);
+            events.extend(home.follow_rooms());
+            events
+        };
         self.keep_known();
         if self.installs().forget(protocol) {
             events.push(Event::InstallsChanged);

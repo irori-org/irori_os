@@ -432,6 +432,7 @@ says what the device is, and the core recognises it:
 | `suggested_object_id` | slug | no | The part after `.` in its entity id, when it's new. Otherwise derived from the names |
 | `capabilities` | `Capabilities` ([entities.md](entities.md) §4.4) | yes | `capabilities.kind` is the entity's kind, and must be one of the manifest's `entity_kinds` |
 | `entity_category` | `config` \| `diagnostic` | no | When it's one of the device's settings or diagnostics ([entities.md](entities.md) §4.4). Without one, the device's page lists the entity under Controls or Sensors by its kind. Updated each time it's described |
+| `room_of` | `EntityId` | no | Only without a device: another entity whose room this one is in. The core keeps it there as that entity's device moves, and puts it in no room while that entity is not in the home. A helper that shows a switch as a light uses it, so the light is in the switch's room for room views and for people limited to rooms ([access.md](access.md) §1.1) |
 
 Describing an existing entity again updates its name and capabilities (a nameless entity follows
 its device's name); it never changes its kind or its id. A different kind needs a different

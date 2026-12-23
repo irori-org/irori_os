@@ -1,0 +1,12 @@
+{
+  "id": "both",
+  "name": "Both ways at once",
+  "nodes": {
+    "door": { "type": "trigger", "trigger": { "type": "startup" } },
+    "blink": {
+      "type": "run", "flow": "announce",
+      "repeat": { "times": 3, "until": { "type": "expr", "expr": "true" }, "at_most": 5 }
+    }
+  },
+  "wires": [["door", "blink"]]
+}

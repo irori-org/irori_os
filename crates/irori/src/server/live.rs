@@ -56,6 +56,11 @@ impl Sockets {
         closed
     }
 
+    /// A socket that closes when this sign-in ends.
+    pub(super) fn open_for_session(&self, hash: String, user: UserId) -> watch::Receiver<bool> {
+        self.open(SeatKind::Session { hash, user })
+    }
+
     pub(super) fn close_token(&self, id: &TokenId) {
         self.close(|kind| matches!(kind, SeatKind::Token { id: token, .. } if token == id));
     }
@@ -291,7 +296,7 @@ async fn send(socket: &mut WebSocket, message: &LiveMessage) -> Result<(), ()> {
 /// A browser sends `Origin`. Its host has to be this server's, so another website cannot
 /// open the socket. A program sends no `Origin`, and that is still welcome. `null` is a
 /// browser hiding its page, which is not this one.
-fn same_server(headers: &HeaderMap) -> Result<(), Box<Response>> {
+pub(super) fn same_server(headers: &HeaderMap) -> Result<(), Box<Response>> {
     let Some(value) = headers.get(header::ORIGIN) else {
         return Ok(());
     };

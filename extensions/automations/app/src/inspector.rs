@@ -128,6 +128,7 @@ pub fn FlowForm() -> impl IntoView {
             <input type="number" min="1" max="32" prop:value=move || mode_max().to_string()
                 on:change=move |e| set_mode(mode_kind(), event_target_value(&e).parse().unwrap_or(4)) />
         })}
+        <crate::calls::CallableForm />
         <h2 style="margin-top:1.2rem">"Checked against your home"</h2>
         {move || {
             let problems = ed.problems.get();
@@ -1475,6 +1476,10 @@ pub fn NodeForm(id: NodeId) -> impl IntoView {
                         } />
                 }.into_any()
             }
+            Node::Run { .. } => {
+                let edit = edit.clone();
+                view! { <crate::calls::RunForm value=v.clone() edit=move |f: Edit| edit(f) /> }.into_any()
+            }
             Node::Stop { .. } => {
                 let f1 = field.clone();
                 view! {
@@ -1661,7 +1666,7 @@ const FUNCTION_WORDS: [&str; 9] = [
 /// An expression to type, with the home's entities offered as you type their name or id, and
 /// the functions a click away.
 #[component]
-fn ExprInput(value: String, commit: impl Fn(String) + Send + Sync + 'static) -> impl IntoView {
+pub fn ExprInput(value: String, commit: impl Fn(String) + Send + Sync + 'static) -> impl IntoView {
     let home = expect_context::<Home>();
     let text = RwSignal::new(value.clone());
     let committed = StoredValue::new(value);

@@ -34,12 +34,11 @@ pub async fn get(
     Json(state.0.readiness.of(turn(&state), data_dir(&state)).await)
 }
 
-/// Where `scope` is kept for whoever is asking, or why they have no such conversation. Settings
-/// and the helper builder are how the home is set up, and belong to an owner. Anybody else's
-/// chats are their own.
+/// Where `scope` is kept for whoever is asking, or why they have no such conversation. Settings,
+/// the helper builder and dashboards belong to an owner. Anybody else's chats are their own.
 fn conversation(who: &Actor, scope: &str) -> Result<String, String> {
     assistant::check_scope(scope)?;
-    if !who.owner && matches!(scope, "settings" | "helpers") {
+    if !who.owner && assistant::owners_only(scope) {
         return Err("the conversation does not exist".to_owned());
     }
     Ok(assistant::remembered_in(
@@ -88,6 +87,12 @@ pub struct Ask {
     /// A picture or PDF of a floorplan to draw from. Read for this answer and not kept.
     #[serde(default)]
     attachment: Option<assistant::Attachment>,
+    /// Which set-up connection answers. Without one, the default does.
+    #[serde(default)]
+    connection: Option<irori_assist::Mode>,
+    /// How hard the model thinks, from the connection's own list. Without one, its default.
+    #[serde(default)]
+    effort: Option<String>,
 }
 
 /// The most a question may weigh: the words, the plan being edited, and a file of the size
@@ -130,6 +135,10 @@ pub async fn turns(
                     ask.message,
                     ask.plan,
                     ask.attachment,
+                    assistant::Choice {
+                        connection: ask.connection,
+                        effort: ask.effort,
+                    },
                     tx,
                 )
             })
@@ -190,6 +199,43 @@ pub async fn install(State(state): State<AppState>) -> impl IntoResponse {
     let data = data_dir(&state).to_owned();
     tokio::spawn(async move {
         assistant::install(&data, tx).await;
+    });
+    events(rx)
+}
+
+/// Looks at Claude Code again, sign-in included, and says how it stands. Asked by the Settings
+/// card when it is opened and by its Check again button.
+pub async fn claude_check(State(state): State<AppState>) -> Response {
+    state.0.readiness.forget();
+    crate::claude::forget();
+    crate::claude::inspect(true).await;
+    Json(assistant::read_status(turn(&state), data_dir(&state)).await).into_response()
+}
+
+/// Installs Claude Code with Anthropic's installer, and streams what it prints. The Settings
+/// card shows the steps and asks first; this is only reached by the person confirming.
+pub async fn claude_install(State(state): State<AppState>) -> impl IntoResponse {
+    let (tx, rx) = mpsc::channel(32);
+    let work = data_dir(&state).join("claude-install");
+    state.0.readiness.forget();
+    tokio::spawn(async move {
+        let sender = tx.clone();
+        let mut report = move |line: String| {
+            let _ = sender.try_send(ChatEvent::Delta(
+                serde_json::json!({ "status": line }).to_string(),
+            ));
+        };
+        let installed = crate::claude::install(&work, &mut report).await;
+        // Asked for while the installer ran, "not ready" must not be kept.
+        state.0.readiness.forget();
+        match installed {
+            Ok(()) => {
+                let _ = tx.send(ChatEvent::Done).await;
+            }
+            Err(error) => {
+                let _ = tx.send(ChatEvent::Error(error)).await;
+            }
+        }
     });
     events(rx)
 }
@@ -312,6 +358,8 @@ fn events(
             ChatEvent::Confirm(removals) => serde_json::json!({ "confirm": removals }),
             ChatEvent::Helper(helper) => serde_json::json!({ "helper": helper }),
             ChatEvent::Flow(flow) => serde_json::json!({ "flow": flow }),
+            ChatEvent::Dashboard(draft) => serde_json::json!({ "dashboard": draft }),
+            ChatEvent::Building(building) => serde_json::json!({ "building": building }),
             ChatEvent::Done => serde_json::json!({ "done": true }),
         };
         Ok(Event::default().data(data.to_string()))

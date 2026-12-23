@@ -1,0 +1,1 @@
+a rule can't be called from another flow

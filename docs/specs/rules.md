@@ -1516,7 +1516,7 @@ is an obvious M1.4 win if 39 µs is allocation-dominated. Wasm compile of `cel` 
 | Area / device / list targets | later; v1 is one entity per `call` |
 | Timer and schedule helpers | [config.md](config.md) §7 |
 | Custom protocol services (`esphome.reboot`) | [protocols.md](protocols.md) open question 1 |
-| Protocols emitting bus events | addendum to protocols.md when MQTT needs it |
+| Protocols emitting bus events | not planned; a state trigger covers button presses (`event.*` entities) and camera detections (binary sensors), and open question 3 is closed |
 | Unit conversion in `num()` | [entities.md](entities.md) open question 3; `num` is the stored number |
 | Auto-rewriting rules on entity rename | §24.1 |
 | Rule permissions / auth | D12, then Phase 3 |
@@ -1624,10 +1624,15 @@ confirmed). Pretending we can unsend it breaks D0. Waits cancel; calls don't.
    class or wasm cannot compile `cel` when M1.6 needs it. Status stays **draft** until those
    two are measured, not because the engine choice is unmade.
 
-3. **Protocols emitting bus events.** Trigger shape is done. Does `ProtocolContext` gain
-   `emit(event, data)` in v1 of the engine, or only when MQTT lands? **Lean: add the method with
-   M1.4 even if no built-in protocol uses it yet**, so the Python external example can. Small
-   protocols.md addendum.
+3. **Protocols emitting bus events.** **Closed as not needed.** A `state` trigger covers both
+   cases. Buttons and doorbells are `event.*` entities, which the Zigbee, MQTT and Matter
+   extensions already create. A `state` trigger on one fires on every report, including the same
+   value again; this is true for `event.*` entities only. Camera detections (motion, person,
+   vehicle, animal) are binary sensors, which the ONVIF extension creates. A `state` trigger on
+   one with `to: true` fires when the sensor turns on. `ProtocolContext` gets no
+   `emit(event, data)`. The `event` trigger stays accepted but does not fire, and the flow check
+   warns and names both state triggers. Reopen if a device appears that has no entity to put its
+   events on.
 
 4. **Location shape.** Settled: `home.toml` ([config.md](config.md) §3.9) holds an IANA
    `time_zone` for `time` / `hour()` / `minute()`, plus `[location]` latitude and longitude for

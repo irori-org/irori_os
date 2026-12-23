@@ -19,6 +19,7 @@ mod camera_turn;
 mod chart;
 mod choices;
 mod count;
+mod dashboards;
 mod device;
 mod devices;
 mod extensions;
@@ -48,6 +49,7 @@ mod settings;
 mod settings_form;
 mod side;
 mod start;
+mod terminal;
 mod timeline;
 mod transition;
 mod users;
@@ -136,6 +138,7 @@ fn App() -> impl IntoView {
     provide_context(backups::Backups(backups));
     let welcoming = RwSignal::new(false);
     provide_context(welcome::Showing(welcoming));
+    provide_context(terminal::Terminals(RwSignal::new(None)));
     let must_sign_in =
         Memo::new(move |_| session.with(|s| s.as_ref().is_some_and(api::Session::must_sign_in)));
     spawn_local(async move {
@@ -173,6 +176,7 @@ fn App() -> impl IntoView {
     provide_context(Assistant(assistant));
     provide_context(assistant::Asking(RwSignal::new(None)));
     provide_context(assistant::Chats::new());
+    provide_context(dashboards::BoardList(RwSignal::new(Vec::new())));
     provide_context(assistant::ModelSide(RwSignal::new(None)));
     let model_log = RwSignal::new(false);
     provide_context(assistant::ModelLog(model_log));
@@ -299,6 +303,7 @@ fn App() -> impl IntoView {
 
     view! {
         {move || must_sign_in.get().then(|| view! { <welcome::SignIn /> })}
+        {move || (!must_sign_in.get()).then(|| view! { <terminal::TerminalWindow /> })}
         {move || (welcoming.get() && !must_sign_in.get()).then(|| view! { <welcome::Welcome /> })}
         <Router>
             <div
@@ -326,6 +331,7 @@ fn App() -> impl IntoView {
                         </button>
                     </div>
                     <nav aria-label="Sections">
+                        <dashboards::BoardLinks />
                         {move || {
                             // The Extensions page is about the home as a whole; a person who has
                             // only some rooms is not offered it.
@@ -382,7 +388,9 @@ fn App() -> impl IntoView {
 ///
 /// Its own component so that it can ask the router where we are, which only works inside
 /// `<Router>`. What it asks for: the Floorplan is a canvas rather than a column of cards, so it
-/// takes the whole width the sidebar leaves and sets its own margins.
+/// takes the whole width the sidebar leaves and sets its own margins. A dashboard does too, by
+/// what it draws (index.html), so the width changes with the page shown, not ahead of it with
+/// the address: the page change pictures the old page as it was.
 #[component]
 fn Page(live: Live) -> impl IntoView {
     let location = use_location();
@@ -424,6 +432,8 @@ fn Page(live: Live) -> impl IntoView {
                     }
                 />
                 <Route path=path!("/settings") view=settings::Settings />
+                <Route path=path!("/dashboards") view=dashboards::Dashboards />
+                <Route path=path!("/d/:id") view=dashboards::DashboardPage />
                 <Route path=path!("/apps/:id") view=app_frame::AppPage />
                 <Route path=path!("/apps/:id/*rest") view=app_frame::AppPage />
             </Routes>
@@ -623,12 +633,17 @@ fn AppLinks() -> impl IntoView {
 #[component]
 fn SidebarGlide(sidebar: NodeRef<leptos::html::Aside>) -> impl IntoView {
     let location = use_location();
+    let boards = expect_context::<dashboards::BoardList>();
     // Not the mark, though it is a link too, to the assistant: it sits in a row with the fold
-    // button, and shows that it is the page being read in its own way.
+    // button, and shows that it is the page being read in its own way. The dashboards' tabs
+    // move when one is added, renamed or saved, so the highlight follows them too.
     glide::glide(
         sidebar,
         r#"nav a[aria-current="page"], .settings-link[aria-current="page"]"#,
-        move || location.pathname.track(),
+        move || {
+            location.pathname.track();
+            boards.0.track();
+        },
     );
     view! { <span class="glide" aria-hidden="true"></span> }
 }

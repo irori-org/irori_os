@@ -371,6 +371,11 @@ pub struct EntityDescription {
     /// a table's title as one grid instead of a row each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<crate::TableCell>,
+    /// For an entity with no device: another entity whose room it is in, and keeps following.
+    /// A helper that shows a switch as a light is in the switch's room
+    /// (`docs/specs/protocols.md` §6.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_of: Option<crate::EntityId>,
 }
 
 #[derive(Deserialize)]
@@ -390,6 +395,8 @@ struct RawEntityDescription {
     description: Option<String>,
     #[serde(default)]
     table: Option<crate::TableCell>,
+    #[serde(default)]
+    room_of: Option<crate::EntityId>,
 }
 
 impl<'de> Deserialize<'de> for EntityDescription {
@@ -404,6 +411,7 @@ impl<'de> Deserialize<'de> for EntityDescription {
             entity_category: raw.entity_category,
             description: raw.description,
             table: raw.table,
+            room_of: raw.room_of,
         };
         entity.validate().map_err(serde::de::Error::custom)?;
         Ok(entity)
@@ -416,6 +424,12 @@ impl EntityDescription {
         if self.name.is_none() && self.device_unique_id.is_none() {
             return Err(InvariantError(format!(
                 "entity `{}` has no name, so it must belong to a device (set `device_unique_id`) whose name it uses",
+                self.unique_id
+            )));
+        }
+        if self.room_of.is_some() && self.device_unique_id.is_some() {
+            return Err(InvariantError(format!(
+                "entity `{}` belongs to a device, so it is in the device's room: leave out `room_of`",
                 self.unique_id
             )));
         }

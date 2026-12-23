@@ -226,7 +226,8 @@ pub struct DerivativeSettings {
     pub over: f64,
 }
 
-/// `[statistics.<id>]`: the average, least or most of a reading over the last `over` seconds.
+/// `[statistics.<id>]`: the average, least, most, middle or change of a reading over the last
+/// `over` seconds.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StatisticsSettings {
@@ -572,7 +573,14 @@ pub(crate) fn made(
     spec.check()
         .map_err(|why| irori_protocol::ProtocolError::new(format!("the {what} `{id}`: {why}")))?;
     let capabilities = capabilities(&spec, None);
-    Ok(vec![Made::computed(what, id, name, capabilities, spec)?])
+    // A switch shown as a light is in the switch's room, so the room's lights include it.
+    let room_of = match &spec {
+        Spec::SwitchAs(s) => Some(s.switch.clone()),
+        _ => None,
+    };
+    let mut made = Made::computed(what, id, name, capabilities, spec)?;
+    made.description.room_of = room_of;
+    Ok(vec![made])
 }
 
 /// When a history helper with no `over` starts looking: midnight at home.
@@ -903,7 +911,7 @@ fn combined(
     if said.is_empty() {
         return Err("none of them is saying a number yet".to_owned());
     }
-    let mut numbers: Vec<f64> = said.iter().map(|(_, n)| *n).collect();
+    let numbers: Vec<f64> = said.iter().map(|(_, n)| *n).collect();
     let count = f64::from(u32::try_from(numbers.len()).unwrap_or(u32::MAX));
     let least = numbers.iter().copied().fold(f64::INFINITY, f64::min);
     let most = numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -913,15 +921,7 @@ fn combined(
         SensorGroup::Min => least,
         SensorGroup::Max => most,
         SensorGroup::Range => most - least,
-        SensorGroup::Median => {
-            numbers.sort_by(f64::total_cmp);
-            let middle = numbers.len() / 2;
-            if numbers.len().is_multiple_of(2) {
-                f64::midpoint(numbers[middle - 1], numbers[middle])
-            } else {
-                numbers[middle]
-            }
-        }
+        SensorGroup::Median => maths::median(numbers).unwrap_or_default(),
         SensorGroup::Last => {
             said.sort_by_key(|(at, _)| *at);
             said.last().map_or(0.0, |(_, n)| *n)

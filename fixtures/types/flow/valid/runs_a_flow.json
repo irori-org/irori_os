@@ -1,0 +1,11 @@
+{
+  "id": "door_announce",
+  "name": "Announce the door",
+  "nodes": {
+    "door": { "type": "trigger", "trigger": { "type": "state", "entity": "binary_sensor.demo_movement_occupancy", "to": true } },
+    "level": { "type": "set", "name": "level", "expr": "40" },
+    "announce": { "type": "run", "flow": "announce", "inputs": { "level": { "expr": "var('level')" }, "room": "porch" } },
+    "failed": { "type": "call", "service": "light.turn_off", "entity": "light.demo_hall_light" }
+  },
+  "wires": [["door", "level"], ["level", "announce"], ["announce:error", "failed"]]
+}
