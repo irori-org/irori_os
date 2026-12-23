@@ -10,6 +10,7 @@ mod canvas;
 mod checks;
 mod clock_forms;
 mod editor;
+mod ha_report;
 mod inspector;
 mod list;
 mod live;

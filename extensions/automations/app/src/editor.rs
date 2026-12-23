@@ -514,6 +514,7 @@ fn HeaderToggle() -> impl IntoView {
         {move || (confirming.get()).then(|| view! {
             <div class="hand-over-float">
                 <crate::widgets::HandOverWarning
+                    flow=ed.id()
                     automation=twin.get().map(|twin| twin.entity_id).unwrap_or_default()
                     busy=handing
                     confirm=confirm

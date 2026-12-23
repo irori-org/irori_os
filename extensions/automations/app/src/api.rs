@@ -138,6 +138,53 @@ pub async fn bring_over(entity_id: &str) -> Result<BroughtOver, String> {
     .await
 }
 
+/// How one of Home Assistant's automations would come over, as a check found it: nothing is
+/// written by asking (`docs/specs/flows.md` §8, `home_assistant.check`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Checked {
+    pub entity_id: String,
+    /// `added`, `ready`, `needs_devices`, `waiting`, `refused` or `unreadable`.
+    pub status: String,
+    /// The flow brought over from it before, when `added`.
+    #[serde(default)]
+    pub flow: Option<String>,
+    #[serde(default)]
+    pub reasons: Vec<CheckReason>,
+    #[serde(default)]
+    pub entities: Vec<EntityMatch>,
+}
+
+/// One reason an automation does not come over.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CheckReason {
+    pub why: String,
+    /// What it waits for, when it is work under way in Irori (`reusable_flows`).
+    #[serde(default)]
+    pub waiting: Option<String>,
+    /// It only needs a device added.
+    #[serde(default)]
+    pub device: bool,
+}
+
+/// One of Home Assistant's entities an automation names, and what it is in Irori.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct EntityMatch {
+    pub home_assistant: String,
+    /// `matched`, `needs_device`, `not_imported` or `waiting`.
+    #[serde(rename = "match")]
+    pub found: String,
+    /// The Irori entity, when `matched`.
+    #[serde(default)]
+    pub entity: Option<String>,
+    #[serde(default)]
+    pub waiting: Option<String>,
+}
+
+/// Checks how one would come over. Nothing is written, in Irori or in Home Assistant.
+pub async fn check(entity_id: &str) -> Result<Checked, String> {
+    call("home_assistant.check", json!({ "entity_id": entity_id })).await
+}
+
 /// Asks Irori to add the devices `needs` names. Irori names them in its own window and adds
 /// them only if the owner says yes; answers how many were added.
 pub async fn add_devices(needs: &NeedsDevices) -> Result<usize, String> {
