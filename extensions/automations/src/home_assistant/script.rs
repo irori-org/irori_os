@@ -304,6 +304,12 @@ pub(super) fn takes_time(nodes: &Map<String, Value>) -> bool {
     })
 }
 
+/// Whether a run of these steps can still be going when the caller's next step runs. A call
+/// waits for the device's answer, if only for a moment.
+fn can_be_cut(nodes: &Map<String, Value>) -> bool {
+    takes_time(nodes) || nodes.values().any(|node| node["type"] == "call")
+}
+
 /// A field's type, from the control Home Assistant shows for it, else from its default or its
 /// example. Text when nothing says.
 fn field_kind(field: &Value) -> InputKind {
@@ -436,6 +442,9 @@ impl Build<'_, '_> {
                 return tails;
             }
         } else {
+            if self.on_a_group(action, service) {
+                return tails;
+            }
             data = match data.remove("variables") {
                 None | Some(Value::Null) => Map::new(),
                 Some(Value::Object(variables)) => variables,
@@ -471,8 +480,9 @@ impl Build<'_, '_> {
             let Some(flow) = self.callee(&script) else {
                 continue;
             };
-            let slow = serde_json::to_value(&flow)
-                .is_ok_and(|flow| flow["nodes"].as_object().is_some_and(takes_time));
+            let steps = serde_json::to_value(&flow).unwrap_or_default();
+            let steps = steps["nodes"].as_object();
+            let slow = steps.is_some_and(takes_time);
             if !waits && slow && self.script {
                 self.miss(format!(
                     "a script that starts `{script}` with `script.turn_on` and goes on: in Irori, \
@@ -494,13 +504,15 @@ impl Build<'_, '_> {
                 if keeps_going {
                     tails.push(format!("{id}:error"));
                 }
-            } else if slow {
-                self.aside = true;
-                self.note(format!(
-                    "it starts the script `{script}` and does not wait for it, but in Irori its run \
-                     lasts until the script ends: a trigger in that time follows the flow's mode \
-                     (`single` ignores it)"
-                ));
+            } else {
+                self.aside |= steps.is_some_and(can_be_cut);
+                if slow {
+                    self.note(format!(
+                        "it starts the script `{script}` and does not wait for it, but in Irori its run \
+                         lasts until the script ends: a trigger in that time follows the flow's mode \
+                         (`single` ignores it)"
+                    ));
+                }
             }
         }
         tails

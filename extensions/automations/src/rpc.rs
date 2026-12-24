@@ -1270,8 +1270,9 @@ fn bring_over(service: &mut Service, read: &Read, asked: tokio::time::Instant) -
     }
     for (n, flow) in flows.iter().enumerate() {
         if let Err(why) = service.store.save(flow, now(), None) {
-            // All or nothing: those just made go again.
-            for made in &flows[..n] {
+            // All or nothing: those just made go again, and this one, whose file may be written
+            // although its version was not kept.
+            for made in &flows[..=n] {
                 if let Err(why) = service.store.delete(&made.id) {
                     tracing::warn!(%why, flow = %made.id, "could not remove a half-made import");
                 }

@@ -370,10 +370,14 @@ pub fn twin_of<'a>(
         .into_iter()
         .find(|flow| {
             flow.home_assistant.as_ref().is_some_and(|twin| {
-                // A script's key can be the same as an automation's id.
-                twin.is_automation() != automation.is_script()
-                    && (automation.id.as_deref() == Some(twin.id.as_str())
-                        || twin.entity_id == automation.entity_id)
+                let same_id = automation.id.as_deref() == Some(twin.id.as_str());
+                // A script's key can be the same as an automation's id. Its entity can be renamed,
+                // and another script given that name, so only its key says which one it is.
+                if automation.is_script() {
+                    !twin.is_automation() && same_id
+                } else {
+                    twin.is_automation() && (same_id || twin.entity_id == automation.entity_id)
+                }
             })
         })
         .map(|flow| flow.id.clone())
@@ -648,6 +652,10 @@ fn build_flow(
             tails.push(id);
         }
     }
+    // A run takes one of its triggers' steps, not all of them.
+    if !build.script {
+        build.cost = 1;
+    }
     if tails.is_empty() && build.missing.is_empty() {
         build
             .missing
@@ -682,8 +690,6 @@ fn build_flow(
     } else {
         items(setup, &["actions", "action"])
     };
-    // A run takes one of its triggers' steps, not all of them.
-    build.cost = 1;
     if actions.iter().all(|action| enabled(action) == Some(false)) {
         build
             .missing
@@ -706,6 +712,12 @@ fn build_flow(
                 "its `{mode}` mode, as it waits: flows that run it at the same time each get a run \
                  of their own in Irori"
             ));
+        }
+        if mode == "single" && script::takes_time(&build.nodes) {
+            build.note(
+                "it takes time, and running it again before it ends starts a second run in Irori: \
+                 Home Assistant ignores that in its `single` mode",
+            );
         }
         None
     } else {
@@ -968,7 +980,8 @@ struct Build<'h, 'a> {
     scripts: &'h script::Scripts,
     /// Those it runs.
     uses: BTreeSet<String>,
-    /// Whether it starts a script that takes time and does not wait for it.
+    /// Whether it starts a script that can still be going when the next steps run, and does not
+    /// wait for it.
     aside: bool,
     /// Whether a step can end the run while others go on.
     stops: bool,
@@ -1915,6 +1928,20 @@ impl Build<'_, '_> {
         tails
     }
 
+    /// Whether an action is on a whole area, device, floor or label, which is then said.
+    fn on_a_group(&mut self, action: &Value, service: &str) -> bool {
+        for key in ["device_id", "area_id", "floor_id", "label_id"] {
+            if action["target"].get(key).is_some_and(|v| !v.is_null()) {
+                self.miss(format!(
+                    "`{service}` on a whole {}: say which entities in Home Assistant first",
+                    key.trim_end_matches("_id")
+                ));
+                return true;
+            }
+        }
+        false
+    }
+
     /// A service call on each entity it targets, one after another.
     fn call(&mut self, action: &Value, service: &str, tails: Vec<String>) -> Vec<String> {
         let Some((domain, name)) = service.split_once('.') else {
@@ -1931,16 +1958,10 @@ impl Build<'_, '_> {
             self.miss(format!("`{service}` keeps its answer in a variable"));
             return tails;
         }
-        let target = action.get("target").cloned().unwrap_or(Value::Null);
-        for key in ["device_id", "area_id", "floor_id", "label_id"] {
-            if target.get(key).is_some_and(|v| !v.is_null()) {
-                self.miss(format!(
-                    "`{service}` on a whole {}: say which entities in Home Assistant first",
-                    key.trim_end_matches("_id")
-                ));
-                return tails;
-            }
+        if self.on_a_group(action, service) {
+            return tails;
         }
+        let target = action.get("target").cloned().unwrap_or(Value::Null);
         let Some(mut data) = self.settings(action, service) else {
             return tails;
         };
@@ -2048,18 +2069,21 @@ impl Build<'_, '_> {
 
     /// A light that only turns on and off (a switch Home Assistant shows as a light, say) is
     /// sent no brightness or colour there either. A brightness of 0 stays, to be refused: it
-    /// turns the light off.
+    /// turns the light off. One worked out when the flow runs is left out, and that is said.
     fn drop_light_settings(&mut self, ha: &str, data: &mut Map<String, Value>) {
         for key in ONLY_DIMMABLE {
-            let fixed = data
-                .get(*key)
-                .is_some_and(|value| !templated(value) && number(value) != Some(0.0));
-            if fixed {
-                data.remove(*key);
-                self.note(format!(
-                    "`{key}` is left out for `{ha}`, which only turns on and off: Home Assistant ignores it too"
-                ));
-            }
+            let Some(value) = data.get(*key).filter(|value| number(value) != Some(0.0)) else {
+                continue;
+            };
+            let but = if templated(value) && key.starts_with("brightness") {
+                ", but turns the light off when it is 0"
+            } else {
+                ""
+            };
+            data.remove(*key);
+            self.note(format!(
+                "`{key}` is left out for `{ha}`, which only turns on and off: Home Assistant ignores it too{but}"
+            ));
         }
     }
 

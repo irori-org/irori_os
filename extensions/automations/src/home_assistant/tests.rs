@@ -1070,7 +1070,7 @@ fn a_switch_home_assistant_shows_as_a_light_takes_light_commands() {
     let mut brought = brought();
     brought.insert("light.lamp".into(), "r-lamp".into());
     let home = Home::new(&registry, brought);
-    let turn_on = |ha: &str, brightness: u8| {
+    let turn_on = |ha: &str, brightness: Value| {
         translate_reporting(
             &on_motion(json!([
                 { "action": "light.turn_on", "target": { "entity_id": ha }, "data": { "brightness": brightness } },
@@ -1081,7 +1081,7 @@ fn a_switch_home_assistant_shows_as_a_light_takes_light_commands() {
             &script::Scripts::default(),
         )
     };
-    let (flow, report) = turn_on("light.lamp", 200);
+    let (flow, report) = turn_on("light.lamp", json!(200));
     let (flow, _) = flow.expect("a flow");
     assert_eq!(
         serde_json::to_value(&flow).expect("json")["nodes"]["do_1"],
@@ -1092,9 +1092,26 @@ fn a_switch_home_assistant_shows_as_a_light_takes_light_commands() {
         "{:?}",
         report.notes
     );
+    // One worked out when the flow runs would be refused by the light.
+    let (flow, report) = turn_on("light.lamp", json!("{{ 20 + 10 }}"));
+    let (flow, _) = flow.expect("a flow");
+    assert!(
+        serde_json::to_value(&flow).expect("json")["nodes"]["do_1"]
+            .get("data")
+            .is_none()
+    );
+    assert!(
+        report.notes[0].contains("when it is 0"),
+        "{:?}",
+        report.notes
+    );
     // 0 turns it off in Home Assistant.
-    assert!(turn_on("light.lamp", 0).0.is_err());
-    let said = reasons(turn_on("switch.lamp_plug", 200).0.expect_err("a switch"));
+    assert!(turn_on("light.lamp", json!(0)).0.is_err());
+    let said = reasons(
+        turn_on("switch.lamp_plug", json!(200))
+            .0
+            .expect_err("a switch"),
+    );
     assert_eq!(
         said,
         ["`light.turn_on` on `switch.lamp_plug`, which Irori has as a switch"]
@@ -1720,6 +1737,7 @@ fn a_script_that_cant_come_over_keeps_the_automation_from_coming_over() {
         "ring_b": { "sequence": [{ "action": "script.ring_a" }] },
         "timer": { "mode": "restart", "sequence": slow },
         "slow": { "sequence": slow },
+        "quick": { "sequence": [light("light.turn_on"), light("light.toggle")] },
         "starts": { "sequence": [start("script.slow")] },
         "blueprint": { "use_blueprint": { "path": "x.yaml" } },
     });
@@ -1749,6 +1767,16 @@ fn a_script_that_cant_come_over_keeps_the_automation_from_coming_over() {
         (
             json!([start("script.slow"), { "stop": "done" }]),
             "stop the script too",
+        ),
+        // A call waits for its answer, so a script of calls alone can be stopped half way too.
+        (
+            json!([start("script.quick"), { "stop": "done" }]),
+            "stop the script too",
+        ),
+        (
+            json!([{ "action": "script.turn_on",
+                "target": { "entity_id": "script.quick", "label_id": "evening" } }]),
+            "`script.turn_on` on a whole label",
         ),
         (json!([{ "action": "script.blueprint" }]), "blueprint"),
         (
@@ -1903,4 +1931,62 @@ fn a_script_whose_key_is_unknown_is_still_found() {
     .expect("listed");
     let found = script::scripts_in(&json!([{ "action": "script.blink" }]), &listed);
     assert_eq!(found[0].entity_id, "script.blink");
+}
+
+/// The steps before the actions count towards the most a run can take.
+#[test]
+fn conditions_and_variables_count_towards_the_most_steps() {
+    let with = |conditions: usize| {
+        let mut setup = on_motion(json!([
+            { "repeat": { "count": 84, "sequence": [light("light.toggle")] } },
+        ]));
+        setup["conditions"] = (0..conditions)
+            .map(|_| json!({ "condition": "template", "value_template": "{{ true }}" }))
+            .collect();
+        setup
+    };
+    let flow = bring(with(2)).expect("a flow");
+    let (run, sent) = dry(&flow, &[]);
+    assert_eq!(sent.len(), 84, "{:?}", run.outcome);
+    assert_eq!(run.steps.len(), 256);
+    let said = bring(with(3)).expect_err("refused").join("; ");
+    assert!(said.contains("up to 257 steps"), "{said}");
+}
+
+/// A script given the name another one had is not taken for it: its key says which it is.
+#[test]
+fn a_script_with_the_name_of_another_brought_over_before_is_not_that_one() {
+    let listed = |entity_id: &str, key: Option<&str>| Listed {
+        entity_id: entity_id.into(),
+        name: "Any".into(),
+        on: false,
+        id: key.map(str::to_owned),
+    };
+    let blink = listed("script.blink", Some("blink"));
+    let (flows, _) = import(&blink, &self::blink(), &json!({}), &[]);
+    let flows = flows.expect("a flow");
+    assert!(twin_of(&flows, &listed("script.renamed", Some("blink"))).is_some());
+    assert!(twin_of(&flows, &listed("script.blink", Some("other"))).is_none());
+    assert!(twin_of(&flows, &listed("script.blink", None)).is_none());
+}
+
+/// Two callers at once get two runs in Irori, which Home Assistant's usual mode does not allow.
+#[test]
+fn a_script_that_takes_time_says_it_can_run_twice_at_once() {
+    let notes = |script: Value| {
+        let run = on_motion(json!([{ "action": "script.say" }]));
+        let (flows, report) = import(&automation(), &run, &json!({ "say": script }), &[]);
+        flows.expect("flows");
+        report.notes
+    };
+    let slow = json!([{ "delay": 5 }, light("light.toggle")]);
+    let said = notes(json!({ "sequence": slow }));
+    assert!(
+        said.len() == 1
+            && said[0].contains("the script `script.say`")
+            && said[0].contains("second run"),
+        "{said:?}"
+    );
+    assert!(notes(json!({ "mode": "parallel", "sequence": slow })).is_empty());
+    assert!(notes(json!({ "sequence": [light("light.toggle")] })).is_empty());
 }

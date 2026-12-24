@@ -1999,6 +1999,15 @@ async fn a_script_is_brought_over_with_the_automation_that_runs_it() {
     );
     assert_eq!(written(), 0, "a check writes nothing");
 
+    // A flow's file is written before its version is kept: when that fails, neither stays.
+    let versions = dir.path().join("data").join("versions");
+    std::fs::create_dir_all(dir.path().join("data")).expect("mkdir");
+    std::fs::write(&versions, "in the way").expect("written");
+    let failed = ask(&mut service, "bring_over", "automation.morning").await;
+    assert!(failed["untranslatable"][0].is_string(), "{failed}");
+    assert_eq!(written(), 0, "nothing is left behind");
+    std::fs::remove_file(&versions).expect("removed");
+
     let made = ask(&mut service, "bring_over", "automation.morning").await;
     assert_eq!(
         made,

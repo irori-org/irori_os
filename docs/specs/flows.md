@@ -584,7 +584,7 @@ would run differently from the whole one Home Assistant keeps running. What tran
   one setting given in both is refused. A number a template works out in a call's settings
   (`brightness_pct: "{{ level }}"`) becomes an expression. A light Home Assistant shows from a
   switch only turns on and off, so a brightness or colour set on it, which does nothing there, is
-  left out with a note.
+  left out with a note, one a template works out included.
 - **`repeat`**, as steps that go round a circle (§2.3.1) in the same flow, so a `stop` inside ends
   the whole run and variables carry on. A `set` starts the count (`repeat_1` to 0), another adds 1
   as each round starts, the steps follow, and a `gate` sends the run back or on: `count` and `until`
@@ -609,13 +609,14 @@ would run differently from the whole one Home Assistant keeps running. What tran
   to end; `script.turn_on` a `run` step on a side path, as it does not wait. The caller's run still
   lasts until that script ends, so a trigger in that time follows its mode (`single` ignores it),
   where Home Assistant's automation has ended; a note says so. Its values are fixed ones or numbers
-  from a template. A script renamed in Home Assistant is found by its key. Refused: scripts that run
+  from a template. A script renamed in Home Assistant is found by its key, and only by it. Refused: scripts that run
   each other in a ring; a script made from a blueprint; `script.turn_off`, `script.toggle` and
   `response_variable`; a value that is not one of the script's fields; a script in `restart` or
   `queued` mode whose steps take time, as each call here is a run of its own; and `script.turn_on`
-  of a script that takes time where the caller would wait for it too (inside a script) or would stop
-  it (before a `stop`, or in `restart` mode). A `single` script called again while it runs starts a
-  second run here.
+  of a script that takes time where the caller would wait for it too (inside a script), or of one
+  that takes time or calls a device where the caller would stop it (before a `stop`, or in `restart`
+  mode). A `single` script called again while it runs starts a second run here; a note says so for
+  one that takes time.
 - **Templates, a narrow part of them**: a template condition (written out, or as a text on its own)
   becomes an `expr` condition, and a `wait_template` a `wait` on that expression (its `timeout`, or
   7 days without one; `continue_on_timeout: false` wires only `matched`). Only a template that is
