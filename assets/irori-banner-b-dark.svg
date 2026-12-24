@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-label="IroriOS">
+  <rect width="1280" height="320" fill="#1c1714"/>
+  <g transform="translate(96 108) scale(2.167)">
+    <g transform="translate(7 10.5) rotate(45 17 17)" fill="#c4552b" fill-rule="evenodd">
+      <path d="M0 0 H17 A17 17 0 1 1 0 17 Z M10.2 10.2 h6.8 a6.8 6.8 0 1 1 -6.8 6.8 Z"/>
+    </g>
+  </g>
+  <text x="240" y="152" font-family="'IBM Plex Sans','Helvetica Neue',Helvetica,Arial,sans-serif" font-size="72" font-weight="500" letter-spacing="-1.6" fill="#faf7f4">IroriOS</text>
+  <text x="243" y="196" font-family="'IBM Plex Sans','Helvetica Neue',Helvetica,Arial,sans-serif" font-size="24" fill="#c8bfb7">A fast, modular, single-binary smart home core written in Rust.</text>
+  <text x="243" y="234" font-family="'IBM Plex Mono',ui-monospace,'SFMono-Regular',Menlo,monospace" font-size="16" letter-spacing="1.4" fill="#a89e96">STRUCTURED · OBSERVABLE · LOCAL-FIRST</text>
+</svg>

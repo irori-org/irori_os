@@ -5,7 +5,7 @@ Two marks: **A** (sunken hearth) and **B** (geometric flame). All SVG, no raster
 **Mark A is the one in use**: README banner, web UI favicon and header, and the `irori serve`
 terminal banner. B is kept as the alternative. Switching:
 
-- `README.md`: point the banner at `irori-banner-b.svg`.
+- `README.md`: point the banner at `irori-banner-b.svg` and `irori-banner-b-dark.svg`.
 - `crates/irori/assets/`: replace `favicon.svg` with a copy of `favicon-b.svg`, and in
   `index.html` replace the inline mark A `<svg>` with mark B's geometry.
 - `crates/irori/src/banner.rs`: the terminal art is hand-drawn in code, based on
@@ -23,7 +23,7 @@ Naming: **IroriOS** is the brand (logo, wordmark); **Irori** / `irori` is the pr
 | `irori-avatar-{a,b}.svg` + `-dark` | GitHub org/repo avatar, 512×512 |
 | `irori-lockup-{a,b}.svg` + `-dark` | horizontal mark + wordmark |
 | `irori-stacked-{a,b}.svg` | stacked lockup |
-| `irori-banner-{a,b}.svg` | README header, 1280×320 |
+| `irori-banner-{a,b}.svg` + `-dark` | README header, 1280×320 |
 | `irori-og-{a,b}.svg` | social / OG card, 1200×630 |
 | `irori-cli-art.txt` | terminal banner design (copied by hand into `crates/irori/src/banner.rs`) |
 
@@ -33,7 +33,13 @@ Type: IBM Plex Sans (wordmark, 500) and IBM Plex Mono (labels).
 ## README header
 
 ```md
-<p align="center"><img src="assets/irori-banner-a.svg" alt="IroriOS" width="640"></p>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/irori-banner-a-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/irori-banner-a.svg">
+    <img src="assets/irori-banner-a.svg" alt="IroriOS" width="640">
+  </picture>
+</h1>
 ```
 
 ## Favicon

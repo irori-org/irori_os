@@ -2368,6 +2368,17 @@ impl Core {
                 let _ = reply.send(self.load(extension, &key));
                 return;
             }
+            // A built-in asking another extension (`docs/specs/protocols.md` §5.5): answered on
+            // its own task, since the one asked may take a while.
+            Op::Ask(asked, method, params, reply) => {
+                let core = self.clone();
+                let asker = extension.clone();
+                tokio::spawn(async move {
+                    let answer = core.ask_extension(&asker, &asked, method, params).await;
+                    let _ = reply.send(answer);
+                });
+                return;
+            }
             Op::Store(key, value, reply) => (self.store(extension, &key, value.as_ref()), reply),
             Op::SetWaiting(waiting) => {
                 self.set_waiting(extension, waiting);
