@@ -636,12 +636,10 @@ pub fn Floorplan() -> impl IntoView {
             width - gutters.left - gutters.right,
             height - gutters.top - gutters.bottom,
         );
-        (room.0 > 0.0 && room.1 > 0.0).then(|| {
-            (
-                (gutters.left + room.0 / 2.0, gutters.top + room.1 / 2.0),
-                room,
-            )
-        })
+        (room.0 > 0.0 && room.1 > 0.0).then_some((
+            (gutters.left + room.0 / 2.0, gutters.top + room.1 / 2.0),
+            room,
+        ))
     };
 
     // Frames the plan: the way somebody set it for this floor, or else the whole of it with a
