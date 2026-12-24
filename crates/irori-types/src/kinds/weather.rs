@@ -3,7 +3,8 @@
 //!
 //! Its value is the condition (`sunny`, `rainy`), in Home Assistant's words. The rest are
 //! fields, each when the service says it, in Irori's units: °C, %, hPa, km/h, km and degrees.
-//! Forecasts are not here yet (#142).
+//! A forecast is not part of it: the MET Norway extension gives the coming rain and temperatures
+//! as sensors of their own, which a rule reads like any other number.
 
 use std::sync::LazyLock;
 

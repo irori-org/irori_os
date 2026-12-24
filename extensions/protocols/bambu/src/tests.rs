@@ -100,6 +100,7 @@ async fn world(settings: Settings, remembered: Option<&str>) -> World {
                 | host::Op::SuggestLayout(_)
                 | host::Op::SetActionOpen(_, _)
                 | host::Op::Ask(..)
+                | host::Op::Place(..)
                 | host::Op::SetAvailableActions(_)
                 | host::Op::SetNetworks(_) => {}
             }
