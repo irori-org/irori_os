@@ -109,7 +109,10 @@ pub use kinds::switch::{SwitchCapabilities, SwitchClass, SwitchState};
 pub use kinds::text::{TextCapabilities, TextMode, TextSetValue, TextState};
 pub use kinds::timer;
 pub use kinds::timer::{TimerCapabilities, TimerChange, TimerStart, TimerState, TimerStatus};
-pub use kinds::todo::{ITEM_MOST as TODO_ITEM_MOST, TodoAddItem, TodoCapabilities, TodoState};
+pub use kinds::todo::{
+    ITEM_MOST as TODO_ITEM_MOST, ITEMS_MOST as TODO_ITEMS_MOST, TodoAddItem, TodoCapabilities,
+    TodoItem, TodoRemoveItem, TodoState, TodoStatus, TodoUpdateItem,
+};
 pub use kinds::update::{UpdateCapabilities, UpdateClass, UpdateState};
 pub use kinds::vacuum::{VacuumActivity, VacuumCapabilities, VacuumFanSpeed, VacuumState};
 pub use kinds::valve::{ValveCapabilities, ValveClass, ValveState};

@@ -82,6 +82,12 @@ pub const GUIDE: &[Guide] = &[
         example: r#"{"name": "Heating hours", "mon": [["06:30", "08:30"], ["17:00", "22:00"]], "sat": [["08:00", "23:00"]]}"#,
     },
     Guide {
+        table: "lists",
+        what: "Things to buy or to do: todo.<id>. People and flows add items (todo.add_item), tick them off (todo.update_item) and remove them (todo.remove_item, todo.remove_completed_items). Its value is how many items are left.",
+        settings: "none",
+        example: r#"{"name": "Shopping"}"#,
+    },
+    Guide {
         table: "groups",
         what: "Several entities of one kind as one: <kind>.<id>. On while any member is (or all, with all = true); a call to it goes to every member. Sensors combine their readings.",
         settings: "kind (light, switch, fan, cover, binary_sensor or sensor), members (entity ids of that kind), all (true or false), of (for sensors: mean, median, min, max, range, sum or last)",

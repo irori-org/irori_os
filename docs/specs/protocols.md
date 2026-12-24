@@ -78,6 +78,13 @@ their changes, history, the home's place, and service calls made as the extensio
 call that caused them as their parent. Each needs its scope, as an engine's requests do
 ([automations.md](automations.md) §B2).
 
+**Where the home is.** A protocol that needs the home's location and time zone, such as a weather
+forecast, asks for `api = ["registry:read"]` and calls `ProtocolContext::place()`. From a process
+that is `get_registry` on the wire, of which the SDK keeps only `place`. Either part is absent
+until the owner sets it, and nothing says when it changes: ask again now and then. The
+coordinates are somebody's address, so a protocol never logs them, rounds what it sends to a
+service, and names that service in its `network` permission.
+
 **Isolation.** Built-in protocols run in their own task, and **must never block**: no
 long computation, blocking I/O, or `std::thread::sleep`, in `run` or before it returns its
 future. Blocking one task blocks a shared worker, which no supervision can undo, so slow or
@@ -740,6 +747,9 @@ manifest's `entity_kinds`.
 | `remote.turn_off` | none | |
 | `remote.send_command` | `command`, 1–32 names its protocol knows (`volume_up`); `device` (optional), which of the devices it drives; `repeats` (optional), 1–255 | |
 | `todo.add_item` | `item`, 1–255 characters | Needs `add` |
+| `todo.update_item` | `item`, its id or its text; `status` (`needs_action`, `completed`), `rename`, 1–255 characters: at least one of the two | Needs `update` |
+| `todo.remove_item` | `item`, its id or its text | Needs `remove` |
+| `todo.remove_completed_items` | none | Needs `remove` |
 | `date.set_value` | `date`, a calendar day (`2026-10-14`) | Home Assistant's field names, here and below |
 | `time.set_value` | `time`, a time of day (`06:45:00`, or `06:45`) | |
 | `datetime.set_value` | `datetime`, a `Timestamp` | An ESPHome device counts seconds from 1970 to 2106, and refuses a moment outside that |
@@ -982,7 +992,7 @@ answered with the same `id`. Sample conversations are in
 
 | Direction | `type` | Fields | Meaning |
 |---|---|---|---|
-| → core | `get_registry`, `get_states` | `id` | Every entity; every entity's current state. |
+| → core | `get_registry`, `get_states` | `id` | Every entity, and where the home is; every entity's current state. A protocol may send `get_registry` too, for where the home is (§3). |
 | → core | `get_history` | `id`, `entities`, `since` | Recent changes, oldest first. |
 | → core | `get_reach` | `id`, `user` | What a person can see and do now. |
 | → core | `subscribe` | `id`, `states`?, `registry`? | Start receiving the two messages below. |

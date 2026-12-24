@@ -1,0 +1,442 @@
+//! What is on now, and what comes next, out of everything in a calendar.
+
+use std::collections::HashSet;
+
+use irori_types::{CalendarEvent, CalendarState, CivilDate, ClockTime};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, Zoned};
+
+use crate::feed::{Event, Feed, end_of};
+
+/// The longest summary, location and description an entity can say.
+const SUMMARY_MOST: usize = 255;
+const DETAIL_MOST: usize = 4096;
+
+/// How many dates of one series are gone through to find what is on now. Every day for a
+/// hundred years is fewer.
+const DATES_MOST: usize = 40_000;
+
+/// One time something in the calendar happens.
+#[derive(Debug, Clone, Copy)]
+struct Instance<'a> {
+    event: &'a Event,
+    start: Timestamp,
+    end: Timestamp,
+}
+
+/// A calendar at one moment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Agenda {
+    pub state: CalendarState,
+    /// When it next says something else, unless the calendar changes first.
+    pub until: Option<Timestamp>,
+}
+
+/// The calendar as it is at `now` for a home in `home`.
+///
+/// Of several events that are on, `event` is the one that began last, and the shorter of two
+/// that began together: a dentist's appointment rather than the holiday it falls in. When it
+/// ends, the holiday is what is on again.
+pub fn at(feed: &Feed, now: Timestamp, home: &TimeZone) -> Agenda {
+    let mut on: Vec<Instance<'_>> = Vec::new();
+    let mut next: Option<Instance<'_>> = None;
+    let order = |one: &Instance<'_>| (one.start, one.end, one.event.summary.clone());
+    for event in &feed.events {
+        for instance in coming(event, now, home) {
+            if instance.start <= now {
+                on.push(instance);
+            } else if next
+                .as_ref()
+                .is_none_or(|next| order(&instance) < order(next))
+            {
+                next = Some(instance);
+            }
+        }
+    }
+    let current = on
+        .iter()
+        .max_by(|a, b| (a.start, b.end, &b.event.summary).cmp(&(b.start, a.end, &a.event.summary)))
+        .copied();
+    let until = on
+        .iter()
+        .map(|instance| instance.end)
+        .chain(next.map(|next| next.start))
+        .min();
+    let next = next.and_then(|next| said(&next, home));
+    let state = match current.and_then(|current| said(&current, home)) {
+        Some(event) => CalendarState {
+            on: true,
+            event: Some(event),
+            next: next.map(Box::new),
+        },
+        None => CalendarState {
+            on: false,
+            event: next,
+            next: None,
+        },
+    };
+    Agenda { state, until }
+}
+
+/// The instances of `event` that are on at `now`, and the first one after.
+fn coming<'a>(event: &'a Event, now: Timestamp, home: &TimeZone) -> Vec<Instance<'a>> {
+    let instance = |start: crate::feed::When| {
+        Some(Instance {
+            event,
+            start: start.instant(home)?,
+            end: end_of(&start, event.length, home)?,
+        })
+    };
+    let Some(series) = &event.series else {
+        return instance(event.start.clone())
+            .filter(|one| one.start > now || one.end > now)
+            .into_iter()
+            .collect();
+    };
+    let without: HashSet<Timestamp> = event
+        .without
+        .iter()
+        .filter(|when| !when.is_day() || event.start.is_day())
+        .filter_map(|when| when.instant(home))
+        .collect();
+    // Some programs leave a day out of a series that has times.
+    let days_without: HashSet<_> = event
+        .without
+        .iter()
+        .filter(|when| when.is_day())
+        .map(|when| when.civil().date())
+        .collect();
+    let mut found = Vec::new();
+    // The library stops by itself at a rule that never comes to anything.
+    let series = series.clone().limit();
+    for date in (&series).into_iter().take(DATES_MOST) {
+        // The day and time as written: see `feed::series`.
+        let Ok(written) = Timestamp::from_second(date.timestamp()) else {
+            break;
+        };
+        let written = TimeZone::UTC.to_datetime(written);
+        let Some(one) = instance(event.start.moved_to(written)) else {
+            continue;
+        };
+        if (one.end <= now && one.start <= now)
+            || without.contains(&one.start)
+            || days_without.contains(&written.date())
+        {
+            continue;
+        }
+        let after = one.start > now;
+        found.push(one);
+        if after {
+            break;
+        }
+    }
+    found
+}
+
+/// An instance as the entity says it, in the home's own time.
+fn said(instance: &Instance<'_>, home: &TimeZone) -> Option<CalendarEvent> {
+    let event = instance.event;
+    let start = instance.start.to_zoned(home.clone());
+    let end = instance.end.to_zoned(home.clone());
+    let day = |at: &Zoned| CivilDate::new(at.year(), at.month(), at.day());
+    let time = |at: &Zoned| ClockTime::new(at.hour(), at.minute(), at.second());
+    let whole = event.start.is_day();
+    let (start_day, start_time) = (day(&start)?, time(&start)?);
+    let (end_day, end_time) = (day(&end)?, time(&end)?);
+    // An event over the hour the clocks go back can end at an earlier time than it began.
+    let (end_day, end_time) = (end_day, end_time).max((start_day, start_time));
+    let summary = shortened(&event.summary, SUMMARY_MOST);
+    Some(CalendarEvent {
+        summary: if summary.is_empty() {
+            "Untitled event".to_owned()
+        } else {
+            summary
+        },
+        start: start_day,
+        start_time: (!whole).then_some(start_time),
+        end: end_day,
+        end_time: (!whole).then_some(end_time),
+        location: event
+            .location
+            .as_deref()
+            .map(|text| shortened(text, DETAIL_MOST)),
+        description: event
+            .description
+            .as_deref()
+            .map(|text| shortened(text, DETAIL_MOST)),
+    })
+}
+
+/// `text`, cut to `most` characters with an ellipsis if it's longer.
+fn shortened(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_owned();
+    }
+    text.chars().take(most - 1).chain(['…']).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed(events: &str) -> Feed {
+        Feed::read(&format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}\r\nEND:VCALENDAR\r\n",
+            events.trim().replace("\n", "\r\n")
+        ))
+    }
+
+    fn event(lines: &str) -> String {
+        format!("BEGIN:VEVENT\nUID:1\n{}\nEND:VEVENT\n", lines.trim())
+    }
+
+    fn zone(name: &str) -> TimeZone {
+        jiff::tz::db().get(name).expect("a zone")
+    }
+
+    /// The calendar at a time in Oslo, for a home there: `on: event (start-end) > next (start)`.
+    fn told(feed: &Feed, at_oslo: &str) -> String {
+        told_in(feed, at_oslo, "Europe/Oslo")
+    }
+
+    fn told_in(feed: &Feed, local: &str, home: &str) -> String {
+        let home = zone(home);
+        let now = home
+            .to_timestamp(local.parse().expect("a time"))
+            .expect("a moment");
+        let state = at(feed, now, &home).state;
+        state.validate().expect("a valid state");
+        let one = |event: &CalendarEvent| {
+            let when = |day: CivilDate, time: Option<ClockTime>| match time {
+                Some(time) => format!("{day} {}", &time.to_string()[..5]),
+                None => day.to_string(),
+            };
+            format!(
+                "{} {}..{}",
+                event.summary,
+                when(event.start, event.start_time),
+                when(event.end, event.end_time)
+            )
+        };
+        let event = state.event.as_ref().map(one).unwrap_or_default();
+        match (&state.next, state.on) {
+            (Some(next), _) => format!("on: {event} > {}", one(next)),
+            (None, true) => format!("on: {event}"),
+            (None, false) => event,
+        }
+    }
+
+    #[test]
+    fn a_calendar_says_what_is_on_and_what_comes_next() {
+        let feed = feed(&format!(
+            "{}{}",
+            event(
+                "SUMMARY:Dentist\nDTSTART;TZID=Europe/Oslo:20261120T090000\nDTEND;TZID=Europe/Oslo:20261120T093000"
+            ),
+            event("SUMMARY:Holiday\nDTSTART;VALUE=DATE:20261120\nDTEND;VALUE=DATE:20261122"),
+        ));
+        let dentist = "Dentist 2026-11-20 09:00..2026-11-20 09:30";
+        let holiday = "Holiday 2026-11-20..2026-11-22";
+        assert_eq!(told(&feed, "2026-11-19T12:00"), holiday);
+        assert_eq!(
+            told(&feed, "2026-11-20T00:00"),
+            format!("on: {holiday} > {dentist}")
+        );
+        assert_eq!(told(&feed, "2026-11-20T09:00"), format!("on: {dentist}"));
+        assert_eq!(told(&feed, "2026-11-20T09:30"), format!("on: {holiday}"));
+        assert_eq!(told(&feed, "2026-11-22T00:00"), "");
+    }
+
+    #[test]
+    fn it_says_when_it_changes_next() {
+        let feed = feed(&event(
+            "SUMMARY:Dentist\nDTSTART:20261120T080000Z\nDURATION:PT30M",
+        ));
+        let when = |text: &str| text.parse::<Timestamp>().expect("a moment");
+        let until = |now: &str| at(&feed, when(now), &TimeZone::UTC).until;
+        assert_eq!(
+            until("2026-11-20T07:00:00Z"),
+            Some(when("2026-11-20T08:00:00Z"))
+        );
+        assert_eq!(
+            until("2026-11-20T08:00:00Z"),
+            Some(when("2026-11-20T08:30:00Z"))
+        );
+        assert_eq!(until("2026-11-20T08:30:00Z"), None);
+    }
+
+    #[test]
+    fn a_weekly_event_keeps_its_time_of_day_when_the_clocks_change() {
+        // Begun years ago, and still going. Oslo's clocks go back on 25 October 2026.
+        let feed = feed(&event(
+            "SUMMARY:Standup\nDTSTART;TZID=Europe/Oslo:20190107T090000\n\
+             DTEND;TZID=Europe/Oslo:20190107T091500\nRRULE:FREQ=WEEKLY;BYDAY=MO",
+        ));
+        assert_eq!(
+            told(&feed, "2026-10-19T10:00"),
+            "Standup 2026-10-26 09:00..2026-10-26 09:15"
+        );
+        // In Tokyo, which doesn't change its clocks, it moves.
+        assert_eq!(
+            told_in(&feed, "2026-10-19T12:00", "Asia/Tokyo"),
+            "Standup 2026-10-19 16:00..2026-10-19 16:15"
+        );
+        assert_eq!(
+            told_in(&feed, "2026-10-26T12:00", "Asia/Tokyo"),
+            "Standup 2026-10-26 17:00..2026-10-26 17:15"
+        );
+    }
+
+    #[test]
+    fn a_series_leaves_out_moves_and_calls_off_instances() {
+        let feed = feed(&format!(
+            "{}{}{}",
+            event(
+                "SUMMARY:Football\nDTSTART;TZID=Europe/Oslo:20261102T180000\nDURATION:PT1H\n\
+                 RRULE:FREQ=WEEKLY;UNTIL=20261130T170000Z\nEXDATE;TZID=Europe/Oslo:20261109T180000"
+            ),
+            event(
+                "SUMMARY:Football (moved)\nRECURRENCE-ID;TZID=Europe/Oslo:20261116T180000\n\
+                 DTSTART;TZID=Europe/Oslo:20261117T190000\nDURATION:PT1H"
+            ),
+            event(
+                "SUMMARY:Football\nRECURRENCE-ID:20261123T170000Z\nSTATUS:CANCELLED\n\
+                 DTSTART;TZID=Europe/Oslo:20261123T180000\nDURATION:PT1H"
+            ),
+        ));
+        assert_eq!(
+            told(&feed, "2026-11-02T20:00"),
+            "Football (moved) 2026-11-17 19:00..2026-11-17 20:00"
+        );
+        // The last one, at 18:00 in Oslo, is at the very end of the series.
+        assert_eq!(
+            told(&feed, "2026-11-18T00:00"),
+            "Football 2026-11-30 18:00..2026-11-30 19:00"
+        );
+        assert_eq!(told(&feed, "2026-11-30T19:00"), "");
+    }
+
+    #[test]
+    fn series_of_whole_days_and_of_the_last_friday() {
+        let bins = feed(&event(
+            "SUMMARY:Bins\nDTSTART;VALUE=DATE:20260106\nRRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TU\n\
+             RDATE;VALUE=DATE:20261224\nEXDATE;VALUE=DATE:20261222",
+        ));
+        assert_eq!(
+            told(&bins, "2026-12-09T08:00"),
+            "Bins 2026-12-24..2026-12-25"
+        );
+        assert_eq!(
+            told(&bins, "2026-12-24T08:00"),
+            "on: Bins 2026-12-24..2026-12-25 > Bins 2027-01-05..2027-01-06"
+        );
+        let payday = feed(&event(
+            "SUMMARY:Payday\nDTSTART;VALUE=DATE:20260130\nRRULE:FREQ=MONTHLY;BYDAY=-1FR;COUNT=12",
+        ));
+        assert_eq!(
+            told(&payday, "2026-11-01T08:00"),
+            "Payday 2026-11-27..2026-11-28"
+        );
+        assert_eq!(told(&payday, "2026-12-26T08:00"), "");
+    }
+
+    #[test]
+    fn a_day_left_out_of_a_series_with_times_is_left_out() {
+        let feed = feed(&event(
+            "SUMMARY:Class\nDTSTART:20261102T080000\nDURATION:PT1H\nRRULE:FREQ=DAILY\n\
+             EXDATE;VALUE=DATE:20261103",
+        ));
+        assert_eq!(
+            told(&feed, "2026-11-02T10:00"),
+            "Class 2026-11-04 08:00..2026-11-04 09:00"
+        );
+    }
+
+    #[test]
+    fn floating_times_are_the_homes_and_outlooks_zones_are_known() {
+        let floating = feed(&event(
+            "SUMMARY:Pills\nDTSTART:20261120T080000\nDURATION:PT5M",
+        ));
+        let said = "Pills 2026-11-20 08:00..2026-11-20 08:05";
+        assert_eq!(told(&floating, "2026-11-20T07:00"), said);
+        assert_eq!(told_in(&floating, "2026-11-20T07:00", "Asia/Tokyo"), said);
+
+        let outlook = feed(&event(
+            "SUMMARY:Call\nDTSTART;TZID=\"Tokyo Standard Time\":20261120T170000\nDURATION:PT1H",
+        ));
+        assert_eq!(
+            told(&outlook, "2026-11-20T07:00"),
+            "Call 2026-11-20 09:00..2026-11-20 10:00"
+        );
+        // A zone only the file itself explains.
+        let own = Feed::read(
+            "BEGIN:VCALENDAR\nBEGIN:VTIMEZONE\nTZID:Work\nX-LIC-LOCATION:Asia/Tokyo\nEND:VTIMEZONE\n\
+             BEGIN:VEVENT\nSUMMARY:Call\nDTSTART;TZID=Work:20261120T170000\nEND:VEVENT\nEND:VCALENDAR",
+        );
+        assert_eq!(
+            told(&own, "2026-11-20T07:00"),
+            "Call 2026-11-20 09:00..2026-11-20 09:00"
+        );
+    }
+
+    #[test]
+    fn folded_and_escaped_text_is_put_right_and_long_text_cut() {
+        let long = "x".repeat(5000);
+        let feed = feed(&event(&format!(
+            "SUMMARY:Lunch\\, wi\n th Kari\\; and\\nOla\nLOCATION:{long}\nDESCRIPTION:{long}\n\
+             DTSTART:20261120T110000Z\nBEGIN:VALARM\nDESCRIPTION:Reminder\nDURATION:PT5M\nEND:VALARM"
+        )));
+        let agenda = at(
+            &feed,
+            "2026-11-20T10:00:00Z".parse().expect("a moment"),
+            &TimeZone::UTC,
+        );
+        let event = agenda.state.event.clone().expect("an event");
+        assert_eq!(event.summary, "Lunch, with Kari; and\nOla");
+        assert_eq!(event.location.map(|text| text.chars().count()), Some(4096));
+        assert!(
+            event
+                .description
+                .is_some_and(|text| text.starts_with("xxx") && text.ends_with('…'))
+        );
+        // The alarm's duration is not the event's.
+        assert_eq!(event.end_time, event.start_time);
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_left_out_and_counted() {
+        let feed = feed(&format!(
+            "{}{}{}{}{}",
+            event("SUMMARY:No start"),
+            event("SUMMARY:Bad start\nDTSTART:soon"),
+            event("SUMMARY:Bad rule\nDTSTART:20261120T080000Z\nRRULE:FREQ=OFTEN"),
+            event("SUMMARY:Every second\nDTSTART:20261120T080000Z\nRRULE:FREQ=SECONDLY"),
+            event("DTSTART:20261121T080000Z\nDTEND:20261121T070000Z"),
+        ));
+        assert_eq!(feed.skipped, 4);
+        assert_eq!(
+            told(&feed, "2026-11-20T09:00"),
+            "Untitled event 2026-11-21 09:00..2026-11-21 09:00"
+        );
+    }
+
+    #[test]
+    fn an_event_over_the_hour_the_clocks_go_back_still_ends_after_it_starts() {
+        // 02:45 summer time to 02:15 winter time, half an hour later.
+        let feed = feed(&event(
+            "SUMMARY:Night\nDTSTART:20261025T004500Z\nDTEND:20261025T011500Z",
+        ));
+        assert_eq!(
+            told(&feed, "2026-10-25T00:00"),
+            "Night 2026-10-25 02:45..2026-10-25 02:45"
+        );
+    }
+
+    #[test]
+    fn a_rule_that_never_comes_to_anything_ends() {
+        let feed = feed(&event(
+            "SUMMARY:Never\nDTSTART;VALUE=DATE:20260101\nRRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30",
+        ));
+        assert_eq!(told(&feed, "2026-06-01T00:00"), "");
+    }
+}

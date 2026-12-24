@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "calendars": {
+      "title": "Calendars",
+      "description": "A name for each calendar, for example `Family`. A calendar without a link then shows a\nlink field on the Devices page.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "links": {
+      "title": "Links",
+      "description": "iCalendar (ICS) link of each calendar, as `name=link` pairs separated by commas. The link\nis normally entered on the Devices page instead. Entering links here replaces all of them,\nand they can then be changed only here.\nFor a Google calendar, use \"Secret address in iCal format\" under Settings, Integrate\ncalendar.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "writeOnly": true
+    },
+    "refresh_minutes": {
+      "title": "Read interval (minutes)",
+      "description": "Interval in minutes between reads of each calendar, 5 to 1440. Default: 15.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "default": null,
+      "maximum": 1440,
+      "minimum": 5
+    }
+  },
+  "additionalProperties": false
+}

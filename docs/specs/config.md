@@ -409,6 +409,7 @@ is an ordinary entity of a kind Irori already has, with no device:
 | `[datetimes.<id>]` | `datetime.<id>` | `initial` (`2026-10-14T06:45:00Z`) | unknown |
 | `[timers.<id>]` | `timer.<id>` and `event.<id>` | `duration` (seconds; 0, the default, means it's told each time), `restore` (on) | idle. Its event says `started`, `paused`, `cancelled` and `finished`. One that ran out while Irori was down finishes as Irori starts, and says so, unless `restore = false` |
 | `[schedules.<id>]` | `schedule.<id>` | `mon` … `sun`, each a list of `["07:00", "09:00"]` times; `24:00` ends one at midnight | its week, read on the home's clock (`home.toml`), or this machine's until the home says where it is |
+| `[lists.<id>]` | `todo.<id>` | none | empty. Up to 200 items, done ones included, each up to 255 characters; items and what is ticked off are kept through restarts |
 
 **Helpers worked out from other entities.** Each reads its sources (by entity id, and `field`
 for one of a source's other values where it says) and comes to an ordinary entity. While it

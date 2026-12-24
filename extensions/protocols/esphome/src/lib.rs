@@ -969,6 +969,7 @@ mod tests {
                     | irori_protocol::host::Op::SetNetworks(_)
                     | irori_protocol::host::Op::SetActionOpen(_, _)
                     | irori_protocol::host::Op::Ask(..)
+                    | irori_protocol::host::Op::Place(..)
                     | irori_protocol::host::Op::SetAvailableActions(_) => {}
                     irori_protocol::host::Op::Load(_, reply) => {
                         let _ = reply.send(Ok(None));
@@ -1100,6 +1101,7 @@ mod tests {
                     | irori_protocol::host::Op::SetNetworks(_)
                     | irori_protocol::host::Op::SetActionOpen(_, _)
                     | irori_protocol::host::Op::Ask(..)
+                    | irori_protocol::host::Op::Place(..)
                     | irori_protocol::host::Op::SetAvailableActions(_) => {}
                     irori_protocol::host::Op::Load(_, reply) => {
                         let _ = reply.send(Ok(None));
@@ -1220,6 +1222,7 @@ mod tests {
                     | irori_protocol::host::Op::SetNetworks(_)
                     | irori_protocol::host::Op::SetActionOpen(_, _)
                     | irori_protocol::host::Op::Ask(..)
+                    | irori_protocol::host::Op::Place(..)
                     | irori_protocol::host::Op::SetAvailableActions(_) => {}
                     irori_protocol::host::Op::Load(_, reply) => {
                         let _ = reply.send(Ok(None));

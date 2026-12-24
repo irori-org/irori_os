@@ -219,7 +219,8 @@ impl State {
             Self::Camera(camera) => camera.validate(),
             Self::Weather(weather) => weather.validate(),
             Self::Calendar(calendar) => calendar.validate(),
-            Self::Remote(_) | Self::Todo(_) => Ok(()),
+            Self::Todo(todo) => todo.validate(),
+            Self::Remote(_) => Ok(()),
         }
     }
 

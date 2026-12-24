@@ -160,6 +160,7 @@ pub fn helper(table: &str) -> &'static str {
         "times" => CLOCK,
         "timers" => HOURGLASS,
         "schedules" => WEEK,
+        "lists" => CHECKLIST,
         "groups" => GROUP,
         "combined" => COMBINE,
         "switch_as" => SWITCH_AS,

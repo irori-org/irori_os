@@ -230,6 +230,7 @@ what automations compare (`on()`, `num()`, `text()`, a state trigger's `to`, [ru
 | `weather` | none | | | The weather where the home is, as a weather service says it is now |
 | `calendar` | none | | | A calendar the home can read |
 | `todo` | `add` | bool | `false` | A to-do or shopping list. Items can be added to it |
+| | `update`, `remove` | bool | `false` | Its items can be ticked off and renamed; can be removed. Entity format 31 |
 | `valve` | `device_class` | `water` \| `gas` | absent | |
 | | `position`, `stop` | bool | `false` | Opens part of the way; can be stopped |
 | `siren` | `tones` | up to 256 distinct strings | `[]` | The tones it can sound |
@@ -418,7 +419,9 @@ All are tagged with `kind`, e.g. `{ "kind": "light", "on": true, "brightness": 1
 | | `visibility` | km | no | Forecasts aren't here yet |
 | `calendar` | `on` | bool | yes | Its typed value, for rules (`on()`): an event is on now |
 | | `event` | `{ summary, start, start_time?, end, end_time?, location?, description? }` | no | The event on now, or the next one, in the home's own time: days (`2026-11-20`) and times of day (`09:00:00`). One with no times lasts all day, and its `end` is the day after its last. Absent when it has none coming |
-| `todo` | `open` | integer, 0 or more | yes | Its typed value, for rules (`num()`): how many items are still to do. Its items aren't here yet |
+| | `next` | as `event` | no | The event after the one on now, only while `on` and with an `event`. Entity format 31 |
+| `todo` | `open` | integer, 0 or more | yes | Its typed value, for rules (`num()`): how many items are still to do |
+| | `items` | up to 200 × `{ id, text, done }` | no | The items, in the list's own order. `id` is what a command names one by, and is unique in the list. Absent for a list that only says how many are left. `open` is how many aren't done. Entity format 31 |
 | `timer` | `state` | `idle` \| `active` \| `paused` | yes | Its typed value, for rules (`text()`) |
 | | `duration` | seconds, 0 to a year | yes | How long it runs when started without being told |
 | | `finishes_at` | `Timestamp` | while `active` | When it runs out. A running timer says this rather than how long is left, so its state doesn't change every second |
@@ -485,7 +488,7 @@ A field is one of the names in the table above, with its value as on/off, a numb
 | `camera` | `motion_detection` |
 | `remote` | `activity` |
 | `weather` | `temperature`, `apparent_temperature`, `dew_point`, `humidity`, `pressure`, `wind_speed`, `wind_gust_speed`, `wind_bearing`, `cloud_coverage`, `uv_index`, `visibility` |
-| `calendar` | `event`, the event's `summary` |
+| `calendar` | Of `event`: `event` (its `summary`), `start`, `end`, `location`. Of the first event that hasn't begun: `next_event`, `next_start`. A moment reads as `2026-11-20 09:00`, or `2026-11-20` for an all-day event |
 
 An entity has the fields its capabilities allow (a light that can't dim has no `brightness`);
 readings nothing announces ahead of time, like a thermostat's `current_temperature`, are listed

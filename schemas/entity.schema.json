@@ -2125,6 +2125,16 @@
             "kind": {
               "type": "string",
               "const": "todo"
+            },
+            "remove": {
+              "description": "Its items can be removed.",
+              "type": "boolean",
+              "default": false
+            },
+            "update": {
+              "description": "Its items can be ticked off, put back and renamed.",
+              "type": "boolean",
+              "default": false
             }
           },
           "additionalProperties": false,

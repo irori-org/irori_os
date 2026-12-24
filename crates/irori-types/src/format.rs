@@ -48,7 +48,9 @@ use crate::{Capabilities, Entity, EntityKind, EntityState, State, WaterHeaterMod
 /// 29. Lets a water heater name modes of its own beside Home Assistant's (`manual_heating`).
 ///     An older reader isn't sent a water heater that has one, nor its states.
 /// 30. Adds `description` and `table` on entities.
-pub const ENTITY_FORMAT: u32 = 30;
+/// 31. Adds `update` and `remove` to to-do lists' capabilities and `items` to their state, and
+///     `next` to calendars' state.
+pub const ENTITY_FORMAT: u32 = 31;
 
 /// A water heater naming a mode of its own, which format 29 added.
 /// Whether a reader of `format` is never sent this entity, nor any of its states, whatever kind
@@ -229,6 +231,15 @@ pub fn entity_for(format: u32, entity: &Entity) -> Option<serde_json::Value> {
         object.remove("description");
         object.remove("table");
     }
+    if format < 31
+        && entity.id.kind() == EntityKind::Todo
+        && let Some(capabilities) = value
+            .get_mut("capabilities")
+            .and_then(serde_json::Value::as_object_mut)
+    {
+        capabilities.remove("update");
+        capabilities.remove("remove");
+    }
     if format < 27
         && entity.id.kind() == EntityKind::Camera
         && let Some(capabilities) = value
@@ -243,7 +254,7 @@ pub fn entity_for(format: u32, entity: &Entity) -> Option<serde_json::Value> {
 }
 
 /// `state` as a reader of `format` can parse it, or `None` if its entity's kind is newer than
-/// that. A camera's `presets` came in format 27.
+/// that. A camera's `presets` came in format 27, a list's `items` and a calendar's `next` in 31.
 pub fn state_for(format: u32, state: &EntityState) -> Option<serde_json::Value> {
     if !readable(format, state.entity_id.kind()) {
         return None;
@@ -264,6 +275,17 @@ pub fn state_for(format: u32, state: &EntityState) -> Option<serde_json::Value> 
             .and_then(serde_json::Value::as_object_mut)
     {
         state.remove("presets");
+    }
+    if format < 31
+        && let Some(object) = value
+            .get_mut("state")
+            .and_then(serde_json::Value::as_object_mut)
+    {
+        match state.entity_id.kind() {
+            EntityKind::Todo => object.remove("items"),
+            EntityKind::Calendar => object.remove("next"),
+            _ => None,
+        };
     }
     Some(value)
 }
@@ -432,6 +454,60 @@ mod tests {
             "name": "Bath", "description": "", "capabilities": {"kind": "number", "min": 35,
             "max": 48, "step": 1}}"#;
         assert!(serde_json::from_str::<Entity>(empty).is_err());
+    }
+
+    /// A format-30 reader still gets lists and calendars, without what came after.
+    #[test]
+    fn a_lists_items_and_a_calendars_next_event_reach_only_a_new_reader() {
+        let list: Entity = serde_json::from_str(
+            r#"{"id": "todo.shopping", "protocol": "helpers", "unique_id": "s",
+                "name": "Shopping", "capabilities": {"kind": "todo", "add": true,
+                "update": true, "remove": true}}"#,
+        )
+        .expect("valid");
+        assert_eq!(
+            entity_for(30, &list).expect("lists are in format 28")["capabilities"],
+            serde_json::json!({"kind": "todo", "add": true})
+        );
+        assert_eq!(
+            entity_for(ENTITY_FORMAT, &list).expect("current")["capabilities"]["update"],
+            true
+        );
+
+        let state = |id: &str, state: serde_json::Value| -> EntityState {
+            serde_json::from_value(serde_json::json!({
+                "entity_id": id, "availability": "available", "state": state,
+                "last_changed": "2026-11-01T08:21:54Z", "last_updated": "2026-11-01T08:21:54Z",
+                "last_reported": "2026-11-01T08:21:54Z",
+                "context": {"id": "01K5B2Q7M0N1P2Q3R4S5T6V7W8",
+                            "origin": {"type": "device", "protocol": "helpers"}}
+            }))
+            .expect("valid")
+        };
+        let milk = state(
+            "todo.shopping",
+            serde_json::json!({"kind": "todo", "open": 1,
+                "items": [{"id": "1", "text": "Milk", "done": false}]}),
+        );
+        assert_eq!(
+            state_for(30, &milk).expect("readable")["state"],
+            serde_json::json!({"kind": "todo", "open": 1})
+        );
+        let now = state_for(ENTITY_FORMAT, &milk).expect("readable");
+        assert_eq!(now["state"]["items"][0]["text"], "Milk");
+
+        let event =
+            serde_json::json!({"summary": "Bins", "start": "2026-11-20", "end": "2026-11-21"});
+        let bins = state(
+            "calendar.bins",
+            serde_json::json!({"kind": "calendar", "on": true, "event": event, "next": event}),
+        );
+        assert_eq!(
+            state_for(30, &bins).expect("readable")["state"],
+            serde_json::json!({"kind": "calendar", "on": true, "event": event})
+        );
+        let now = state_for(ENTITY_FORMAT, &bins).expect("readable");
+        assert_eq!(now["state"]["next"], event);
     }
 
     /// A format-26 reader (Automations before 1.6.0) still gets cameras, without what came
