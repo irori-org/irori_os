@@ -1347,7 +1347,7 @@ impl World {
                     "No device source is configured. Enter the SwitchBot token and secret key, enable Bluetooth, or list an ESPHome Bluetooth proxy in the ESPHome extension's settings.".into(),
                 ),
                 RadioState::Failed(why) => Health::Degraded(format!(
-                    "Bluetooth is not working ({why}). Add the SwitchBot token and secret key in this extension's settings to reach your devices through SwitchBot's cloud."
+                    "Bluetooth is not working ({why}). To reach your devices another way, enter the SwitchBot token and secret key in this extension's settings, or list an ESPHome Bluetooth proxy in the ESPHome extension's settings."
                 )),
             },
             Some(Trouble::Refused) => Health::Degraded(

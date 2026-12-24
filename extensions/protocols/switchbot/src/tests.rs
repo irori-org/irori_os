@@ -719,6 +719,9 @@ async fn without_an_account_bluetooth_alone_finds_and_reads_devices() {
     world
         .health("Bluetooth is not working (no Bluetooth adapter found)")
         .await;
+    // Both other ways to reach the devices are offered.
+    world.health("enter the SwitchBot token").await;
+    world.health("list an ESPHome Bluetooth proxy").await;
 
     // A retry that scans again is working again, before anything is heard.
     radio
