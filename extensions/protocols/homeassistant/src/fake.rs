@@ -33,9 +33,19 @@ pub struct World {
     /// Automations' setups, by their `id`, as `GET /api/config/automation/config/<id>` gives
     /// them.
     pub automation_setups: BTreeMap<String, Value>,
+    /// Automations whose setup is asked for over the WebSocket and never given, by `entity_id`.
+    pub silent_automations: BTreeSet<String>,
+    /// Automations whose setup Home Assistant fails to give, with an error of its own.
+    pub failing_automations: BTreeSet<String>,
+    /// The answer to `config/device_registry/list_composite_splits`; `null` for a Home Assistant
+    /// older than 2026.8, which doesn't know the command.
+    pub device_splits: Value,
     /// Service calls refused with this message, as Home Assistant refuses one it can't carry
     /// out: none when `None`.
     pub refuse_calls: Option<String>,
+    /// When its recorder began keeping statistics, in seconds since the epoch: as far back as
+    /// anyone asks when `None`.
+    pub statistics_since: Option<f64>,
 }
 
 impl World {
@@ -107,7 +117,7 @@ impl World {
     }
 
     /// An automation: its state (`on` or `off`), and its setup under `id` when it has one (one
-    /// written in YAML without an `id` has none to read).
+    /// written in YAML without an `id` has none to read over REST, only over the WebSocket).
     pub fn automation(
         &mut self,
         entity_id: &str,
@@ -119,8 +129,9 @@ impl World {
         let mut attributes = json!({ "friendly_name": name, "mode": "single" });
         if let Some(id) = id {
             attributes["id"] = json!(id);
-            self.automation_setups.insert(id.to_owned(), setup);
         }
+        self.automation_setups
+            .insert(id.unwrap_or(entity_id).to_owned(), setup);
         self.states.insert(
             entity_id.to_owned(),
             (
@@ -693,7 +704,30 @@ fn answer_to(shared: &Shared, connection: u64, asked: &Value) -> Vec<Value> {
         "config/floor_registry/list" => vec![registry(&world.floors)],
         "config/area_registry/list" => vec![registry(&world.areas)],
         "config/device_registry/list" => vec![registry(&world.devices)],
+        "config/device_registry/list_composite_splits" if !world.device_splits.is_null() => {
+            vec![result(id, world.device_splits.clone())]
+        }
         "config/entity_registry/list" => vec![registry(&world.entities)],
+        "automation/config" => {
+            // As Home Assistant has it in memory: one without an `id` is kept here under its
+            // `entity_id`.
+            let entity_id = asked["entity_id"].as_str().unwrap_or("");
+            if world.silent_automations.contains(entity_id) {
+                return Vec::new();
+            }
+            if world.failing_automations.contains(entity_id) {
+                return vec![error(id, "unknown_error", "Unknown error")];
+            }
+            let Some((_, attributes)) = world.states.get(entity_id) else {
+                return vec![error(id, "not_found", "Entity not found")];
+            };
+            let key = attributes
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or(entity_id);
+            let setup = world.automation_setups.get(key);
+            vec![result(id, json!({ "config": setup }))]
+        }
         "get_states" => vec![result(
             id,
             Value::Array(
@@ -795,6 +829,7 @@ fn answer_to(shared: &Shared, connection: u64, asked: &Value) -> Vec<Value> {
                     continue;
                 }
                 let mut rows = Vec::new();
+                let start = world.statistics_since.map_or(start, |since| start.max(since));
                 let mut hour = (start / 3600.0).ceil() * 3600.0;
                 while hour + 3600.0 <= end {
                     let mean: f64 = past_value(state, hour + 1800.0).parse().unwrap_or(0.0);

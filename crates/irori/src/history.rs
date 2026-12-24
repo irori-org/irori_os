@@ -219,10 +219,17 @@ impl History {
         off_the_runtime(move || recorder.summaries(&entity_id, since))
     }
 
-    /// Keeps hourly summaries a bridge kept from before Irori as this entity's own, before the
-    /// bridge goes.
-    pub fn keep_hours(&self, entity_id: &EntityId, hours: Vec<irori_recorder::SummaryPoint>) {
-        self.recorder.keep_hours(entity_id, hours);
+    /// Keeps hourly summaries a bridge kept from before Irori as this entity's own, and says how
+    /// many were added. See [`irori_recorder::Recorder::keep_hours`].
+    pub fn keep_hours(
+        &self,
+        entity_id: &EntityId,
+        class: StateClass,
+        hours: Vec<irori_recorder::SummaryPoint>,
+    ) -> Result<usize, String> {
+        let recorder = self.recorder.clone();
+        let entity_id = entity_id.clone();
+        off_the_runtime(move || recorder.keep_hours(&entity_id, class, hours))
     }
 
     /// Keeps what a device that stepped aside recorded, while another stood for it, as the
@@ -309,7 +316,7 @@ fn off_the_runtime<T>(work: impl FnOnce() -> T) -> T {
 
 /// The statistic class of a sensor that measures or counts. Anything else is kept as raw
 /// changes only.
-fn class_of(entity: &Entity) -> Option<StateClass> {
+pub(crate) fn class_of(entity: &Entity) -> Option<StateClass> {
     match &entity.capabilities {
         Capabilities::Sensor(sensor) => match sensor.state_class {
             Some(

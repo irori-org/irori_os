@@ -30,6 +30,7 @@ mod glide;
 mod gone;
 mod handover;
 mod history;
+mod history_offer;
 mod history_settings;
 mod icons;
 mod inline;

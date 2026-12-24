@@ -1,12 +1,17 @@
 //! Home Assistant's own automations, read for the Automations extension so the owner can bring
-//! one over as a flow (issue #198). Only the Automations extension may ask (this extension's
-//! manifest, `answers`), and only two things, both reads:
+//! one over as a flow (issue #198), and is warned when a flow of their own acts on the same device
+//! as one (issue #224). Only the Automations extension may ask (this extension's manifest,
+//! `answers`), and only three things, all reads:
 //!
 //! - [`LIST`]: the automations, from `get_states` (each one's name, whether it's on, and the id
 //!   its setup is kept under), with the Home Assistant entities this extension brought over, so
 //!   the asker can tell which Irori entity each one an automation names is.
 //! - [`SETUP`]: one automation's setup, as Home Assistant keeps it, from its REST API
 //!   (`GET /api/config/automation/config/<id>`; see [`crate::http`]).
+//! - [`ACTING`]: the automations that are on, each with what it acts on ([`crate::acts_on`]). Their
+//!   setups come over the WebSocket (`automation/config`), which Home Assistant answers from
+//!   memory: the REST API reads its whole file of automations again for each one. It also gives
+//!   those written in YAML without an `id`, and those made from a blueprint.
 //!
 //! Nothing here changes Home Assistant: an automation stays as it is, running or not.
 
@@ -20,6 +25,13 @@ pub const ASKER: &str = "automations";
 pub const LIST: &str = "automations.list";
 /// One automation's setup, by the `id` [`LIST`] gave.
 pub const SETUP: &str = "automation.setup";
+/// The automations that are on, and what each acts on: `{ automations }`, each `entity_id`,
+/// `name` and `acts_on`, the `unique_id`s in Irori of the entities its actions reach; when there
+/// are any, `beside`, the other entities of a device it acts on through one that was not brought
+/// over, and `within`, the groups and scenes that hold something it acts on. One that acts on
+/// nothing in Irori is left out. `unread` lists the automations whose setup did not come in time,
+/// when there are any: nothing is known about those.
+pub const ACTING: &str = "automations.acting";
 /// The most an automation's setup may be.
 pub const SETUP_MOST: usize = 1_000_000;
 

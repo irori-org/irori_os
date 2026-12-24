@@ -42,6 +42,18 @@ pub(crate) fn climate_words(climate: &ClimateState) -> String {
     words.join(" · ")
 }
 
+/// The low and high ends of the range a thermostat is keeping to now, or `None` when it's aiming
+/// for one temperature. One that takes both says which by what its state holds: only a range in
+/// "Heat and cool", only a target in "Heat". Some (over MQTT) hold on to all three whatever the
+/// mode, and then the mode says.
+fn range_now(capabilities: &ClimateCapabilities, climate: &ClimateState) -> Option<(f64, f64)> {
+    let ends = climate.target_temp_low.zip(climate.target_temp_high)?;
+    let single = capabilities.target_temperature
+        && climate.target_temperature.is_some()
+        && climate.hvac_mode != HvacMode::HeatCool;
+    (capabilities.target_temperature_range && !single).then_some(ends)
+}
+
 /// A thermostat: its mode, the temperature it's aiming for (or the range it keeps to), and its
 /// presets and fan modes when it has them. Each change is sent as soon as it's made; a target is
 /// sent when the box is left or Enter is pressed.
@@ -134,29 +146,26 @@ pub(crate) fn climate_control(
         }
     };
     let targets = running.map(|climate| {
-        if capabilities.target_temperature {
+        if let Some((low, high)) = range_now(capabilities, climate) {
+            view! {
+                {target_box(
+                    format!("Lowest temperature for {}", entity.name),
+                    Some(low),
+                    "target_temp_low",
+                )}
+                {target_box(
+                    format!("Highest temperature for {}", entity.name),
+                    Some(high),
+                    "target_temp_high",
+                )}
+            }
+            .into_any()
+        } else if capabilities.target_temperature {
             view! {
                 {target_box(
                     format!("Target temperature for {}", entity.name),
                     climate.target_temperature,
                     "temperature",
-                )}
-            }
-            .into_any()
-        } else if capabilities.target_temperature_range
-            && climate.target_temp_low.is_some()
-            && climate.target_temp_high.is_some()
-        {
-            view! {
-                {target_box(
-                    format!("Lowest temperature for {}", entity.name),
-                    climate.target_temp_low,
-                    "target_temp_low",
-                )}
-                {target_box(
-                    format!("Highest temperature for {}", entity.name),
-                    climate.target_temp_high,
-                    "target_temp_high",
                 )}
             }
             .into_any()
@@ -193,4 +202,85 @@ pub(crate) fn climate_control(
         <span class="light-controls">{mode}{targets}{presets}{fan}{now}</span>
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn takes(target: bool, range: bool) -> ClimateCapabilities {
+        serde_json::from_value(serde_json::json!({
+            "hvac_modes": ["off", "heat", "cool", "heat_cool"],
+            "min_temp": 7, "max_temp": 30, "temp_step": 0.5,
+            "target_temperature": target, "target_temperature_range": range,
+        }))
+        .expect("a thermostat")
+    }
+
+    fn stands(
+        hvac_mode: HvacMode,
+        target: Option<f64>,
+        low: Option<f64>,
+        high: Option<f64>,
+    ) -> ClimateState {
+        ClimateState {
+            target_temperature: target,
+            target_temp_low: low,
+            target_temp_high: high,
+            ..ClimateState::in_mode(hvac_mode)
+        }
+    }
+
+    /// One that takes both a target and a range, as a Matter thermostat does, is set by whichever
+    /// it's using now: two boxes in "Heat and cool", one in "Heat" or "Cool".
+    #[test]
+    fn a_thermostat_that_takes_both_shows_the_one_it_is_using() {
+        let both = takes(true, true);
+        let (low, high) = (Some(19.0), Some(25.0));
+        let range = Some((19.0, 25.0));
+        assert_eq!(
+            range_now(&both, &stands(HvacMode::HeatCool, None, low, high)),
+            range
+        );
+        for mode in [HvacMode::Heat, HvacMode::Cool] {
+            assert_eq!(
+                range_now(&both, &stands(mode, Some(21.0), None, None)),
+                None
+            );
+            assert_eq!(
+                range_now(&both, &stands(mode, Some(21.0), low, high)),
+                None,
+                "a range it is still holding is not what it is using"
+            );
+        }
+        assert_eq!(
+            range_now(&both, &stands(HvacMode::HeatCool, Some(21.0), low, high)),
+            range,
+            "nor is a target it is still holding"
+        );
+        assert_eq!(
+            range_now(&both, &stands(HvacMode::HeatCool, None, low, None)),
+            None,
+            "a range has two ends"
+        );
+    }
+
+    #[test]
+    fn a_thermostat_that_takes_one_kind_shows_only_that() {
+        let (low, high) = (Some(19.0), Some(25.0));
+        assert_eq!(
+            range_now(
+                &takes(false, true),
+                &stands(HvacMode::Heat, None, low, high)
+            ),
+            Some((19.0, 25.0))
+        );
+        assert_eq!(
+            range_now(
+                &takes(true, false),
+                &stands(HvacMode::HeatCool, Some(21.0), None, None)
+            ),
+            None
+        );
+    }
 }

@@ -7,6 +7,10 @@ publish.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[features]
+# Compressed answers, for a service that requires its clients to accept them.
+gzip = ["reqwest/gzip"]
+
 [dependencies]
 reqwest = { version = "0.12.24", default-features = false, features = ["json", "rustls-tls"] }
 schemars.workspace = true

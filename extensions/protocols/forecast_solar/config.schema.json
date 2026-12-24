@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "direction": {
+      "title": "Direction (°)",
+      "description": "Compass direction the panels face in degrees: 0 is north, 90 east, 180 south, 270 west.",
+      "type": "integer",
+      "format": "uint16",
+      "maximum": 360,
+      "minimum": 0
+    },
+    "peak_power": {
+      "title": "Peak power (kWp)",
+      "description": "Total rated power of the panels in kWp.",
+      "type": "number",
+      "format": "double",
+      "maximum": 1000.0,
+      "minimum": 0.01
+    },
+    "second_direction": {
+      "title": "Direction (°)",
+      "description": "Compass direction the second array faces.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint16",
+      "default": null,
+      "maximum": 360,
+      "minimum": 0,
+      "x-irori-group": "Second array"
+    },
+    "second_peak_power": {
+      "title": "Peak power (kWp)",
+      "description": "Total rated power of the second array in kWp.",
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "double",
+      "default": null,
+      "maximum": 1000.0,
+      "minimum": 0.01,
+      "x-irori-group": "Second array"
+    },
+    "second_tilt": {
+      "title": "Tilt (°)",
+      "description": "Tilt of a second array that faces another direction. Set all three fields or none.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint16",
+      "default": null,
+      "maximum": 90,
+      "minimum": 0,
+      "x-irori-group": "Second array"
+    },
+    "tilt": {
+      "title": "Tilt (°)",
+      "description": "Angle between the panels and the ground in degrees: 0 is flat, 90 is vertical.",
+      "type": "integer",
+      "format": "uint16",
+      "maximum": 90,
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "tilt",
+    "direction",
+    "peak_power"
+  ]
+}

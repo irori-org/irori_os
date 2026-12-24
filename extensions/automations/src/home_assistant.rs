@@ -76,6 +76,14 @@ pub enum Fetched {
         done: Value,
         answer: Result<Value, String>,
     },
+    /// What Home Assistant's automations act on ([`crate::conflicts`]), and which of the home's
+    /// devices are copies.
+    Acting {
+        acting: Result<Value, String>,
+        copies: Option<Vec<irori_protocol::engine::EntityCopy>>,
+        /// How often Irori had switched one off or on when it was asked.
+        changes: u64,
+    },
     /// What Irori switched off, read to put right ([`crate::twin::reconcile`]), or to see
     /// whether the Home Assistant extension is here at all (`looking`, [`crate::twin::look`]).
     Twins {

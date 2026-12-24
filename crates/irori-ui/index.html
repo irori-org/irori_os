@@ -3421,6 +3421,22 @@
     .layout-offer-text { flex: 1 1 16rem; min-width: 0; }
     .layout-offer-text p { margin: 0; }
     .layout-offer-text p + p { margin-top: .25rem; }
+    /* The sensors whose statistics can be imported: under the offer, across its whole width. */
+    .history-offer > .drawer { flex: 1 1 100%; }
+    .history-offer > .drawer:not(.open) { margin-top: -.8rem; }
+    .history-offer-head { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center;
+                          margin: .5rem 0; }
+    .history-offer-head .filter { flex: 1 1 12rem; margin: 0; }
+    .history-offer-list { max-height: 22rem; overflow-y: auto; margin: 0; padding: 0;
+                          list-style: none; border-block: 1px solid var(--line); }
+    .history-offer-list li { display: flex; flex-wrap: wrap; gap: .1rem .8rem;
+                             align-items: center; justify-content: space-between;
+                             padding: .45rem .1rem; }
+    .history-offer-list li + li { border-top: 1px solid var(--line); }
+    .history-offer-list .pick { display: flex; gap: .5rem; align-items: center; min-width: 0; }
+    .history-offer-name { overflow-wrap: anywhere; }
+    .history-offer-foot { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center;
+                          padding: .6rem 0 .1rem; }
 
     /* What's already in the home: the same card, pointing to the device's page. */
     .home-card .device-card-inner:hover { border-color: var(--ember); }

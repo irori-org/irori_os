@@ -76,6 +76,10 @@ pub fn what(entry: &AuditEntry) -> String {
             "{} ({detail})",
             named("brought over the rooms and floors of")
         ),
+        "statistics_imported" if detail.is_empty() => named("imported long-term statistics of"),
+        "statistics_imported" => {
+            format!("{} ({detail})", named("imported long-term statistics of"))
+        }
         "extension_settings_changed" => named("changed the settings of"),
         "extension_action_started" => named("started an action of"),
         "extension_action_stopped" => named("stopped an action of"),

@@ -1132,6 +1132,7 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
                     </span>
                 </div>
                 <crate::layout_offer::LayoutOffer extension=id.clone() />
+                <crate::history_offer::HistoryOffer extension=id.clone() />
                 <crate::waiting::WaitingFor extension=id.clone() />
                 {
                     let id = id.clone();

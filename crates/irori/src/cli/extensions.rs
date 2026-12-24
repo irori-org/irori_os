@@ -131,7 +131,86 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
             let verb = if stop { "stopped" } else { "started" };
             output::done(link.json, &format!("{verb} {action}"))
         }
+        ExtensionsCmd::History {
+            id,
+            import,
+            import_energy,
+        } => history(&link.client, &id, import, import_energy, link.json).await,
         ExtensionsCmd::Log { id, follow } => follow_log(&link.client, &id, follow, link.json).await,
+    }
+}
+
+/// Lists what can be imported, or imports it: one sensor at a time, going on past one that
+/// fails and ending in an error if any did.
+async fn history(
+    client: &Client,
+    id: &str,
+    mut import: Vec<String>,
+    energy: bool,
+    json: bool,
+) -> Result<(), String> {
+    let path = format!("/api/extensions/{}/history", seg(id)?);
+    let listed = client.get::<Value>(&path).await.map_err(err)?;
+    let sensors = listed["entities"].as_array().cloned().unwrap_or_default();
+    let said = |sensor: &Value, key: &str| sensor[key].as_str().unwrap_or("").to_owned();
+    if import.is_empty() && !energy {
+        return output::show(json, &listed, || {
+            for sensor in &sensors {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    said(sensor, "entity_id"),
+                    said(sensor, "name"),
+                    said(sensor, "unit"),
+                    match sensor["since"].as_str() {
+                        Some(since) => format!("since {since}"),
+                        None => "nothing yet".to_owned(),
+                    }
+                );
+            }
+        });
+    }
+    if energy {
+        for sensor in &sensors {
+            let entity = said(sensor, "entity_id");
+            if sensor["device_class"] == "energy"
+                && sensor["state_class"] != "measurement"
+                && !import.contains(&entity)
+            {
+                import.push(entity);
+            }
+        }
+    }
+    let mut results = Vec::new();
+    let mut failed = 0;
+    for entity in import {
+        // It reads years of hours: no deadline.
+        let result = match client
+            .post_slow::<Value>(&path, &json!({ "entity_id": entity }))
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                failed += 1;
+                json!({ "entity_id": entity, "error": err(error) })
+            }
+        };
+        if !json {
+            match result["error"].as_str() {
+                Some(why) => eprintln!("{entity}: {why}"),
+                None => println!("{entity}\t{} hours", result["hours"]),
+            }
+        }
+        results.push(result);
+    }
+    output::show(json, &results, || {
+        if results.is_empty() {
+            println!("there are no energy sensors to import");
+        }
+    })?;
+    match failed {
+        0 => Ok(()),
+        1 => Err("1 sensor was not imported in full".to_owned()),
+        n => Err(format!("{n} sensors were not imported in full")),
     }
 }
 

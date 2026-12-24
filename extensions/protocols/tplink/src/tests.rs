@@ -101,6 +101,7 @@ async fn world_with(settings: Settings, budget: Duration) -> World {
                 | host::Op::SuggestLayout(_)
                 | host::Op::SetActionOpen(_, _)
                 | host::Op::Ask(..)
+                | host::Op::Place(..)
                 | host::Op::SetAvailableActions(_)
                 | host::Op::SetNetworks(_) => {}
                 host::Op::Load(_, reply) => {
