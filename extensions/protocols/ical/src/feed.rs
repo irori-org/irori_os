@@ -1,7 +1,7 @@
 //! An iCalendar file (RFC 5545) as the events in it. Only what says when something is and what
 //! it is gets read. An event that can't be read is left out and counted; the rest still count.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
@@ -30,6 +30,33 @@ pub struct Event {
     pub series: Option<RRuleSet>,
     /// Instances of the series that don't happen, or that an event of their own replaces.
     pub without: Vec<When>,
+    /// The last moment the rules reach, for a series in the home's zone whose rules say it in
+    /// UTC. The home's zone isn't known here, so the rules themselves run a day longer.
+    pub until: Option<Timestamp>,
+    /// The days and times listed beside the rules, which `until` doesn't end.
+    pub listed: Vec<DateTime>,
+    /// Changes to "this and all following" instances.
+    pub changes: Vec<Change>,
+}
+
+/// A change to a series from one of its instances on.
+#[derive(Debug, Clone)]
+pub struct Change {
+    /// The first instance it's for, as the series had it.
+    pub from: When,
+    /// What that instance is from then on. The ones after it move by as much. `None` when they
+    /// are called off.
+    pub event: Option<Event>,
+}
+
+impl Change {
+    /// When the instance the series has at `written` now starts, for a change with an `event`.
+    pub fn moved(&self, event: &Event, written: &When) -> Option<When> {
+        let from = in_the_series_zone(&self.from, &event.start);
+        let by = event.start.civil().duration_since(from);
+        let there = in_the_series_zone(written, &event.start);
+        Some(event.start.moved_to(there.checked_add(by).ok()?))
+    }
 }
 
 /// A moment as a calendar writes it.
@@ -262,18 +289,22 @@ impl Zones {
 }
 
 /// The lines of a file, each long one put back together: a line that begins with a space goes
-/// on from the one before.
-fn unfolded(text: &str) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for line in text.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        match (line.strip_prefix([' ', '\t']), lines.last_mut()) {
-            (Some(rest), Some(last)) => last.push_str(rest),
-            _ if line.is_empty() => {}
-            _ => lines.push(line.to_owned()),
+/// on from the one before. Only then is it text: lines are cut by bytes, and that can be in the
+/// middle of a character.
+fn unfolded(text: &[u8]) -> Vec<String> {
+    let mut lines: Vec<Vec<u8>> = Vec::new();
+    for line in text.split(|byte| *byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        match (line, lines.last_mut()) {
+            ([b' ' | b'\t', rest @ ..], Some(last)) => last.extend_from_slice(rest),
+            ([], _) => {}
+            _ => lines.push(line.to_vec()),
         }
     }
     lines
+        .iter()
+        .map(|line| String::from_utf8_lossy(line).into_owned())
+        .collect()
 }
 
 /// An event as its lines are read.
@@ -291,6 +322,8 @@ struct Draft {
     without: Vec<When>,
     /// The instance of a series that this event replaces.
     replaces: Option<When>,
+    /// It replaces that instance and all that follow.
+    following: bool,
     cancelled: bool,
     /// Something in it that says when it is could not be read.
     broken: bool,
@@ -303,6 +336,10 @@ impl Draft {
             None => self.broken = true,
         };
         match line.name.as_str() {
+            "RECURRENCE-ID" if line.param("RANGE").is_some_and(is_following) => {
+                self.following = true;
+                moment(&mut self.replaces);
+            }
             "DTSTART" => moment(&mut self.start),
             "DTEND" => moment(&mut self.end),
             "RECURRENCE-ID" => moment(&mut self.replaces),
@@ -353,11 +390,18 @@ impl Draft {
         } else {
             length
         };
-        let series = if self.rules.is_empty() && self.dates.is_empty() {
-            None
+        let (series, until) = if self.rules.is_empty() && self.dates.is_empty() {
+            (None, None)
         } else {
-            Some(series(&start, &self.rules, &self.dates)?)
+            let (series, until) = series(&start, &self.rules, &self.dates)?;
+            (Some(series), until)
         };
+        let listed = self
+            .dates
+            .iter()
+            .chain([&start])
+            .map(|date| in_the_series_zone(date, &start))
+            .collect();
         Some(Event {
             summary: self.summary,
             location: self.location,
@@ -366,8 +410,15 @@ impl Draft {
             length,
             series,
             without: self.without,
+            until,
+            listed,
+            changes: Vec::new(),
         })
     }
+}
+
+fn is_following(range: &str) -> bool {
+    range.eq_ignore_ascii_case("THISANDFUTURE")
 }
 
 fn days_between(from: Date, to: Date) -> i32 {
@@ -376,8 +427,10 @@ fn days_between(from: Date, to: Date) -> i32 {
 
 /// The rules that make a series, for the library that works them out. It is only ever given days
 /// and times as written, called UTC, so "every Monday at nine" stays at nine when the clocks
-/// change; [`When::instant`] then says when that is in the series' own zone.
-fn series(start: &When, rules: &[String], dates: &[When]) -> Option<RRuleSet> {
+/// change; [`When::instant`] then says when that is in the series' own zone. Beside it, what
+/// [`Event::until`] says.
+fn series(start: &When, rules: &[String], dates: &[When]) -> Option<(RRuleSet, Option<Timestamp>)> {
+    let mut exactly: Option<Timestamp> = None;
     let written = |at: DateTime| at.strftime("%Y%m%dT%H%M%SZ").to_string();
     let first = start.civil();
     let mut text = format!("DTSTART:{}\n", written(first));
@@ -393,7 +446,11 @@ fn series(start: &When, rules: &[String], dates: &[When]) -> Option<RRuleSet> {
                     // Nothing in a home's calendar happens every minute, and working one out
                     // over years would take for ever.
                     "FREQ" if matches!(value.as_str(), "SECONDLY" | "MINUTELY" | "HOURLY") => None,
-                    "UNTIL" => Some(format!("UNTIL={}", written(until(&value, start)?))),
+                    "UNTIL" => {
+                        let (last, exact) = until(&value, start)?;
+                        exactly = exactly.max(exact);
+                        Some(format!("UNTIL={}", written(last)))
+                    }
                     _ => Some(format!("{name}={value}")),
                 }
             })
@@ -409,11 +466,12 @@ fn series(start: &When, rules: &[String], dates: &[When]) -> Option<RRuleSet> {
     dates.sort();
     dates.dedup();
     text.push_str(&format!("RDATE:{}", dates.join(",")));
-    text.parse().ok()
+    Some((text.parse().ok()?, exactly))
 }
 
-/// The last moment of a series, as the series writes its times.
-fn until(value: &str, start: &When) -> Option<DateTime> {
+/// The last moment of a series, as the series writes its times. One in UTC for a series in the
+/// home's zone is a day later than it says, with the exact moment beside it.
+fn until(value: &str, start: &When) -> Option<(DateTime, Option<Timestamp>)> {
     let line = Line {
         name: String::new(),
         params: Vec::new(),
@@ -421,8 +479,12 @@ fn until(value: &str, start: &When) -> Option<DateTime> {
     };
     Some(match line.moment(&Zones::default())? {
         // To the end of that day.
-        When::Day(day) => day.to_datetime(Time::constant(23, 59, 59, 0)),
-        when => in_the_series_zone(&when, start),
+        When::Day(day) => (day.to_datetime(Time::constant(23, 59, 59, 0)), None),
+        When::At(at, zone) if !matches!(start, When::At(..)) => (
+            at.checked_add(Span::new().days(1)).ok()?,
+            Some(zone.to_timestamp(at).ok()?),
+        ),
+        when => (in_the_series_zone(&when, start), None),
     })
 }
 
@@ -439,8 +501,8 @@ fn in_the_series_zone(when: &When, start: &When) -> DateTime {
 }
 
 impl Feed {
-    pub fn read(text: &str) -> Self {
-        let lines = unfolded(text);
+    pub fn read(text: impl AsRef<[u8]>) -> Self {
+        let lines = unfolded(text.as_ref());
         let lines: Vec<Line<'_>> = lines.iter().filter_map(|line| Line::read(line)).collect();
         let mut zones = Zones::default();
         let mut zone = String::new();
@@ -481,9 +543,17 @@ impl Feed {
 
         // An instance with an event of its own is taken out of its series, whether that event
         // moved it or called it off.
+        // One that changes all that follow stays with its series, if that is here.
+        let masters: HashSet<String> = drafts
+            .iter()
+            .filter(|draft| draft.replaces.is_none())
+            .map(|draft| draft.uid.clone())
+            .collect();
         let mut replaced: HashMap<String, Vec<When>> = HashMap::new();
-        for draft in &drafts {
-            if let Some(when) = &draft.replaces {
+        let mut changes: HashMap<String, Vec<Change>> = HashMap::new();
+        for draft in &mut drafts {
+            draft.following &= masters.contains(&draft.uid);
+            if let Some(when) = draft.replaces.as_ref().filter(|_| !draft.following) {
                 replaced
                     .entry(draft.uid.clone())
                     .or_default()
@@ -491,6 +561,26 @@ impl Feed {
             }
         }
         let mut feed = Self::default();
+        let (following, drafts): (Vec<_>, Vec<_>) =
+            drafts.into_iter().partition(|draft| draft.following);
+        for mut draft in following {
+            let Some(from) = draft.replaces.take() else {
+                feed.skipped += 1;
+                continue;
+            };
+            let uid = draft.uid.clone();
+            draft.rules.clear();
+            draft.dates.clear();
+            let event = if draft.cancelled {
+                None
+            } else if let Some(event) = draft.finish() {
+                Some(event)
+            } else {
+                feed.skipped += 1;
+                continue;
+            };
+            changes.entry(uid).or_default().push(Change { from, event });
+        }
         for mut draft in drafts {
             if draft.cancelled {
                 continue;
@@ -502,8 +592,12 @@ impl Feed {
             } else if let Some(replaced) = replaced.get(&draft.uid) {
                 draft.without.extend(replaced.iter().cloned());
             }
+            let changes = match draft.replaces {
+                None => changes.get(&draft.uid).cloned().unwrap_or_default(),
+                Some(_) => Vec::new(),
+            };
             match draft.finish() {
-                Some(event) => feed.events.push(event),
+                Some(event) => feed.events.push(Event { changes, ..event }),
                 None => feed.skipped += 1,
             }
         }

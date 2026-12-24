@@ -80,7 +80,7 @@ pub fn at(feed: &Feed, now: Timestamp, home: &TimeZone) -> Agenda {
 
 /// The instances of `event` that are on at `now`, and the first one after.
 fn coming<'a>(event: &'a Event, now: Timestamp, home: &TimeZone) -> Vec<Instance<'a>> {
-    let instance = |start: crate::feed::When| {
+    let instance = |event: &'a Event, start: crate::feed::When| {
         Some(Instance {
             event,
             start: start.instant(home)?,
@@ -88,7 +88,7 @@ fn coming<'a>(event: &'a Event, now: Timestamp, home: &TimeZone) -> Vec<Instance
         })
     };
     let Some(series) = &event.series else {
-        return instance(event.start.clone())
+        return instance(event, event.start.clone())
             .filter(|one| one.start > now || one.end > now)
             .into_iter()
             .collect();
@@ -115,15 +115,33 @@ fn coming<'a>(event: &'a Event, now: Timestamp, home: &TimeZone) -> Vec<Instance
             break;
         };
         let written = TimeZone::UTC.to_datetime(written);
-        let Some(one) = instance(event.start.moved_to(written)) else {
+        let planned = event.start.moved_to(written);
+        let Some(at) = planned.instant(home) else {
             continue;
         };
-        if (one.end <= now && one.start <= now)
-            || without.contains(&one.start)
+        if without.contains(&at)
             || days_without.contains(&written.date())
+            || (event.until.is_some_and(|until| at > until) && !event.listed.contains(&written))
         {
             continue;
         }
+        // The last change to "this and all following" that this one follows.
+        let change = event
+            .changes
+            .iter()
+            .filter_map(|change| Some((change.from.instant(home)?, change)))
+            .filter(|(from, _)| *from <= at)
+            .max_by_key(|(from, _)| *from);
+        let one = match change {
+            None => instance(event, planned),
+            Some((_, change)) => change
+                .event
+                .as_ref()
+                .and_then(|event| instance(event, change.moved(event, &planned)?)),
+        };
+        let Some(one) = one.filter(|one| one.start > now || one.end > now) else {
+            continue;
+        };
         let after = one.start > now;
         found.push(one);
         if after {
@@ -377,6 +395,76 @@ mod tests {
             told(&own, "2026-11-20T07:00"),
             "Call 2026-11-20 09:00..2026-11-20 09:00"
         );
+    }
+
+    #[test]
+    fn a_series_in_the_homes_zone_ends_when_utc_says() {
+        // Nine in the morning in Oslo is eight in UTC.
+        let floating = feed(&event(
+            "SUMMARY:Pills\nDTSTART;TZID=Customized Time Zone:20261118T090000\n\
+             DURATION:PT1H\nRRULE:FREQ=DAILY;UNTIL=20261120T080000Z",
+        ));
+        assert_eq!(
+            told(&floating, "2026-11-20T08:00"),
+            "Pills 2026-11-20 09:00..2026-11-20 10:00"
+        );
+        assert_eq!(told(&floating, "2026-11-20T10:00"), "");
+        // Midnight in Tokyo is three in the afternoon the day before.
+        let days = feed(&event(
+            "SUMMARY:Trip\nDTSTART;VALUE=DATE:20261118\nRRULE:FREQ=DAILY;UNTIL=20261119T150000Z",
+        ));
+        assert_eq!(
+            told_in(&days, "2026-11-19T12:00", "Asia/Tokyo"),
+            "on: Trip 2026-11-19..2026-11-20 > Trip 2026-11-20..2026-11-21"
+        );
+        assert_eq!(told_in(&days, "2026-11-21T00:00", "Asia/Tokyo"), "");
+    }
+
+    #[test]
+    fn a_change_to_this_and_all_following_moves_them_all() {
+        let series = "SUMMARY:Meeting\nDTSTART;TZID=Europe/Oslo:20261113T090000\nDURATION:PT1H\n\
+                      RRULE:FREQ=WEEKLY";
+        let from = "RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Europe/Oslo:20261120T090000";
+        let moved = feed(&format!(
+            "{}{}",
+            event(series),
+            event(&format!(
+                "SUMMARY:Late meeting\n{from}\nDTSTART;TZID=Europe/Oslo:20261120T140000\n\
+                 DURATION:PT30M"
+            )),
+        ));
+        assert_eq!(
+            told(&moved, "2026-11-13T09:00"),
+            "on: Meeting 2026-11-13 09:00..2026-11-13 10:00 > \
+             Late meeting 2026-11-20 14:00..2026-11-20 14:30"
+        );
+        assert_eq!(
+            told(&moved, "2026-11-27T09:30"),
+            "Late meeting 2026-11-27 14:00..2026-11-27 14:30"
+        );
+        let called_off = feed(&format!(
+            "{}{}",
+            event(series),
+            event(&format!(
+                "{from}\nDTSTART;TZID=Europe/Oslo:20261120T090000\nSTATUS:CANCELLED"
+            )),
+        ));
+        assert_eq!(told(&called_off, "2026-11-13T10:00"), "");
+        assert_eq!((moved.skipped, called_off.skipped), (0, 0));
+    }
+
+    #[test]
+    fn a_character_cut_in_two_by_a_long_line_is_whole_again() {
+        let file = event("SUMMARY:Café 会議\nDTSTART:20261120T110000Z").replace('\n', "\r\n");
+        let mut folded = Vec::new();
+        for byte in format!("BEGIN:VCALENDAR\r\n{file}END:VCALENDAR\r\n").bytes() {
+            // Before the second byte of every character that has one.
+            if byte & 0b1100_0000 == 0b1000_0000 {
+                folded.extend_from_slice(b"\r\n ");
+            }
+            folded.push(byte);
+        }
+        assert_eq!(Feed::read(folded).events[0].summary, "Café 会議");
     }
 
     #[test]

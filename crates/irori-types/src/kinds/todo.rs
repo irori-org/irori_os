@@ -26,11 +26,12 @@ pub struct TodoCapabilities {
     /// Items can be added to it.
     #[serde(default)]
     pub add: bool,
-    /// Its items can be ticked off, put back and renamed.
-    #[serde(default)]
+    /// Its items can be ticked off, put back and renamed. Left out when it's not so, as `remove`
+    /// is: a core from before format 31 refuses a list that names either.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub update: bool,
     /// Its items can be removed.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remove: bool,
 }
 
@@ -277,6 +278,11 @@ mod tests {
         assert!(supports_service(&TodoCapabilities::default(), &milk).is_err());
         assert!(supports_service(&adds, &Service::TodoRemoveCompletedItems).is_err());
         assert!(TodoAddItem { item: " ".into() }.validate().is_err());
+        // All that a core from before format 31 knows.
+        assert_eq!(
+            serde_json::to_value(adds).expect("JSON"),
+            serde_json::json!({ "add": true })
+        );
     }
 
     #[test]

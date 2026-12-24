@@ -1324,13 +1324,11 @@
             },
             "remove": {
               "description": "Its items can be removed.",
-              "type": "boolean",
-              "default": false
+              "type": "boolean"
             },
             "update": {
-              "description": "Its items can be ticked off, put back and renamed.",
-              "type": "boolean",
-              "default": false
+              "description": "Its items can be ticked off, put back and renamed. Left out when it's not so, as `remove`\nis: a core from before format 31 refuses a list that names either.",
+              "type": "boolean"
             }
           },
           "additionalProperties": false,

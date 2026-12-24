@@ -1,11 +1,11 @@
 //! A list: things to buy or to do, `todo.<id>`. Items are added, ticked off, renamed and removed,
 //! by a person or a flow, and Irori keeps them.
 
-use irori_protocol::ProtocolError;
 use irori_protocol::types::{
     Capabilities, Name, ObjectId, Service, TODO_ITEMS_MOST, TodoCapabilities, TodoItem, TodoState,
     TodoStatus,
 };
+use irori_protocol::{MAX_STORED_VALUE, ProtocolError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -84,7 +84,20 @@ impl Kept {
             Service::TodoRemoveCompletedItems => next.items.retain(|item| !item.done),
             other => return Err(format!("cannot do `{}`", other.name())),
         }
+        // Kept as one value, which has a limit of its own. Taking something away always fits.
+        if matches!(
+            service,
+            Service::TodoAddItem(_) | Service::TodoUpdateItem(_)
+        ) && next.size() > MAX_STORED_VALUE
+        {
+            return Err("is full: its items are too long together. Remove some first".to_owned());
+        }
         Ok(next)
+    }
+
+    /// How large it is as it's kept, in bytes.
+    fn size(&self) -> usize {
+        serde_json::to_vec(self).map_or(usize::MAX, |bytes| bytes.len())
     }
 
     /// The item with this id, or that says this, whatever its capitals. Of several that say it,
@@ -194,5 +207,18 @@ mod tests {
         let full = after(&vec![add("Milk"); TODO_ITEMS_MOST]);
         assert!(full.state().validate().is_ok());
         assert!(full.apply(&add("One more")).is_err());
+
+        // Long items fill it sooner, and say so rather than fail to be kept.
+        let mut long = Kept::default();
+        let why = loop {
+            match long.apply(&add(&"会".repeat(255))) {
+                Ok(next) => long = next,
+                Err(why) => break why,
+            }
+        };
+        assert!(why.starts_with("is full"), "{why}");
+        assert!(long.items.len() > 70 && long.size() <= MAX_STORED_VALUE);
+        assert!(long.apply(&tick("item-1", TodoStatus::Completed)).is_ok());
+        assert!(long.apply(&remove("item-1")).is_ok());
     }
 }

@@ -29,7 +29,8 @@ const LONGEST_NAME: usize = 60;
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
     /// A name for each calendar, for example `Family`. A calendar without a link then shows a
-    /// link field on the Devices page.
+    /// link field on the Devices page. Removing a name here does not delete its link: the link
+    /// stays in `secrets.toml` and is used again if the name returns.
     #[schemars(title = "Calendars")]
     pub calendars: Vec<String>,
     /// iCalendar (ICS) link of each calendar, as `name=link` pairs separated by commas. The link

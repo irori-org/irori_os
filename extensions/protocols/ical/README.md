@@ -27,6 +27,11 @@ redirect the request, but not from `https://` to `http://`. To withdraw a Google
 one; it does the same for a link that never worked. Links entered in the extension's settings
 instead are changed only there, all of them together.
 
+**Removing a calendar's name from the settings doesn't delete its link.** The link stays in
+`secrets.toml`, and in every backup of the home, and is used again if the name returns. To
+delete it, remove its line under `[ical.links]` in `secrets.toml`. To make the link itself
+useless, withdraw it where the calendar is kept.
+
 ## What it does
 
 - **Reads each calendar** every 15 minutes, or every `refresh_minutes` (5 to 1440). It asks only

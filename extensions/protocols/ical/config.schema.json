@@ -5,7 +5,7 @@
   "properties": {
     "calendars": {
       "title": "Calendars",
-      "description": "A name for each calendar, for example `Family`. A calendar without a link then shows a\nlink field on the Devices page.",
+      "description": "A name for each calendar, for example `Family`. A calendar without a link then shows a\nlink field on the Devices page. Removing a name here does not delete its link: the link\nstays in `secrets.toml` and is used again if the name returns.",
       "type": "array",
       "default": [],
       "items": {

@@ -19,7 +19,8 @@ pub struct Version {
 pub enum Answer {
     /// The calendar is as it was.
     Same,
-    New(String, Version),
+    /// As it was sent: a character can be split over two lines, so it isn't text yet.
+    New(Vec<u8>, Version),
 }
 
 /// Why a calendar could not be read.
@@ -113,11 +114,11 @@ pub async fn read(http: reqwest::Client, link: Url, had: Version) -> Result<Answ
     let body = read_up_to(response, MOST_BYTES)
         .await
         .ok_or(Trouble::TooLarge)?;
-    let body = String::from_utf8_lossy(&body);
-    let body = body.trim_start_matches('\u{feff}').trim_start();
+    let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&body);
+    let body = body.trim_ascii_start();
     if !body
         .get(..15)
-        .is_some_and(|start| start.eq_ignore_ascii_case("BEGIN:VCALENDAR"))
+        .is_some_and(|start| start.eq_ignore_ascii_case(b"BEGIN:VCALENDAR"))
     {
         return Err(Trouble::NotACalendar);
     }
