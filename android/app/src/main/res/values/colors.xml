@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#FAF7F4</color>
+    <color name="ink">#1C1714</color>
+    <color name="ember">#C4552B</color>
+    <color name="error">#A8431F</color>
+    <color name="icon_paper">#FAF7F4</color>
+</resources>

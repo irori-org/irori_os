@@ -30,7 +30,7 @@ use crate::kinds::select::SelectOption;
 use crate::kinds::siren::SirenTurnOn;
 use crate::kinds::text::TextSetValue;
 use crate::kinds::timer::{TimerChange, TimerStart};
-use crate::kinds::todo::TodoAddItem;
+use crate::kinds::todo::{TodoAddItem, TodoRemoveItem, TodoUpdateItem};
 use crate::kinds::vacuum::VacuumFanSpeed;
 use crate::kinds::water_heater::{WaterHeaterOperationMode, WaterHeaterSetTemperature};
 use crate::{
@@ -651,6 +651,9 @@ pub enum Service {
     RemoteTurnOff,
     RemoteSendCommand(RemoteSendCommand),
     TodoAddItem(TodoAddItem),
+    TodoUpdateItem(TodoUpdateItem),
+    TodoRemoveItem(TodoRemoveItem),
+    TodoRemoveCompletedItems,
 }
 
 impl Service {
@@ -756,6 +759,9 @@ impl Service {
             Self::RemoteTurnOff => ServiceName::RemoteTurnOff,
             Self::RemoteSendCommand(_) => ServiceName::RemoteSendCommand,
             Self::TodoAddItem(_) => ServiceName::TodoAddItem,
+            Self::TodoUpdateItem(_) => ServiceName::TodoUpdateItem,
+            Self::TodoRemoveItem(_) => ServiceName::TodoRemoveItem,
+            Self::TodoRemoveCompletedItems => ServiceName::TodoRemoveCompletedItems,
         }
     }
 }
@@ -963,6 +969,12 @@ pub enum ServiceName {
     RemoteSendCommand,
     #[serde(rename = "todo.add_item")]
     TodoAddItem,
+    #[serde(rename = "todo.update_item")]
+    TodoUpdateItem,
+    #[serde(rename = "todo.remove_item")]
+    TodoRemoveItem,
+    #[serde(rename = "todo.remove_completed_items")]
+    TodoRemoveCompletedItems,
 }
 
 impl ServiceName {
@@ -1067,6 +1079,9 @@ impl ServiceName {
         Self::RemoteTurnOff,
         Self::RemoteSendCommand,
         Self::TodoAddItem,
+        Self::TodoUpdateItem,
+        Self::TodoRemoveItem,
+        Self::TodoRemoveCompletedItems,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -1171,6 +1186,9 @@ impl ServiceName {
             Self::RemoteTurnOff => "remote.turn_off",
             Self::RemoteSendCommand => "remote.send_command",
             Self::TodoAddItem => "todo.add_item",
+            Self::TodoUpdateItem => "todo.update_item",
+            Self::TodoRemoveItem => "todo.remove_item",
+            Self::TodoRemoveCompletedItems => "todo.remove_completed_items",
         }
     }
 
@@ -1270,7 +1288,10 @@ impl ServiceName {
             Self::RemoteTurnOn | Self::RemoteTurnOff | Self::RemoteSendCommand => {
                 EntityKind::Remote
             }
-            Self::TodoAddItem => EntityKind::Todo,
+            Self::TodoAddItem
+            | Self::TodoUpdateItem
+            | Self::TodoRemoveItem
+            | Self::TodoRemoveCompletedItems => EntityKind::Todo,
         }
     }
 }
@@ -1401,6 +1422,8 @@ impl JsonSchema for ServiceCall {
         let remote_turn_on = generator.subschema_for::<RemoteTurnOn>();
         let remote_send = generator.subschema_for::<RemoteSendCommand>();
         let todo_add = generator.subschema_for::<TodoAddItem>();
+        let todo_update = generator.subschema_for::<TodoUpdateItem>();
+        let todo_remove = generator.subschema_for::<TodoRemoveItem>();
         // Per service: the shape of `data`.
         let rules: Vec<_> = ServiceName::ALL
             .iter()
@@ -1459,6 +1482,8 @@ impl JsonSchema for ServiceCall {
                     ServiceName::RemoteTurnOn => remote_turn_on.clone(),
                     ServiceName::RemoteSendCommand => remote_send.clone(),
                     ServiceName::TodoAddItem => todo_add.clone(),
+                    ServiceName::TodoUpdateItem => todo_update.clone(),
+                    ServiceName::TodoRemoveItem => todo_remove.clone(),
                     _ => no_data.clone(),
                 };
                 json_schema!({

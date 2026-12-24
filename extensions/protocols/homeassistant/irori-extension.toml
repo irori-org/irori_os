@@ -1,7 +1,7 @@
 [extension]
 id = "homeassistant"
 name = "Home Assistant"
-version = "0.9.0"
+version = "0.10.0"
 irori = ">=1.9.0"
 # 1.9.0 is the first core that reads `answers`, `tidies_up` and `history` below, passes on other
 # extensions' questions (bringing an automation over) and asks a bridge for history from before it
@@ -29,9 +29,9 @@ entity_kinds = [
 # it: read from Home Assistant's recorder, never written there or kept in Irori.
 history = true
 run = { command = "bin/irori-ext-homeassistant" }
-# The Automations extension may ask it for Home Assistant's own automations and one's setup, so
-# the owner can bring one over as a flow, and what each one acts on, to warn about a flow that
-# acts on the same device; all are reads. And, the one exception to changing
+# The Automations extension may ask it for Home Assistant's own automations and scripts and one's
+# setup, so the owner can bring one over as a flow, and what each automation acts on, to warn about
+# a flow that acts on the same device; all are reads. And, the one exception to changing
 # nothing in Home Assistant: when the owner turns such a flow on, to switch off that one
 # automation (its twin), and back on when the flow is turned off or deleted.
 answers = ["automations"]

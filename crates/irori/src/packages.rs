@@ -87,6 +87,7 @@ pub fn official_icon(id: &ExtensionId) -> Option<&'static str> {
         "forecast_solar" => {
             include_str!("../../../extensions/protocols/forecast_solar/icon.svg")
         }
+        "ical" => include_str!("../../../extensions/protocols/ical/icon.svg"),
         "homeassistant" => include_str!("../../../extensions/protocols/homeassistant/icon.svg"),
         "automations" => include_str!("../../../extensions/automations/icon.svg"),
         _ => return None,

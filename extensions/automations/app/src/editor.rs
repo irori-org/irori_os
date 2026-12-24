@@ -320,10 +320,13 @@ pub fn Editor(id: String, is_new: bool) -> impl IntoView {
                 Armed::Unarmed { .. } => view! { <span class="chip error">"cannot run"</span> }.into_any(),
             }}
             {ed.saved.with(|saved| saved.as_ref().and_then(|flow| flow.home_assistant.clone())).map(|twin| view! {
-                <span class="chip" title=format!(
-                    "Imported from Home Assistant's {} (ID {}), which Home Assistant continues to run",
-                    twin.entity_id, twin.id
-                )>"From Home Assistant"</span>
+                <span class="chip" title=if twin.is_automation() {
+                    format!("Imported from Home Assistant's {} (ID {}), which Home Assistant continues to run",
+                        twin.entity_id, twin.id)
+                } else {
+                    format!("Imported from Home Assistant's {}. The script in Home Assistant is not changed.",
+                        twin.entity_id)
+                }>"From Home Assistant"</span>
             })}
             {(errors > 0).then(|| view! {
                 <button class="chip error" on:click=move |_| {
@@ -447,8 +450,11 @@ fn HeaderToggle() -> impl IntoView {
     let ed = expect_context::<Editing>();
     let on = Signal::derive(move || ed.draft.with(|d| d.as_ref().is_some_and(|f| f.enabled)));
     let twin = Signal::derive(move || {
-        ed.saved
-            .with(|saved| saved.as_ref().and_then(|flow| flow.home_assistant.clone()))
+        ed.saved.with(|saved| {
+            saved
+                .as_ref()
+                .and_then(|flow| flow.automation_twin().cloned())
+        })
     });
     let confirming = RwSignal::new(false);
     let handing = RwSignal::new(false);

@@ -1,0 +1,33 @@
+[package]
+name = "irori-protocol-ical"
+description = "Calendars read from iCalendar links: Google Calendar, iCloud, Outlook, Nextcloud."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+irori-types.workspace = true
+irori-protocol.workspace = true
+# Calendars repeat themselves a lot: a year of events compresses to a tenth.
+irori-cloud = { workspace = true, features = ["gzip"] }
+
+# Zones a calendar names that the machine lacks are looked up in the ones carried here.
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
+# Works out a repeating event's dates (RFC 5545 recurrence rules). Only ever given times of day
+# without a zone; the zones are jiff's.
+rrule = "0.14.0"
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[[bin]]
+name = "irori-ext-ical"
+path = "src/main.rs"
+
+[lints]
+workspace = true

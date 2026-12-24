@@ -4634,6 +4634,70 @@
               "data"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "service": {
+                "const": "todo.update_item"
+              }
+            },
+            "required": [
+              "service"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/TodoUpdateItem"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "service": {
+                "const": "todo.remove_item"
+              }
+            },
+            "required": [
+              "service"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/TodoRemoveItem"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "service": {
+                "const": "todo.remove_completed_items"
+              }
+            },
+            "required": [
+              "service"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "maxProperties": 0
+              }
+            }
+          }
         }
       ],
       "required": [
@@ -4745,7 +4809,10 @@
         "remote.turn_on",
         "remote.turn_off",
         "remote.send_command",
-        "todo.add_item"
+        "todo.add_item",
+        "todo.update_item",
+        "todo.remove_item",
+        "todo.remove_completed_items"
       ]
     },
     "SetHumidity": {
@@ -5933,6 +6000,17 @@
               "type": "string",
               "const": "calendar"
             },
+            "next": {
+              "description": "While an event is on, the next one to start. Absent when none is on (then `event` is the\nnext one), when there is none, and when the calendar doesn't say.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CalendarEvent"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "on": {
               "description": "An event is on now.",
               "type": "boolean"
@@ -5947,6 +6025,17 @@
         {
           "type": "object",
           "properties": {
+            "items": {
+              "description": "Its items, in its own order, done ones included. Absent for a list that only says how\nmany are left.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "$ref": "#/$defs/TodoItem"
+              },
+              "maxItems": 200
+            },
             "kind": {
               "type": "string",
               "const": "todo"
@@ -6057,6 +6146,93 @@
           "type": "string",
           "maxLength": 255,
           "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "item"
+      ]
+    },
+    "TodoItem": {
+      "description": "One item of a list.",
+      "type": "object",
+      "properties": {
+        "done": {
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Which one it is, for as long as it's on the list. Two items can say the same.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        },
+        "text": {
+          "description": "What it says.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text",
+        "done"
+      ]
+    },
+    "TodoRemoveItem": {
+      "description": "What `todo.remove_item` removes.",
+      "type": "object",
+      "properties": {
+        "item": {
+          "description": "Which item: its id, or what it says.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "item"
+      ]
+    },
+    "TodoStatus": {
+      "description": "Whether an item is done, in Home Assistant's words.",
+      "type": "string",
+      "enum": [
+        "needs_action",
+        "completed"
+      ]
+    },
+    "TodoUpdateItem": {
+      "description": "What `todo.update_item` changes.",
+      "type": "object",
+      "properties": {
+        "item": {
+          "description": "Which item: its id, or what it says.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        },
+        "rename": {
+          "description": "What it says from now on.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 255,
+          "minLength": 1
+        },
+        "status": {
+          "description": "`completed` ticks it off, `needs_action` puts it back.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TodoStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,

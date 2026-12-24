@@ -593,7 +593,7 @@ impl State {
             EntityKind::Calendar => {
                 State::Calendar(calendar::with_primary(previous!(Calendar), value)?)
             }
-            EntityKind::Todo => State::Todo(todo::with_primary(value)?),
+            EntityKind::Todo => State::Todo(todo::with_primary(previous!(Todo), value)?),
             EntityKind::Button | EntityKind::Scene | EntityKind::Image | EntityKind::Notify => {
                 return None;
             }
@@ -680,6 +680,8 @@ impl Service {
             Self::NotifySendMessage(data) => data.validate(),
             Self::RemoteSendCommand(data) => data.validate(),
             Self::TodoAddItem(data) => data.validate(),
+            Self::TodoUpdateItem(data) => data.validate(),
+            Self::TodoRemoveItem(data) => data.validate(),
             _ => Ok(()),
         }
     }

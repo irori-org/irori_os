@@ -297,9 +297,9 @@ for each chunk (`data` the bytes as base64) and `talk_stop { stream }`; the prot
 
 A protocol that bridges another system can answer questions about it that aren't devices or
 entities: the Home Assistant extension tells the Automations extension about Home Assistant's
-own automations, so the owner can bring one over as a flow
-([flows.md](flows.md) §8, issue #198), and what each of them acts on, so the owner is warned about
-a flow that acts on the same device (issue #224).
+own automations and scripts, so the owner can bring one over as a flow
+([flows.md](flows.md) §8, issue #198), and what each automation acts on, so the owner is warned
+about a flow that acts on the same device (issue #224).
 
 - **The one asked decides who may ask.** Its manifest names the extensions in `answers`
   ([extensions.md](extensions.md) §4). The core passes a question on only from one of them,
@@ -754,6 +754,9 @@ manifest's `entity_kinds`.
 | `remote.turn_off` | none | |
 | `remote.send_command` | `command`, 1–32 names its protocol knows (`volume_up`); `device` (optional), which of the devices it drives; `repeats` (optional), 1–255 | |
 | `todo.add_item` | `item`, 1–255 characters | Needs `add` |
+| `todo.update_item` | `item`, its id or its text; `status` (`needs_action`, `completed`), `rename`, 1–255 characters: at least one of the two | Needs `update` |
+| `todo.remove_item` | `item`, its id or its text | Needs `remove` |
+| `todo.remove_completed_items` | none | Needs `remove` |
 | `date.set_value` | `date`, a calendar day (`2026-10-14`) | Home Assistant's field names, here and below |
 | `time.set_value` | `time`, a time of day (`06:45:00`, or `06:45`) | |
 | `datetime.set_value` | `datetime`, a `Timestamp` | An ESPHome device counts seconds from 1970 to 2106, and refuses a moment outside that |

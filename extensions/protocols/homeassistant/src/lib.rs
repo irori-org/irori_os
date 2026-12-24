@@ -122,7 +122,7 @@ const NOT_CONNECTED: &str = "Home Assistant is not connected right now";
 /// The most a picture can be (`docs/specs/protocols.md` §5.2), and how long it can take.
 const PICTURE_MOST: usize = 2_000_000;
 const PICTURE_WITHIN: Duration = Duration::from_millis(4500);
-/// How long reading an automation's setup may take.
+/// How long reading an automation's or a script's setup may take.
 const SETUP_WITHIN: Duration = Duration::from_secs(10);
 /// The picture types Irori takes.
 const PICTURE_TYPES: [&str; 4] = ["image/jpeg", "image/png", "image/webp", "image/svg+xml"];
@@ -745,7 +745,8 @@ async fn acting(client: &Client, reach: &acts_on::Reach) -> Result<Value, String
         .request(Outgoing::GetStates, client::READ_TIMEOUT)
         .await
         .map_err(|why| format!("could not read Home Assistant's automations: {why}"))?;
-    let on: Vec<Value> = automations::list(&states, &[])["automations"]
+    // Only the automations are used; the registry is for the scripts' keys.
+    let on: Vec<Value> = automations::list(&states, &Value::Null, &[])["automations"]
         .as_array()
         .into_iter()
         .flatten()
@@ -1726,8 +1727,8 @@ impl Session<'_> {
         });
     }
 
-    /// The Automations extension asking about Home Assistant's own automations, to bring one
-    /// over or to warn about one (see [`automations`]). Every answer is a read.
+    /// The Automations extension asking about Home Assistant's own automations and scripts, to
+    /// bring one over or to warn about one (see [`automations`]). Every answer is a read.
     fn ask(&self, ask: IncomingAsk, settings: &Settings) {
         if ask.from != automations::ASKER {
             let why = format!("`{}` cannot ask this extension", ask.from);
@@ -1740,19 +1741,33 @@ impl Session<'_> {
                 let client = self.client.clone();
                 let brought = self.entities.clone();
                 tokio::spawn(async move {
-                    let answer = client
-                        .request(Outgoing::GetStates, client::READ_TIMEOUT)
-                        .await
-                        .map(|states| automations::list(&states, &brought))
+                    let (states, registry) = tokio::join!(
+                        client.request(Outgoing::GetStates, client::READ_TIMEOUT),
+                        client.request(Outgoing::EntityRegistry, client::READ_TIMEOUT),
+                    );
+                    // Without the registry no script's key is known; the automations still are.
+                    let registry = registry.unwrap_or_else(|why| {
+                        tracing::warn!(%why, "could not read which configuration each script has");
+                        Value::Null
+                    });
+                    let answer = states
+                        .map(|states| automations::list(&states, &registry, &brought))
                         .map_err(|why| {
                             format!("could not read Home Assistant's automations: {why}")
                         });
                     ask.reply(answer);
                 });
             }
-            automations::SETUP => {
-                let path =
-                    automations::asked_id(&ask.params).and_then(|id| automations::setup_path(&id));
+            automations::SETUP | automations::SCRIPT_SETUP => {
+                let script = method == automations::SCRIPT_SETUP;
+                let what = if script { "script" } else { "automation" };
+                let path = automations::asked_id(&ask.params).and_then(|id| {
+                    if script {
+                        automations::script_path(&id)
+                    } else {
+                        automations::setup_path(&id)
+                    }
+                });
                 let path = match path {
                     Ok(path) => path,
                     Err(why) => {
@@ -1773,15 +1788,15 @@ impl Session<'_> {
                     .await
                     .map_err(|why| match why.as_str() {
                         "Home Assistant returned not found for this address" => {
-                            "Home Assistant keeps no setup for this automation that can be read"
-                                .to_owned()
+                            format!(
+                                "Home Assistant keeps no setup for this {what} that can be read"
+                            )
                         }
                         _ => why,
                     })
                     .and_then(|answer| {
                         serde_json::from_slice::<Value>(&answer.body).map_err(|_| {
-                            "Home Assistant's answer about this automation is not readable"
-                                .to_owned()
+                            format!("Home Assistant's answer about this {what} is not readable")
                         })
                     });
                     ask.reply(answer);
