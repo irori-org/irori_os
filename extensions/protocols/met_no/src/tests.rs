@@ -242,7 +242,11 @@ async fn todays_rain_and_tomorrows_high_are_read_and_the_terms_are_kept() {
         asked[0].starts_with("get /complete?lat=60.10&lon=9.58 "),
         "{asked:?}"
     );
-    assert!(asked[0].contains("user-agent: irori-met-no/"), "{asked:?}");
+    let agent = format!(
+        "user-agent: irori-met-no/{} github.com/irori-org/irori_os\r\n",
+        irori_types::VERSION.to_lowercase()
+    );
+    assert!(asked[0].contains(&agent), "{asked:?}");
     assert!(
         asked[0].contains("accept-encoding: gzip"),
         "the terms ask for it: {asked:?}"

@@ -58,7 +58,12 @@ impl std::fmt::Display for Trouble {
 impl Service {
     pub fn new(base: &str) -> Result<Self, reqwest::Error> {
         Ok(Self {
-            http: irori_cloud::client(&format!("irori-met-no/{}", irori_types::VERSION))?,
+            // With where to reach Irori's developers: MET Norway may block a program it can't
+            // contact, and every home sends the same name.
+            http: irori_cloud::client(&format!(
+                "irori-met-no/{} github.com/irori-org/irori_os",
+                irori_types::VERSION
+            ))?,
             base: base.to_owned(),
         })
     }
