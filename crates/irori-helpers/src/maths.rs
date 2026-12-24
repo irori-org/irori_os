@@ -77,7 +77,7 @@ pub(crate) fn trend(samples: &[Sample], rising: bool, by: f64) -> bool {
 pub(crate) fn derivative(samples: &[Sample], per: f64) -> Option<f64> {
     let (first, last) = (samples.first()?, samples.last()?);
     let span = seconds(first.0, last.0);
-    (span > 0.0).then(|| (last.1 - first.1) / span * per)
+    (span > 0.0).then_some((last.1 - first.1) / span * per)
 }
 
 /// What a statistics helper works out.
