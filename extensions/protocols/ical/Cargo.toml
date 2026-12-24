@@ -13,7 +13,7 @@ irori-protocol.workspace = true
 # Calendars repeat themselves a lot: a year of events compresses to a tenth.
 irori-cloud = { workspace = true, features = ["gzip"] }
 
-# Zones named in a calendar are looked up here, whatever the machine has.
+# Zones a calendar names that the machine lacks are looked up in the ones carried here.
 jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 # Works out a repeating event's dates (RFC 5545 recurrence rules). Only ever given times of day
 # without a zone; the zones are jiff's.

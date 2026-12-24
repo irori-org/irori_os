@@ -493,9 +493,8 @@ async fn time_zone(ctx: &ProtocolContext) -> Result<TimeZone, String> {
             "Set the home's time zone in Settings, under Location and time zone.".to_owned(),
         );
     };
-    jiff::tz::db()
-        .get(name.as_str())
-        .map_err(|_| "The home's time zone is not known to this extension.".to_owned())
+    zones::known(name.as_str())
+        .ok_or_else(|| "The home's time zone is not known to this extension.".to_owned())
 }
 
 fn health(calendars: &[Calendar], unlinked: usize, no_zone: Option<&String>) -> Health {

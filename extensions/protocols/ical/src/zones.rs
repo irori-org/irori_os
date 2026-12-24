@@ -1,12 +1,27 @@
 //! The time zones a calendar names. Most name them as the world does (`Europe/Oslo`); Outlook
 //! and Exchange use Windows' own names, and some programs put a path in front.
 
-use jiff::tz::TimeZone;
+use std::sync::LazyLock;
+
+use jiff::tz::{TimeZone, TimeZoneDatabase};
+
+/// The zones this program carries.
+static CARRIED: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
+
+/// The zone with exactly this name: the machine's, which is kept up to date, or the one carried
+/// here. A machine can have a list and still lack some: Debian and Ubuntu leave out older names
+/// such as `Europe/Kiev`, and `jiff` alone looks at the carried ones only where there is no list.
+pub fn known(name: &str) -> Option<TimeZone> {
+    known_to(jiff::tz::db(), name)
+}
+
+fn known_to(machine: &TimeZoneDatabase, name: &str) -> Option<TimeZone> {
+    machine.get(name).or_else(|_| CARRIED.get(name)).ok()
+}
 
 /// The zone called `name`, if it's one there is.
 pub fn named(name: &str) -> Option<TimeZone> {
     let name = name.trim().trim_matches('"');
-    let known = |name: &str| jiff::tz::db().get(name).ok();
     if let Some(zone) = known(name) {
         return Some(zone);
     }
@@ -155,7 +170,10 @@ mod tests {
     #[test]
     fn every_windows_name_leads_to_a_zone() {
         for (windows, iana) in WINDOWS {
-            assert!(jiff::tz::db().get(iana).is_ok(), "{windows}: {iana}");
+            assert!(known(iana).is_some(), "{windows}: {iana}");
+            // Also where the machine lacks the name.
+            let without = known_to(&TimeZoneDatabase::none(), iana);
+            assert!(without.is_some(), "{windows}: {iana} is not carried");
         }
     }
 }
