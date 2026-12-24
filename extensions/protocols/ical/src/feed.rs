@@ -447,7 +447,7 @@ fn series(start: &When, rules: &[String], dates: &[When]) -> Option<(RRuleSet, O
                     // over years would take for ever.
                     "FREQ" if matches!(value.as_str(), "SECONDLY" | "MINUTELY" | "HOURLY") => None,
                     "UNTIL" => {
-                        let (last, exact) = until(&value, start)?;
+                        let (last, exact) = until(&value, start, rules.len() == 1)?;
                         exactly = exactly.max(exact);
                         Some(format!("UNTIL={}", written(last)))
                     }
@@ -470,8 +470,9 @@ fn series(start: &When, rules: &[String], dates: &[When]) -> Option<(RRuleSet, O
 }
 
 /// The last moment of a series, as the series writes its times. One in UTC for a series in the
-/// home's zone is a day later than it says, with the exact moment beside it.
-fn until(value: &str, start: &When) -> Option<(DateTime, Option<Timestamp>)> {
+/// home's zone is a day later than it says, with the exact moment beside it. That moment would end
+/// every rule of the series, so it's only for one that is `alone`.
+fn until(value: &str, start: &When, alone: bool) -> Option<(DateTime, Option<Timestamp>)> {
     let line = Line {
         name: String::new(),
         params: Vec::new(),
@@ -480,7 +481,16 @@ fn until(value: &str, start: &When) -> Option<(DateTime, Option<Timestamp>)> {
     Some(match line.moment(&Zones::default())? {
         // To the end of that day.
         When::Day(day) => (day.to_datetime(Time::constant(23, 59, 59, 0)), None),
-        When::At(at, zone) if !matches!(start, When::At(..)) => (
+        // The first or last second of a UTC day is how some programs write a whole day, whichever
+        // zone the calendar is in.
+        When::At(at, _)
+            if start.is_day()
+                && (at.time() == Time::midnight()
+                    || at.time() == Time::constant(23, 59, 59, 0)) =>
+        {
+            (at.date().to_datetime(Time::constant(23, 59, 59, 0)), None)
+        }
+        When::At(at, zone) if alone && !matches!(start, When::At(..)) => (
             at.checked_add(Span::new().days(1)).ok()?,
             Some(zone.to_timestamp(at).ok()?),
         ),

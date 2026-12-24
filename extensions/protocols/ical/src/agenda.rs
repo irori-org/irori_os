@@ -418,6 +418,28 @@ mod tests {
             "on: Trip 2026-11-19..2026-11-20 > Trip 2026-11-20..2026-11-21"
         );
         assert_eq!(told_in(&days, "2026-11-21T00:00", "Asia/Tokyo"), "");
+        // A day written as its first or last second in UTC is that day, east and west.
+        for until in ["20261119T000000Z", "20261119T235959Z"] {
+            let days = feed(&event(&format!(
+                "SUMMARY:Trip\nDTSTART;VALUE=DATE:20261118\nRRULE:FREQ=DAILY;UNTIL={until}"
+            )));
+            for home in ["America/New_York", "Asia/Tokyo"] {
+                assert_eq!(
+                    told_in(&days, "2026-11-19T12:00", home),
+                    "on: Trip 2026-11-19..2026-11-20",
+                    "{until} in {home}"
+                );
+            }
+        }
+        // The end of one rule is not the end of another.
+        let two = feed(&event(
+            "SUMMARY:Pills\nDTSTART:20261118T090000\nDURATION:PT1H\n\
+             RRULE:FREQ=DAILY;UNTIL=20261119T080000Z\nRRULE:FREQ=WEEKLY",
+        ));
+        assert_eq!(
+            told(&two, "2026-11-24T12:00"),
+            "Pills 2026-11-25 09:00..2026-11-25 10:00"
+        );
     }
 
     #[test]
