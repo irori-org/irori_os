@@ -295,6 +295,7 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
             let installed = packages::packages_dir(&data);
             core.trust_with_people_if(move |id| packages::is_official_install(&installed, id));
             core.use_config_dir(config.clone());
+            core.use_local_url(cli_origin(address, tls));
             // Before the extensions, so a device that arrives in the first second already has
             // the name and the room its owner gave it, rather than appearing under its old name
             // and moving a moment later.

@@ -29,6 +29,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use super::client::{self, Client, Counted, Trier};
 use super::trail::{self, Trail};
 use super::{AppState, UI_HEADER, refused, setup_code};
 use crate::config::{EditError, People, Refused};
@@ -47,21 +48,26 @@ const TRIES: u32 = 5;
 /// who mistyped five times is back in before they've found the config directory.
 const LOCKOUT: Duration = Duration::from_secs(30);
 
-/// The most people trying passwords that are kept count of at once. Far more than a home has
-/// people or devices; past it, new ones wait until old ones are forgotten.
+/// How many tries at one name's password from the internet, from all addresses together, before
+/// everybody outside waits. An address there can be one of many, or made up by a visitor who comes
+/// through some other proxy on this machine. Far more than a person mistypes.
+const TRIES_OUTSIDE: u32 = 50;
+
+/// How many counts the names tried from the internet are divided over. Which one a name falls in is
+/// different each time Irori starts, so nobody can choose two that share one.
+const NAMES: u64 = 4096;
+
+/// How many passwords are hashed at once. Each takes about 19 MB, and a small machine has to keep
+/// running the home while strangers try to sign in.
+const HASHES_AT_ONCE: usize = 2;
+
+/// The most people trying passwords that are kept count of at once, at home and outside each.
+/// Far more than a home has people or devices. Past it, a new one at home waits until old ones are
+/// forgotten, and a new one outside takes the place of the oldest.
 const MAX_TRIERS: usize = 1024;
 
 /// How long somebody who has stopped trying is remembered.
 const FORGET_AFTER: Duration = Duration::from_secs(10 * 60);
-
-/// Whose password is being tried, and from where. Counted together, so somebody guessing from
-/// one machine can't make the owner wait on another. A name that isn't anybody's is counted
-/// as nobody, so made-up names can't fill the count.
-pub type Trier = (Option<UserId>, Option<std::net::IpAddr>);
-
-/// Where a request came from, when the server knows. Put on every request by the guard.
-#[derive(Debug, Clone, Copy)]
-pub struct Client(pub Option<std::net::IpAddr>);
 
 /// Who a request is from, as far as Irori can tell. Put on every request the guard lets
 /// through, for the handlers that care who is asking.
@@ -362,6 +368,17 @@ struct Attempts {
     last: Instant,
 }
 
+/// Who has been trying passwords.
+#[derive(Debug, Default)]
+struct Tries {
+    by_trier: HashMap<Counted, Attempts>,
+    /// Tries from the internet at each name's password, from every address together. By the name
+    /// that was typed, not by the person it belongs to: names nobody has must wait just as real
+    /// ones do. In [`NAMES`] counts, so made-up names can't make it grow without end.
+    from_outside: HashMap<u64, Attempts>,
+    names: std::hash::RandomState,
+}
+
 /// Sessions and sign-in attempts.
 ///
 /// Sessions are kept in the database as well as in memory, so the Restart button doesn't sign
@@ -373,7 +390,7 @@ pub struct Auth {
     sessions: Mutex<HashMap<String, Session>>,
     /// Access tokens. The secret itself is never here (`server/tokens.rs`).
     pub(super) tokens: super::tokens::TokenStore,
-    attempts: Mutex<HashMap<Trier, Attempts>>,
+    tries: Mutex<Tries>,
 }
 
 pub(super) fn now_seconds() -> u64 {
@@ -403,7 +420,7 @@ impl Auth {
             db: db.path.clone(),
             sessions: Mutex::default(),
             tokens: super::tokens::TokenStore::open(db),
-            attempts: Mutex::default(),
+            tries: Mutex::default(),
         };
         match auth.load() {
             Ok(sessions) => {
@@ -545,42 +562,130 @@ impl Auth {
     /// they have to wait. Counted first so that many tries sent at once are each counted: a
     /// check made before the slow work and a count made after it would let them all through.
     pub fn try_now(&self, who: &Trier) -> Result<(), Duration> {
-        let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(tries) = attempts.get_mut(who) {
-            if tries.failed >= TRIES {
-                match LOCKOUT.checked_sub(tries.last.elapsed()) {
-                    Some(wait) => return Err(wait),
-                    // A wait that has been sat out starts the count again.
-                    None => tries.failed = 0,
-                }
-            }
-            tries.failed += 1;
-            tries.last = Instant::now();
-            return Ok(());
-        }
-        if attempts.len() >= MAX_TRIERS {
-            // Whoever has been quiet for long enough is forgotten to make room.
-            attempts.retain(|_, tries| tries.last.elapsed() < FORGET_AFTER);
-            if attempts.len() >= MAX_TRIERS {
-                return Err(LOCKOUT);
-            }
-        }
-        attempts.insert(
-            who.clone(),
-            Attempts {
-                failed: 1,
-                last: Instant::now(),
-            },
-        );
-        Ok(())
+        self.tries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .count(who)
     }
 
     /// The password was right: what was counted against `who` is forgotten.
     pub fn got_in(&self, who: &Trier) {
-        self.attempts
+        self.tries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(who);
+            .got_in(who);
+    }
+}
+
+impl Attempts {
+    fn first() -> Self {
+        Self {
+            failed: 1,
+            last: Instant::now(),
+        }
+    }
+
+    /// How long until the next try, once `most` have failed.
+    fn wait(&self, most: u32) -> Option<Duration> {
+        (self.failed >= most)
+            .then(|| LOCKOUT.checked_sub(self.last.elapsed()))
+            .flatten()
+    }
+
+    fn again(&mut self, most: u32) {
+        // A wait that has been sat out starts the count again, and so does a long quiet: mistakes
+        // made weeks apart don't add up.
+        if self.failed >= most || self.last.elapsed() >= FORGET_AFTER {
+            self.failed = 0;
+        }
+        self.failed += 1;
+        self.last = Instant::now();
+    }
+}
+
+impl Tries {
+    fn count(&mut self, who: &Trier) -> Result<(), Duration> {
+        let (name, who) = (self.name_of(who), &who.counted);
+        let waits = [
+            self.by_trier.get(who).and_then(|tries| tries.wait(TRIES)),
+            name.and_then(|name| self.from_outside.get(&name))
+                .and_then(|tries| tries.wait(TRIES_OUTSIDE)),
+        ];
+        if let Some(wait) = waits.into_iter().flatten().max() {
+            return Err(wait);
+        }
+        if !self.by_trier.contains_key(who) {
+            self.make_room(who.outside)?;
+        }
+        self.by_trier
+            .entry(who.clone())
+            .and_modify(|tries| tries.again(TRIES))
+            .or_insert_with(Attempts::first);
+        if let Some(name) = name {
+            self.from_outside
+                .entry(name)
+                .and_modify(|tries| tries.again(TRIES_OUTSIDE))
+                .or_insert_with(Attempts::first);
+        }
+        Ok(())
+    }
+
+    /// Which of the counts in `from_outside` a try from the internet belongs to.
+    fn name_of(&self, who: &Trier) -> Option<u64> {
+        use std::hash::BuildHasher as _;
+        who.counted
+            .outside
+            .then(|| self.names.hash_one(&who.name) % NAMES)
+    }
+
+    /// Room to count one more in, at home or outside.
+    fn make_room(&mut self, outside: bool) -> Result<(), Duration> {
+        let full = |tries: &HashMap<Counted, Attempts>| {
+            tries.keys().filter(|who| who.outside == outside).count() >= MAX_TRIERS
+        };
+        if !full(&self.by_trier) {
+            return Ok(());
+        }
+        // Whoever has been quiet for long enough is forgotten.
+        self.by_trier
+            .retain(|_, tries| tries.last.elapsed() < FORGET_AFTER);
+        if !full(&self.by_trier) {
+            return Ok(());
+        }
+        if !outside {
+            return Err(LOCKOUT);
+        }
+        // On the internet a crowd costs little, and must not keep somebody new from signing in.
+        // The oldest who isn't waiting gives up their place; what they tried still counts for the
+        // name they tried it on.
+        let oldest = self
+            .by_trier
+            .iter()
+            .filter(|(who, _)| who.outside)
+            .min_by_key(|(_, tries)| (tries.wait(TRIES).is_some(), tries.last))
+            .map(|(who, _)| who.clone());
+        if let Some(oldest) = oldest {
+            self.by_trier.remove(&oldest);
+        }
+        Ok(())
+    }
+
+    fn got_in(&mut self, who: &Trier) {
+        let Some(name) = self.name_of(who) else {
+            self.by_trier.remove(&who.counted);
+            return;
+        };
+        // Only the try that was right. The others may be somebody else's, or at another name:
+        // signing in as oneself must not buy more tries at everybody else.
+        for tries in [
+            self.by_trier.get_mut(&who.counted),
+            self.from_outside.get_mut(&name),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            tries.failed = tries.failed.saturating_sub(1);
+        }
     }
 }
 
@@ -628,11 +733,12 @@ pub fn over_tls(tls: bool) {
     OVER_TLS.store(tls, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn cookie(token: &str, life: Duration) -> HeaderValue {
+fn cookie(token: &str, life: Duration, outside: bool) -> HeaderValue {
     // `SameSite` keeps another site from borrowing it, and `HttpOnly` keeps the page's own
-    // scripts out. `Secure` when this server is https, so the browser never sends it in the
-    // clear; over plain http it can't be, or the browser wouldn't send it at all.
-    let secure = if OVER_TLS.load(std::sync::atomic::Ordering::Relaxed) {
+    // scripts out. `Secure` when this server is https, or the visitor reached it from outside
+    // through Cloudflare's, so the browser never sends it in the clear; over plain http it can't
+    // be, or the browser wouldn't send it at all.
+    let secure = if outside || cookies_over_tls() {
         "; Secure"
     } else {
         ""
@@ -646,7 +752,7 @@ fn cookie(token: &str, life: Duration) -> HeaderValue {
 
 /// The cookie that carries a new session.
 pub fn session_cookie(token: &str) -> HeaderValue {
-    cookie(token, SESSION_LIFE)
+    cookie(token, SESSION_LIFE, false)
 }
 
 /// Who a request is from: `None` when Irori is locked and it's nobody's.
@@ -714,6 +820,23 @@ fn turned_away(trail: &Trail, status: StatusCode, why: &str) -> Response {
 
 const PAGE_ONLY: &str = "a change needs the `x-irori-ui: 1` header, which only the page sends";
 
+const NOT_FROM_OUTSIDE: &str = "Irori does not answer from the internet until an owner of the \
+                                home has a password: open Irori at home and set one";
+
+/// Says in the log, at most once an hour, that the internet can reach a home nobody has locked.
+fn warn_open_to_the_internet() {
+    static SAID: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    if said.is_none_or(|at| at.elapsed() >= Duration::from_secs(60 * 60)) {
+        *said = Some(Instant::now());
+        tracing::warn!(
+            "Irori is reachable from the internet through Cloudflare, and no owner of the home \
+             has a password. Requests from outside are refused until one does: open Irori at \
+             home and set a password"
+        );
+    }
+}
+
 /// Whether the request carries the header only Irori's own page sends.
 fn ui_header(headers: &HeaderMap) -> bool {
     headers.get(UI_HEADER).is_some_and(|value| value == "1")
@@ -727,14 +850,37 @@ fn ui_header(headers: &HeaderMap) -> bool {
 async fn admit(state: &AppState, mut request: Request, next: Next, trail: &Trail) -> Response {
     let path = request.uri().path().to_owned();
     let people = setup_code::fresh(state, state.0.config.people().await).await;
-    let from = request
+    let peer = request
         .extensions()
         .get::<axum::extract::ConnectInfo<crate::tls::ClientAddr>>()
         .map(|info| info.0.0.ip());
-    trail.from(from);
+    let from = Client::of(request.headers(), peer, || state.0.core.exposed());
+    trail.from(from.ip);
     // Kept in step with whether there is an owner, whichever way a request goes.
     let owned = people.owned();
     state.0.setup_code.wanted(owned);
+    if from.outside {
+        // Nothing at all, the page included. The extension that opens the way in isn't run
+        // without an owner password; this is for a tunnel that something else runs.
+        if !owned {
+            warn_open_to_the_internet();
+            return turned_away(trail, StatusCode::FORBIDDEN, NOT_FROM_OUTSIDE);
+        }
+        if client::in_the_clear(request.headers()) {
+            let reading = matches!(*request.method(), Method::GET | Method::HEAD);
+            let there = client::over_https(request.headers(), request.uri().path_and_query());
+            return match there.filter(|_| reading) {
+                Some(there) => {
+                    (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, there)]).into_response()
+                }
+                None => turned_away(
+                    trail,
+                    StatusCode::FORBIDDEN,
+                    "use https:// to reach Irori from the internet",
+                ),
+            };
+        }
+    }
     let who = if path == "/api/extension" {
         match super::tokens::extension_actor(&state.0.auth, &people, request.headers()) {
             Ok(who) => Some(who),
@@ -820,7 +966,7 @@ async fn admit(state: &AppState, mut request: Request, next: Next, trail: &Trail
     if let Some(who) = who.as_ref().filter(|who| who.token.is_some()) {
         trail.actor(who.audit());
     }
-    request.extensions_mut().insert(Client(from));
+    request.extensions_mut().insert(from);
     // Open addresses get whoever it is too, or nobody: the session endpoints read it.
     let who = who.unwrap_or(Actor {
         user: None,
@@ -913,7 +1059,7 @@ pub(super) fn too_many(wait: Duration) -> Response {
 /// no hash to check against the work is done all the same, so how long the answer takes says
 /// nothing about whether there was one.
 pub(super) async fn right_for(password: String, hash: Option<String>) -> bool {
-    tokio::task::spawn_blocking(move || match hash {
+    a_few_at_once(move || match hash {
         Some(hash) => right_password(&password, &hash),
         None => {
             let _ = hash_password(&password);
@@ -922,6 +1068,21 @@ pub(super) async fn right_for(password: String, hash: Option<String>) -> bool {
     })
     .await
     .unwrap_or(false)
+}
+
+/// Does the slow work of a password off the async runtime, [`HASHES_AT_ONCE`] at most. The place
+/// is held until the work is over, even when whoever asked has gone.
+async fn a_few_at_once<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    static PLACES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(HASHES_AT_ONCE);
+    let place = PLACES.acquire().await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let _place = place;
+        work()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Checks the password somebody already has, before they change it: counted like a sign-in,
@@ -956,7 +1117,7 @@ pub async fn check_current(
 /// work, so neither says which it was.
 pub async fn sign_in(
     State(state): State<AppState>,
-    Extension(Client(from)): Extension<Client>,
+    Extension(from): Extension<Client>,
     Extension(trail): Extension<Trail>,
     headers: HeaderMap,
     Json(ask): Json<SignIn>,
@@ -970,7 +1131,7 @@ pub async fn sign_in(
         .iter()
         .find(|user| user.id.as_str() == typed || user.name.as_str().trim().to_lowercase() == typed)
         .cloned();
-    let trier: Trier = (found.as_ref().map(|user| user.id.clone()), from);
+    let trier = from.trier(&typed, found.as_ref().map(|user| user.id.clone()));
     // What was typed is written down only when it is somebody: a name that isn't anybody's may
     // be a password typed into the wrong box.
     let known = found.is_some();
@@ -1014,13 +1175,18 @@ pub async fn sign_in(
     // somebody else has a password).
     let code = setup_code::presented(&headers);
     let mut response = Json(view(&state, &who, code).await).into_response();
-    response
-        .headers_mut()
-        .insert(header::SET_COOKIE, cookie(&token, SESSION_LIFE));
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        cookie(&token, SESSION_LIFE, from.outside),
+    );
     response
 }
 
-pub async fn sign_out(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn sign_out(
+    State(state): State<AppState>,
+    Extension(from): Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
     if let Some(token) = token_of(&headers) {
         let hash = fingerprint(token);
         state.0.auth.end(token);
@@ -1029,7 +1195,7 @@ pub async fn sign_out(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let mut response = StatusCode::NO_CONTENT.into_response();
     response
         .headers_mut()
-        .insert(header::SET_COOKIE, cookie("", Duration::ZERO));
+        .insert(header::SET_COOKIE, cookie("", Duration::ZERO, from.outside));
     response
 }
 
@@ -1146,7 +1312,7 @@ pub async fn set_up(
     let mut response = (StatusCode::CREATED, Json(view(&state, &who, None).await)).into_response();
     response
         .headers_mut()
-        .insert(header::SET_COOKIE, cookie(&token, SESSION_LIFE));
+        .insert(header::SET_COOKIE, session_cookie(&token));
     response
 }
 
@@ -1160,9 +1326,8 @@ pub async fn password_hash(password: Option<String>) -> Result<Option<String>, S
         return Ok(None);
     };
     irori_types::check_password(&password).map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || hash_password(&password))
-        .await
-        .map_err(|e| e.to_string())?
+    a_few_at_once(move || hash_password(&password))
+        .await?
         .map(Some)
 }
 
@@ -1282,6 +1447,141 @@ mod tests {
         for (method, path, expected) in cases {
             assert_eq!(needs(&method, path), expected, "{method} {path}");
         }
+    }
+
+    fn trying(name: &str, from: [u8; 4], outside: bool) -> Trier {
+        let client = Client {
+            ip: Some(from.into()),
+            outside,
+        };
+        let user = (name == "nico").then(|| UserId::try_from("nico").expect("an id"));
+        client.trier(name, user)
+    }
+
+    fn outside(from: [u8; 4]) -> Trier {
+        trying("nico", from, true)
+    }
+
+    fn at_home(from: [u8; 4]) -> Trier {
+        trying("nico", from, false)
+    }
+
+    /// A new address for every try doesn't get past the count, and people at home don't wait.
+    #[test]
+    fn tries_from_many_addresses_outside_count_together() {
+        let mut tries = Tries::default();
+        for n in 0..TRIES_OUTSIDE {
+            assert!(tries.count(&outside([203, 0, 113, n as u8])).is_ok(), "{n}");
+        }
+        assert!(tries.count(&outside([198, 51, 100, 1])).is_err());
+        assert!(tries.count(&at_home([192, 168, 1, 7])).is_ok());
+
+        // Signing in takes back its own try, and no more than that.
+        let mut tries = Tries::default();
+        for n in 0..3 * TRIES_OUTSIDE {
+            let who = outside([203, 0, 113, n as u8]);
+            assert!(tries.count(&who).is_ok(), "{n}");
+            tries.got_in(&who);
+        }
+    }
+
+    /// Being made to wait says nothing about whether a name exists, from one address or many.
+    #[test]
+    fn a_wait_outside_is_the_same_for_real_and_made_up_names() {
+        let here = [203, 0, 113, 9];
+        for name in ["nico", "nobody"] {
+            // One address, once it has used its tries, waits for every name.
+            let mut tries = Tries::default();
+            for n in 0..TRIES {
+                let other = trying(&format!("made-up-{n}"), here, true);
+                assert!(tries.count(&other).is_ok());
+            }
+            assert!(tries.count(&trying(name, here, true)).is_err(), "{name}");
+
+            // Many addresses: a name waits for the tries at it, and not for those at others.
+            let mut tries = Tries::default();
+            let at = |name: &str, n: u32| trying(name, [198, 51, 100, n as u8], true);
+            for n in 0..TRIES_OUTSIDE {
+                assert!(tries.count(&at("somebody else", n)).is_ok());
+            }
+            // Two names can share a count, by a chance of one in `NAMES`.
+            if tries.name_of(&at(name, 0)) != tries.name_of(&at("somebody else", 0)) {
+                for n in 0..TRIES_OUTSIDE {
+                    let who = at(name, 100 + n);
+                    assert!(tries.count(&who).is_ok(), "{name} {n}");
+                }
+            }
+            assert!(tries.count(&at(name, 200)).is_err(), "{name}");
+        }
+    }
+
+    /// Somebody with an account of their own can't sign in to be given more tries at others.
+    #[test]
+    fn signing_in_outside_does_not_forget_other_tries() {
+        let mut tries = Tries::default();
+        let (own, other) = (
+            trying("mina", [203, 0, 113, 9], true),
+            outside([203, 0, 113, 9]),
+        );
+        for _ in 0..TRIES - 1 {
+            assert!(tries.count(&other).is_ok());
+        }
+        assert!(tries.count(&own).is_ok());
+        tries.got_in(&own);
+        assert!(tries.count(&other).is_ok());
+        assert!(tries.count(&other).is_err());
+    }
+
+    #[test]
+    fn a_crowd_outside_does_not_keep_a_new_visitor_out() {
+        let place = |n: usize| [10, 0, (n / 256) as u8, (n % 256) as u8];
+        let crowd = |make: fn([u8; 4]) -> Trier| {
+            let mut tries = Tries::default();
+            for n in 0..MAX_TRIERS {
+                let who = make(place(n)).counted;
+                tries.by_trier.insert(who, Attempts::first());
+            }
+            tries
+        };
+        let mut tries = crowd(outside);
+        // The first is waiting: their place isn't given away, or they would start afresh.
+        let waiting = outside(place(0));
+        if let Some(first) = tries.by_trier.get_mut(&waiting.counted) {
+            first.failed = TRIES;
+        }
+        assert!(tries.count(&outside([203, 0, 113, 9])).is_ok());
+        assert_eq!(tries.by_trier.len(), MAX_TRIERS);
+        assert!(tries.count(&waiting).is_err());
+
+        assert!(crowd(at_home).count(&at_home([192, 168, 1, 7])).is_err());
+    }
+
+    #[test]
+    fn a_long_quiet_starts_the_count_again() {
+        let Some(long_ago) = Instant::now().checked_sub(FORGET_AFTER) else {
+            return; // This machine started too recently to have a "long ago".
+        };
+        let mut tries = Attempts {
+            failed: TRIES - 1,
+            last: long_ago,
+        };
+        tries.again(TRIES);
+        assert_eq!(tries.failed, 1);
+    }
+
+    #[tokio::test]
+    async fn only_a_few_passwords_are_hashed_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NOW: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        let work = || {
+            MOST.fetch_max(NOW.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(5));
+            NOW.fetch_sub(1, Ordering::SeqCst);
+        };
+        let all = futures_util::future::join_all((0..20).map(|_| a_few_at_once(work))).await;
+        assert!(all.iter().all(Result::is_ok));
+        assert!(MOST.load(Ordering::SeqCst) <= HASHES_AT_ONCE);
     }
 
     #[test]

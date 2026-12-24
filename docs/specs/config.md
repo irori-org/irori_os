@@ -305,12 +305,21 @@ default. `[server]` is read at startup; changing it while Irori runs logs that a
 needed. `[extensions] disabled` applies while Irori runs: naming an extension stops it, removing
 it starts it again.
 
+**Visitors from the internet.** A request with one of Cloudflare's headers (`cf-connecting-ip`,
+`cf-ray`, `cf-visitor`) is from outside the home, whichever way `cloudflared` was started. Irori
+refuses it with `403` while no owner has a password, sends it to https if it came over plain http,
+marks its session cookie `Secure`, and does not treat it as local for the terminal. The visitor's
+address in those headers counts for sign-in limits only while an extension with the `expose` permission
+runs ([extensions.md](extensions.md) §7) and the request comes from this machine; otherwise anyone
+could write a new one for each try. The headers only take trust away. To set this up, see
+[remote-access.md](../remote-access.md).
+
 `terminal` says from where an owner can open the terminal in the page: a shell that runs as
 Irori's user account (`root` in the container images). `"local"`, the default, permits it only
-from the Irori machine or over HTTPS. `"any"` also permits it over plain HTTP, where anyone on
-the network can read the keys that you type, including your password. `"off"` removes it. A
-reverse proxy on the Irori machine makes every visitor look local. If you use one without HTTPS,
-set `"off"`. The terminal works on macOS and Linux only.
+from the Irori machine or over HTTPS, and never through Cloudflare. `"any"` also permits it from the
+internet and over plain HTTP, where anyone on the network can read the keys that you type, including
+your password. `"off"` removes it. A reverse proxy on the Irori machine, other than `cloudflared`,
+makes every visitor look local. If you use one, set `"off"`. The terminal works on macOS and Linux only.
 
 `[updates] check` is whether Irori looks for a newer release of itself on its own: once after
 it starts and twice a day, one request to GitHub that says nothing about the home. It is the
@@ -908,7 +917,7 @@ of the file ends that person's sessions, and setting the owner up through the we
 everybody's, and revokes every access token, so a browser signed in under the forgotten password (a lost phone, say) is out, and a program that had a token from before is out with it.
 
 Sessions are not config. A sign-in is a cookie (`HttpOnly`, `SameSite=Strict`, 30 days, and
-`Secure` when Irori serves https, §3.5) whose
+`Secure` when Irori serves https or the visitor came through Cloudflare, §3.5) whose
 SHA-256 is kept in the database, so it survives a restart and can't be turned back into a cookie
 by somebody who reads the file. Because a cookie goes along with a request whoever wrote the page
 that made it, every change in a locked home must also carry the `x-irori-ui: 1` header, which only

@@ -452,6 +452,8 @@ pub enum ExtensionsCmd {
     /// Install a package from an http(s) URL.
     InstallUrl {
         url: String,
+        /// Say yes to full access to this machine, and to making Irori reachable from the
+        /// internet, if the package asks for them. The warnings are still printed.
         #[arg(long)]
         approve_full_access: bool,
     },

@@ -35,6 +35,7 @@ mod assistant;
 mod auth;
 mod backups;
 mod bridged_history;
+mod client;
 pub(crate) mod dashboards;
 mod handover;
 mod live;
@@ -3108,7 +3109,8 @@ pub(crate) async fn place_official(
 #[derive(Debug, Deserialize)]
 struct InstallUrl {
     url: String,
-    /// Same acknowledgement as an official install. A tarball's manifest isn't known until it
+    /// Same acknowledgement as an official install, and for one that makes Irori reachable from
+    /// the internet as well. A tarball's manifest isn't known until it
     /// has been downloaded, so this is checked after that, against the manifest itself.
     #[serde(default)]
     approve_full_access: bool,
@@ -3118,7 +3120,8 @@ fn full_access_refusal(id: &ExtensionId) -> String {
     format!("`{id}` has full access to this machine. Install it only by approving that.")
 }
 
-/// Reads the staged package's manifest and refuses full access unless `approved`. Answers with
+/// Reads the staged package's manifest and refuses full access, and making Irori reachable from
+/// the internet, unless `approved`. Answers with
 /// the id the manifest gives itself.
 ///
 /// A package that can't be read is refused too: installing it would start whatever the manifest
@@ -3144,11 +3147,23 @@ pub(crate) fn unapproved_full_access(
             ),
         ));
     }
-    if manifest.permissions.full_access() && !approved {
+    let id = &manifest.extension.id;
+    let permissions = &manifest.permissions;
+    if !approved && permissions.expose {
+        let also = if permissions.full_access() {
+            "has full access to this machine and "
+        } else {
+            ""
+        };
         Err((
             StatusCode::CONFLICT,
-            full_access_refusal(&manifest.extension.id),
+            format!(
+                "`{id}` {also}makes Irori reachable from the internet. Install it only by \
+                 approving that."
+            ),
         ))
+    } else if !approved && permissions.full_access() {
+        Err((StatusCode::CONFLICT, full_access_refusal(id)))
     } else {
         Ok(manifest.extension.id)
     }
@@ -5414,6 +5429,21 @@ mod tests {
             unapproved_full_access(dir.path(), None, false).is_ok(),
             "lan alone is not full access"
         );
+
+        let path = dir.path().join("irori-extension.toml");
+        let lan = std::fs::read_to_string(&path).expect("the manifest");
+        for (asks, also) in [("", false), ("host_shell = true", true)] {
+            std::fs::write(&path, format!("{lan}\nexpose = true\n{asks}")).expect("rewritten");
+            let refused = unapproved_full_access(dir.path(), None, false)
+                .expect_err("opening Irori to the internet is asked about");
+            assert!(
+                refused.1.contains("reachable from the internet"),
+                "{}",
+                refused.1
+            );
+            assert_eq!(refused.1.contains("full access"), also, "{}", refused.1);
+            assert!(unapproved_full_access(dir.path(), None, true).is_ok());
+        }
     }
 
     // --- Rooms and names ------------------------------------------------------------------
@@ -13775,6 +13805,319 @@ mod tests {
         Ok(app.layer(axum::Extension(axum::extract::ConnectInfo(
             crate::tls::ClientAddr(address),
         ))))
+    }
+
+    /// A home with an owner, reached from this machine, while an extension that makes Irori
+    /// reachable from the internet runs. It runs for as long as the host is kept.
+    async fn exposed_home(
+        server: &Server,
+    ) -> anyhow::Result<(Router, String, irori_core::ExtensionHost)> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let packages = server.dir.path().join("packages");
+        let package = packages.join("tunnel");
+        std::fs::create_dir_all(package.join("bin"))?;
+        std::fs::write(
+            package.join("irori-extension.toml"),
+            r#"
+            [extension]
+            id = "tunnel"
+            name = "Tunnel"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["light"]
+            run = { command = "bin/prog" }
+
+            [permissions]
+            expose = true
+            "#,
+        )?;
+        let program = package.join("bin/prog");
+        std::fs::write(&program, "#!/bin/sh\nwhile read line; do :; done\n")?;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        let host = irori_core::ExtensionHost::start_with_packages(
+            &server.core,
+            vec![],
+            irori_core::Timing::default(),
+            packages,
+        )
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let (app, cookie) = locked_home(server).await?;
+        // Setting the owner's password is what lets it start.
+        for _ in 0..500 {
+            if server.core.exposed() {
+                let app = reached_from(app, "127.0.0.1:50000")?;
+                return Ok((app, cookie, host));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::bail!("the extension never started")
+    }
+
+    /// Sends what `cloudflared` passes on for one visitor, from this machine.
+    async fn from_outside(
+        app: &Router,
+        method: &str,
+        path: &str,
+        visitor: &str,
+        scheme: &str,
+        cookie: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> anyhow::Result<(StatusCode, axum::http::HeaderMap)> {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "home.example.com")
+            .header("cf-connecting-ip", visitor)
+            .header("cf-ray", "1-NRT")
+            .header("cf-visitor", format!(r#"{{"scheme":"{scheme}"}}"#))
+            .header("x-forwarded-proto", scheme)
+            .header(UI_HEADER, "1");
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
+        }
+        let request = match body {
+            Some(body) => request
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&body)?))?,
+            None => request.body(Body::empty())?,
+        };
+        let response = app.clone().oneshot(request).await?;
+        Ok((response.status(), response.headers().clone()))
+    }
+
+    fn password_of_nico(password: &str) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "user": "nico", "password": password }))
+    }
+
+    #[tokio::test]
+    async fn a_home_without_an_owner_password_answers_nothing_from_outside() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let app = reached_from(server.app()?, "127.0.0.1:50000")?;
+        for path in ["/", "/api/health", "/api/session", "/api/home"] {
+            let (status, _) =
+                from_outside(&app, "GET", path, "203.0.113.9", "https", None, None).await?;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        }
+        let owner = Some(serde_json::json!({ "name": "Eve", "password": "correct horse" }));
+        let (status, _) = from_outside(
+            &app,
+            "POST",
+            "/api/setup",
+            "203.0.113.9",
+            "https",
+            None,
+            owner,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // At home it goes on as it was.
+        let (status, _, _) = ask(&app, "GET", "/api/home", None, None, false).await?;
+        assert_eq!(status, StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn signing_in_from_outside_is_over_https_with_a_secure_cookie() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, _, _host) = exposed_home(&server).await?;
+        let sign_in = |scheme| {
+            let right = password_of_nico("correct horse");
+            from_outside(
+                &app,
+                "POST",
+                "/api/session",
+                "203.0.113.9",
+                scheme,
+                None,
+                right,
+            )
+        };
+        let (status, headers) = sign_in("https").await?;
+        assert_eq!(status, StatusCode::OK);
+        let set = headers["set-cookie"].to_str()?;
+        assert!(set.contains("; Secure"), "{set}");
+        let cookie = set.split(';').next();
+        let (status, _) = from_outside(
+            &app,
+            "GET",
+            "/api/home",
+            "203.0.113.9",
+            "https",
+            cookie,
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        // Signing out has to name the same cookie the same way, or the browser keeps it.
+        let (_, headers) = from_outside(
+            &app,
+            "DELETE",
+            "/api/session",
+            "203.0.113.9",
+            "https",
+            cookie,
+            None,
+        )
+        .await?;
+        assert!(headers["set-cookie"].to_str()?.contains("; Secure"));
+
+        let (status, headers) = sign_in("http").await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(!headers.contains_key("set-cookie"));
+        let (status, headers) = from_outside(
+            &app,
+            "GET",
+            "/devices?room=hall",
+            "203.0.113.9",
+            "http",
+            None,
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            headers["location"].to_str()?,
+            "https://home.example.com/devices?room=hall"
+        );
+
+        // At home, over plain http, the cookie can't be marked: the browser wouldn't send it.
+        let request = Request::post("/api/session")
+            .header(UI_HEADER, "1")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&password_of_nico(
+                "correct horse",
+            ))?))?;
+        let response = app.clone().oneshot(request).await?;
+        assert!(
+            !response.headers()["set-cookie"]
+                .to_str()?
+                .contains("Secure")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn one_visitors_wrong_passwords_do_not_make_another_wait() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, _, _host) = exposed_home(&server).await?;
+        let try_from = |visitor, password| {
+            let body = password_of_nico(password);
+            from_outside(&app, "POST", "/api/session", visitor, "https", None, body)
+        };
+        for _ in 0..5 {
+            let (status, _) = try_from("203.0.113.9", "battery staple").await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, _) = try_from("203.0.113.9", "correct horse").await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let (status, _) = try_from("198.51.100.4", "correct horse").await?;
+        assert_eq!(status, StatusCode::OK);
+        let right = password_of_nico("correct horse");
+        let (status, _, _) = ask(&app, "POST", "/api/session", right, None, true).await?;
+        assert_eq!(status, StatusCode::OK, "nor somebody at home");
+        Ok(())
+    }
+
+    /// After tries at made-up names, a real name and another made-up one get the same answer.
+    #[tokio::test]
+    async fn sign_in_from_outside_does_not_say_which_names_exist() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, _, _host) = exposed_home(&server).await?;
+        let try_name = |name: String| {
+            let body = Some(serde_json::json!({ "user": name, "password": "battery staple" }));
+            from_outside(
+                &app,
+                "POST",
+                "/api/session",
+                "203.0.113.9",
+                "https",
+                None,
+                body,
+            )
+        };
+        assert_eq!(
+            try_name("nico".into()).await?,
+            try_name("nobody".into()).await?
+        );
+        for n in 0..3 {
+            let (status, _) = try_name(format!("made-up-{n}")).await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        for name in ["nico", "nobody"] {
+            let (status, _) = try_name(name.into()).await?;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{name}");
+        }
+        Ok(())
+    }
+
+    /// With nothing that makes Irori reachable, the header is whatever its sender wrote: naming a
+    /// new address for every try doesn't get past the wait.
+    #[tokio::test]
+    async fn a_made_up_address_does_not_get_past_the_wait() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, _) = locked_home(&server).await?;
+        let app = reached_from(app, "127.0.0.1:50000")?;
+        let mut last = StatusCode::OK;
+        for n in 0..6 {
+            let visitor = format!("203.0.113.{n}");
+            let body = password_of_nico("battery staple");
+            (last, _) =
+                from_outside(&app, "POST", "/api/session", &visitor, "https", None, body).await?;
+        }
+        assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_terminal_does_not_open_from_outside() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, cookie, _host) = exposed_home(&server).await?;
+        let body = Some(serde_json::json!({ "password": "correct horse" }));
+        let cookie = Some(cookie.as_str());
+        let (status, _) = from_outside(
+            &app,
+            "POST",
+            "/api/terminal",
+            "203.0.113.9",
+            "https",
+            cookie,
+            body.clone(),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, _) = ask(&app, "POST", "/api/terminal", body, cookie, true).await?;
+        assert_eq!(status, StatusCode::OK, "at the machine it still does");
+        Ok(())
+    }
+
+    /// The page's socket opens through a tunnel, which keeps the public name as the host.
+    #[tokio::test]
+    async fn the_live_socket_opens_from_the_public_address() -> anyhow::Result<()> {
+        use futures_util::StreamExt as _;
+        let server = Server::new(core())?;
+        let (app, cookie, _host) = exposed_home(&server).await?;
+        let address = listen(app).await?;
+        let mut socket = open_live(
+            address,
+            &[
+                ("host", "home.example.com"),
+                ("origin", "https://home.example.com"),
+                ("cf-connecting-ip", "203.0.113.9"),
+                ("cf-visitor", r#"{"scheme":"https"}"#),
+                ("cookie", &cookie),
+            ],
+        )
+        .await?;
+        let frame = socket.next().await;
+        assert!(matches!(
+            frame,
+            Some(Ok(tokio_tungstenite::tungstenite::Message::Text(_)))
+        ));
+        Ok(())
     }
 
     #[tokio::test]

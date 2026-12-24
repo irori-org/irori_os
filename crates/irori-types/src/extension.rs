@@ -650,6 +650,10 @@ pub struct Permissions {
     /// Run commands on the machine. Means full access to this machine.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_shell: bool,
+    /// Make Irori reachable from the internet, such as through a tunnel. The core runs such an
+    /// extension only while an owner of the home has a password.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expose: bool,
 }
 
 impl Permissions {

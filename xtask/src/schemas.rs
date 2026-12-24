@@ -125,6 +125,10 @@ fn extension_config_schemas() -> Vec<(&'static str, schemars::Schema)> {
             schemars::schema_for!(irori_protocol_tuya::settings::Settings),
         ),
         (
+            "extensions/protocols/cloudflared",
+            schemars::schema_for!(irori_protocol_cloudflared::settings::Settings),
+        ),
+        (
             "extensions/protocols/zigbee",
             schemars::schema_for!(irori_protocol_zigbee::settings::Settings),
         ),

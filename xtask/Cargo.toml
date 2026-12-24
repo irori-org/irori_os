@@ -27,6 +27,7 @@ irori-protocol-forecast-solar.workspace = true
 irori-protocol-ical.workspace = true
 irori-protocol-tplink.workspace = true
 irori-protocol-tuya.workspace = true
+irori-protocol-cloudflared.workspace = true
 irori-protocol-zigbee.workspace = true
 anyhow.workspace = true
 brotli.workspace = true

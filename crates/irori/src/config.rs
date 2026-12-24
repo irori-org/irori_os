@@ -122,6 +122,7 @@ impl Config {
         core.apply_settings(store.settings());
         core.apply_extension_settings(store.extension_settings());
         core.apply_people(people_of(&store.users()));
+        core.apply_owner_password(People::of(store.users(), &store.secrets()).owned());
         let disabled = store.irori().extensions.disabled;
         if !disabled.is_empty() {
             tracing::info!(extensions = ?disabled, "turned off in irori.toml");
@@ -659,6 +660,7 @@ impl Config {
         core.apply_extension_settings(store.extension_settings());
         // Whoever keeps flows for a person has to hear that their rooms or role changed.
         core.apply_people(people_of(&people.users));
+        core.apply_owner_password(people.owned());
         Ok(made)
     }
 
@@ -864,6 +866,7 @@ impl Config {
                 core.apply_settings(store.settings());
                 core.apply_extension_settings(store.extension_settings());
                 core.apply_people(people_of(&store.users()));
+                core.apply_owner_password(People::of(store.users(), &store.secrets()).owned());
                 let irori = store.irori();
                 core.apply_disabled_extensions(irori.extensions.disabled.clone());
                 core.apply_home(store.home());

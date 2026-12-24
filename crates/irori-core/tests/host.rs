@@ -2531,6 +2531,68 @@ async fn a_killed_extension_takes_what_it_started_with_it() {
     eventually("the child is gone", || !running(&child)).await;
 }
 
+/// One that makes Irori reachable from the internet runs only while an owner has a password:
+/// nothing of it is started before, and the way in is closed when the password goes.
+#[tokio::test]
+async fn an_extension_that_exposes_irori_runs_only_while_an_owner_has_a_password() {
+    let core = Core::new(Arc::new(SystemClock));
+    core.use_local_url("http://127.0.0.1:8480".to_owned());
+    let packages_dir = tempfile::tempdir().expect("temp dir");
+    let pids = packages_dir.path().join("pids");
+    let url = packages_dir.path().join("url");
+    script_package(
+        packages_dir.path(),
+        "tunnel",
+        &format!(
+            "#!/bin/sh\necho \"$IRORI_URL\" > '{}'\nsleep 1000 &\necho $! >> '{}'\n\
+             while read line; do case \"$line\" in *stop*) exit 0;; esac; done\n",
+            url.display(),
+            pids.display()
+        ),
+    );
+    let manifest = packages_dir.path().join("tunnel/irori-extension.toml");
+    let said = std::fs::read_to_string(&manifest).expect("the manifest");
+    std::fs::write(&manifest, format!("{said}\n[permissions]\nexpose = true\n"))
+        .expect("wrote the manifest");
+    let host = ExtensionHost::start_with_packages(
+        &core,
+        vec![],
+        Timing {
+            stop_grace: Duration::from_millis(200),
+            ..Timing::default()
+        },
+        packages_dir.path().to_path_buf(),
+    )
+    .expect("starts");
+    let waits = || matches!(status(&core, "tunnel"), Some(ExtensionStatus::Waiting { reason }) if reason.contains("password"));
+
+    eventually("it waits for an owner", waits).await;
+    assert!(pids_in(&pids).is_empty(), "nothing was started");
+    assert!(!core.exposed());
+
+    core.apply_owner_password(true);
+    eventually("it started", || pids_in(&pids).len() == 1).await;
+    eventually("it is known to be running", || core.exposed()).await;
+    let told = std::fs::read_to_string(&url).expect("the address");
+    assert_eq!(told.trim(), "http://127.0.0.1:8480");
+    let child = pids_in(&pids).remove(0);
+    assert!(running(&child));
+
+    core.apply_owner_password(false);
+    eventually("it waits again", waits).await;
+    eventually("what it started is gone", || !running(&child)).await;
+    assert!(!core.exposed());
+
+    core.apply_owner_password(true);
+    eventually("it started again", || pids_in(&pids).len() == 2).await;
+    let id = ExtensionId::try_from("tunnel").expect("valid");
+    core.apply_disabled_extensions([id].into());
+    let child = pids_in(&pids).remove(1);
+    eventually("turned off, it is gone too", || !running(&child)).await;
+    assert_eq!(status(&core, "tunnel"), Some(ExtensionStatus::Disabled));
+    host.shutdown().await;
+}
+
 /// An extension that dies by itself leaves what it started running, holding what the restarted
 /// extension needs. The group goes before the restart (issue #101).
 #[tokio::test]

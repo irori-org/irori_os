@@ -72,6 +72,8 @@ macOS, x64 and arm64. Other ways to install are in
 Already running Home Assistant? Irori can
 [run beside it](docs/beside-home-assistant.md) on the same machine.
 
+To open Irori when you are away from home, see [Open Irori from the internet](docs/remote-access.md).
+
 ## First run
 
 ```sh

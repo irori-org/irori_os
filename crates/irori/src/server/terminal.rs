@@ -5,7 +5,8 @@
 //! types the password again. That gives a ticket that works one time, for a short time, for the
 //! same sign-in. The socket takes the ticket in its first message, not in the address, so the
 //! ticket is not written to a log. `[server] terminal` in `irori.toml` says from where: by default
-//! only this machine or HTTPS, because keys typed over plain HTTP can be read on the network.
+//! only this machine or HTTPS, because keys typed over plain HTTP can be read on the network, and
+//! never from the internet through a tunnel.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -21,7 +22,8 @@ use irori_config::TerminalAccess;
 use irori_types::UserId;
 use serde::Deserialize;
 
-use super::auth::{Actor, Client, cookies_over_tls, right_for};
+use super::auth::{Actor, cookies_over_tls, right_for};
+use super::client::Client;
 use super::trail::Trail;
 use super::{AppState, refused};
 
@@ -56,13 +58,16 @@ fn refusal(access: TerminalAccess, from: Client, tls: bool) -> Option<&'static s
     if !cfg!(unix) {
         return Some("The terminal works only on macOS and Linux.");
     }
-    let local = from.0.is_some_and(|ip| ip.to_canonical().is_loopback());
     match access {
         TerminalAccess::Off => Some(
             "The terminal is off. To turn it on, remove `terminal = \"off\"` from the [server] \
              part of irori.toml. Then start Irori again.",
         ),
-        TerminalAccess::Local if !local && !tls => Some(
+        TerminalAccess::Local if from.outside => Some(
+            "For safety, the terminal does not open from the internet. To allow it, set \
+             `terminal = \"any\"` in the [server] part of irori.toml. Then start Irori again.",
+        ),
+        TerminalAccess::Local if !from.at_the_machine() && !tls => Some(
             "For safety, the terminal opens only on the Irori machine or over HTTPS. To allow \
              plain HTTP on your network, set `terminal = \"any\"` in the [server] part of \
              irori.toml. Then start Irori again.",
@@ -163,7 +168,7 @@ pub async fn ticket(
     let Some(session) = state.0.auth.live_session(&headers) else {
         return refused(StatusCode::UNAUTHORIZED, "Sign in again.".to_owned());
     };
-    let trier = (Some(user.id.clone()), from.0);
+    let trier = from.trier(user.id.as_str(), Some(user.id.clone()));
     if let Err(wait) = state.0.auth.try_now(&trier) {
         trail.detail("too many wrong passwords");
         return super::auth::too_many(wait);
@@ -369,6 +374,7 @@ mod shell {
         let mut buffer = vec![0u8; 8 * 1024];
         // Roles and passwords can change in the files while the terminal is open.
         let mut look = tokio::time::interval(Duration::from_secs(3));
+        let mut ping = crate::server::live::pings();
         let quiet = tokio::time::sleep(QUIET);
         tokio::pin!(quiet);
         loop {
@@ -385,6 +391,11 @@ mod shell {
                         .iter()
                         .any(|known| known.id == *user && known.role.runs_the_home());
                     if !owner {
+                        break;
+                    }
+                }
+                _ = ping.tick() => {
+                    if socket.send(Message::Ping(Default::default())).await.is_err() {
                         break;
                     }
                 }
@@ -443,7 +454,10 @@ mod tests {
     use super::*;
 
     fn from(address: &str) -> Client {
-        Client(address.parse().ok())
+        Client {
+            ip: address.parse().ok(),
+            outside: false,
+        }
     }
 
     #[cfg(unix)]
@@ -454,8 +468,15 @@ mod tests {
         assert!(refusal(local, from("::ffff:127.0.0.1"), false).is_none());
         assert!(refusal(local, from("192.0.2.7"), false).is_some());
         assert!(refusal(local, from("192.0.2.7"), true).is_none());
-        assert!(refusal(local, Client(None), false).is_some());
+        assert!(refusal(local, Client::default(), false).is_some());
         assert!(refusal(TerminalAccess::Any, from("192.0.2.7"), false).is_none());
+        // From the internet, even with https of Irori's own, only when it's allowed by name.
+        let outside = Client {
+            outside: true,
+            ..from("127.0.0.1")
+        };
+        assert!(refusal(local, outside, true).is_some());
+        assert!(refusal(TerminalAccess::Any, outside, false).is_none());
         assert!(refusal(TerminalAccess::Off, from("127.0.0.1"), true).is_some());
     }
 

@@ -361,7 +361,8 @@ record what you type or what the shell prints.
 
 `GET /api/ws` upgrades. The cookie or the bearer token is checked on the upgrade, the same
 way as any other request. A rejected upgrade is a normal HTTP error. There is no
-auth-required round trip after the socket opens, and the client sends nothing.
+auth-required round trip after the socket opens, and the client sends nothing. Irori sends a
+ping every 30 seconds, so a proxy in between does not close a quiet socket.
 
 When the request carries `Origin`, that origin's host and port have to be this server's
 `Host`. A page on another site is refused. A program that sends no `Origin` still connects.

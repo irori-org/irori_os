@@ -171,6 +171,18 @@ network = [
 ]
 
 [[extension]]
+id = "cloudflared"
+name = "Cloudflare Tunnel"
+category = "protocol"
+description = "Open Irori from the internet through a Cloudflare Tunnel, with your own Cloudflare account and domain. No open port on the router, and an https certificate that phones trust. Starts only after an owner of the home has a password."
+version = "0.1.0"
+source = "extensions/protocols/cloudflared"
+crate = "irori-protocol-cloudflared"
+bin = "irori-ext-cloudflared"
+# `host_shell` in the manifest: it downloads and runs Cloudflare's `cloudflared`.
+full_access = true
+
+[[extension]]
 id = "met_no"
 name = "Weather (MET Norway)"
 category = "protocol"

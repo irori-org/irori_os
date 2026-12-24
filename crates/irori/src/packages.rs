@@ -76,6 +76,7 @@ pub fn official_icon(id: &ExtensionId) -> Option<&'static str> {
         "mqtt" => include_str!("../../../extensions/protocols/mqtt/icon.svg"),
         "tplink" => include_str!("../../../extensions/protocols/tplink/icon.svg"),
         "tuya" => include_str!("../../../extensions/protocols/tuya/icon.svg"),
+        "cloudflared" => include_str!("../../../extensions/protocols/cloudflared/icon.svg"),
         "airgradient" => include_str!("../../../extensions/protocols/airgradient/icon.svg"),
         "bambu" => include_str!("../../../extensions/protocols/bambu/icon.svg"),
         "echonet" => include_str!("../../../extensions/protocols/echonet/icon.svg"),
