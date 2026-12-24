@@ -7,15 +7,23 @@
 //!   down before a vendor's limit is hit rather than after.
 //! - [`Backoff`] and [`retry_after`]: how long to wait after a failure, or as long as the vendor
 //!   asked.
+//! - [`Spot`]: the home's place, rounded, for a service that forecasts for a location.
+//! - [`Whereabouts`] and [`Shown`]: the home's place kept up to date, and one device whose
+//!   entities are reported only when they change.
+//! - [`read_up_to`]: an answer's body, never more of it than expected.
 
 mod budget;
 mod pace;
 mod secret;
+mod shown;
+mod spot;
 
 pub use budget::{Budget, Period};
 pub use pace::{Backoff, LONGEST_WAIT, retry_after};
 pub use reqwest;
 pub use secret::Secret;
+pub use shown::{Shown, Whereabouts};
+pub use spot::{Day, Spot};
 
 use std::time::Duration;
 
@@ -23,6 +31,19 @@ use std::time::Duration;
 /// hangs shouldn't hold a protocol's loop.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The body of an answer, or `None` when it's longer than `most` bytes or breaks off. Counted
+/// after decompression, so a small answer can't unpack into a huge one.
+pub async fn read_up_to(mut response: reqwest::Response, most: usize) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > most {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
+}
 
 /// The HTTPS client an extension uses for every call to its vendor. `product` names the extension
 /// in the user agent ("irori-switchbot/0.1.0"), so a vendor reading its logs can tell who called.

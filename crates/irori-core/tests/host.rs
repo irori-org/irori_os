@@ -3120,6 +3120,65 @@ done
     host.shutdown().await;
 }
 
+/// A protocol running as its own process learns where the home is with `get_registry`, and only
+/// when its manifest asks for `registry:read` (`docs/specs/protocols.md` §3).
+#[tokio::test]
+async fn a_process_protocol_reads_where_the_home_is_within_its_scope() {
+    let core = Core::new(Arc::new(SystemClock));
+    core.apply_home(irori_types::HomeSettings {
+        time_zone: Some("Europe/Oslo".try_into().expect("a zone")),
+        location: Some(irori_types::Location::new(60.1, 9.58, None).expect("a location")),
+    });
+    let packages_dir = tempfile::tempdir().expect("temp dir");
+    let dir = packages_dir.path();
+    for id in ["asks", "nosy"] {
+        script_package(
+            dir,
+            id,
+            &format!(
+                r#"#!/bin/sh
+read hello
+echo '{{"type":"get_registry","id":7}}'
+while read line; do
+  case "$line" in *'"answer"'*) echo "$line" > '{}' ;; esac
+done
+"#,
+                dir.join(format!("{id}.answered")).display()
+            ),
+        );
+    }
+    let manifest = dir.join("asks/irori-extension.toml");
+    let text = std::fs::read_to_string(&manifest).expect("written");
+    std::fs::write(
+        &manifest,
+        format!("{text}\n[permissions]\napi = [\"registry:read\"]\n"),
+    )
+    .expect("written");
+    let host =
+        ExtensionHost::start_with_packages(&core, Vec::new(), Timing::default(), dir.to_path_buf())
+            .expect("starts");
+    let answer = |id: &str| {
+        std::fs::read_to_string(dir.join(format!("{id}.answered")))
+            .ok()
+            .and_then(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+    };
+    eventually("both were answered", || {
+        answer("asks").is_some() && answer("nosy").is_some()
+    })
+    .await;
+    assert_eq!(
+        answer("asks").expect("answered")["value"]["place"],
+        serde_json::json!({ "time_zone": "Europe/Oslo", "latitude": 60.1, "longitude": 9.58 })
+    );
+    let nosy = answer("nosy").expect("answered");
+    assert!(nosy.get("value").is_none(), "{nosy}");
+    assert_eq!(
+        nosy["error"],
+        "this extension did not request registry:read"
+    );
+    host.shutdown().await;
+}
+
 // --- A protocol that tidies up before it's removed (`docs/specs/protocols.md` §5.6) --------
 
 /// Whether [`Tidy`] can undo what it changed: it can't while this is set.

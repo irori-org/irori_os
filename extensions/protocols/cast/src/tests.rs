@@ -72,6 +72,7 @@ async fn world(settings: Settings) -> World {
                 | host::Op::SetNetworks(_)
                 | host::Op::SetActionOpen(_, _)
                 | host::Op::Ask(..)
+                | host::Op::Place(..)
                 | host::Op::SetAvailableActions(_) => {}
                 host::Op::Load(_, reply) => {
                     let _ = reply.send(Ok(None));

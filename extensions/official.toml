@@ -171,6 +171,30 @@ network = [
 ]
 
 [[extension]]
+id = "met_no"
+name = "Weather (MET Norway)"
+category = "protocol"
+description = "Current weather, and rain and temperatures for today and tomorrow, at the location of the home. No account needed. The location is sent to api.met.no, rounded to about 1 km. Weather data from MET Norway, licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/); daily values are calculated by Irori."
+version = "0.1.0"
+source = "extensions/protocols/met_no"
+crate = "irori-protocol-met-no"
+bin = "irori-ext-met-no"
+# Its manifest's `permissions.network`: the card says it uses the internet.
+network = ["api.met.no"]
+
+[[extension]]
+id = "forecast_solar"
+name = "Forecast.Solar"
+category = "protocol"
+description = "Expected solar energy for today and tomorrow, for one or two solar arrays. No account needed. The location of the home, rounded to about 1 km, and the array settings are sent to api.forecast.solar. Data from Forecast.Solar (https://forecast.solar/), the restful API for solar production forecast data."
+version = "0.1.0"
+source = "extensions/protocols/forecast_solar"
+crate = "irori-protocol-forecast-solar"
+bin = "irori-ext-forecast-solar"
+# Its manifest's `permissions.network`: the card says it uses the internet.
+network = ["api.forecast.solar"]
+
+[[extension]]
 id = "automations"
 name = "Automations"
 category = "automation"

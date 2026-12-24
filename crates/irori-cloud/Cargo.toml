@@ -7,7 +7,15 @@ publish.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[features]
+# Compressed answers, for a service that requires its clients to accept them.
+gzip = ["reqwest/gzip"]
+
 [dependencies]
+irori-types.workspace = true
+irori-protocol.workspace = true
+# The time zones are built in: a Pi image may carry none.
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 reqwest = { version = "0.12.24", default-features = false, features = ["json", "rustls-tls"] }
 schemars.workspace = true
 serde.workspace = true

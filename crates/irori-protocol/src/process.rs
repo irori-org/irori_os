@@ -947,8 +947,9 @@ fn handle_host_line(
         // Engine traffic is read by `engine::run`, not by a protocol extension's `serve`.
         // A line that arrives here is consumed so the reader stays up; the same messages
         // were ignored by the reader this replaced.
-        // The answer to a question this protocol asked another extension (`ask_extension`).
-        ToExt::Answer { id, value, error } => pending.complete_ask(id, value, error),
+        // The answer to a question this protocol asked another extension (`ask_extension`), or
+        // to where the home is (`get_registry`).
+        ToExt::Answer { id, value, error } => pending.complete_answer(id, value, error),
         ToExt::Hello { .. }
         | ToExt::StateChanged { .. }
         | ToExt::RegistryChanged { .. }
@@ -1013,6 +1014,7 @@ fn enqueue_json(tx: &mpsc::Sender<String>, value: &impl Serialize) {
 
 type LoadReply = oneshot::Sender<Result<Option<serde_json::Value>, Rejected>>;
 type AskReply = oneshot::Sender<Result<serde_json::Value, String>>;
+type PlaceReply = oneshot::Sender<Result<irori_types::HomeSettings, Rejected>>;
 
 #[derive(Default)]
 struct Pending {
@@ -1021,6 +1023,8 @@ struct Pending {
     loads: Mutex<HashMap<u64, LoadReply>>,
     /// Questions to other extensions, waiting for the core's `answer`.
     asks: Mutex<HashMap<u64, AskReply>>,
+    /// Questions about where the home is, waiting for the core's `answer`.
+    places: Mutex<HashMap<u64, PlaceReply>>,
     /// Each live stream's forwarder, by the host's stream number, so `live_stop` can end it.
     live: Arc<Mutex<HashMap<u64, tokio::task::AbortHandle>>>,
     /// Where live video lines go: their own queue (see `serve`). Unset in tests, which read
@@ -1248,6 +1252,13 @@ impl Pending {
                     params,
                 })
             }
+            Op::Place(reply) => {
+                self.places
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(id, reply);
+                Some(FromExt::GetRegistry { id })
+            }
         }
     }
 
@@ -1263,6 +1274,25 @@ impl Pending {
                 Some(message) => Err(Rejected(message)),
             };
             let _ = reply.send(result);
+        }
+    }
+
+    /// An `answer` from the core: to a question about where the home is, or to one put to
+    /// another extension. Both are numbered from the same count.
+    fn complete_answer(&self, id: u64, value: Option<serde_json::Value>, error: Option<String>) {
+        let place = self
+            .places
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
+        match place {
+            Some(reply) => {
+                let _ = reply.send(match error {
+                    None => place_in(value.unwrap_or_default()),
+                    Some(error) => Err(Rejected(error)),
+                });
+            }
+            None => self.complete_ask(id, value, error),
         }
     }
 
@@ -1294,6 +1324,31 @@ impl Pending {
             let _ = reply.send(result);
         }
     }
+}
+
+/// The home's place in a `get_registry` answer. The answer left `place` out if nothing is set.
+/// An error never quotes a value: coordinates are somebody's address.
+fn place_in(mut registry: serde_json::Value) -> Result<irori_types::HomeSettings, Rejected> {
+    let unreadable = || Rejected("the core sent a home location that cannot be read".into());
+    let place = match registry.get_mut("place").map(serde_json::Value::take) {
+        None | Some(serde_json::Value::Null) => return Ok(irori_types::HomeSettings::default()),
+        Some(place) => {
+            serde_json::from_value::<crate::engine::Place>(place).map_err(|_| unreadable())?
+        }
+    };
+    Ok(irori_types::HomeSettings {
+        time_zone: place
+            .time_zone
+            .map(irori_types::TimeZoneName::try_from)
+            .transpose()
+            .map_err(|_| unreadable())?,
+        location: place
+            .latitude
+            .zip(place.longitude)
+            .map(|(latitude, longitude)| irori_types::Location::new(latitude, longitude, None))
+            .transpose()
+            .map_err(|_| unreadable())?,
+    })
 }
 
 /// The longest line either side reads off the pipe, in bytes, not counting the newline that ends
@@ -1984,6 +2039,61 @@ mod tests {
             answer.await.expect("answered"),
             Err("`esphome` isn't running".to_owned())
         );
+    }
+
+    /// A protocol asking where the home is: it goes out as `get_registry`, and only the place is
+    /// read from the answer. A core with nothing set leaves the place out; one that refuses
+    /// says why.
+    #[tokio::test]
+    async fn a_protocol_asks_where_the_home_is() {
+        let pending = Pending::default();
+        let (calls, _calls_rx) = tokio::sync::mpsc::channel(1);
+        let (actions, _actions_rx) = tokio::sync::mpsc::channel(1);
+        let (out_tx, _out_rx) = mpsc::channel(STDOUT_QUEUE);
+        let runtime = tokio::runtime::Handle::current();
+        let ask = async |answered: serde_json::Value| {
+            let (reply, answer) = oneshot::channel();
+            let Some(FromExt::GetRegistry { id }) = pending.encode_op(Op::Place(reply)) else {
+                panic!("a get_registry");
+            };
+            let mut line = serde_json::json!({ "type": "answer", "id": id });
+            line.as_object_mut()
+                .expect("an object")
+                .extend(answered.as_object().expect("an object").clone());
+            let control = handle_host_line(
+                &line.to_string(),
+                &pending,
+                &calls,
+                &actions,
+                &out_tx,
+                &runtime,
+            );
+            assert_eq!(control, ReadControl::Continue);
+            answer.await.expect("answered")
+        };
+
+        let home = ask(serde_json::json!({ "value": {
+            "entities": [{ "of a kind": "this extension has never heard of" }],
+            "place": { "time_zone": "Europe/Oslo", "latitude": 60.1, "longitude": 9.58 }
+        }}))
+        .await
+        .expect("a place");
+        assert_eq!(home.time_zone.expect("a zone").as_str(), "Europe/Oslo");
+        let at = home.location.expect("a location");
+        assert_eq!((at.latitude, at.longitude), (60.1, 9.58));
+
+        let unset = ask(serde_json::json!({ "value": { "entities": [], "place": null } })).await;
+        assert_eq!(unset, Ok(irori_types::HomeSettings::default()));
+
+        let refused = ask(serde_json::json!({ "error": "not yours" })).await;
+        assert_eq!(refused, Err(Rejected("not yours".into())));
+
+        let bad = ask(serde_json::json!({ "value": {
+            "place": { "latitude": 123.456, "longitude": 9.58 }
+        }}))
+        .await
+        .expect_err("out of range");
+        assert!(!bad.0.contains("123"), "{bad}");
     }
 
     /// A page watching a camera: the request reaches the protocol as one, its video comes back

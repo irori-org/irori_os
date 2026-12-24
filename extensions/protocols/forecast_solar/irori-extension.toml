@@ -1,0 +1,18 @@
+[extension]
+id = "forecast_solar"
+name = "Forecast.Solar"
+version = "0.1.0"
+irori = ">=1.9.0"
+description = "Expected solar energy for today and tomorrow, for one or two solar arrays. No account needed. The location of the home, rounded to about 1 km, and the array settings are sent to api.forecast.solar. Data from Forecast.Solar (https://forecast.solar/), the restful API for solar production forecast data."
+icon = "icon.svg"
+config_schema = "config.schema.json"
+
+[[contributes.protocol]]
+iot_class = "cloud_polling"
+entity_kinds = ["sensor"]
+run = { command = "bin/irori-ext-forecast-solar" }
+
+[permissions]
+# Only for where the home is and its time zone.
+api = ["registry:read"]
+network = ["api.forecast.solar"]
