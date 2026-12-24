@@ -4105,7 +4105,7 @@ mod tests {
         // The waiter serve()'s own shutdown future would be. It is registered before the
         // request goes out so the handler's notify_one has a waiter to wake; a retained
         // notification (no waiter registered) is covered by the handler's semantics instead.
-        let mut shutdown = Box::pin(server.restart.notified());
+        let mut shutdown = std::pin::pin!(server.restart.notified());
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         assert!(shutdown.as_mut().poll(&mut cx).is_pending());
