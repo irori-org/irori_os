@@ -762,11 +762,9 @@ async fn admit(state: &AppState, mut request: Request, next: Next, trail: &Trail
             let reading = matches!(*request.method(), Method::GET | Method::HEAD);
             let there = client::over_https(request.headers(), request.uri().path_and_query());
             return match there.filter(|_| reading) {
-                Some(there) => (
-                    StatusCode::TEMPORARY_REDIRECT,
-                    [(header::LOCATION, there)],
-                )
-                    .into_response(),
+                Some(there) => {
+                    (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, there)]).into_response()
+                }
                 None => turned_away(
                     trail,
                     StatusCode::FORBIDDEN,

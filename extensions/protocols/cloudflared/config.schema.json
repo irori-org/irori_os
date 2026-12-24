@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "token": {
+      "title": "Tunnel token",
+      "description": "Token of the tunnel, from the Cloudflare dashboard. The install command that Cloudflare\nshows for the tunnel ends with it; you can paste the whole command. Anyone who has the\ntoken can run the tunnel, so treat it as a password.",
+      "$ref": "#/$defs/Secret"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "token"
+  ],
+  "$defs": {
+    "Secret": {
+      "type": "string",
+      "writeOnly": true
+    }
+  }
+}

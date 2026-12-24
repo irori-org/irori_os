@@ -29,7 +29,7 @@ crate in-process through the `Protocol` trait. From the UI they look the same.
 flowchart LR
     manifest["irori-extension.toml"] --> info["[extension]<br/>id · name · version · irori"]
     manifest --> contributes["[contributes]"]
-    manifest --> permissions["[permissions]<br/>lan · bluetooth · network · serial · host_fs · host_shell · api"]
+    manifest --> permissions["[permissions]<br/>lan · bluetooth · network · serial · host_fs · host_shell · expose · api"]
     contributes --> protocol["protocol"]
     contributes --> automation["automation"]
     contributes --> app["app"]
@@ -246,6 +246,7 @@ increase on update needs approval again (D23).
 | `serial` | list of `/dev/…` paths, no repeats | These serial or USB devices, e.g. `/dev/ttyUSB0` |
 | `host_fs` | list of paths, no repeats | These files and folders. `$CONFIG` and `$DATA` (optionally `/sub/path`) are Irori's own folders; any absolute path (`/`, `/home/pi`) is outside them |
 | `host_shell` | bool | Running commands on the machine |
+| `expose` | bool | Making Irori reachable from the internet. The core runs such an extension only while an owner has a password (below) |
 | `api` | list of scopes, no repeats | Irori API access beyond its own devices: `registry:read`, `states:read`, `events:read`, `services:call`, `history:read` ([automations.md](automations.md) §B2) |
 
 **No permission is needed** for what every protocol extension does: creating and updating its own
@@ -261,6 +262,15 @@ the prompt says it in plain words with the rest.
 **Full access.** `host_shell = true`, or any `host_fs` path outside `$CONFIG` and `$DATA`, means
 the extension can do anything on the machine. The UI and CLI must say that in those words, and
 only the owner can approve it. A terminal app is honest about what it is instead of hiding it.
+
+**Reachable from the internet.** `expose = true` is a promise from the extension and a rule for
+the core, which enforces it. While no owner of the home has a password, the core does not start the
+extension's program: its status is `waiting`, with the reason. When the last such password goes, the
+core stops the program and everything it started, as if the extension were turned off. The program gets
+`IRORI_URL`, Irori's address on this machine (`http://127.0.0.1:8480`). While one runs, the server
+believes the visitor's address in Cloudflare's headers, from a request that comes from this machine
+([config.md](config.md) §3.5). Irori 1.10.0 is the first that knows `expose`, so a manifest that has it
+says `irori = ">=1.10.0"`.
 
 **Enforcement.** API scopes are enforced on every engine request over the wire
 ([automations.md](automations.md) §B2) and by the shell's bridge for app pages (§B4). `lan`, `bluetooth`,

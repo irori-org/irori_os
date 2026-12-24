@@ -10,11 +10,11 @@ use axum::{Extension, Json};
 use irori_types::{AreaId, HomeSettings, Location, Name, Role, TimeZoneName, User, UserId};
 use serde::{Deserialize, Serialize};
 
-use super::client::Client;
 use super::auth::{
-    Actor, NEEDS_PASSWORD, check_current, edit_failed, fingerprint, password_hash,
-    session_cookie, token_of,
+    Actor, NEEDS_PASSWORD, check_current, edit_failed, fingerprint, password_hash, session_cookie,
+    token_of,
 };
+use super::client::Client;
 use super::trail::Trail;
 use super::{AppState, refused};
 use crate::config::{People, Refused};

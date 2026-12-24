@@ -605,6 +605,10 @@
           "description": "Bluetooth devices near the machine, through its Bluetooth adapter: scanning for them,\nand connecting to them.",
           "type": "boolean"
         },
+        "expose": {
+          "description": "Make Irori reachable from the internet, such as through a tunnel. The core runs such an\nextension only while an owner of the home has a password.",
+          "type": "boolean"
+        },
         "host_fs": {
           "description": "Files and folders on the machine. `$CONFIG` and `$DATA` are Irori's own folders; any\nother path means full access to this machine.",
           "type": "array",

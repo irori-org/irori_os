@@ -13128,8 +13128,16 @@ mod tests {
             assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
         }
         let owner = Some(serde_json::json!({ "name": "Eve", "password": "correct horse" }));
-        let (status, _) =
-            from_outside(&app, "POST", "/api/setup", "203.0.113.9", "https", None, owner).await?;
+        let (status, _) = from_outside(
+            &app,
+            "POST",
+            "/api/setup",
+            "203.0.113.9",
+            "https",
+            None,
+            owner,
+        )
+        .await?;
         assert_eq!(status, StatusCode::FORBIDDEN);
         // At home it goes on as it was.
         let (status, _, _) = ask(&app, "GET", "/api/home", None, None, false).await?;
@@ -13143,28 +13151,58 @@ mod tests {
         let (app, _, _host) = exposed_home(&server).await?;
         let sign_in = |scheme| {
             let right = password_of_nico("correct horse");
-            from_outside(&app, "POST", "/api/session", "203.0.113.9", scheme, None, right)
+            from_outside(
+                &app,
+                "POST",
+                "/api/session",
+                "203.0.113.9",
+                scheme,
+                None,
+                right,
+            )
         };
         let (status, headers) = sign_in("https").await?;
         assert_eq!(status, StatusCode::OK);
         let set = headers["set-cookie"].to_str()?;
         assert!(set.contains("; Secure"), "{set}");
         let cookie = set.split(';').next();
-        let (status, _) =
-            from_outside(&app, "GET", "/api/home", "203.0.113.9", "https", cookie, None).await?;
+        let (status, _) = from_outside(
+            &app,
+            "GET",
+            "/api/home",
+            "203.0.113.9",
+            "https",
+            cookie,
+            None,
+        )
+        .await?;
         assert_eq!(status, StatusCode::OK);
         // Signing out has to name the same cookie the same way, or the browser keeps it.
-        let (_, headers) =
-            from_outside(&app, "DELETE", "/api/session", "203.0.113.9", "https", cookie, None)
-                .await?;
+        let (_, headers) = from_outside(
+            &app,
+            "DELETE",
+            "/api/session",
+            "203.0.113.9",
+            "https",
+            cookie,
+            None,
+        )
+        .await?;
         assert!(headers["set-cookie"].to_str()?.contains("; Secure"));
 
         let (status, headers) = sign_in("http").await?;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!(!headers.contains_key("set-cookie"));
-        let (status, headers) =
-            from_outside(&app, "GET", "/devices?room=hall", "203.0.113.9", "http", None, None)
-                .await?;
+        let (status, headers) = from_outside(
+            &app,
+            "GET",
+            "/devices?room=hall",
+            "203.0.113.9",
+            "http",
+            None,
+            None,
+        )
+        .await?;
         assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
         assert_eq!(
             headers["location"].to_str()?,
@@ -13175,9 +13213,15 @@ mod tests {
         let request = Request::post("/api/session")
             .header(UI_HEADER, "1")
             .header("content-type", "application/json")
-            .body(Body::from(serde_json::to_vec(&password_of_nico("correct horse"))?))?;
+            .body(Body::from(serde_json::to_vec(&password_of_nico(
+                "correct horse",
+            ))?))?;
         let response = app.clone().oneshot(request).await?;
-        assert!(!response.headers()["set-cookie"].to_str()?.contains("Secure"));
+        assert!(
+            !response.headers()["set-cookie"]
+                .to_str()?
+                .contains("Secure")
+        );
         Ok(())
     }
 
@@ -13229,7 +13273,13 @@ mod tests {
         let body = Some(serde_json::json!({ "password": "correct horse" }));
         let cookie = Some(cookie.as_str());
         let (status, _) = from_outside(
-            &app, "POST", "/api/terminal", "203.0.113.9", "https", cookie, body.clone(),
+            &app,
+            "POST",
+            "/api/terminal",
+            "203.0.113.9",
+            "https",
+            cookie,
+            body.clone(),
         )
         .await?;
         assert_eq!(status, StatusCode::FORBIDDEN);

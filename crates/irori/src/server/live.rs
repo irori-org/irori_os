@@ -153,8 +153,7 @@ const PEOPLE_EVERY: Duration = Duration::from_secs(3);
 
 /// When to ping next. The first is due a while after the socket opens, not at once.
 pub(super) fn pings() -> tokio::time::Interval {
-    let mut pings =
-        tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
     pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     pings
 }

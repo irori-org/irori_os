@@ -2093,6 +2093,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "irori-protocol-cloudflared"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "irori-cloud",
+ "irori-node-runtime",
+ "irori-protocol",
+ "irori-types",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "irori-protocol-demo"
 version = "0.0.0"
 dependencies = [
@@ -5387,6 +5406,7 @@ dependencies = [
  "irori-protocol-airgradient",
  "irori-protocol-bambu",
  "irori-protocol-cast",
+ "irori-protocol-cloudflared",
  "irori-protocol-echonet",
  "irori-protocol-homeassistant",
  "irori-protocol-matter",
