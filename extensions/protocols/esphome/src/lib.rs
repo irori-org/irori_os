@@ -12,6 +12,8 @@
 
 mod bluetooth;
 #[cfg(test)]
+mod demo;
+#[cfg(test)]
 mod fake_device;
 mod map;
 mod network;

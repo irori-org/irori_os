@@ -1,0 +1,131 @@
+{
+  "devices": [
+    {
+      "manufacturer": "Google",
+      "model": "Google Nest Mini",
+      "name": "Kitchen speaker",
+      "sw_version": "1",
+      "unique_id": "00000000000000000000000000000001"
+    },
+    {
+      "manufacturer": "Google",
+      "model": "Google Nest Hub",
+      "name": "Dining room display",
+      "sw_version": "1",
+      "unique_id": "00000000000000000000000000000002"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "device_class": "speaker",
+        "kind": "media_player",
+        "mute": true,
+        "play_media": true,
+        "queue": true,
+        "seek": true,
+        "turn_off": true,
+        "turn_on": false,
+        "volume": true
+      },
+      "device_unique_id": "00000000000000000000000000000001",
+      "unique_id": "media:00000000000000000000000000000001"
+    },
+    {
+      "capabilities": {
+        "device_class": "tv",
+        "kind": "media_player",
+        "mute": true,
+        "play_media": true,
+        "queue": true,
+        "seek": true,
+        "turn_off": true,
+        "turn_on": true,
+        "volume": true
+      },
+      "device_unique_id": "00000000000000000000000000000002",
+      "unique_id": "media:00000000000000000000000000000002"
+    }
+  ],
+  "networks": [
+    {
+      "detail": "Wi-Fi and wired receivers",
+      "links": [
+        {
+          "detail": "Not asked for its Wi-Fi signal yet",
+          "from": "cast-00000000000000000000000000000001",
+          "medium": "wifi",
+          "to": "wifi"
+        },
+        {
+          "detail": "Not asked for its Wi-Fi signal yet",
+          "from": "cast-00000000000000000000000000000002",
+          "medium": "wifi",
+          "to": "wifi"
+        },
+        {
+          "from": "wifi",
+          "medium": "ip",
+          "to": "irori"
+        }
+      ],
+      "name": "Google Cast",
+      "nodes": [
+        {
+          "id": "irori",
+          "name": "Irori",
+          "role": "controller"
+        },
+        {
+          "detail": "Google Nest Mini",
+          "device_unique_id": "00000000000000000000000000000001",
+          "id": "cast-00000000000000000000000000000001",
+          "medium": "wifi",
+          "name": "Kitchen speaker",
+          "role": "device"
+        },
+        {
+          "detail": "Google Nest Hub",
+          "device_unique_id": "00000000000000000000000000000002",
+          "id": "cast-00000000000000000000000000000002",
+          "medium": "wifi",
+          "name": "Dining room display",
+          "role": "device"
+        },
+        {
+          "detail": "The home's Wi-Fi",
+          "id": "wifi",
+          "medium": "wifi",
+          "name": "Wi-Fi",
+          "role": "access_point"
+        }
+      ]
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "app": "Radio",
+        "content_type": "video",
+        "kind": "media_player",
+        "muted": false,
+        "position": 1.0,
+        "state": "playing",
+        "title": "Morning jazz",
+        "volume": 35
+      },
+      "unique_id": "media:00000000000000000000000000000001"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "media_player",
+        "muted": false,
+        "state": "idle",
+        "volume": 20
+      },
+      "unique_id": "media:00000000000000000000000000000002"
+    }
+  ]
+}

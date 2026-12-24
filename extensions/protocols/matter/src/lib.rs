@@ -13,6 +13,8 @@
 //! backoff brings it back (`docs/specs/protocols.md` §3), as with Zigbee.
 
 mod client;
+#[cfg(test)]
+mod demo;
 mod map;
 mod model;
 mod network;
@@ -133,7 +135,7 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
         connection = connect_patiently(&url) => match connection {
             Ok(connection) => {
                 let exit = async { Ended::ServerExited(spawned.child.wait().await) };
-                drive(connection, &settings, &mut ctx, exit).await
+                drive(connection, &settings, &mut ctx, network::listen_for_border_routers, exit).await
             }
             Err(why) => Ended::Failed(why),
         },
@@ -195,11 +197,13 @@ enum Done {
 }
 
 /// Listens, then keeps Irori up to date with the server until told to stop, the connection
-/// ends, or `exit` (the server's process ending) resolves.
+/// ends, or `exit` (the server's process ending) resolves. `listen` starts to listen for Thread
+/// border routers.
 async fn drive(
     connection: Connection,
     settings: &Settings,
     ctx: &mut ProtocolContext,
+    listen: impl FnOnce() -> network::Listening,
     exit: impl Future<Output = Ended>,
 ) -> Ended {
     let Connection {
@@ -228,7 +232,7 @@ async fn drive(
     ctx.set_available_actions(vec![ADD_DEVICE.to_owned()]).await;
 
     let (done_tx, mut done) = mpsc::channel(8);
-    let (mut routers, listening) = network::listen_for_border_routers();
+    let (mut routers, listening) = listen();
     let mut update_check = tokio::time::interval_at(
         tokio::time::Instant::now() + FIRST_UPDATE_CHECK,
         UPDATE_CHECK_EVERY,
@@ -1387,7 +1391,14 @@ mod tests {
         let told = record(std::mem::replace(&mut host.ops, mpsc::channel(1).1));
         let connection = client::connect(&server.url).await.expect("connects");
         let driving = tokio::spawn(async move {
-            drive(connection, &settings, &mut ctx, std::future::pending()).await
+            drive(
+                connection,
+                &settings,
+                &mut ctx,
+                network::hear_nothing,
+                std::future::pending(),
+            )
+            .await
         });
         Running {
             server,

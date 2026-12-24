@@ -110,6 +110,7 @@ crates/        irori-types, irori-core, irori-protocol, irori-rules, irori-recor
 extensions/    first-party extensions: automations, demo, and protocols/{airgradient, bambu,
                cast, echonet, esphome, homeassistant, matter, mqtt, onvif, switchbot, tplink,
                tuya, zigbee}
+demo/          the web UI with its server faked in the browser (`cargo xtask demo`)
 extras/        irori-assist (providers and prompts; the control plane is in the default build, weights are not)
 xtask/         repository automation (`cargo xtask …`)
 ```

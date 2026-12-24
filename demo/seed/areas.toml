@@ -1,0 +1,34 @@
+# The rooms of the demo home. The Demo extension suggests a room for each device by name.
+
+[floors.ground]
+name = "Ground floor"
+level = 0
+
+[areas.living_room]
+name = "Living room"
+floor = "ground"
+
+[areas.dining_room]
+name = "Dining room"
+floor = "ground"
+
+[areas.kitchen]
+name = "Kitchen"
+floor = "ground"
+
+[areas.foyer]
+name = "Foyer"
+floor = "ground"
+
+[areas.garage]
+name = "Garage"
+floor = "ground"
+
+[areas.approach]
+name = "Approach"
+
+[areas.garden]
+name = "Garden"
+
+[areas.basement]
+name = "Basement"

@@ -1,0 +1,346 @@
+{
+  "devices": [
+    {
+      "hw_version": "1.0",
+      "manufacturer": "TP-Link",
+      "model": "PP1",
+      "name": "Heated blanket",
+      "sw_version": "1.0.0",
+      "unique_id": "02-00-00-00-00-01"
+    },
+    {
+      "hw_version": "1.0",
+      "manufacturer": "TP-Link",
+      "model": "PS4",
+      "name": "Power strip",
+      "sw_version": "1.0.0",
+      "unique_id": "02-00-00-00-00-03"
+    },
+    {
+      "hw_version": "1.0",
+      "manufacturer": "TP-Link",
+      "model": "PS4",
+      "name": "Printer socket",
+      "sw_version": "1.0.0",
+      "unique_id": "02-00-00-00-00-03-outlet1",
+      "via_device_unique_id": "02-00-00-00-00-03"
+    },
+    {
+      "hw_version": "1.0",
+      "manufacturer": "TP-Link",
+      "model": "PS4",
+      "name": "Router",
+      "sw_version": "1.0.0",
+      "unique_id": "02-00-00-00-00-03-outlet2",
+      "via_device_unique_id": "02-00-00-00-00-03"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "device_class": "outlet",
+        "kind": "switch"
+      },
+      "device_unique_id": "02-00-00-00-00-01",
+      "unique_id": "02-00-00-00-00-01-switch"
+    },
+    {
+      "capabilities": {
+        "device_class": "power",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "W",
+        "value_type": "number"
+      },
+      "device_unique_id": "02-00-00-00-00-01",
+      "name": "Power",
+      "unique_id": "02-00-00-00-00-01-power"
+    },
+    {
+      "capabilities": {
+        "device_class": "voltage",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "V",
+        "value_type": "number"
+      },
+      "device_unique_id": "02-00-00-00-00-01",
+      "name": "Voltage",
+      "unique_id": "02-00-00-00-00-01-voltage"
+    },
+    {
+      "capabilities": {
+        "device_class": "current",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "A",
+        "value_type": "number"
+      },
+      "device_unique_id": "02-00-00-00-00-01",
+      "name": "Current",
+      "unique_id": "02-00-00-00-00-01-current"
+    },
+    {
+      "capabilities": {
+        "device_class": "energy",
+        "kind": "sensor",
+        "state_class": "total_increasing",
+        "unit": "kWh",
+        "value_type": "number"
+      },
+      "device_unique_id": "02-00-00-00-00-01",
+      "name": "Energy today",
+      "unique_id": "02-00-00-00-00-01-energy_today"
+    },
+    {
+      "capabilities": {
+        "device_class": "energy",
+        "kind": "sensor",
+        "state_class": "total_increasing",
+        "unit": "kWh",
+        "value_type": "number"
+      },
+      "device_unique_id": "02-00-00-00-00-01",
+      "name": "Total energy",
+      "unique_id": "02-00-00-00-00-01-energy_total"
+    },
+    {
+      "capabilities": {
+        "kind": "switch"
+      },
+      "device_unique_id": "02-00-00-00-00-01",
+      "entity_category": "config",
+      "name": "LED",
+      "unique_id": "02-00-00-00-00-01-led"
+    },
+    {
+      "capabilities": {
+        "device_class": "signal_strength",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "dBm",
+        "value_type": "number"
+      },
+      "device_unique_id": "02-00-00-00-00-01",
+      "entity_category": "diagnostic",
+      "name": "Signal strength",
+      "unique_id": "02-00-00-00-00-01-signal"
+    },
+    {
+      "capabilities": {
+        "kind": "switch"
+      },
+      "device_unique_id": "02-00-00-00-00-03",
+      "entity_category": "config",
+      "name": "LED",
+      "unique_id": "02-00-00-00-00-03-led"
+    },
+    {
+      "capabilities": {
+        "device_class": "signal_strength",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "dBm",
+        "value_type": "number"
+      },
+      "device_unique_id": "02-00-00-00-00-03",
+      "entity_category": "diagnostic",
+      "name": "Signal strength",
+      "unique_id": "02-00-00-00-00-03-signal"
+    },
+    {
+      "capabilities": {
+        "device_class": "outlet",
+        "kind": "switch"
+      },
+      "device_unique_id": "02-00-00-00-00-03-outlet1",
+      "unique_id": "02-00-00-00-00-03-outlet1-switch"
+    },
+    {
+      "capabilities": {
+        "device_class": "power",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "W",
+        "value_type": "number"
+      },
+      "device_unique_id": "02-00-00-00-00-03-outlet1",
+      "name": "Power",
+      "unique_id": "02-00-00-00-00-03-outlet1-power"
+    },
+    {
+      "capabilities": {
+        "device_class": "energy",
+        "kind": "sensor",
+        "state_class": "total_increasing",
+        "unit": "kWh",
+        "value_type": "number"
+      },
+      "device_unique_id": "02-00-00-00-00-03-outlet1",
+      "name": "Energy today",
+      "unique_id": "02-00-00-00-00-03-outlet1-energy_today"
+    },
+    {
+      "capabilities": {
+        "device_class": "outlet",
+        "kind": "switch"
+      },
+      "device_unique_id": "02-00-00-00-00-03-outlet2",
+      "unique_id": "02-00-00-00-00-03-outlet2-switch"
+    },
+    {
+      "capabilities": {
+        "device_class": "power",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "W",
+        "value_type": "number"
+      },
+      "device_unique_id": "02-00-00-00-00-03-outlet2",
+      "name": "Power",
+      "unique_id": "02-00-00-00-00-03-outlet2-power"
+    },
+    {
+      "capabilities": {
+        "device_class": "energy",
+        "kind": "sensor",
+        "state_class": "total_increasing",
+        "unit": "kWh",
+        "value_type": "number"
+      },
+      "device_unique_id": "02-00-00-00-00-03-outlet2",
+      "name": "Energy today",
+      "unique_id": "02-00-00-00-00-03-outlet2-energy_today"
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 0.412
+      },
+      "unique_id": "02-00-00-00-00-01-current"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 1.5
+      },
+      "unique_id": "02-00-00-00-00-01-energy_today"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 300.0
+      },
+      "unique_id": "02-00-00-00-00-01-energy_total"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "switch",
+        "on": true
+      },
+      "unique_id": "02-00-00-00-00-01-led"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 80.5
+      },
+      "unique_id": "02-00-00-00-00-01-power"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": -48.0
+      },
+      "unique_id": "02-00-00-00-00-01-signal"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "switch",
+        "on": true
+      },
+      "unique_id": "02-00-00-00-00-01-switch"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 241.2
+      },
+      "unique_id": "02-00-00-00-00-01-voltage"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "switch",
+        "on": true
+      },
+      "unique_id": "02-00-00-00-00-03-led"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 0.4
+      },
+      "unique_id": "02-00-00-00-00-03-outlet1-energy_today"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 0.0
+      },
+      "unique_id": "02-00-00-00-00-03-outlet1-power"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "switch",
+        "on": false
+      },
+      "unique_id": "02-00-00-00-00-03-outlet1-switch"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 0.4
+      },
+      "unique_id": "02-00-00-00-00-03-outlet2-energy_today"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 11.4
+      },
+      "unique_id": "02-00-00-00-00-03-outlet2-power"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "switch",
+        "on": true
+      },
+      "unique_id": "02-00-00-00-00-03-outlet2-switch"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": -61.0
+      },
+      "unique_id": "02-00-00-00-00-03-signal"
+    }
+  ]
+}

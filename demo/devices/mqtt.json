@@ -1,0 +1,79 @@
+{
+  "devices": [
+    {
+      "manufacturer": "Tasmota",
+      "model": "Smart plug",
+      "name": "Washing machine plug",
+      "unique_id": "demo-tasmota"
+    },
+    {
+      "manufacturer": "Tasmota",
+      "model": "Temperature probe",
+      "name": "Aquarium thermometer",
+      "unique_id": "demo-probe"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "device_class": "outlet",
+        "kind": "switch"
+      },
+      "device_unique_id": "demo-tasmota",
+      "suggested_object_id": "relay",
+      "unique_id": "demo-tasmota-relay"
+    },
+    {
+      "capabilities": {
+        "device_class": "power",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "W",
+        "value_type": "number"
+      },
+      "device_unique_id": "demo-tasmota",
+      "name": "Power",
+      "suggested_object_id": "power",
+      "unique_id": "demo-tasmota-power"
+    },
+    {
+      "capabilities": {
+        "device_class": "temperature",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "°C",
+        "value_type": "number"
+      },
+      "device_unique_id": "demo-probe",
+      "name": "Temperature",
+      "suggested_object_id": "temperature",
+      "unique_id": "demo-probe-temperature"
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 24.6
+      },
+      "unique_id": "demo-probe-temperature"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 412.0
+      },
+      "unique_id": "demo-tasmota-power"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "switch",
+        "on": true
+      },
+      "unique_id": "demo-tasmota-relay"
+    }
+  ]
+}

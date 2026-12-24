@@ -25,6 +25,7 @@ pub struct Outlet {
     pub name: &'static str,
     pub on: bool,
     pub position: u64,
+    pub power_mw: u64,
 }
 
 /// A switch the device was sent, whether or not it took it.
@@ -97,12 +98,14 @@ pub async fn start(kind: Kind, auth: AuthHash) -> Fake {
                 name: "Desk Lamp ",
                 on: true,
                 position: 2,
+                power_mw: 2_900_000,
             },
             Outlet {
                 id: "8022BBBB",
                 name: "",
                 on: false,
                 position: 1,
+                power_mw: 2_900_000,
             },
         ],
         expire_next: false,
@@ -437,9 +440,12 @@ fn answer(
         }
         // An outlet here meters through `get_energy_usage` only.
         (Kind::Strip, Some(_), "get_energy_usage") if state.outlet_meter_misses > 0 => Err(-1),
-        (Kind::Strip, Some(_), "get_energy_usage") => Ok(json!({
-            "today_energy": 400, "current_power": 2_900_000
-        })),
+        (Kind::Strip, Some(child), "get_energy_usage") => {
+            let outlet = state.outlets.iter().find(|outlet| outlet.id == child);
+            Ok(json!({
+                "today_energy": 400, "current_power": outlet.map(|outlet| outlet.power_mw)
+            }))
+        }
         _ => Err(-1),
     }
 }

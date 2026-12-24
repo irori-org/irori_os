@@ -11,6 +11,8 @@ mod session;
 pub mod settings;
 
 #[cfg(test)]
+mod demo;
+#[cfg(test)]
 mod fake;
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,282 @@
+{
+  "devices": [
+    {
+      "manufacturer": "SwitchBot",
+      "model": "Hub Mini",
+      "name": "SwitchBot hub",
+      "unique_id": "AABBCCDDEE01"
+    },
+    {
+      "manufacturer": "SwitchBot",
+      "model": "Meter",
+      "name": "Pantry meter",
+      "sw_version": "V2.1",
+      "unique_id": "AABBCCDDEE02",
+      "via_device_unique_id": "AABBCCDDEE01"
+    },
+    {
+      "manufacturer": "SwitchBot",
+      "model": "Curtain 3",
+      "name": "Living room curtain",
+      "unique_id": "AABBCCDDEE03",
+      "via_device_unique_id": "AABBCCDDEE01"
+    },
+    {
+      "manufacturer": "SwitchBot",
+      "model": "K10+",
+      "name": "Robot vacuum",
+      "unique_id": "AABBCCDDEE04",
+      "via_device_unique_id": "AABBCCDDEE01"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "device_class": "temperature",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "°C",
+        "value_type": "number"
+      },
+      "device_unique_id": "AABBCCDDEE02",
+      "name": "Temperature",
+      "unique_id": "AABBCCDDEE02:temperature"
+    },
+    {
+      "capabilities": {
+        "device_class": "humidity",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "%",
+        "value_type": "number"
+      },
+      "device_unique_id": "AABBCCDDEE02",
+      "name": "Humidity",
+      "unique_id": "AABBCCDDEE02:humidity"
+    },
+    {
+      "capabilities": {
+        "device_class": "battery",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "%",
+        "value_type": "number"
+      },
+      "device_unique_id": "AABBCCDDEE02",
+      "entity_category": "diagnostic",
+      "name": "Battery",
+      "unique_id": "AABBCCDDEE02:battery"
+    },
+    {
+      "capabilities": {
+        "device_class": "curtain",
+        "kind": "cover",
+        "position": true,
+        "stop": true,
+        "tilt": false
+      },
+      "device_unique_id": "AABBCCDDEE03",
+      "unique_id": "AABBCCDDEE03:main"
+    },
+    {
+      "capabilities": {
+        "device_class": "problem",
+        "kind": "binary_sensor"
+      },
+      "device_unique_id": "AABBCCDDEE03",
+      "entity_category": "diagnostic",
+      "name": "Calibration",
+      "unique_id": "AABBCCDDEE03:calibration"
+    },
+    {
+      "capabilities": {
+        "device_class": "battery",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "%",
+        "value_type": "number"
+      },
+      "device_unique_id": "AABBCCDDEE03",
+      "entity_category": "diagnostic",
+      "name": "Battery",
+      "unique_id": "AABBCCDDEE03:battery"
+    },
+    {
+      "capabilities": {
+        "clean_spot": false,
+        "fan_speeds": [
+          "quiet",
+          "standard",
+          "strong",
+          "max"
+        ],
+        "kind": "vacuum",
+        "locate": false,
+        "pause": false,
+        "return_home": true,
+        "start": true,
+        "stop": true
+      },
+      "device_unique_id": "AABBCCDDEE04",
+      "unique_id": "AABBCCDDEE04:main"
+    },
+    {
+      "capabilities": {
+        "device_class": "battery",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "%",
+        "value_type": "number"
+      },
+      "device_unique_id": "AABBCCDDEE04",
+      "entity_category": "diagnostic",
+      "name": "Battery",
+      "unique_id": "AABBCCDDEE04:battery"
+    }
+  ],
+  "networks": [
+    {
+      "detail": "Through SwitchBot's cloud",
+      "links": [
+        {
+          "from": "cloud",
+          "medium": "internet",
+          "to": "irori"
+        },
+        {
+          "from": "AABBCCDDEE01",
+          "medium": "internet",
+          "to": "cloud"
+        },
+        {
+          "from": "AABBCCDDEE02",
+          "medium": "bluetooth",
+          "to": "AABBCCDDEE01"
+        },
+        {
+          "from": "AABBCCDDEE03",
+          "medium": "bluetooth",
+          "to": "AABBCCDDEE01"
+        },
+        {
+          "from": "AABBCCDDEE04",
+          "medium": "bluetooth",
+          "to": "AABBCCDDEE01"
+        }
+      ],
+      "name": "SwitchBot",
+      "nodes": [
+        {
+          "id": "irori",
+          "name": "Irori",
+          "role": "controller"
+        },
+        {
+          "id": "cloud",
+          "medium": "internet",
+          "name": "SwitchBot cloud",
+          "role": "cloud"
+        },
+        {
+          "detail": "Hub Mini",
+          "device_unique_id": "AABBCCDDEE01",
+          "id": "AABBCCDDEE01",
+          "medium": "wifi",
+          "name": "SwitchBot hub",
+          "role": "device"
+        },
+        {
+          "detail": "Meter",
+          "device_unique_id": "AABBCCDDEE02",
+          "id": "AABBCCDDEE02",
+          "medium": "bluetooth",
+          "name": "Pantry meter",
+          "role": "device"
+        },
+        {
+          "detail": "Curtain3",
+          "device_unique_id": "AABBCCDDEE03",
+          "id": "AABBCCDDEE03",
+          "medium": "bluetooth",
+          "name": "Living room curtain",
+          "role": "device"
+        },
+        {
+          "detail": "K10+",
+          "device_unique_id": "AABBCCDDEE04",
+          "id": "AABBCCDDEE04",
+          "medium": "bluetooth",
+          "name": "Robot vacuum",
+          "role": "device"
+        }
+      ]
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 90.0
+      },
+      "unique_id": "AABBCCDDEE02:battery"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 52.0
+      },
+      "unique_id": "AABBCCDDEE02:humidity"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 18.5
+      },
+      "unique_id": "AABBCCDDEE02:temperature"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 74.0
+      },
+      "unique_id": "AABBCCDDEE03:battery"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "binary_sensor",
+        "on": false
+      },
+      "unique_id": "AABBCCDDEE03:calibration"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "cover",
+        "position": 100,
+        "state": "open"
+      },
+      "unique_id": "AABBCCDDEE03:main"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 100.0
+      },
+      "unique_id": "AABBCCDDEE04:battery"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "activity": "docked",
+        "kind": "vacuum"
+      },
+      "unique_id": "AABBCCDDEE04:main"
+    }
+  ]
+}

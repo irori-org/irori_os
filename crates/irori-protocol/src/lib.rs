@@ -24,15 +24,19 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 pub use irori_types as types;
 
+// Extensions and engines are processes, which a page in a browser has none of.
+#[cfg(not(target_family = "wasm"))]
 pub mod engine;
 pub mod history;
 pub mod home;
 pub mod live;
+#[cfg(not(target_family = "wasm"))]
 mod process;
 pub mod talk;
 pub use bytes::Bytes;
 pub use history::{IncomingHistory, Past, PastAsk, PastChange, PastHour};
 pub use live::{IncomingLive, LiveChunk, LiveClosed, LiveFeed, Sent};
+#[cfg(not(target_family = "wasm"))]
 pub use process::{
     ExtProcess, FromExt, MAX_LINE, ProcessGroup, ToExt, WireCommand, schemas, serve, spawn,
 };

@@ -7,6 +7,16 @@
 </h1>
 
 <p align="center">
+  <a href="https://try.irori-org.workers.dev"><img src="assets/try-irori.svg" alt="Try Irori in your browser" width="300"></a>
+</p>
+
+<p align="center">
+  Explore a simulated home: switch its devices, open its dashboard, ask its assistant.
+  <br>
+  Nothing to install and no account.
+</p>
+
+<p align="center">
   <a href="INSPIRATION.md"><b>Why and what</b></a> ·
   <a href="ROADMAP.md"><b>How and when</b></a> ·
   <a href="docs/guide.md"><b>Guide</b></a> ·

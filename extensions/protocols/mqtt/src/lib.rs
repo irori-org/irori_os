@@ -7,6 +7,8 @@
 //! `zigbee` protocol, which uses it against its own embedded broker.
 
 mod broker;
+#[cfg(test)]
+mod demo;
 pub mod settings;
 
 use std::collections::{BTreeMap, BTreeSet};

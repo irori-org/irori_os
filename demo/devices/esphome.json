@@ -1,0 +1,155 @@
+{
+  "devices": [
+    {
+      "manufacturer": "Espressif",
+      "model": "esp32",
+      "name": "Desk node",
+      "sw_version": "2026.8.2",
+      "unique_id": "AA:BB:CC:DD:EE:FF"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "brightness": true,
+        "color_temp_kelvin": {
+          "max": 6536,
+          "min": 2000
+        },
+        "kind": "light",
+        "rgb": false
+      },
+      "device_unique_id": "AA:BB:CC:DD:EE:FF",
+      "name": "Desk lamp",
+      "unique_id": "AA:BB:CC:DD:EE:FF-light-11"
+    },
+    {
+      "capabilities": {
+        "device_class": "outlet",
+        "kind": "switch"
+      },
+      "device_unique_id": "AA:BB:CC:DD:EE:FF",
+      "name": "Fan plug",
+      "unique_id": "AA:BB:CC:DD:EE:FF-switch-22"
+    },
+    {
+      "capabilities": {
+        "device_class": "temperature",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "°C",
+        "value_type": "number"
+      },
+      "device_unique_id": "AA:BB:CC:DD:EE:FF",
+      "name": "Room temperature",
+      "unique_id": "AA:BB:CC:DD:EE:FF-sensor-33"
+    },
+    {
+      "capabilities": {
+        "device_class": "motion",
+        "kind": "binary_sensor"
+      },
+      "device_unique_id": "AA:BB:CC:DD:EE:FF",
+      "name": "Hallway motion",
+      "unique_id": "AA:BB:CC:DD:EE:FF-binary_sensor-44"
+    },
+    {
+      "capabilities": {
+        "kind": "number",
+        "max": 600.0,
+        "min": 5.0,
+        "step": 5.0,
+        "unit": "s"
+      },
+      "device_unique_id": "AA:BB:CC:DD:EE:FF",
+      "entity_category": "config",
+      "name": "Motion timeout",
+      "unique_id": "AA:BB:CC:DD:EE:FF-number-66"
+    }
+  ],
+  "networks": [
+    {
+      "detail": "Wi-Fi, native API",
+      "links": [
+        {
+          "from": "wifi",
+          "medium": "ip",
+          "to": "irori"
+        },
+        {
+          "from": "device:AA:BB:CC:DD:EE:FF",
+          "medium": "wifi",
+          "to": "wifi"
+        }
+      ],
+      "name": "ESPHome",
+      "nodes": [
+        {
+          "id": "irori",
+          "name": "Irori",
+          "role": "controller"
+        },
+        {
+          "detail": "The home's Wi-Fi",
+          "id": "wifi",
+          "medium": "wifi",
+          "name": "Wi-Fi",
+          "role": "access_point"
+        },
+        {
+          "detail": "esp32",
+          "device_unique_id": "AA:BB:CC:DD:EE:FF",
+          "id": "device:AA:BB:CC:DD:EE:FF",
+          "medium": "wifi",
+          "name": "Desk node",
+          "role": "device"
+        }
+      ]
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "kind": "binary_sensor",
+        "on": true
+      },
+      "unique_id": "AA:BB:CC:DD:EE:FF-binary_sensor-44"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "brightness": 128,
+        "color_mode": "color_temp",
+        "color_temp_kelvin": 2703,
+        "kind": "light",
+        "on": false
+      },
+      "unique_id": "AA:BB:CC:DD:EE:FF-light-11"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "number",
+        "value": 60.0
+      },
+      "unique_id": "AA:BB:CC:DD:EE:FF-number-66"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 21.5
+      },
+      "unique_id": "AA:BB:CC:DD:EE:FF-sensor-33"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "switch",
+        "on": true
+      },
+      "unique_id": "AA:BB:CC:DD:EE:FF-switch-22"
+    }
+  ]
+}

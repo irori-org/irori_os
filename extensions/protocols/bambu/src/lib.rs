@@ -14,6 +14,8 @@ pub mod settings;
 mod status;
 
 #[cfg(test)]
+mod demo;
+#[cfg(test)]
 mod fake;
 #[cfg(test)]
 mod tests;

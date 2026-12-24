@@ -2145,6 +2145,12 @@
       /* The frame's own full height would push the chat off the bottom of the screen. */
       .studio.docked .dashboard-frame { min-height: 45vh; }
     }
+    /* On a phone the sidebar is a bar above the page. A frame as tall as the screen would then
+       end below it, and hide what a page keeps at its bottom edge: it takes what is left. */
+    @media (max-width: 720px) {
+      .shell:has(.app-frame) { min-height: 100dvh; }
+      main > .app-frame, main > .studio, .studio .app-frame { min-height: 0; }
+    }
     /* Questions to start a dashboard from. */
     .chat-start { margin: auto 0; display: grid; gap: 1rem; }
     .chat-start .chat-empty { margin: 0 1rem; }
