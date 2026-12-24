@@ -480,19 +480,22 @@ pub(crate) fn app_info(manifest: &ExtensionManifest) -> Option<AppInfo> {
 }
 
 /// Environment for the extension's process beyond `IRORI_EXTENSION_DATA`: the config directory,
-/// when its permissions name it.
+/// when its permissions name it, and Irori's own address, for one that makes it reachable from
+/// the internet.
 pub(crate) fn process_env(core: &Core, manifest: &ExtensionManifest) -> Vec<(String, PathBuf)> {
     let wants_config = manifest.permissions.host_fs.iter().any(|path| {
         let path = path.as_str();
         path == "$CONFIG" || path.starts_with("$CONFIG/")
     });
-    match core.config_dir() {
-        Some(dir) if wants_config => {
-            let dir = std::path::absolute(&dir).unwrap_or(dir);
-            vec![("IRORI_CONFIG_DIR".to_owned(), dir)]
-        }
-        _ => Vec::new(),
+    let mut env = Vec::new();
+    if let Some(dir) = core.config_dir().filter(|_| wants_config) {
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
+        env.push(("IRORI_CONFIG_DIR".to_owned(), dir));
     }
+    if let Some(url) = core.local_url().filter(|_| manifest.permissions.expose) {
+        env.push(("IRORI_URL".to_owned(), PathBuf::from(url)));
+    }
+    env
 }
 
 #[cfg(test)]

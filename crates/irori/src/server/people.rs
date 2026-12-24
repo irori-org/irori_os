@@ -10,8 +10,9 @@ use axum::{Extension, Json};
 use irori_types::{AreaId, HomeSettings, Location, Name, Role, TimeZoneName, User, UserId};
 use serde::{Deserialize, Serialize};
 
+use super::client::Client;
 use super::auth::{
-    Actor, Client, NEEDS_PASSWORD, check_current, edit_failed, fingerprint, password_hash,
+    Actor, NEEDS_PASSWORD, check_current, edit_failed, fingerprint, password_hash,
     session_cookie, token_of,
 };
 use super::trail::Trail;
@@ -258,7 +259,7 @@ impl std::fmt::Debug for UserEdit {
 pub async fn edit_user(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
-    Extension(Client(from)): Extension<Client>,
+    Extension(from): Extension<Client>,
     Extension(trail): Extension<Trail>,
     Path(id): Path<UserId>,
     headers: HeaderMap,
@@ -286,7 +287,7 @@ pub async fn edit_user(
     if own && ask.password.is_some() {
         let current = state.0.config.people().await.hashes.get(&id).cloned();
         if let Some(current) = current {
-            let trier = (Some(id.clone()), from);
+            let trier = from.trier(Some(id.clone()));
             if let Some(no) =
                 check_current(&state.0.auth, &trier, ask.current_password.clone(), current).await
             {

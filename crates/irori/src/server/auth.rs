@@ -29,6 +29,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use super::client::{self, Client, Trier};
 use super::trail::{self, Trail};
 use super::{AppState, UI_HEADER, refused, setup_code};
 use crate::config::{EditError, People, Refused};
@@ -47,21 +48,13 @@ const TRIES: u32 = 5;
 /// who mistyped five times is back in before they've found the config directory.
 const LOCKOUT: Duration = Duration::from_secs(30);
 
-/// The most people trying passwords that are kept count of at once. Far more than a home has
-/// people or devices; past it, new ones wait until old ones are forgotten.
+/// The most people trying passwords that are kept count of at once, at home and outside each.
+/// Far more than a home has people or devices; past it, new ones wait until old ones are
+/// forgotten.
 const MAX_TRIERS: usize = 1024;
 
 /// How long somebody who has stopped trying is remembered.
 const FORGET_AFTER: Duration = Duration::from_secs(10 * 60);
-
-/// Whose password is being tried, and from where. Counted together, so somebody guessing from
-/// one machine can't make the owner wait on another. A name that isn't anybody's is counted
-/// as nobody, so made-up names can't fill the count.
-pub type Trier = (Option<UserId>, Option<std::net::IpAddr>);
-
-/// Where a request came from, when the server knows. Put on every request by the guard.
-#[derive(Debug, Clone, Copy)]
-pub struct Client(pub Option<std::net::IpAddr>);
 
 /// Who a request is from, as far as Irori can tell. Put on every request the guard lets
 /// through, for the handlers that care who is asking.
@@ -558,10 +551,14 @@ impl Auth {
             tries.last = Instant::now();
             return Ok(());
         }
-        if attempts.len() >= MAX_TRIERS {
+        let full = |attempts: &HashMap<Trier, Attempts>| {
+            let alike = attempts.keys().filter(|other| other.outside == who.outside);
+            alike.count() >= MAX_TRIERS
+        };
+        if full(&attempts) {
             // Whoever has been quiet for long enough is forgotten to make room.
             attempts.retain(|_, tries| tries.last.elapsed() < FORGET_AFTER);
-            if attempts.len() >= MAX_TRIERS {
+            if full(&attempts) {
                 return Err(LOCKOUT);
             }
         }
@@ -628,11 +625,12 @@ pub fn over_tls(tls: bool) {
     OVER_TLS.store(tls, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn cookie(token: &str, life: Duration) -> HeaderValue {
+fn cookie(token: &str, life: Duration, outside: bool) -> HeaderValue {
     // `SameSite` keeps another site from borrowing it, and `HttpOnly` keeps the page's own
-    // scripts out. `Secure` when this server is https, so the browser never sends it in the
-    // clear; over plain http it can't be, or the browser wouldn't send it at all.
-    let secure = if OVER_TLS.load(std::sync::atomic::Ordering::Relaxed) {
+    // scripts out. `Secure` when this server is https, or the visitor reached it from outside
+    // through Cloudflare's, so the browser never sends it in the clear; over plain http it can't
+    // be, or the browser wouldn't send it at all.
+    let secure = if outside || cookies_over_tls() {
         "; Secure"
     } else {
         ""
@@ -646,7 +644,7 @@ fn cookie(token: &str, life: Duration) -> HeaderValue {
 
 /// The cookie that carries a new session.
 pub fn session_cookie(token: &str) -> HeaderValue {
-    cookie(token, SESSION_LIFE)
+    cookie(token, SESSION_LIFE, false)
 }
 
 /// Who a request is from: `None` when Irori is locked and it's nobody's.
@@ -714,6 +712,23 @@ fn turned_away(trail: &Trail, status: StatusCode, why: &str) -> Response {
 
 const PAGE_ONLY: &str = "a change needs the `x-irori-ui: 1` header, which only the page sends";
 
+const NOT_FROM_OUTSIDE: &str = "Irori does not answer from the internet until an owner of the \
+                                home has a password: open Irori at home and set one";
+
+/// Says in the log, at most once an hour, that the internet can reach a home nobody has locked.
+fn warn_open_to_the_internet() {
+    static SAID: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    if said.is_none_or(|at| at.elapsed() >= Duration::from_secs(60 * 60)) {
+        *said = Some(Instant::now());
+        tracing::warn!(
+            "Irori is reachable from the internet through Cloudflare, and no owner of the home \
+             has a password. Requests from outside are refused until one does: open Irori at \
+             home and set a password"
+        );
+    }
+}
+
 /// Whether the request carries the header only Irori's own page sends.
 fn ui_header(headers: &HeaderMap) -> bool {
     headers.get(UI_HEADER).is_some_and(|value| value == "1")
@@ -727,14 +742,39 @@ fn ui_header(headers: &HeaderMap) -> bool {
 async fn admit(state: &AppState, mut request: Request, next: Next, trail: &Trail) -> Response {
     let path = request.uri().path().to_owned();
     let people = setup_code::fresh(state, state.0.config.people().await).await;
-    let from = request
+    let peer = request
         .extensions()
         .get::<axum::extract::ConnectInfo<crate::tls::ClientAddr>>()
         .map(|info| info.0.0.ip());
-    trail.from(from);
+    let from = Client::of(request.headers(), peer, || state.0.core.exposed());
+    trail.from(from.ip);
     // Kept in step with whether there is an owner, whichever way a request goes.
     let owned = people.owned();
     state.0.setup_code.wanted(owned);
+    if from.outside {
+        // Nothing at all, the page included. The extension that opens the way in isn't run
+        // without an owner password; this is for a tunnel that something else runs.
+        if !owned {
+            warn_open_to_the_internet();
+            return turned_away(trail, StatusCode::FORBIDDEN, NOT_FROM_OUTSIDE);
+        }
+        if client::in_the_clear(request.headers()) {
+            let reading = matches!(*request.method(), Method::GET | Method::HEAD);
+            let there = client::over_https(request.headers(), request.uri().path_and_query());
+            return match there.filter(|_| reading) {
+                Some(there) => (
+                    StatusCode::TEMPORARY_REDIRECT,
+                    [(header::LOCATION, there)],
+                )
+                    .into_response(),
+                None => turned_away(
+                    trail,
+                    StatusCode::FORBIDDEN,
+                    "use https:// to reach Irori from the internet",
+                ),
+            };
+        }
+    }
     let who = if path == "/api/extension" {
         match super::tokens::extension_actor(&state.0.auth, &people, request.headers()) {
             Ok(who) => Some(who),
@@ -820,7 +860,7 @@ async fn admit(state: &AppState, mut request: Request, next: Next, trail: &Trail
     if let Some(who) = who.as_ref().filter(|who| who.token.is_some()) {
         trail.actor(who.audit());
     }
-    request.extensions_mut().insert(Client(from));
+    request.extensions_mut().insert(from);
     // Open addresses get whoever it is too, or nobody: the session endpoints read it.
     let who = who.unwrap_or(Actor {
         user: None,
@@ -956,7 +996,7 @@ pub async fn check_current(
 /// work, so neither says which it was.
 pub async fn sign_in(
     State(state): State<AppState>,
-    Extension(Client(from)): Extension<Client>,
+    Extension(from): Extension<Client>,
     Extension(trail): Extension<Trail>,
     headers: HeaderMap,
     Json(ask): Json<SignIn>,
@@ -970,7 +1010,7 @@ pub async fn sign_in(
         .iter()
         .find(|user| user.id.as_str() == typed || user.name.as_str().trim().to_lowercase() == typed)
         .cloned();
-    let trier: Trier = (found.as_ref().map(|user| user.id.clone()), from);
+    let trier = from.trier(found.as_ref().map(|user| user.id.clone()));
     // What was typed is written down only when it is somebody: a name that isn't anybody's may
     // be a password typed into the wrong box.
     let known = found.is_some();
@@ -1014,13 +1054,18 @@ pub async fn sign_in(
     // somebody else has a password).
     let code = setup_code::presented(&headers);
     let mut response = Json(view(&state, &who, code).await).into_response();
-    response
-        .headers_mut()
-        .insert(header::SET_COOKIE, cookie(&token, SESSION_LIFE));
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        cookie(&token, SESSION_LIFE, from.outside),
+    );
     response
 }
 
-pub async fn sign_out(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn sign_out(
+    State(state): State<AppState>,
+    Extension(from): Extension<Client>,
+    headers: HeaderMap,
+) -> Response {
     if let Some(token) = token_of(&headers) {
         let hash = fingerprint(token);
         state.0.auth.end(token);
@@ -1029,7 +1074,7 @@ pub async fn sign_out(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let mut response = StatusCode::NO_CONTENT.into_response();
     response
         .headers_mut()
-        .insert(header::SET_COOKIE, cookie("", Duration::ZERO));
+        .insert(header::SET_COOKIE, cookie("", Duration::ZERO, from.outside));
     response
 }
 
@@ -1146,7 +1191,7 @@ pub async fn set_up(
     let mut response = (StatusCode::CREATED, Json(view(&state, &who, None).await)).into_response();
     response
         .headers_mut()
-        .insert(header::SET_COOKIE, cookie(&token, SESSION_LIFE));
+        .insert(header::SET_COOKIE, session_cookie(&token));
     response
 }
 

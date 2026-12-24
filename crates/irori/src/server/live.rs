@@ -21,7 +21,9 @@ use tokio::sync::{mpsc, watch};
 use super::auth::Actor;
 use super::{AppState, refused};
 
-/// How often an extension's connection is asked if it is still there.
+/// How often a socket is asked if it is still there. Cloudflare, which a page outside the home
+/// comes through, closes one that says nothing for 100 seconds, and a quiet home has nothing to
+/// say for longer than that.
 const PING_EVERY: Duration = Duration::from_secs(30);
 /// How long an extension may say nothing, pongs included, before the link is given up.
 const QUIET_FOR: Duration = Duration::from_secs(40);
@@ -149,6 +151,14 @@ async fn seat_kind(state: &AppState, who: &Actor, headers: &HeaderMap) -> SeatKi
 /// file has no event.
 const PEOPLE_EVERY: Duration = Duration::from_secs(3);
 
+/// When to ping next. The first is due a while after the socket opens, not at once.
+pub(super) fn pings() -> tokio::time::Interval {
+    let mut pings =
+        tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    pings
+}
+
 async fn push(
     mut socket: WebSocket,
     state: AppState,
@@ -168,11 +178,23 @@ async fn push(
     }
     let mut people = tokio::time::interval(PEOPLE_EVERY);
     people.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut ping = pings();
     loop {
         tokio::select! {
             biased;
             changed = closed.changed() => {
                 if changed.is_err() || *closed.borrow() {
+                    break;
+                }
+            }
+            _ = ping.tick() => {
+                if socket.send(Message::Ping(Default::default())).await.is_err() {
+                    break;
+                }
+            }
+            // The page says nothing here. Read all the same: its pongs are, and so is its leaving.
+            incoming = socket.recv() => {
+                if matches!(incoming, None | Some(Err(_)) | Some(Ok(Message::Close(_)))) {
                     break;
                 }
             }
@@ -460,10 +482,7 @@ async fn write_extension(
     mut closed: watch::Receiver<bool>,
     id: ExtensionId,
 ) {
-    let mut ping = tokio::time::interval(PING_EVERY);
-    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // The first tick is ready immediately. The link just opened; ask again later.
-    ping.tick().await;
+    let mut ping = pings();
     loop {
         tokio::select! {
             biased;
@@ -824,11 +843,17 @@ async fn watch_camera(
     };
     let mut people = tokio::time::interval(PEOPLE_EVERY);
     people.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut ping = pings();
     let reason = loop {
         tokio::select! {
             biased;
             changed = closed.changed() => {
                 if changed.is_err() || *closed.borrow() {
+                    break None;
+                }
+            }
+            _ = ping.tick() => {
+                if socket.send(Message::Ping(Default::default())).await.is_err() {
                     break None;
                 }
             }

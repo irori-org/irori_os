@@ -1,0 +1,14 @@
+[extension]
+id = "tunnel"
+name = "Tunnel"
+version = "0.1.0"
+irori = ">=1.10.0"
+
+[[contributes.protocol]]
+iot_class = "cloud_push"
+entity_kinds = ["binary_sensor"]
+run = { command = "bin/tunnel" }
+
+[permissions]
+expose = true
+host_shell = true

@@ -23,7 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Deserialize;
 
-use super::auth::{Client, Trier};
+use super::client::Client;
 use super::trail::Trail;
 use super::{AppState, refused};
 use crate::config::People;
@@ -307,7 +307,7 @@ pub struct Typed {
 /// with guesses.
 pub async fn enter(
     State(state): State<AppState>,
-    Extension(Client(from)): Extension<Client>,
+    Extension(from): Extension<Client>,
     Extension(trail): Extension<Trail>,
     Json(typed): Json<Typed>,
 ) -> Response {
@@ -318,7 +318,7 @@ pub async fn enter(
             "this home already has an owner; sign in instead".to_owned(),
         );
     }
-    let trier: Trier = (None, from);
+    let trier = from.trier(None);
     if let Err(wait) = state.0.auth.try_now(&trier) {
         // Not written down: a row per try while waiting is the flood the wait is for.
         return refused(

@@ -904,6 +904,7 @@ async fn supervise(
             engine: false,
             answers: contribution.answers.clone(),
             tidies_up: contribution.tidies_up,
+            exposes: false,
         },
     );
 
@@ -1100,6 +1101,56 @@ async fn supervise(
         }
         // Saturating: a custom `Timing` with huge delays must not overflow and end supervision.
         delay = delay.saturating_mul(2).min(timing.max_retry);
+    }
+}
+
+/// Why an extension that makes Irori reachable from the internet isn't started.
+const OWNER_FIRST: &str = "This extension makes Irori reachable from the internet. It starts \
+                           after an owner of the home has a password: set one in Settings.";
+
+/// Whether an extension with a process of its own may run: a person hasn't turned it off, and,
+/// for one that makes Irori reachable from the internet (`expose`), an owner has a password.
+struct Switch {
+    disabled: watch::Receiver<BTreeSet<ExtensionId>>,
+    owner_password: watch::Receiver<bool>,
+    exposes: bool,
+}
+
+impl Switch {
+    fn new(core: &Core, manifest: &ExtensionManifest) -> Self {
+        Self {
+            disabled: core.disabled_extensions(),
+            owner_password: core.owner_password(),
+            exposes: manifest.permissions.expose,
+        }
+    }
+
+    /// Whether it waits for an owner to have a password.
+    fn wants_owner(&mut self) -> bool {
+        self.exposes && !*self.owner_password.borrow_and_update()
+    }
+
+    /// Resolves once it may not run. Never, when the core is gone: `stop` says so then.
+    async fn off(&mut self, extension: &ExtensionId) {
+        let exposes = self.exposes;
+        let off = tokio::select! {
+            off = self.disabled.wait_for(|disabled| disabled.contains(extension)) => off.is_ok(),
+            off = self.owner_password.wait_for(|set| exposes && !*set) => off.is_ok(),
+        };
+        if !off {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Resolves once either of the two has changed since it was last looked at.
+    async fn changed(&mut self) {
+        let changed = tokio::select! {
+            changed = self.disabled.changed() => changed.is_ok(),
+            changed = self.owner_password.changed() => changed.is_ok(),
+        };
+        if !changed {
+            std::future::pending::<()>().await;
+        }
     }
 }
 
@@ -1438,6 +1489,7 @@ async fn supervise_package(
                 engine: false,
                 answers: Vec::new(),
                 tidies_up: false,
+                exposes: false,
             },
         );
         if !has_app {
@@ -1520,6 +1572,7 @@ async fn supervise_package(
                 .map(|contribution| contribution.answers.clone())
                 .unwrap_or_default(),
             tidies_up: contribution.is_some_and(|contribution| contribution.tidies_up),
+            exposes: manifest.permissions.expose,
         },
     );
 
@@ -1541,15 +1594,15 @@ async fn supervise_package(
     }
 
     let mut settings = core.extension_settings();
-    let mut disabled = core.disabled_extensions();
+    let mut switch = Switch::new(&core, &manifest);
     let mut delay = timing.first_retry;
     loop {
-        if disabled.borrow_and_update().contains(&extension) {
+        if switch.disabled.borrow_and_update().contains(&extension) {
             core.set_status(&extension, crate::ExtensionStatus::Disabled);
             tokio::select! {
                 biased;
                 _ = stop.wait_for(|stop| *stop) => return,
-                result = disabled.wait_for(|disabled| !disabled.contains(&extension)) => {
+                result = switch.disabled.wait_for(|disabled| !disabled.contains(&extension)) => {
                     if result.is_err() {
                         return;
                     }
@@ -1561,6 +1614,26 @@ async fn supervise_package(
         if *stop.borrow() {
             core.set_status(&extension, crate::ExtensionStatus::Disabled);
             return;
+        }
+        if switch.wants_owner() {
+            tracing::warn!(%extension, "not started: {OWNER_FIRST}");
+            core.set_status(
+                &extension,
+                crate::ExtensionStatus::Waiting {
+                    reason: OWNER_FIRST.to_owned(),
+                },
+            );
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|stop| *stop) => {
+                    core.set_status(&extension, crate::ExtensionStatus::Disabled);
+                    return;
+                }
+                () = switch.changed() => {
+                    delay = timing.first_retry;
+                    continue;
+                }
+            }
         }
         let started_with = settings.borrow_and_update().of(&extension);
         let missing = missing_required(schema.as_ref(), &started_with);
@@ -1577,7 +1650,7 @@ async fn supervise_package(
                     delay = timing.first_retry;
                     continue;
                 }
-                Ok(_) = disabled.wait_for(|disabled| disabled.contains(&extension)) => continue,
+                () = switch.off(&extension) => continue,
             }
         }
         let (mut link, baseline) = if inbound {
@@ -1587,7 +1660,7 @@ async fn supervise_package(
                 &extension,
                 &mut stop,
                 &mut settings,
-                &mut disabled,
+                &mut switch,
             )
             .await
             {
@@ -1640,7 +1713,7 @@ async fn supervise_package(
                         biased;
                         _ = stop.wait_for(|stop| *stop) => return,
                         () = settings_changed(&mut settings, &extension, &started_with) => continue,
-                        Ok(_) = disabled.wait_for(|disabled| disabled.contains(&extension)) => {
+                        () = switch.off(&extension) => {
                             continue;
                         }
                     }
@@ -1732,7 +1805,7 @@ async fn supervise_package(
                 &mut live,
                 &mut stop,
                 &mut settings,
-                &mut disabled,
+                &mut switch,
                 &baseline,
                 &mut link,
                 None,
@@ -1743,7 +1816,7 @@ async fn supervise_package(
                 &mut live,
                 &mut stop,
                 &mut settings,
-                &mut disabled,
+                &mut switch,
                 &baseline,
                 &mut link,
                 Some(timing),
@@ -1831,7 +1904,7 @@ async fn supervise_package(
                         delay = timing.first_retry;
                         continue;
                     }
-                    Ok(_) = disabled.wait_for(|disabled| disabled.contains(&extension)) => continue,
+                    () = switch.off(&extension) => continue,
                     () = tokio::time::sleep(delay) => {}
                 }
                 delay = delay.saturating_mul(2).min(timing.max_retry);
@@ -2100,7 +2173,7 @@ async fn wait_for_program(
     extension: &ExtensionId,
     stop: &mut watch::Receiver<bool>,
     settings: &mut watch::Receiver<ExtensionSettings>,
-    disabled: &mut watch::Receiver<BTreeSet<ExtensionId>>,
+    switch: &mut Switch,
 ) -> Arrival {
     let (door_tx, door_rx) = oneshot::channel();
     host.abandon(extension);
@@ -2119,7 +2192,7 @@ async fn wait_for_program(
             core.set_status(extension, crate::ExtensionStatus::Disabled);
             return Arrival::Stop;
         }
-        Ok(_) = disabled.wait_for(|disabled| disabled.contains(extension)) => {
+        () = switch.off(extension) => {
             host.abandon(extension);
             return Arrival::Again;
         }
@@ -2256,7 +2329,7 @@ async fn drive(
     live: &mut Live<'_>,
     stop: &mut watch::Receiver<bool>,
     settings: &mut watch::Receiver<ExtensionSettings>,
-    disabled: &mut watch::Receiver<BTreeSet<ExtensionId>>,
+    switch: &mut Switch,
     started_with: &serde_json::Value,
     link: &mut Link,
     timing: Option<Timing>,
@@ -2323,7 +2396,7 @@ async fn drive(
                 break Outcome::Reconfigured;
             }
             () = async {
-                let _ = disabled.wait_for(|disabled| disabled.contains(extension)).await;
+                switch.off(extension).await;
             } => break Outcome::Disabled,
             // Before the writes: timers, they can't hold them up, and below them a steady stream
             // of changes would keep them from ever running.
@@ -2948,7 +3021,7 @@ mod tests {
         let (_actions_tx, mut actions) = mpsc::channel(1);
         let (stop_tx, mut stop) = watch::channel(false);
         let (_settings_tx, mut settings) = watch::channel(ExtensionSettings::default());
-        let (_disabled_tx, mut disabled) = watch::channel(BTreeSet::new());
+        let mut switch = Switch::new(&core, &manifest);
         let started_with = ExtensionSettings::default().of(&extension);
         let (to_ext_tx, to_ext) = mpsc::channel(queue);
         if full {
@@ -2977,7 +3050,7 @@ mod tests {
                 &mut live,
                 &mut stop,
                 &mut settings,
-                &mut disabled,
+                &mut switch,
                 &started_with,
                 &mut link,
                 Some(timing),

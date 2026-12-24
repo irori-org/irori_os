@@ -243,6 +243,10 @@ pub struct ExtensionInfo {
     /// served: it's the core's to act on.
     #[serde(skip)]
     pub tidies_up: bool,
+    /// Whether it makes Irori reachable from the internet (the manifest's `expose`). Not sent:
+    /// what the page needs to know about it is in the extension's status.
+    #[serde(skip)]
+    pub exposes: bool,
 }
 
 /// An extension's page, as the shell lists it.
@@ -460,6 +464,7 @@ struct Shared {
     /// History borrowed from bridged systems, kept for a few minutes (`past.rs`).
     past: past::PastCache,
     /// The config directory, handed to engines whose permissions name it.
+    local_url: RwLock<Option<String>>,
     config_dir: RwLock<Option<PathBuf>>,
     /// Where the home is and its time zone (`home.toml`), for engines that fire by the clock.
     place: RwLock<irori_types::HomeSettings>,
@@ -478,6 +483,9 @@ struct Shared {
     /// Extensions a person has turned off (`irori.toml`). Watched like settings: turning one off
     /// stops it, turning it back on starts it.
     disabled: watch::Sender<BTreeSet<ExtensionId>>,
+    /// Whether an owner has a password. `false` until told: an extension that makes Irori
+    /// reachable from the internet waits for this ([`Core::apply_owner_password`]).
+    owner_password: watch::Sender<bool>,
     /// Each protocol's small private values (`docs/specs/protocols.md` §5).
     storage: RwLock<Arc<dyn irori_protocol::Storage>>,
     /// Held while what the home keeps of itself is taken and written, so two writers can't
@@ -576,6 +584,7 @@ impl Core {
             app_links: RwLock::default(),
             history: RwLock::default(),
             past: past::PastCache::default(),
+            local_url: RwLock::default(),
             config_dir: RwLock::default(),
             place: RwLock::default(),
             busy: Mutex::default(),
@@ -585,6 +594,7 @@ impl Core {
             extensions: RwLock::default(),
             extension_settings: watch::Sender::new(ExtensionSettings::default()),
             disabled: watch::Sender::new(BTreeSet::new()),
+            owner_password: watch::Sender::new(false),
             storage: RwLock::new(Arc::new(irori_protocol::MemoryStorage::default())),
             keeping: Mutex::default(),
             keep_due: AtomicBool::new(false),
@@ -1093,6 +1103,40 @@ impl Core {
 
     pub(crate) fn disabled_extensions(&self) -> watch::Receiver<BTreeSet<ExtensionId>> {
         self.0.disabled.subscribe()
+    }
+
+    /// Whether an owner of the home has a password. An extension whose manifest says `expose`
+    /// runs only while one does: it starts when this becomes true and is stopped when it
+    /// becomes false.
+    pub fn apply_owner_password(&self, set: bool) {
+        self.0
+            .owner_password
+            .send_if_modified(|current| std::mem::replace(current, set) != set);
+    }
+
+    pub(crate) fn owner_password(&self) -> watch::Receiver<bool> {
+        self.0.owner_password.subscribe()
+    }
+
+    /// Whether an extension that makes Irori reachable from the internet is running now.
+    pub fn exposed(&self) -> bool {
+        read(&self.0.extensions).values().any(|overview| {
+            overview.info.as_ref().is_some_and(|info| info.exposes)
+                && matches!(
+                    overview.status,
+                    ExtensionStatus::Running | ExtensionStatus::Degraded { .. }
+                )
+        })
+    }
+
+    /// The address Irori listens on, as a program on this machine reaches it, such as
+    /// `http://127.0.0.1:8480`. Given to extensions that say `expose` as `IRORI_URL`.
+    pub fn use_local_url(&self, url: String) {
+        *write(&self.0.local_url) = Some(url);
+    }
+
+    pub(crate) fn local_url(&self) -> Option<String> {
+        read(&self.0.local_url).clone()
     }
 
     /// Asks an entity to do something, and waits for its protocol's answer (at most
