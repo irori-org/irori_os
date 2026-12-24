@@ -160,11 +160,19 @@ impl TryFrom<String> for TimeZoneName {
     }
 }
 
+impl std::str::FromStr for TimeZoneName {
+    type Err = InvariantError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::try_from(text.to_owned())
+    }
+}
+
 impl TryFrom<&str> for TimeZoneName {
     type Error = InvariantError;
 
     fn try_from(text: &str) -> Result<Self, Self::Error> {
-        Self::try_from(text.to_owned())
+        text.parse()
     }
 }
 
