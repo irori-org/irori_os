@@ -164,9 +164,9 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.14.1
-      - uses: taiki-e/install-action@76c2e6406e52637deed7160d77bded76bd83e06e # v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
-          tool: cargo-zigbuild
+          tool: cargo-zigbuild@0.25.1 # 0.25 or later: Rust 1.101 links ARM musl with a flag zig rejects
       # Embedded by the build below (the `ui` feature); ignored by the barebones build.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
