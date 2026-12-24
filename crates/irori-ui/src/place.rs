@@ -483,7 +483,7 @@ mod tests {
 
     fn home(zone: Option<&str>, at: Option<(f64, f64, Option<&str>)>) -> HomeSettings {
         HomeSettings {
-            time_zone: zone.map(|zone| TimeZoneName::try_from(zone).expect("a zone")),
+            time_zone: zone.map(|zone| zone.parse().expect("a zone")),
             location: at.map(|(latitude, longitude, label)| {
                 Location::new(latitude, longitude, label.map(str::to_owned)).expect("a place")
             }),

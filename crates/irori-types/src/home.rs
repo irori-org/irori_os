@@ -160,10 +160,10 @@ impl TryFrom<String> for TimeZoneName {
     }
 }
 
-impl TryFrom<&str> for TimeZoneName {
-    type Error = InvariantError;
+impl std::str::FromStr for TimeZoneName {
+    type Err = InvariantError;
 
-    fn try_from(text: &str) -> Result<Self, Self::Error> {
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
         Self::try_from(text.to_owned())
     }
 }
@@ -213,7 +213,7 @@ mod tests {
             "America/Argentina/Buenos_Aires",
             "Etc/GMT+3",
         ] {
-            assert!(TimeZoneName::try_from(good).is_ok(), "{good}");
+            assert!(good.parse::<TimeZoneName>().is_ok(), "{good}");
         }
         for bad in [
             "",
@@ -222,7 +222,7 @@ mod tests {
             "Europe Brussels",
             "../etc/passwd",
         ] {
-            assert!(TimeZoneName::try_from(bad).is_err(), "{bad}");
+            assert!(bad.parse::<TimeZoneName>().is_err(), "{bad}");
         }
     }
 }

@@ -3126,7 +3126,7 @@ done
 async fn a_process_protocol_reads_where_the_home_is_within_its_scope() {
     let core = Core::new(Arc::new(SystemClock));
     core.apply_home(irori_types::HomeSettings {
-        time_zone: Some("Europe/Oslo".try_into().expect("a zone")),
+        time_zone: Some("Europe/Oslo".parse().expect("a zone")),
         location: Some(irori_types::Location::new(60.1, 9.58, None).expect("a location")),
     });
     let packages_dir = tempfile::tempdir().expect("temp dir");

@@ -116,7 +116,7 @@ fn start_looking(
     let heard: Shared<Heard> = Shared::default();
     let clock = Arc::new(AtomicI64::new(MORNING));
     let home = HomeSettings {
-        time_zone: zone.map(|zone| zone.try_into().expect("a zone")),
+        time_zone: zone.map(|zone| zone.parse().expect("a zone")),
         location: None,
     };
     let mut ops = host.ops;
