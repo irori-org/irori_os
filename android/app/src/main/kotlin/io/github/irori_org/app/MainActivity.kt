@@ -214,6 +214,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // An answer still on its way must not open a page here.
+        attempt++
         main.removeCallbacksAndMessages(null)
         prober.shutdownNow()
         writer.shutdown()
@@ -345,8 +347,9 @@ class MainActivity : ComponentActivity() {
                 if (mine != attempt || loading) return@runOnUiThread
                 if (from == Place.OUTSIDE && !mayGoHome()) return@runOnUiThread
                 if (better == null) {
-                    // Neither works yet, for example while mobile data is still starting.
-                    if (from == Place.INSIDE && answer != Answer.Irori && isStarted()) {
+                    // At home, neither works yet, for example while mobile data is still starting.
+                    // Outside, the home address may still answer in the time it has ([homeUntil]).
+                    if (answer != Answer.Irori && isStarted()) {
                         main.removeCallbacks(recheck)
                         main.postDelayed(recheck, RETRY_MS)
                     }
@@ -527,15 +530,20 @@ class MainActivity : ComponentActivity() {
             one != null && one.substringBefore('#') == other?.substringBefore('#')
 
         override fun onPageFinished(view: WebView, url: String) {
-            if (!loading) return
-            val from = home.placeOf(url)
-            // Another site here is a lock in front of the home, asking for its own sign-in.
-            if (from != place && !(from == null && url.startsWith("https://"))) return
-            loaded()
+            if (loading && isWanted(url)) loaded()
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
-            if (loading) arrived = true
+            if (loading && isWanted(url)) arrived = true
+        }
+
+        /** Whether [url] is the page being opened, or what may be shown in its place. */
+        private fun isWanted(url: String): Boolean {
+            val from = home.placeOf(url)
+            // From outside, another site is a lock in front of the home, asking for its own
+            // sign-in. Nothing stands in front of the home address.
+            val lock = from == null && place == Place.OUTSIDE && url.startsWith("https://")
+            return lock || (from != null && from == place)
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -662,7 +670,7 @@ class MainActivity : ComponentActivity() {
     private fun download(url: String, disposition: String?, mime: String?) {
         val data = DataUrl.parse(url)
         when {
-            data != null -> keepFile(data, "irori.txt")
+            data != null -> keepFile(data, data.fileName)
             home.placeOf(url) != null -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     notifications.launch(Manifest.permission.POST_NOTIFICATIONS)

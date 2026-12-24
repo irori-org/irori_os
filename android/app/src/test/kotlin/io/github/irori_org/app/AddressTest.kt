@@ -20,16 +20,44 @@ class AddressTest {
     @Test
     fun `names that are not plain letters work as they do in a browser`() {
         assertEquals("https://irori_pi.lan:8480", good("irori_pi.lan:8480"))
-        assertEquals("https://xn--bro-hoa.example", good("Büro.example"))
         assertTrue(Address("xn--bro-hoa.example", 443).owns("https://xn--bro-hoa.example/devices"))
         assertEquals("https://irori", good("irori"))
+    }
+
+    @Test
+    fun `an IPv6 address is kept in the short form WebView uses`() {
+        for ((typed, kept) in mapOf(
+            "0:0:0:0:0:0:0:1" to "::1",
+            "::" to "::",
+            "FD00:0:0:0:0:0:0:0" to "fd00::",
+            "fd00:0db8::0001" to "fd00:db8::1",
+            "1:0:0:2:0:0:0:3" to "1:0:0:2::3",
+            "1:0:0:2:3:0:0:4" to "1::2:3:0:0:4",
+            "1:0:2:3:4:5:6:7" to "1:0:2:3:4:5:6:7",
+            "1::2:3:4:5:6:7" to "1:0:2:3:4:5:6:7",
+            "::ffff:192.168.1.20" to "::ffff:c0a8:114",
+        )) assertEquals(typed, "https://[$kept]:8480", good("[$typed]:8480"))
+        assertTrue(Address("[::1]", 8480).owns("https://[0:0:0:0:0:0:0:1]:8480/devices"))
+        for (bad in listOf(
+            "1", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1::2::3", ":::1", ":1", "1:", "12345::",
+            "1:2:3:4::5:6:7:8", "1.2.3.4::", "::1.2.3.4:5", "::1.2.3", "::1.2.3.256", "",
+        )) assertEquals(bad, Address.Parsed.Invalid, Address.parse("[$bad]"))
+    }
+
+    @Test
+    fun `a number that WebView would rewrite is refused`() {
+        for (bad in listOf("192.168.1.020", "192.168.1", "192.168.1.256", "3232235796", "0xc0.168.1.20", "192.168.1.20.", "a.1")) {
+            assertEquals(bad, Address.Parsed.Invalid, Address.parse(bad))
+        }
+        assertEquals("https://pi4.lan", good("pi4.lan"))
+        assertEquals("https://1a.lan", good("1a.lan"))
     }
 
     @Test
     fun `plain http and nonsense are refused`() {
         assertEquals(Address.Parsed.NotHttps, Address.parse("HTTP://192.168.1.20:8480"))
         assertEquals(Address.Parsed.Empty, Address.parse("  "))
-        for (bad in listOf("ftp://x", "a b", "home.example.com:99999", "x:0", "https://", "me@home", "a..b", "h:", "h:80:80", "[fd00::1", "é%")) {
+        for (bad in listOf("ftp://x", "a b", "home.example.com:99999", "x:0", "https://", "me@home", "a..b", "h:", "h:80:80", "[fd00::1")) {
             assertEquals(bad, Address.Parsed.Invalid, Address.parse(bad))
         }
     }

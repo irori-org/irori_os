@@ -56,7 +56,16 @@ class Downloads(private val context: Context) {
 }
 
 class DataUrl(val mime: String, val bytes: ByteArray) {
+    /**
+     * WebView does not pass on the name the page gives a file. The recovery key is told by its
+     * first line (`backups.rs` in `irori-ui`), because people must find it again years later.
+     */
+    val fileName: String
+        get() = if (String(bytes).startsWith(RECOVERY_KEY)) "irori-recovery-key.txt" else "irori.txt"
+
     companion object {
+        private const val RECOVERY_KEY = "Irori backup recovery key\n"
+
         fun parse(url: String): DataUrl? {
             if (!url.startsWith("data:", ignoreCase = true)) return null
             val comma = url.indexOf(',')
