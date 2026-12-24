@@ -46,7 +46,8 @@ Home Assistant's setup changes.
   `history/history_during_period` and, for a sensor that measures or counts, the hourly
   statistics from `recorder/statistics_during_period`. One entity per question, one question at
   a time, never on connecting, and only for the stretch before Irori's own record begins. Irori
-  shows it with a note saying where it came from, and stores none of it.
+  shows it with a note saying where it came from, and stores none of it, except the hourly
+  statistics you choose to import (below).
 - **Passes commands on** as `call_service` to the entity, and answers once Home Assistant has
   carried it out, within 8 seconds. The change it causes is reported as caused by that command.
 - **Reconnects on its own** when Home Assistant restarts or the network drops: after a second,
@@ -218,6 +219,24 @@ the automations and helpers that use it are changed to use the native one. Nothi
 Home Assistant. It can be handed back from the native device's page. See
 `docs/specs/config.md` §3.11.
 
+## Keeping Home Assistant's long-term statistics
+
+Home Assistant keeps an hourly value of each sensor that measures or counts, for as long as it
+runs: years of energy totals, for example. To keep them after Home Assistant is gone, open this
+extension under **+ Add device** on the Devices page, and in **Import long-term statistics**
+choose the sensors. `irori extensions history homeassistant --import-energy` does the same from a
+terminal.
+
+- **It copies the hours from before Irori's own**, back to where Home Assistant's begin. What Irori
+  recorded itself is never replaced. Importing again adds only what is missing.
+- **Only sensors that are in your home in Irori** can be chosen, so add their devices first. One
+  handed over to Irori's own extension can be chosen too.
+- **It reads Home Assistant and changes nothing there.**
+- **Do it before you remove this extension.** What Irori imported for a device goes with the device
+  when it leaves the home, unless it was handed over (above).
+- Statistics that belong to no entity (those an energy supplier's integration adds to Home
+  Assistant directly) are not imported.
+
 ## Settings
 
 ```toml
@@ -281,8 +300,8 @@ extension then says so on its page and asks for another token there.
   for it. Listed as unmodeled.
 - A water heater whose modes aren't ones Irori's water heaters have is listed, with its modes.
 - Checking for an update again (`homeassistant.update_entity` isn't the update's own service).
-- Keeping a copy of Home Assistant's history in Irori, so it outlives Home Assistant's own
-  retention or a disconnect: it's read each time for now. The assistant and a helper's preview
+- Keeping a copy of every change Home Assistant recorded (its last 10 days, by default): only
+  hourly statistics can be imported, and the changes are read each time. The assistant and a helper's preview
   read Irori's own history only; charts and backtests have Home Assistant's too.
 - An attribute's own history between changes of state: a light dimmed without turning on or
   off isn't in what's lent, since only Home Assistant's significant changes are asked for. Each

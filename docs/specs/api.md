@@ -243,6 +243,26 @@ whose `suggested_area` names a new room land in it at once. It is written in the
 `layout_brought_over`, with the extension as its target and what was made ("2 rooms, 1 floor") as
 its detail.
 
+`GET /api/extensions/<id>/history` is, for an owner, the sensors whose hourly statistics from before
+Irori the extension can bring over ([protocols.md](protocols.md) §5.7):
+`{ "entities": [{ "entity_id", "name", "device_id"?, "device_class"?, "state_class", "unit"?,
+"since"? }…], "kept_days"? }`. `since` is where Irori's own hours of the sensor begin, absent when it
+has none, and `kept_days` is `summary_days` from `[recorder]`, absent when hours are kept for good.
+The list has the sensors in the home that measure or count and come through that extension, and
+those of a device handed over from it. It is empty for an extension that keeps no history.
+
+`POST /api/extensions/<id>/history` with `{ "entity_id" }` keeps that sensor's hours as Irori's own
+and answers `{ "entity_id", "hours", "since"? }`: how many were added, and where Irori's begin now.
+It reads back from where Irori's own begin, newest first, until two years have nothing in them, 20
+years at most, and never past `summary_days`. An hour Irori has already is never replaced. It can
+take a minute or more, so it takes one sensor at a time. `404` when the extension isn't installed
+or has no statistics of the entity. `422` when a device handed over was a measurement where it came
+from and is a counter now, or the reverse: averages can't be kept as amounts, and the list leaves
+such a sensor out. `502` when the system behind it couldn't be read, or the hours
+couldn't be written, or Irori is stopping; the message says how many hours were imported before that. Those are kept, and
+asking again goes on from there. It is written in the activity log as `statistics_imported`, with
+the sensor as its target and the number of hours as its detail.
+
 `GET /api/network` is every running protocol's network map ([protocols.md](protocols.md) §6.8):
 `{ "networks": [{ "extension", "name"?, "detail"?, "scanned_at"?, "nodes", "links" }…] }`, by
 extension id. A person with only some rooms gets `403` (`docs/specs/access.md` §2.3), and so does
