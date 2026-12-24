@@ -487,8 +487,13 @@ impl Build<'_, '_> {
                 if keeps_going {
                     tails.push(format!("{id}:error"));
                 }
-            } else {
-                self.aside |= slow;
+            } else if slow {
+                self.aside = true;
+                self.note(format!(
+                    "it starts the script `{script}` and does not wait for it, but in Irori its run \
+                     lasts until the script ends: a trigger in that time follows the flow's mode \
+                     (`single` ignores it)"
+                ));
             }
         }
         tails

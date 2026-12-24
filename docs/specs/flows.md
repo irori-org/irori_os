@@ -498,8 +498,8 @@ says what it is about, and a test fails for one that does not. The assistant cal
 | `flow.source` | `id` | The saved flow for the assistant to read and rewrite: the definition without `layout`, `groups` or `enabled`. Missing flow is an error. The core never opens the file |
 | `flows.propose` | `id` (optional), `flow` | Checks a suggestion and hands back the flow to draw (`ok`, `flow`, `problems`), or `ok: false` and `problems` with no flow. `id` is this chat's flow. Without `id` the flow is a new one the editor has not saved: nothing is kept from a saved flow, nodes are laid out left to right along their wires, and the editor names it on Save. It is filled in when the suggestion omits it, and a different id is refused. `layout`, `groups` and `enabled` on the suggestion are ignored: the saved on/off switch is kept, positions of nodes that remain are kept, a new node is placed to the right of the rightmost, and group names whose nodes remain are kept. An error refuses it. A warning comes back with the flow. Nothing is written and nothing is armed |
 | `flows.save` | `flow` | Version, problems. Writes the file atomically. The flow's `owner` is the asking regular user's if it is new; a flow that is there keeps its owner whoever saves it |
-| `flows.enable` | `id`, `enabled`, `hand_over`? | For a flow brought over from Home Assistant (owner only): turning it on needs `hand_over: true`, sent once the page has warned the owner; its twin is switched off in Home Assistant first (`{ switched_off }`, or `{ already_off: true }` for one the owner had switched off there, which is left alone), and if Home Assistant refuses or can't be reached the flow stays off and the error says why. Turning it off saves it off, then asks for the twin back: `{ home_assistant_waiting }` says why that is still to happen, when it is |
-| `flows.delete` | `id` | For a flow brought over from Home Assistant, as turning it off: deleted, then its twin asked back |
+| `flows.enable` | `id`, `enabled`, `hand_over`? | For a flow with a twin, one brought over from a Home Assistant automation (owner only): turning it on needs `hand_over: true`, sent once the page has warned the owner; its twin is switched off in Home Assistant first (`{ switched_off }`, or `{ already_off: true }` for one the owner had switched off there, which is left alone), and if Home Assistant refuses or can't be reached the flow stays off and the error says why. Turning it off saves it off, then asks for the twin back: `{ home_assistant_waiting }` says why that is still to happen, when it is |
+| `flows.delete` | `id` | For a flow with a twin, as turning it off: deleted, then its twin asked back |
 | `versions.list` / `versions.get` / `versions.restore` | `id`, `version` | |
 | `runs.list` | `id` | Run summaries, newest first |
 | `runs.get` | `run_id` | The run record |
@@ -587,15 +587,16 @@ would run differently from the whole one Home Assistant keeps running. What tran
   left out with a note.
 - **`repeat`**, as steps that go round a circle (§2.3.1) in the same flow, so a `stop` inside ends
   the whole run and variables carry on. A `set` starts the count (`repeat_1` to 0), another adds 1
-  as each round starts, the steps follow, and a `gate` sends the run back or on: `count` and
-  `until` are checked after a round, `while` before each. A `count` a template works out is kept
-  in a variable first (`times_1`) and checked before each round. `repeat.index` is that variable
-  and `repeat.first` whether it is 1. A `condition` step that does not hold ends only that round.
+  as each round starts, the steps follow, and a `gate` sends the run back or on: `count` and `until`
+  are checked after a round, `while` before each. A `count` a template works out is kept in a
+  variable first (`times_1`) and checked before each round. `repeat.index` is that variable and
+  `repeat.first` whether it is 1. A `condition` step that does not hold ends only that round.
   Refused: `for_each`; `parallel` inside, as a circle holds no `join`; and a `count` whose rounds
-  cannot fit in the 256 steps of one run (§9). When the number of rounds is not known beforehand,
-  a note says about how many fit; a run that reaches the limit ends with an error. An `until` that
-  cannot be worked out (its sensor is unavailable) goes round again here and ends the repeat in
-  Home Assistant.
+  cannot fit in the 256 steps of one run (§9), counting the flow's own steps and not those of the
+  scripts it runs, which count towards the limit of all its runs together. When the number of rounds
+  is not known beforehand, a note says about how many fit; a run that reaches the limit ends with an
+  error. An `until` that cannot be worked out (its sensor is unavailable) goes round again here and
+  ends the repeat in Home Assistant.
 - **Scripts**, as callable flows (§2.2.1), on from the start, since nothing starts one but a flow
   that runs it or a test. A script can be brought over on its own; those an automation runs, and
   those they run, come over with it. One that is a flow already is run as that flow is, changes to
@@ -605,14 +606,16 @@ would run differently from the whole one Home Assistant keeps running. What tran
   default is the script's own variable of the same name, or the value of `| default(…)` where the
   field is read, if every place says the same one. A field with neither must be given by the caller,
   unless nothing reads it. `script.<name>` becomes a `run` step in line, which waits for the script
-  to end; `script.turn_on` a `run` step on a side path, as it does not wait. Its values are fixed
-  ones or numbers from a template. A script renamed in Home Assistant is found by its key. Refused:
-  scripts that run each other in a ring; a script made from a blueprint; `script.turn_off`,
-  `script.toggle` and `response_variable`; a value that is not one of the script's fields; a script
-  in `restart` or `queued` mode whose steps take time, as each call here is a run of its own; and
-  `script.turn_on` of a script that takes time where the caller would wait for it too (inside a
-  script) or would stop it (before a `stop`, or in `restart` mode). A `single` script called again
-  while it runs starts a second run here.
+  to end; `script.turn_on` a `run` step on a side path, as it does not wait. The caller's run still
+  lasts until that script ends, so a trigger in that time follows its mode (`single` ignores it),
+  where Home Assistant's automation has ended; a note says so. Its values are fixed ones or numbers
+  from a template. A script renamed in Home Assistant is found by its key. Refused: scripts that run
+  each other in a ring; a script made from a blueprint; `script.turn_off`, `script.toggle` and
+  `response_variable`; a value that is not one of the script's fields; a script in `restart` or
+  `queued` mode whose steps take time, as each call here is a run of its own; and `script.turn_on`
+  of a script that takes time where the caller would wait for it too (inside a script) or would stop
+  it (before a `stop`, or in `restart` mode). A `single` script called again while it runs starts a
+  second run here.
 - **Templates, a narrow part of them**: a template condition (written out, or as a text on its own)
   becomes an `expr` condition, and a `wait_template` a `wait` on that expression (its `timeout`, or
   7 days without one; `continue_on_timeout: false` wires only `matched`). Only a template that is

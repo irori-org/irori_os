@@ -1637,7 +1637,7 @@ fn a_script_started_aside_does_not_hold_up_the_steps_after_it() {
             { "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" }, "data": { "brightness_pct": "{{ level }}" } },
         ],
     } });
-    let (flows, _) = import(
+    let (flows, report) = import(
         &automation(),
         &on_motion(json!([
             { "action": "script.turn_on", "target": { "entity_id": "script.other" }, "data": { "variables": { "seconds": 9 } } },
@@ -1662,6 +1662,15 @@ fn a_script_started_aside_does_not_hold_up_the_steps_after_it() {
         .find(|step| step.call.is_some())
         .expect("a call");
     assert_eq!(toggled.at, run.started_at, "it did not wait");
+    // The run itself does last until the script ends, unlike Home Assistant's.
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("lasts until the script ends")),
+        "{:?}",
+        report.notes
+    );
     let (flows, _) = import(
         &automation(),
         &on_motion(json!([{ "action": "script.renamed" }, light("light.toggle")])),
