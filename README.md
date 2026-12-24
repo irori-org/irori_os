@@ -18,6 +18,12 @@
 > An irori is the sunken hearth at the center of a traditional Japanese home: one small fire the
 > whole household gathers around.
 
+https://github.com/user-attachments/assets/f9a4ef87-224c-478a-bbd5-c34d26fa0f64
+
+<p align="center"><sub>A 109-second tour: a floorplan drawn from a picture, automations with their
+run traces and backtests, a dashboard written by the assistant, and the network
+map.</sub></p>
+
 ## What it does today
 
 - **Devices:** everything in the home on one page, live, and switchable. Extensions bring the
@@ -30,6 +36,17 @@
   ([access](docs/specs/access.md)).
 - **API and command line:** programs use scoped tokens ([API](docs/specs/api.md)), and the same
   binary controls a running Irori ([CLI](docs/specs/cli.md)).
+
+<p align="center"><img src="https://github.com/user-attachments/assets/7001ddf2-9ee8-4672-8972-c1d264aa8928" alt="The network map: 20 devices on Zigbee, Matter and ESPHome, with messages moving between them and Irori" width="720"></p>
+
+<p align="center"><sub>The network map of a home with 20 devices: Zigbee, Matter over Thread and
+Wi-Fi, and ESPHome. Each moving light is a message between two devices, or from a device to
+Irori.</sub></p>
+
+<p align="center"><img src="https://github.com/user-attachments/assets/30dafac1-1406-4ca0-94f0-cfb29676c168" alt="The Extensions page: 13 protocol extensions, the Demo extension and Automations" width="600"></p>
+
+<p align="center"><sub>The Extensions page: 13 protocols, the Demo extension and Automations. Each
+one installs separately; none is compiled into the core.</sub></p>
 
 ## Install
 
