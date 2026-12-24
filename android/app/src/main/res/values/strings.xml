@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="TypographyDashes">
+    <string name="app_name">Irori</string>
+    <string name="change_addresses">Change addresses</string>
+    <string name="try_again">Try again</string>
+    <string name="cancel">Cancel</string>
+
+    <string name="setup_title">Connect to your home</string>
+    <string name="setup_intro">Enter one address or both. With both, the app uses the home address when it answers and the outside address when it does not. You sign in once at each address.</string>
+    <string name="home_address">Home address</string>
+    <string name="home_address_help">The address of Irori on your home network, for example 192.168.1.20:8480. Irori must run with --tls. Connect the phone to your home network before you save it.</string>
+    <string name="outside_address">Outside address</string>
+    <string name="outside_address_help">The address of Irori from the internet, for example home.example.com through a Cloudflare Tunnel.</string>
+    <string name="save">Save</string>
+    <string name="checking">Checking the home address…</string>
+
+    <string name="error_no_address">Enter at least one address.</string>
+    <string name="error_not_an_address">This is not a valid address. Enter a name or an IP address, with a port if necessary.</string>
+    <string name="error_https_only">The app connects over https only. Start Irori with --tls, then enter the address without http://.</string>
+    <string name="error_same_address">The two addresses are the same. Enter it once.</string>
+    <string name="error_home_no_answer">Nothing answers at the home address. Make sure that the phone is on your home network and that Irori runs.</string>
+    <string name="error_home_no_https">The home address answers, but not over https. Start Irori with --tls.</string>
+    <string name="error_home_not_irori">The home address answers, but it is not Irori.</string>
+
+    <string name="certificate_title">Is this your Irori?</string>
+    <string name="certificate_body">Irori made its own certificate, so the phone cannot check it for you. The app remembers this certificate and connects to the home address only when it sees the same one.\n\nContinue only on your own home network. To be certain, compare this SHA-256 fingerprint with the one of tls/cert.pem in Irori\'s data directory:\n\n%1$s</string>
+    <string name="certificate_changed_title">The certificate changed</string>
+    <string name="certificate_changed_body">The home address shows a different certificate from the one the app remembers. This is normal if you installed Irori again or replaced its certificate. If you did not, do not continue: another device may be using this address.\n\nThe new SHA-256 fingerprint:\n\n%1$s</string>
+    <string name="certificate_accept">This is my Irori</string>
+
+    <string name="unreachable_title">Can\'t reach your home</string>
+    <string name="unreachable_both">Irori does not answer at the home address or at the outside address. Check the phone\'s connection and that Irori runs.</string>
+    <string name="unreachable_home_only">Irori does not answer at the home address. The app needs an outside address to connect when you are away.</string>
+    <string name="unreachable_outside_only">Irori does not answer at the outside address. Check the phone\'s connection and that the tunnel runs.</string>
+    <string name="changed_title">This may not be your home</string>
+    <string name="changed_body">A device answers at the home address with a certificate the app does not know. The app sent it nothing. If you are away from home, this is a different network. If you replaced Irori\'s certificate, save the home address again.</string>
+
+    <string name="downloading">Downloading %1$s</string>
+    <string name="downloaded">Saved %1$s in Downloads</string>
+    <string name="download_failed">Could not download the file</string>
+    <string name="no_app_for_link">No app can open this link</string>
+    <string name="no_file_picker">No app can choose a file</string>
+</resources>

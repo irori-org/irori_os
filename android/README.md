@@ -1,0 +1,74 @@
+# Irori for Android
+
+A small app that shows Irori's own page full screen, from your home network or from outside. The
+page comes from your Irori, so the app always matches its version. The reasons for this design are
+in [#275](https://github.com/irori-org/irori_os/issues/275).
+
+There is no public download yet: build it and install it over USB.
+
+## Install it on your phone
+
+You need a JDK (17 or later) and the
+[Android SDK command-line tools](https://developer.android.com/studio#command-line-tools-only), with
+`ANDROID_HOME` set to the SDK's directory. The first build downloads the SDK packages it needs, if
+you have accepted the SDK's licence.
+
+1. On the phone, turn on developer options and USB debugging, and connect the phone.
+2. Run:
+
+   ```sh
+   cd android
+   ./gradlew installDebug
+   ```
+
+Each installation replaces the previous one and keeps your addresses and sign-ins. A test build made
+on another computer has another key: uninstall the app first.
+
+## Set it up
+
+Irori needs an owner with a password, and must run with `--tls`: the app connects over https only.
+
+- **Home address:** Irori on your home network, for example `192.168.1.20:8480`. Save it while the
+  phone is at home. Irori makes its own certificate, so the app shows its fingerprint and asks you
+  once. To compare it, run this on the Irori machine, in the data directory:
+
+  ```sh
+  openssl x509 -in tls/cert.pem -noout -fingerprint -sha256
+  ```
+
+- **Outside address:** Irori from the internet, for example through a Cloudflare Tunnel. Its
+  certificate must be one that phones trust.
+
+One address is enough. You sign in once at each. To change them later, hold the app's icon and select
+**Change addresses**.
+
+## Which address it uses
+
+- When it starts, the app uses the home address if your Irori answers there within two seconds, and
+  the outside address if not.
+- When the network changes, or you come back to the app, it moves to the outside address if the home
+  address stopped answering. It stays on the same page.
+- It moves back to the home address when you return after more than five minutes. It does not move
+  sooner, because loading the page again loses what you were typing.
+
+If your Wi-Fi loses its internet connection, Android may send the app's traffic over mobile data. The
+home address then does not answer until you turn mobile data off.
+
+## How your sign-in is protected
+
+- The app connects to the home address only if it sees the certificate you accepted. The same address
+  on another network can be a different machine: the app sends that machine nothing.
+- The page has no way to call the app. Extensions draw their pages in frames inside Irori's page, and
+  a way in would be open to them too.
+- Only Irori's own page can use the microphone, and Android asks you first.
+- Android does not back up the app's data. When you change an address or accept a new certificate, the
+  app forgets its sign-ins.
+
+## Work on it
+
+```sh
+./gradlew build     # both builds, the tests and lint, as CI does
+```
+
+Test builds also trust certificates that you install on the device, for a stand-in for the tunnel.
+Release builds do not. Nothing signs a release yet.
