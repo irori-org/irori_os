@@ -492,7 +492,7 @@ says what it is about, and a test fails for one that does not. The assistant cal
 
 | Method | Params | Answer |
 |---|---|---|
-| `flows.list` | — | Each flow: id, name, enabled, armed, problems count, last run, near-miss count, `callable` (what it takes, for a `run` step to offer), and for an owner whose each is (`owner`). In a home with Home Assistant (as `home_assistant.automations` says), `home_assistant: true`, so the page offers its automations and lists flows by who runs them; a home without it is answered as before |
+| `flows.list` | — | Each flow: id, name, enabled, armed, problems count, last run, near-miss count, `callable` (what it takes, for a `run` step to offer), and for an owner whose each is (`owner`). In a home with Home Assistant (as `home_assistant.automations` says), `home_assistant: true`, so the page offers its automations and lists flows by who runs them; a home without it is answered as before. There an owner also gets `also_controlled_by` on a flow that acts on a device some of Home Assistant's automations act on: their names (below) |
 | `flows.get` | `id` | Definition, version, problems |
 | `flows.validate` | `flow` | Problems |
 | `flow.source` | `id` | The saved flow for the assistant to read and rewrite: the definition without `layout`, `groups` or `enabled`. Missing flow is an error. The core never opens the file |
@@ -513,7 +513,7 @@ says what it is about, and a test fails for one that does not. The assistant cal
 | `clock.holds` | `conditions`: `time` and `sun` conditions | For each, whether it holds right now (`holds`), or `why` that can't be told (no time zone, no location, no sunset at home today, or a window that isn't well formed). With the home's `time_zone`, `location`, `now` and today's `sun`, as `clock.next`. Read-only. It is what colours a window's dot on the canvas, so the dot and a run read the same clock |
 | `live` | `id`, `after?` | What the canvas plays while the flow is open: runs finished and near-misses since `after` (none without it; at most 5 each, oldest first), the triggers holding a `for` and when they'd fire, and `now` to ask with next time |
 | `tests.get` / `tests.save` | `id`, `settings` | How the page last set up a test of this flow (up to 16 KB, kept as given), so it runs again the same way. Deleted with the flow |
-| `home_assistant.automations` | — | Owner only, and only in a home with Home Assistant: its extension answered when last looked for (about every 30 seconds, without asking Home Assistant), or its devices are in the home. Its devices needn't be added first. Home Assistant's own automations, read through the Home Assistant extension ([protocols.md](protocols.md) §5.5): each `entity_id`, `name`, `on` (in Home Assistant), `readable` (whether Home Assistant keeps a setup of it to read; one written in YAML without an `id` has none), and `flow` when one was brought over from it; its `scripts`, each said the same way (`on` while it runs; none with a Home Assistant extension from before 0.9.0); and `switched_off`, what Irori switched off there (each `entity_id`, `name`, `flow` while its flow is on, and `waiting` while it's waiting to be switched back on). Read beside the engine's loop, so flows keep running meanwhile. Reading changes nothing; a twin on the list whose flow is off or gone is asked back |
+| `home_assistant.automations` | — | Owner only, and only in a home with Home Assistant: its extension answered when last looked for (about every 30 seconds, without asking Home Assistant), or its devices are in the home. Its devices needn't be added first. Home Assistant's own automations, read through the Home Assistant extension ([protocols.md](protocols.md) §5.5): each `entity_id`, `name`, `on` (in Home Assistant), `readable` (whether Home Assistant keeps a setup of it to read; one written in YAML without an `id` has none), and `flow` when one was brought over from it; its `scripts`, each said the same way (`on` while it runs; none with a Home Assistant extension from before 0.10.0); and `switched_off`, what Irori switched off there (each `entity_id`, `name`, `flow` while its flow is on, and `waiting` while it's waiting to be switched back on). Read beside the engine's loop, so flows keep running meanwhile. Reading changes nothing; a twin on the list whose flow is off or gone is asked back |
 | `home_assistant.restore` | `entity_id` | Owner only. Turns off every flow that is that automation's twin, then asks for the automation back on in Home Assistant. `{ turned_off, home_assistant_waiting? }` |
 | `home_assistant.forget` | `entity_id` | Owner only. Takes it off the Home Assistant extension's list without touching Home Assistant: for one the owner switched back on there themselves |
 | `home_assistant.check` | `entity_id` | Owner only, as above. Translates that automation or script as `home_assistant.bring_over` would, and writes nothing, in Irori or in Home Assistant. `{ entity_id, status, reasons, entities, notes?, flow? }`. `status`: `added` (a flow was brought over from it before, `flow`), `ready` (it would come over as it is), `needs_devices` (once the devices it uses are added), `refused` (a part can't be said as a flow yet, or the flow couldn't run in this home) or `unreadable` (no setup to read). Each of `reasons` is `{ why, device? }`: `device` says that it only needs a device added. `notes`, for one that is `ready`, are what would work differently in the flow. Each of `entities` is one of Home Assistant's entities it names, those of the scripts it runs among them: `{ home_assistant, match, entity? }`, `match` being `matched` (with the Irori `entity`, or for a script the id of its flow), `needs_device` or `not_imported`. The list of automations and scripts is read at most every 10 seconds for this and for `home_assistant.bring_over`; the setups are read each time. The page's **Check all** asks this of every automation and script in turn and reports how many stand each way, the reasons seen most often, and every entity they name, grouped as not imported, waiting for its device, and matched, each with how many use it |
@@ -541,6 +541,23 @@ asked back. A removal that can't switch every twin back on is refused, and the o
 for flows still on are switched off again; the owner can uninstall it anyway, and the ones named
 stay off in Home Assistant. A stored list that can't be read is left as it is: nothing is
 switched off, and the extension is removed only if the owner uninstalls it anyway.
+
+**A flow and a Home Assistant automation on the same device** (issue #224). Both run, so one can
+undo what the other does. For an owner, `flows.get`, `flows.validate`, `flows.save` and
+`versions.restore` add a warning to `problems` on each `call` step whose device an automation that
+is on in Home Assistant also acts on, naming it; `flows.list` names them in `also_controlled_by`,
+apart from the problems count. It never stops a flow, isn't in what `flows.propose` or `flow.brief`
+says, and switches nothing off. The match is by device, or by entity for one with no device; a
+device reached by one of Irori's own extensions is matched through its copy (`copies`,
+[automations.md](automations.md) §B2), and a group or a scene by what it holds. A flow's own twin isn't counted, a flow brought over that is
+off gets none, and a flow that runs another is warned about in that other flow. What the
+automations act on is asked of the Home Assistant extension (`automations.acting`, only reads) once
+it is first seen, and then when the page asks about flows and the last answer is over a minute old;
+what was known stays for an automation it gives no answer about (`unread`), and a home without that
+extension is never asked. A regular user isn't told, as the names say what is
+in the rest of the home. Not seen: a target worked out by a template, what a script the
+automation runs does, and what an integration's own action on a device, area, floor or label does
+to another integration's entities.
 
 **Bringing a Home Assistant automation over** (issue #198). All or nothing: half an automation
 would run differently from the whole one Home Assistant keeps running. What translates:

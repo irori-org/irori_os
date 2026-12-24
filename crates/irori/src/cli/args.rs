@@ -481,6 +481,18 @@ pub enum ExtensionsCmd {
         #[arg(long)]
         stop: bool,
     },
+    /// The sensors whose hourly statistics from before Irori an extension (Home Assistant) can
+    /// bring over. With `--import`, keeps those of the sensors named, or of all energy sensors
+    /// with `--import-energy`.
+    History {
+        id: String,
+        /// The sensors to import, comma-separated.
+        #[arg(long, value_delimiter = ',', value_name = "ENTITY")]
+        import: Vec<String>,
+        /// Import every sensor that counts energy.
+        #[arg(long)]
+        import_energy: bool,
+    },
     /// What an extension has said. `--follow` keeps printing until Ctrl-C.
     Log {
         id: String,

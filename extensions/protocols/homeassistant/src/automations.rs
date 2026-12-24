@@ -1,6 +1,7 @@
 //! Home Assistant's own automations and scripts, read for the Automations extension so the owner
-//! can bring one over as a flow (issues #198 and #149). Only the Automations extension may ask
-//! (this extension's manifest, `answers`), and only three things, all reads:
+//! can bring one over as a flow (issues #198 and #149), and is warned when a flow of their own acts
+//! on the same device as an automation (issue #224). Only the Automations extension may ask (this
+//! extension's manifest, `answers`), and only four things, all reads:
 //!
 //! - [`LIST`]: the automations and the scripts, from `get_states` (each one's name, whether it's
 //!   on, and the id its setup is kept under), with the Home Assistant entities this extension
@@ -8,6 +9,10 @@
 //! - [`SETUP`] and [`SCRIPT_SETUP`]: one automation's or script's setup, as Home Assistant keeps
 //!   it, from its REST API (`GET /api/config/automation/config/<id>`,
 //!   `GET /api/config/script/config/<key>`; see [`crate::http`]).
+//! - [`ACTING`]: the automations that are on, each with what it acts on ([`crate::acts_on`]). Their
+//!   setups come over the WebSocket (`automation/config`), which Home Assistant answers from
+//!   memory: the REST API reads its whole file of automations again for each one. It also gives
+//!   those written in YAML without an `id`, and those made from a blueprint.
 //!
 //! Nothing here changes Home Assistant: an automation or a script stays as it is.
 
@@ -25,6 +30,13 @@ pub const LIST: &str = "automations.list";
 pub const SETUP: &str = "automation.setup";
 /// One script's setup, by the `id` [`LIST`] gave.
 pub const SCRIPT_SETUP: &str = "script.setup";
+/// The automations that are on, and what each acts on: `{ automations }`, each `entity_id`,
+/// `name` and `acts_on`, the `unique_id`s in Irori of the entities its actions reach; when there
+/// are any, `beside`, the other entities of a device it acts on through one that was not brought
+/// over, and `within`, the groups and scenes that hold something it acts on. One that acts on
+/// nothing in Irori is left out. `unread` lists the automations whose setup did not come in time,
+/// when there are any: nothing is known about those.
+pub const ACTING: &str = "automations.acting";
 /// The most an automation's or a script's setup may be.
 pub const SETUP_MOST: usize = 1_000_000;
 

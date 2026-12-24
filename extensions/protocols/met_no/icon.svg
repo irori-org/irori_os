@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Weather">
+  <!-- Drawn for Irori: the sun behind a cloud, with rain. Not MET Norway's logo. -->
+  <circle cx="9" cy="8.5" r="4.5" fill="#F5B301"/>
+  <path fill="#7FA6C9" d="M8 18a4 4 0 0 1-.5-7.97A5.5 5.5 0 0 1 18 11.6 3.25 3.25 0 0 1 17.75 18Z"/>
+  <path fill="none" stroke="#2F7DD1" stroke-linecap="round" stroke-width="1.5" d="m9 20-.7 1.8M13 20l-.7 1.8M17 20l-.7 1.8"/>
+</svg>

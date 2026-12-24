@@ -6,6 +6,7 @@
 //! next timer, for a call's answer, and every couple of seconds to notice edited flow files.
 
 pub mod brief;
+pub mod conflicts;
 pub mod home_assistant;
 pub mod people;
 pub mod rpc;
@@ -92,6 +93,9 @@ pub struct Service {
     /// Whether the Home Assistant extension answered when last looked for ([`twin::look`]):
     /// its automations can be brought over before any of its devices are in the home.
     pub home_assistant_here: bool,
+    /// What Home Assistant's own automations act on, for warning about a flow that acts on the
+    /// same device ([`conflicts`]).
+    pub automations_there: conflicts::Automations,
 }
 
 impl Service {
@@ -383,8 +387,9 @@ impl Service {
             .await
             .map_err(|e| e.to_string())?;
         engine.load_states(client.get_states().await.map_err(|e| e.to_string())?);
-        let (registry, place) =
-            registry_view(client.get_registry().await.map_err(|e| e.to_string())?);
+        let mut home = client.get_registry().await.map_err(|e| e.to_string())?;
+        let copies = std::mem::take(&mut home.copies);
+        let (registry, place) = registry_view(home);
         engine.set_place(place, now());
         let mut service = Self {
             client,
@@ -403,9 +408,11 @@ impl Service {
             twins_reconciled: false,
             home_assistant_here: false,
             recent_list: home_assistant::Recent::default(),
+            automations_there: conflicts::Automations::default(),
             fetched_tx,
             fetched: Some(fetched),
         };
+        service.automations_there.copied(copies);
         // The runs going when Irori last stopped. Read, not taken: nothing is kept until they
         // are taken back (`taken_back`), so a stop in between loses none of them.
         // One already on the record ended after it was last kept (a stop between the two
@@ -771,7 +778,9 @@ impl Service {
     async fn read_again(&mut self) {
         // The registry changed, or this engine missed events: read both again.
         match self.client.get_registry().await {
-            Ok(registry) => {
+            Ok(mut registry) => {
+                self.automations_there
+                    .copied(std::mem::take(&mut registry.copies));
                 let (registry, place) = registry_view(registry);
                 self.registry = registry;
                 self.home_was += 1;

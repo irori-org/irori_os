@@ -21,7 +21,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use irori_types::{ContextId, Entity, EntityId, EntityState, Timestamp, UserId};
+use irori_types::{
+    ContextId, DeviceId, Entity, EntityId, EntityState, ProtocolId, Timestamp, UniqueId, UserId,
+};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -46,6 +48,20 @@ pub struct Registry {
     /// which also answered `false` to both flags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
+    /// Entities of devices that are a second way to another device. Left out when there are
+    /// none, and by a core older than this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<EntityCopy>,
+}
+
+/// An entity of a device that two extensions reach, on the side that is the copy: a bridge's
+/// (Home Assistant's), mostly. It may not be in the home, so it is named as its protocol does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityCopy {
+    pub protocol: ProtocolId,
+    pub unique_id: UniqueId,
+    /// The device that is the same hardware: the one kept, or the one it was handed over to.
+    pub device_id: DeviceId,
 }
 
 /// Where the home is, as much as has been said (`home.toml`).

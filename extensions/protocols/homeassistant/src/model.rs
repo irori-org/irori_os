@@ -109,6 +109,9 @@ pub struct HaArea {
     pub name: String,
     #[serde(default)]
     pub floor_id: Option<String>,
+    /// The labels put on it in Home Assistant: an action may name one.
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -132,6 +135,9 @@ pub struct HaDevice {
     pub area_id: Option<String>,
     #[serde(default)]
     pub via_device_id: Option<String>,
+    /// The device this one is a part of (a relay's channel), since Home Assistant 2026.9.
+    #[serde(default)]
+    pub parent_device_id: Option<String>,
     /// `[["mac", "aa:bb:…"], ["zigbee", "00:11:…"]]`.
     #[serde(default)]
     pub connections: Vec<(String, String)>,
@@ -143,6 +149,9 @@ pub struct HaDevice {
     /// `service` for an online service Home Assistant lists as a device (the weather, a calendar).
     #[serde(default)]
     pub entry_type: Option<String>,
+    /// The labels put on it in Home Assistant: an action may name one.
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 /// The integrations whose devices are Home Assistant itself rather than anything in the home:
@@ -182,6 +191,9 @@ pub struct HaEntity {
     pub original_name: Option<String>,
     #[serde(default)]
     pub has_entity_name: bool,
+    /// The labels put on it in Home Assistant: an action may name one.
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 /// Everything read from Home Assistant in one go.
@@ -193,6 +205,9 @@ pub struct Registry {
     pub entities: Vec<HaEntity>,
     /// Each entity's state and attributes, by `entity_id`.
     pub states: HashMap<String, HaState>,
+    /// The devices each older device was split into, by the older one's id. Home Assistant
+    /// 2026.8 made one device per integration, and automations may still name the older id.
+    pub splits: HashMap<String, Vec<String>>,
 }
 
 /// One entity's state as Home Assistant keeps it: `s` and `a` in a compact state.
@@ -219,6 +234,16 @@ pub fn list<T: serde::de::DeserializeOwned>(value: &Value) -> Vec<T> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// `config/device_registry/list_composite_splits`' answer: `{ older id: { "split_ids": […] } }`.
+pub fn splits(value: &Value) -> HashMap<String, Vec<String>> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(older, split)| (older.clone(), list(&split["split_ids"])))
+        .collect()
 }
 
 /// `get_states`' answer, by `entity_id`.
@@ -1620,6 +1645,7 @@ mod tests {
                 entity("e6", "light.loose", None),
             ],
             states: HashMap::new(),
+            splits: HashMap::new(),
         };
         registry.entities[1].original_name = Some("Temperature".into());
         for (entity_id, state, a) in [

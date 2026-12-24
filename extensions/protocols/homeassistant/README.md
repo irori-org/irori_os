@@ -46,7 +46,8 @@ Home Assistant's setup changes.
   `history/history_during_period` and, for a sensor that measures or counts, the hourly
   statistics from `recorder/statistics_during_period`. One entity per question, one question at
   a time, never on connecting, and only for the stretch before Irori's own record begins. Irori
-  shows it with a note saying where it came from, and stores none of it.
+  shows it with a note saying where it came from, and stores none of it, except the hourly
+  statistics you choose to import (below).
 - **Passes commands on** as `call_service` to the entity, and answers once Home Assistant has
   carried it out, within 8 seconds. The change it causes is reported as caused by that command.
 - **Reconnects on its own** when Home Assistant restarts or the network drops: after a second,
@@ -98,8 +99,32 @@ device: **Home Assistant** for what came through here, **Irori** for what one of
 extensions reaches. Automations says its flows are run by Irori. Without this extension nothing is
 labelled: a home with one side has nothing to tell apart.
 
-Irori doesn't yet warn that a flow and a Home Assistant automation act on the same device
-(#169).
+### A flow and an automation on the same device
+
+While both systems run, one can undo what the other does. When a flow acts on a device that a
+Home Assistant automation also acts on, the Automations page warns the home's owner and names the
+automation: on the flow in the list, and on the step in the editor. It is only a warning: the flow
+runs, and nothing is switched off in Home Assistant.
+
+- It counts what an automation's **actions** control, not what starts it: an entity, or a device,
+  area, floor or label (resolved as Home Assistant does, without what the target excludes), and
+  what a group or a scene holds, when the action works on that kind: `light.turn_off` on a group
+  leaves the group's blinds out. A device named by the id it had before Home Assistant 2026.8
+  split it counts as the devices it became. An integration's own action (`lifx.effect_pulse`) on a
+  device, area, floor or label counts for that integration's entities there. A flow that controls a group or a scene is warned about an
+  automation on something it holds.
+  Automations made from a blueprint or written in YAML without an `id` are included.
+- Automations that are off in Home Assistant don't count, and neither does the twin of a flow
+  brought over. A flow brought over and still off isn't warned about: Home Assistant runs it.
+- A device that one of Irori's own extensions reaches counts too, when Irori recognises it as the
+  same device. So does a device the automation controls through an entity Irori doesn't have, such
+  as a hidden one.
+- It is read while the Automations page is open, at most once a minute, so a change in Home
+  Assistant can take a minute to show. When Home Assistant doesn't answer about an automation,
+  what was last known of it stays.
+- **Not seen:** a target worked out by a template, what a script run by the automation
+  controls, and what an integration's own action on a device, area, floor or label does to
+  another integration's entities.
 
 ## Bringing an automation over
 
@@ -119,9 +144,10 @@ runs are added with it. Such a flow is on, but does nothing until another flow r
 in Home Assistant is not changed, and Home Assistant's own automations go on running it.
 
 This extension answers the Automations extension, and nobody else (its manifest's `answers`). It
-reads two things for it: the automations and scripts, from `get_states` and the entity registry,
-and the setup of one, from Home Assistant's REST API
-(`GET /api/config/automation/config/<id>` and `GET /api/config/script/config/<key>`). An automation written in YAML
+reads three things for it: the automations and scripts, from `get_states` and the entity registry;
+the setup of one, from Home Assistant's REST API (`GET /api/config/automation/config/<id>` and
+`GET /api/config/script/config/<key>`); and what the automations that are on act on, from each
+one's setup over the WebSocket (`automation/config`). An automation written in YAML
 without an `id` has no setup there to read, and is listed as such.
 
 ### Turning the flow on switches its twin off
@@ -169,8 +195,10 @@ A big Home Assistant must not crowd out a home's own devices, so this extension 
 ## Never changes Home Assistant's setup, with one exception
 
 What this extension can send is a closed list, checked again before anything leaves: signing in,
-`get_config`, the four registries' `list`, `get_states`, `subscribe_entities`,
+`get_config`, the four registries' `list`, the devices' `list_composite_splits` (which devices an
+older one was split into), `get_states`, `subscribe_entities`,
 `subscribe_events`, `unsubscribe_events`, `camera/stream` (which only starts a stream to read),
+`automation/config` (one automation's setup),
 `history/history_during_period` and `recorder/statistics_during_period` (reads of the recorder,
 named one by one: its other commands import, clear and rewrite statistics, and are never sent),
 and `call_service`.
@@ -195,6 +223,24 @@ page then has a **Hand over to Irori** button beside Ask and Remove: the device 
 the automations and helpers that use it are changed to use the native one. Nothing is changed in
 Home Assistant. It can be handed back from the native device's page. See
 `docs/specs/config.md` §3.11.
+
+## Keeping Home Assistant's long-term statistics
+
+Home Assistant keeps an hourly value of each sensor that measures or counts, for as long as it
+runs: years of energy totals, for example. To keep them after Home Assistant is gone, open this
+extension under **+ Add device** on the Devices page, and in **Import long-term statistics**
+choose the sensors. `irori extensions history homeassistant --import-energy` does the same from a
+terminal.
+
+- **It copies the hours from before Irori's own**, back to where Home Assistant's begin. What Irori
+  recorded itself is never replaced. Importing again adds only what is missing.
+- **Only sensors that are in your home in Irori** can be chosen, so add their devices first. One
+  handed over to Irori's own extension can be chosen too.
+- **It reads Home Assistant and changes nothing there.**
+- **Do it before you remove this extension.** What Irori imported for a device goes with the device
+  when it leaves the home, unless it was handed over (above).
+- Statistics that belong to no entity (those an energy supplier's integration adds to Home
+  Assistant directly) are not imported.
 
 ## Settings
 
@@ -259,12 +305,11 @@ extension then says so on its page and asks for another token there.
   for it. Listed as unmodeled.
 - A water heater whose modes aren't ones Irori's water heaters have is listed, with its modes.
 - Checking for an update again (`homeassistant.update_entity` isn't the update's own service).
-- Keeping a copy of Home Assistant's history in Irori, so it outlives Home Assistant's own
-  retention or a disconnect: it's read each time for now. The assistant and a helper's preview
+- Keeping a copy of every change Home Assistant recorded (its last 10 days, by default): only
+  hourly statistics can be imported, and the changes are read each time. The assistant and a helper's preview
   read Irori's own history only; charts and backtests have Home Assistant's too.
 - An attribute's own history between changes of state: a light dimmed without turning on or
   off isn't in what's lent, since only Home Assistant's significant changes are asked for. Each
   change that is has the brightness, position or temperature it had then.
-- A welcome step for trying Irori this way (#166), warning that a flow and a Home Assistant
-  automation act on the same device (#169), and Irori as a Home Assistant app on Home
+- A welcome step for trying Irori this way (#166), and Irori as a Home Assistant app on Home
   Assistant OS (#171).

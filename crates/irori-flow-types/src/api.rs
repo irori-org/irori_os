@@ -85,6 +85,28 @@ pub struct FlowSummary {
     /// editor offers these to a `run` step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callable: Option<crate::Callable>,
+    /// The names of Home Assistant's automations, switched on there, that act on a device this
+    /// flow acts on too. Said to an owner only, and only in a home with Home Assistant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_controlled_by: Vec<String>,
+}
+
+/// Home Assistant's automations by name, as the start of a sentence: `The Home Assistant
+/// automation “A”`, or `The Home Assistant automations “A”, “B” and 3 more`. At most `most` are
+/// named and the rest are counted.
+pub fn automations_named<S: AsRef<str>>(names: &[S], most: usize) -> String {
+    let quoted: Vec<String> = names
+        .iter()
+        .take(most)
+        .map(|name| format!("“{}”", name.as_ref()))
+        .collect();
+    let more = names.len().saturating_sub(most);
+    let list = match (quoted.as_slice(), more) {
+        ([one], 0) => return format!("The Home Assistant automation {one}"),
+        ([rest @ .., last], 0) => format!("{} and {last}", rest.join(", ")),
+        (all, more) => format!("{} and {more} more", all.join(", ")),
+    };
+    format!("The Home Assistant automations {list}")
 }
 
 impl FlowSummary {
@@ -267,5 +289,26 @@ impl RunRecord {
             summary,
             test: self.test,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_automation_is_named_up_to_a_few() {
+        assert_eq!(
+            automations_named(&["A"], 3),
+            "The Home Assistant automation “A”"
+        );
+        assert_eq!(
+            automations_named(&["A", "B", "C"], 3),
+            "The Home Assistant automations “A”, “B” and “C”"
+        );
+        assert_eq!(
+            automations_named(&["A", "B", "C", "D", "E"], 3),
+            "The Home Assistant automations “A”, “B”, “C” and 2 more"
+        );
     }
 }

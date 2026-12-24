@@ -415,7 +415,7 @@ All are tagged with `kind`, e.g. `{ "kind": "light", "on": true, "brightness": 1
 | | `wind_speed`, `wind_gust_speed` | km/h | no | |
 | | `wind_bearing` | degrees from north, 0–360 | no | Where the wind comes from |
 | | `uv_index` | number | no | |
-| | `visibility` | km | no | Forecasts aren't here yet |
+| | `visibility` | km | no | How far one can see. Forecasts aren't fields here: the MET Norway extension reports them as sensors (rain today, high tomorrow) |
 | `calendar` | `on` | bool | yes | Its typed value, for rules (`on()`): an event is on now |
 | | `event` | `{ summary, start, start_time?, end, end_time?, location?, description? }` | no | The event on now, or the next one, in the home's own time: days (`2026-11-20`) and times of day (`09:00:00`). One with no times lasts all day, and its `end` is the day after its last. Absent when it has none coming |
 | `todo` | `open` | integer, 0 or more | yes | Its typed value, for rules (`num()`): how many items are still to do. Its items aren't here yet |

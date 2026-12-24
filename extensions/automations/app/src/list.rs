@@ -21,6 +21,22 @@ fn status(summary: &FlowSummary) -> impl IntoView + use<> {
     view! { <span class=class><span class="dot"></span>{text}</span> }
 }
 
+/// The warning on a flow that acts on a device some of Home Assistant's automations act on too
+/// (issue #224), naming them.
+fn also_controlled(names: &[String]) -> Option<String> {
+    /// How many are named on a card; the editor names more.
+    const NAMED: usize = 3;
+    let verb = match names.len() {
+        0 => return None,
+        1 => "controls",
+        _ => "control",
+    };
+    let who = irori_flow_types::api::automations_named(names, NAMED);
+    Some(format!(
+        "{who} also {verb} a device that this flow controls."
+    ))
+}
+
 /// Notes under flows, by flow id: what turning one on or off said.
 type Said = RwSignal<BTreeMap<String, Result<String, String>>>;
 
@@ -393,6 +409,7 @@ fn FlowCard(flow: FlowSummary, shared: Shared) -> impl IntoView {
         })
         .unwrap_or_else(|| "has not run yet".into());
     let misses = flow.near_misses;
+    let also = also_controlled(&flow.also_controlled_by);
     let problems = flow.problems;
     let reason = match &flow.armed {
         Armed::Unarmed { reason } => Some(reason.clone()),
@@ -451,6 +468,7 @@ fn FlowCard(flow: FlowSummary, shared: Shared) -> impl IntoView {
                     if flow.triggers == 1 { "" } else { "s" }, flow.nodes)}
                 {reason.map(|r| view! { <div style="color: var(--error)">{r}</div> })}
             </div>
+            {also.map(|said| view! { <div class="problem warning" role="note">{said}</div> })}
             {move || (confirming.get().as_deref() == Some(warned.as_str())).then(|| {
                 let id = warned.clone();
                 let automation = twin.clone().unwrap_or_default();
