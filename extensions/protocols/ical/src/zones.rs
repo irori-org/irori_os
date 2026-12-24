@@ -5,6 +5,8 @@ use std::sync::LazyLock;
 
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 
+use crate::feed::Line;
+
 /// The zones this program carries.
 static CARRIED: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
 
@@ -40,6 +42,158 @@ pub fn named(name: &str) -> Option<TimeZone> {
         rest = after;
     }
     None
+}
+
+/// What a file's own `VTIMEZONE` says about a zone.
+#[derive(Default)]
+pub struct Definition {
+    name: String,
+    /// What it really is (`X-LIC-LOCATION`).
+    located: Option<String>,
+    parts: Vec<Part>,
+}
+
+/// One of its `STANDARD` and `DAYLIGHT` parts: an offset, and when the clocks change to it.
+#[derive(Default)]
+struct Part {
+    daylight: bool,
+    start: String,
+    /// Seconds east of UTC.
+    offset: Option<i32>,
+    rule: Option<String>,
+    /// It gives single dates beside its start.
+    dates: bool,
+}
+
+impl Definition {
+    /// Takes in one line, from inside the part called `inside`.
+    pub fn take(&mut self, line: &Line<'_>, inside: &str) {
+        let value = line.value.trim();
+        match (inside, line.name.as_str()) {
+            ("VTIMEZONE", "TZID") => value.trim_matches('"').clone_into(&mut self.name),
+            ("VTIMEZONE", "X-LIC-LOCATION") => self.located = Some(value.to_owned()),
+            ("VTIMEZONE", "BEGIN") => self.parts.push(Part {
+                daylight: value.eq_ignore_ascii_case("DAYLIGHT"),
+                ..Part::default()
+            }),
+            ("STANDARD" | "DAYLIGHT", name) => {
+                let Some(part) = self.parts.last_mut() else {
+                    return;
+                };
+                match name {
+                    "DTSTART" => value.clone_into(&mut part.start),
+                    "TZOFFSETTO" => part.offset = offset(value),
+                    "RRULE" => part.rule = Some(value.to_ascii_uppercase()),
+                    "RDATE" => part.dates = true,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Its name, and the zone it is. `None` when that can't be told.
+    pub fn finish(self) -> (String, Option<TimeZone>) {
+        let zone = self
+            .located
+            .as_deref()
+            .and_then(named)
+            .or_else(|| self.by_offsets());
+        (self.name, zone)
+    }
+
+    /// The zone its offsets make: one all year, or two that change on the same days each year.
+    /// Changes that are listed year by year are not guessed from.
+    fn by_offsets(&self) -> Option<TimeZone> {
+        let first = self.parts.first()?.offset?;
+        if self.parts.iter().all(|part| part.offset == Some(first)) {
+            return TimeZone::posix(&format!("STD{}", posix_offset(first))).ok();
+        }
+        // Rules that ended are from years gone by.
+        let still = |daylight: bool| {
+            let mut parts = self.parts.iter().filter(|part| {
+                part.daylight == daylight
+                    && part
+                        .rule
+                        .as_ref()
+                        .is_some_and(|rule| !rule.contains("UNTIL=") && !rule.contains("COUNT="))
+            });
+            parts.next().filter(|_| parts.next().is_none())
+        };
+        let (standard, daylight) = (still(false)?, still(true)?);
+        TimeZone::posix(&format!(
+            "STD{}DST{},{},{}",
+            posix_offset(standard.offset?),
+            posix_offset(daylight.offset?),
+            daylight.change()?,
+            standard.change()?,
+        ))
+        .ok()
+    }
+}
+
+impl Part {
+    /// When the clocks change to it each year, as POSIX writes it: `M10.5.0/03:00:00` for the
+    /// last Sunday of October at three. Both count the time of day in the offset before.
+    fn change(&self) -> Option<String> {
+        let (mut month, mut day) = (None, None);
+        for part in self
+            .rule
+            .as_ref()?
+            .split(';')
+            .filter(|part| !part.is_empty())
+        {
+            match part.split_once('=')? {
+                ("FREQ", "YEARLY") | ("INTERVAL", "1") | ("WKST", _) => {}
+                ("BYMONTH", value) => month = Some(value.parse::<u8>().ok()?),
+                ("BYDAY", value) => day = Some(value),
+                _ => return None,
+            }
+        }
+        let (month, day) = (month?, day?);
+        let (which, weekday) = day.split_at_checked(day.len().checked_sub(2)?)?;
+        let week = match which.trim_start_matches('+') {
+            "-1" => 5,
+            which => which
+                .parse::<u8>()
+                .ok()
+                .filter(|week| (1..=4).contains(week))?,
+        };
+        let weekday = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+            .iter()
+            .position(|one| *one == weekday)?;
+        let time = self.start.split_once(['T', 't'])?.1;
+        let (hour, minute, second) = (time.get(..2)?, time.get(2..4)?, time.get(4..6)?);
+        Some(format!(
+            "M{month}.{week}.{weekday}/{hour}:{minute}:{second}"
+        ))
+    }
+}
+
+/// `+0900` or `-033000`, in seconds east of UTC.
+fn offset(text: &str) -> Option<i32> {
+    let (sign, digits) = match text.split_at_checked(1)? {
+        ("-", digits) => (-1, digits),
+        ("+", digits) => (1, digits),
+        _ => (1, text),
+    };
+    if !matches!(digits.len(), 4 | 6) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number: i32 = format!("{digits:0<6}").parse().ok()?;
+    let (hours, minutes, seconds) = (number / 10_000, number / 100 % 100, number % 100);
+    Some(sign * (hours * 3600 + minutes * 60 + seconds))
+}
+
+/// Seconds east of UTC as POSIX writes them: counted to the west.
+fn posix_offset(east: i32) -> String {
+    let (sign, most) = (if east > 0 { '-' } else { '+' }, east.abs());
+    format!(
+        "{sign}{}:{:02}:{:02}",
+        most / 3600,
+        most / 60 % 60,
+        most % 60
+    )
 }
 
 /// Windows' names for the zones, each with its main city, from Unicode CLDR's `windowsZones`.
@@ -92,6 +246,7 @@ const WINDOWS: &[(&str, &str)] = &[
     ("Cape Verde Standard Time", "Atlantic/Cape_Verde"),
     ("UTC", "Etc/UTC"),
     ("Coordinated Universal Time", "Etc/UTC"),
+    ("tzone://Microsoft/Utc", "Etc/UTC"),
     ("GMT Standard Time", "Europe/London"),
     ("Greenwich Standard Time", "Atlantic/Reykjavik"),
     ("Sao Tome Standard Time", "Africa/Sao_Tome"),

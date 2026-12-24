@@ -25,6 +25,8 @@ const FAMILY: &str = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Dentis
     END:VEVENT\r\nBEGIN:VEVENT\r\nUID:2\r\nSUMMARY:Dinner\r\n\
     DTSTART;TZID=Europe/Oslo:20261120T180000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
+const WORK_MOST: Duration = Duration::from_secs(2);
+
 type Shared<T> = Arc<Mutex<T>>;
 
 /// What the stand-in answers for each path, and every request it got.
@@ -164,6 +166,7 @@ fn start_looking(
     let timing = Timing {
         look,
         zone_every: 0,
+        work_most: WORK_MOST,
         now: Arc::new(move || {
             counts.fetch_add(1, Ordering::SeqCst);
             Timestamp::from_second(reads.load(Ordering::SeqCst)).expect("a moment")
@@ -326,6 +329,59 @@ async fn one_calendar_failing_leaves_the_others_and_never_shows_its_link() {
     assert!(!format!("{:?}", heard.waiting).contains(TOKEN));
     // One that was never read isn't made.
     assert_eq!(heard.entities, ["calendar-Family family"]);
+}
+
+/// A small file that takes far longer than allowed: each event looks for 30 February up to the
+/// last year there is.
+#[tokio::test]
+async fn a_calendar_that_takes_too_long_holds_up_no_other() {
+    let (base, server) = stand_in().await;
+    let never = "BEGIN:VEVENT\r\nDTSTART:20260101T080000Z\r\n\
+        RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30\r\nEND:VEVENT\r\n";
+    let heavy = format!("BEGIN:VCALENDAR\r\n{}END:VCALENDAR\r\n", never.repeat(3000));
+    page(&server, "/family.ics", 200, "", FAMILY);
+    page(&server, "/heavy.ics", 200, "", &heavy);
+    let world = start(
+        json!({
+            "calendars": ["Heavy", "Family"],
+            "links": {
+                "Family": format!("{base}/family.ics"),
+                "Heavy": format!("{base}/heavy.ics"),
+            }
+        }),
+        Some("Europe/Oslo"),
+        Shared::default(),
+    );
+    let given_up = "Heavy: not shown, its repeating events cannot be worked out in time";
+    world
+        .until("the other one", |w| {
+            w.says("Family") == is(false, "Dentist", "")
+        })
+        .await;
+    world.to(3600);
+    world
+        .until("the dentist", |w| {
+            w.says("Family") == is(true, "Dentist", "Dinner")
+        })
+        .await;
+    assert!(!world.degraded(given_up), "it waited");
+    world.until("given up", |w| w.degraded(given_up)).await;
+    assert_eq!(world.available("Heavy"), None);
+    assert_eq!(world.available("Family"), Some(Availability::Available));
+}
+
+#[tokio::test]
+async fn an_unknown_time_zone_is_said() {
+    let (base, server) = stand_in().await;
+    let calendar = FAMILY.replacen("Europe/Oslo", "Nowhere", 2);
+    page(&server, &format!("/{TOKEN}/basic.ics"), 200, "", &calendar);
+    let world = start(family(&base), Some("Europe/Oslo"), Shared::default());
+    world
+        .until("told", |w| {
+            w.degraded("Family: 1 event is in an unknown time zone and is shown in the home's")
+        })
+        .await;
+    assert_eq!(world.says("Family"), is(false, "Dentist", ""));
 }
 
 #[tokio::test]

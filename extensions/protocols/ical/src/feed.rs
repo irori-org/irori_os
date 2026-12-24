@@ -2,6 +2,7 @@
 //! it is gets read. An event that can't be read is left out and counted; the rest still count.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
@@ -16,6 +17,8 @@ pub struct Feed {
     pub events: Vec<Event>,
     /// How many events could not be read.
     pub skipped: usize,
+    /// How many of the events name a time zone that can't be told, and are at the home's time.
+    pub unknown_zone: usize,
 }
 
 /// One event, or a series of them.
@@ -26,17 +29,23 @@ pub struct Event {
     pub description: Option<String>,
     pub start: When,
     pub length: Length,
+    /// The end as written. Only for an event on its own: for one with no zone, how long it lasts
+    /// depends on whether the home's clocks change during it.
+    pub end: Option<When>,
     /// The rest of a series: its rules and dates, checked when the calendar was read.
     pub series: Option<RRuleSet>,
-    /// Instances of the series that don't happen, or that an event of their own replaces.
+    /// Instances of the series that don't happen.
     pub without: Vec<When>,
+    /// Instances that an event of their own replaces. Every series with the same UID shares one
+    /// list: with a copy each, a small file that repeats a UID would fill the memory.
+    pub replaced: Arc<[When]>,
     /// The last moment the rules reach, for a series in the home's zone whose rules say it in
     /// UTC. The home's zone isn't known here, so the rules themselves run a day longer.
     pub until: Option<Timestamp>,
     /// The days and times listed beside the rules, which `until` doesn't end.
     pub listed: Vec<DateTime>,
-    /// Changes to "this and all following" instances.
-    pub changes: Vec<Change>,
+    /// Changes to "this and all following" instances, shared as `replaced` is.
+    pub changes: Arc<[Change]>,
 }
 
 /// A change to a series from one of its instances on.
@@ -110,10 +119,10 @@ impl When {
 }
 
 /// One line of the file: `DTSTART;TZID=Europe/Oslo:20261120T090000`.
-struct Line<'a> {
-    name: String,
+pub struct Line<'a> {
+    pub name: String,
     params: Vec<(String, &'a str)>,
-    value: &'a str,
+    pub value: &'a str,
 }
 
 impl<'a> Line<'a> {
@@ -185,6 +194,16 @@ impl<'a> Line<'a> {
                 })
             })
             .collect()
+    }
+
+    /// Whether it gives a time in a zone that can't be told.
+    fn has_unknown_zone(&self, zones: &Zones) -> bool {
+        self.value.split(',').any(|one| {
+            let one = one.split('/').next().unwrap_or(one).trim();
+            one.contains(['T', 't']) && !one.ends_with(['Z', 'z'])
+        }) && self
+            .param("TZID")
+            .is_some_and(|name| zones.find(name).is_none())
     }
 
     fn moment(&self, zones: &Zones) -> Option<When> {
@@ -277,14 +296,14 @@ fn duration(text: &str) -> Option<Length> {
 /// The zones a file names, with what it says about the ones nobody else knows.
 #[derive(Default)]
 struct Zones {
-    /// What a `VTIMEZONE` says it really is (`X-LIC-LOCATION`), by its `TZID`.
-    located: HashMap<String, String>,
+    /// What each `VTIMEZONE` comes to, by its `TZID`.
+    defined: HashMap<String, TimeZone>,
 }
 
 impl Zones {
     /// The zone, or `None` for one that can't be told: then its times are taken as the home's.
     fn find(&self, name: &str) -> Option<TimeZone> {
-        zones::named(name).or_else(|| zones::named(self.located.get(name)?))
+        zones::named(name).or_else(|| self.defined.get(name.trim()).cloned())
     }
 }
 
@@ -327,10 +346,18 @@ struct Draft {
     cancelled: bool,
     /// Something in it that says when it is could not be read.
     broken: bool,
+    /// It names a time zone that can't be told.
+    unknown_zone: bool,
 }
 
 impl Draft {
     fn take(&mut self, line: &Line<'_>, zones: &Zones) {
+        if matches!(
+            line.name.as_str(),
+            "DTSTART" | "DTEND" | "RECURRENCE-ID" | "RDATE" | "EXDATE"
+        ) {
+            self.unknown_zone |= line.has_unknown_zone(zones);
+        }
         let mut moment = |into: &mut Option<When>| match line.moment(zones) {
             Some(when) => *into = Some(when),
             None => self.broken = true,
@@ -406,16 +433,25 @@ impl Draft {
             summary: self.summary,
             location: self.location,
             description: self.description,
+            end: self
+                .end
+                .filter(|_| self.duration.is_none() && series.is_none() && !start.is_day()),
             start,
             length,
             series,
             without: self.without,
+            replaced: Arc::default(),
             until,
             listed,
-            changes: Vec::new(),
+            changes: Arc::default(),
         })
     }
 }
+
+/// The most rules one event can have. The standard advises one.
+const RULES_MOST: usize = 10;
+/// The most times a day a rule can give. More is every hour or oftener, as `FREQ=HOURLY` is.
+const TIMES_MOST: usize = 24;
 
 fn is_following(range: &str) -> bool {
     range.eq_ignore_ascii_case("THISANDFUTURE")
@@ -430,11 +466,15 @@ fn days_between(from: Date, to: Date) -> i32 {
 /// change; [`When::instant`] then says when that is in the series' own zone. Beside it, what
 /// [`Event::until`] says.
 fn series(start: &When, rules: &[String], dates: &[When]) -> Option<(RRuleSet, Option<Timestamp>)> {
+    if rules.len() > RULES_MOST {
+        return None;
+    }
     let mut exactly: Option<Timestamp> = None;
     let written = |at: DateTime| at.strftime("%Y%m%dT%H%M%SZ").to_string();
     let first = start.civil();
     let mut text = format!("DTSTART:{}\n", written(first));
     for rule in rules {
+        let mut times: usize = 1;
         let parts = rule
             .split(';')
             .filter(|part| !part.trim().is_empty())
@@ -446,6 +486,10 @@ fn series(start: &When, rules: &[String], dates: &[When]) -> Option<(RRuleSet, O
                     // Nothing in a home's calendar happens every minute, and working one out
                     // over years would take for ever.
                     "FREQ" if matches!(value.as_str(), "SECONDLY" | "MINUTELY" | "HOURLY") => None,
+                    "BYHOUR" | "BYMINUTE" | "BYSECOND" => {
+                        times = times.saturating_mul(value.split(',').count());
+                        (times <= TIMES_MOST).then(|| format!("{name}={value}"))
+                    }
                     "UNTIL" => {
                         let (last, exact) = until(&value, start, rules.len() == 1)?;
                         exactly = exactly.max(exact);
@@ -515,12 +559,20 @@ impl Feed {
         let lines = unfolded(text.as_ref());
         let lines: Vec<Line<'_>> = lines.iter().filter_map(|line| Line::read(line)).collect();
         let mut zones = Zones::default();
-        let mut zone = String::new();
+        let mut definition = zones::Definition::default();
+        // The part it is inside of, of those that make up a zone.
+        let mut part = String::new();
         for line in &lines {
+            definition.take(line, &part);
             match line.name.as_str() {
-                "TZID" => zone = line.value.to_owned(),
-                "X-LIC-LOCATION" => {
-                    zones.located.insert(zone.clone(), line.value.to_owned());
+                "BEGIN" => part = line.value.trim().to_ascii_uppercase(),
+                "END" if part == "VTIMEZONE" => {
+                    part.clear();
+                    let (name, zone) = std::mem::take(&mut definition).finish();
+                    zones.defined.extend(zone.map(|zone| (name, zone)));
+                }
+                "END" if matches!(part.as_str(), "STANDARD" | "DAYLIGHT") => {
+                    "VTIMEZONE".clone_into(&mut part);
                 }
                 _ => {}
             }
@@ -570,6 +622,10 @@ impl Feed {
                     .push(when.clone());
             }
         }
+        let replaced: HashMap<String, Arc<[When]>> = replaced
+            .into_iter()
+            .map(|(uid, all)| (uid, all.into()))
+            .collect();
         let mut feed = Self::default();
         let (following, drafts): (Vec<_>, Vec<_>) =
             drafts.into_iter().partition(|draft| draft.following);
@@ -579,6 +635,7 @@ impl Feed {
                 continue;
             };
             let uid = draft.uid.clone();
+            let unknown_zone = draft.unknown_zone;
             draft.rules.clear();
             draft.dates.clear();
             let event = if draft.cancelled {
@@ -589,25 +646,38 @@ impl Feed {
                 feed.skipped += 1;
                 continue;
             };
+            feed.unknown_zone += usize::from(unknown_zone);
             changes.entry(uid).or_default().push(Change { from, event });
         }
+        let changes: HashMap<String, Arc<[Change]>> = changes
+            .into_iter()
+            .map(|(uid, all)| (uid, all.into()))
+            .collect();
         for mut draft in drafts {
             if draft.cancelled {
                 continue;
             }
-            if draft.replaces.is_some() {
+            let (replaced, changes) = if draft.replaces.is_some() {
                 // On its own: it is one instance, not a series.
                 draft.rules.clear();
                 draft.dates.clear();
-            } else if let Some(replaced) = replaced.get(&draft.uid) {
-                draft.without.extend(replaced.iter().cloned());
-            }
-            let changes = match draft.replaces {
-                None => changes.get(&draft.uid).cloned().unwrap_or_default(),
-                Some(_) => Vec::new(),
+                Default::default()
+            } else {
+                (
+                    replaced.get(&draft.uid).cloned().unwrap_or_default(),
+                    changes.get(&draft.uid).cloned().unwrap_or_default(),
+                )
             };
+            let unknown_zone = draft.unknown_zone;
             match draft.finish() {
-                Some(event) => feed.events.push(Event { changes, ..event }),
+                Some(event) => {
+                    feed.unknown_zone += usize::from(unknown_zone);
+                    feed.events.push(Event {
+                        replaced,
+                        changes,
+                        ..event
+                    });
+                }
                 None => feed.skipped += 1,
             }
         }

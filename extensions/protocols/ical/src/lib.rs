@@ -3,7 +3,7 @@
 //!
 //! One device, with a `calendar` entity for each calendar in the settings. Every calendar is
 //! read every quarter of an hour, on its own, so one whose server is slow or gone holds nothing
-//! else up. In between, what each says moves with the clock: an event begins and ends when it
+//! else up. Each is worked out on its own as well, and one that takes too long is given up. In between, what each says moves with the clock: an event begins and ends when it
 //! does, not when the calendar is next read.
 //!
 //! A link gives access to the whole calendar, so it is a secret: never logged and never in an
@@ -35,6 +35,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use tokio::task::JoinSet;
 
+use crate::agenda::Agenda;
 use crate::feed::Feed;
 use crate::service::{Answer, Trouble, Version};
 use crate::settings::{Named, Settings};
@@ -60,6 +61,8 @@ struct Timing {
     look: Duration,
     /// How often the home's time zone is asked again, in seconds.
     zone_every: i64,
+    /// How long working out one calendar can take.
+    work_most: Duration,
     now: Arc<dyn Fn() -> Timestamp + Send + Sync>,
 }
 
@@ -68,6 +71,7 @@ impl Timing {
         Self {
             look: Duration::from_secs(30),
             zone_every: 300,
+            work_most: Duration::from_secs(10),
             now: Arc::new(Timestamp::now),
         }
     }
@@ -80,6 +84,10 @@ const LONGEST_WAIT: i64 = 3600;
 
 /// How long a calendar that can't be read goes on being shown as it last was, in seconds.
 const STALE: i64 = 24 * 3600;
+
+/// How long a calendar that took too long to work out is left alone, in seconds, unless it is
+/// read anew: the machine may only have been busy.
+const GIVEN_UP: i64 = 3600;
 
 const DEVICE: &str = "calendars";
 /// Where the entities described last time are kept, so a calendar taken out of the settings is
@@ -101,6 +109,14 @@ struct Calendar {
     trouble: Option<Trouble>,
     /// What is worked out again before it is said again: from when, and until when it holds.
     holds: Option<(Timestamp, Option<Timestamp>)>,
+    /// It is being worked out.
+    working: bool,
+    /// Counts what makes work under way of no use: another file, or another time zone.
+    turn: u64,
+    /// What was worked out and is still to be said.
+    worked: Option<CalendarState>,
+    /// It could not be worked out in time.
+    too_much: bool,
     described: bool,
     said: Option<CalendarState>,
     available: Option<bool>,
@@ -120,6 +136,10 @@ impl Calendar {
             failures: 0,
             trouble: None,
             holds: None,
+            working: false,
+            turn: 0,
+            worked: None,
+            too_much: false,
             described: false,
             said: None,
             available: None,
@@ -139,9 +159,16 @@ impl Calendar {
                             "some events cannot be read and are left out"
                         );
                     }
+                    if feed.unknown_zone > 0 {
+                        tracing::warn!(
+                            calendar = %self.name,
+                            events = feed.unknown_zone,
+                            "some events are in a time zone that is not known"
+                        );
+                    }
                     self.feed = feed;
                     self.version = version;
-                    self.holds = None;
+                    self.forget_work();
                 }
                 self.confirmed_at = Some(now);
                 self.failures = 0;
@@ -182,37 +209,69 @@ impl Calendar {
         self.confirmed_at.is_some_and(|at| now - at < STALE)
     }
 
-    /// Works out what it says at `now`, unless what it said still holds.
-    async fn look(&mut self, now: Timestamp, home: &TimeZone) -> Option<CalendarState> {
-        if let Some((from, until)) = self.holds
-            && from <= now
-            && until.is_none_or(|until| now < until)
-        {
-            return None;
-        }
-        let (feed, zone) = (Arc::clone(&self.feed), home.clone());
-        // Off to the side: years of a busy calendar take a moment.
-        let agenda = tokio::task::spawn_blocking(move || agenda::at(&feed, now, &zone))
-            .await
-            .ok()?;
-        self.holds = Some((now, agenda.until));
-        Some(agenda.state)
+    /// What was worked out, or is being, no longer counts.
+    fn forget_work(&mut self) {
+        self.holds = None;
+        self.worked = None;
+        self.turn += 1;
     }
 
-    async fn show(
+    fn holds_at(&self, now: Timestamp) -> bool {
+        self.holds
+            .is_some_and(|(from, until)| from <= now && until.is_none_or(|until| now < until))
+    }
+
+    /// Starts working out what it says at `now`, unless that is known or under way.
+    fn work(
         &mut self,
-        ctx: &ProtocolContext,
         now: Timestamp,
         home: &TimeZone,
-    ) -> Result<(), ProtocolError> {
-        if !self.fresh(now.as_second()) {
+        most: Duration,
+    ) -> Option<impl FnOnce() -> Option<Agenda> + Send + use<>> {
+        if self.working || !self.fresh(now.as_second()) || self.holds_at(now) {
+            return None;
+        }
+        self.working = true;
+        let (feed, home) = (Arc::clone(&self.feed), home.clone());
+        Some(move || agenda::at(&feed, now, &home, most))
+    }
+
+    /// Takes in what it says as of `from`. `None` is that it took too long, or failed.
+    fn take_work(&mut self, turn: u64, from: Timestamp, agenda: Option<Agenda>) {
+        self.working = false;
+        if turn != self.turn {
+            return;
+        }
+        self.too_much = agenda.is_none();
+        if let Some(agenda) = agenda {
+            self.holds = Some((from, agenda.until));
+            self.worked = Some(agenda.state);
+        } else {
+            tracing::warn!(calendar = %self.name, "its repeating events cannot be worked out in time");
+            let again = Timestamp::from_second(from.as_second() + GIVEN_UP).ok();
+            self.holds = Some((from, again));
+            self.worked = None;
+        }
+    }
+
+    async fn show(&mut self, ctx: &ProtocolContext, now: Timestamp) -> Result<(), ProtocolError> {
+        let fresh = self.fresh(now.as_second());
+        if !fresh {
+            // Read again later, it is worked out before it is shown.
+            self.forget_work();
+        }
+        if !fresh || self.too_much {
             // One never shown isn't made for this.
             if self.described {
                 self.set_available(ctx, false).await?;
             }
             return Ok(());
         }
-        let state = self.look(now, home).await;
+        let state = self.worked.take();
+        if state.is_none() && !self.holds_at(now) {
+            // Until the work under way is done, it stays as it is.
+            return Ok(());
+        }
         if !self.described {
             ctx.describe_entity(entity(&self.unique_id, &self.name)?)
                 .await?;
@@ -375,6 +434,8 @@ async fn drive(
         .map_err(|error| ProtocolError::new(format!("no HTTPS client: {error}")))?;
 
     let mut reads: JoinSet<(usize, Result<Read, Trouble>)> = JoinSet::new();
+    // Off to the side: years of a busy calendar take a moment.
+    let mut works: JoinSet<(usize, u64, Timestamp, Option<Agenda>)> = JoinSet::new();
     let mut home: Result<TimeZone, String> = Err(String::new());
     let mut zone_at = i64::MIN;
     let mut said_health = None;
@@ -389,7 +450,7 @@ async fn drive(
             match time_zone(&ctx).await {
                 Ok(zone) => {
                     if home.as_ref() != Ok(&zone) {
-                        calendars.iter_mut().for_each(|one| one.holds = None);
+                        calendars.iter_mut().for_each(Calendar::forget_work);
                         home = Ok(zone);
                     }
                 }
@@ -413,8 +474,18 @@ async fn drive(
             }
         }
         if let Ok(home) = &home {
-            for calendar in &mut calendars {
-                calendar.show(&ctx, now, home).await?;
+            for (at, calendar) in calendars.iter_mut().enumerate() {
+                calendar.show(&ctx, now).await?;
+                if let Some(work) = calendar.work(now, home, timing.work_most) {
+                    let turn = calendar.turn;
+                    works.spawn(async move {
+                        let agenda = tokio::task::spawn_blocking(work).await;
+                        if let Err(error) = &agenda {
+                            tracing::error!("a calendar could not be worked out: {error}");
+                        }
+                        (at, turn, now, agenda.ok().flatten())
+                    });
+                }
             }
         }
         let mut waits = wanting.clone();
@@ -458,6 +529,14 @@ async fn drive(
                     .map_err(|error| ProtocolError::new(format!("a read failed: {error}")))?;
                 if let Some(calendar) = calendars.get_mut(at) {
                     calendar.take(answer, (timing.now)().as_second(), every);
+                }
+            }
+            Some(done) = works.join_next(), if !works.is_empty() => {
+                let (at, turn, from, agenda) = done.map_err(|error| {
+                    ProtocolError::new(format!("working out a calendar failed: {error}"))
+                })?;
+                if let Some(calendar) = calendars.get_mut(at) {
+                    calendar.take_work(turn, from, agenda);
                 }
             }
             // It has nothing to command: dropping a call says so.
@@ -505,18 +584,30 @@ fn health(calendars: &[Calendar], unlinked: usize, no_zone: Option<&String>) -> 
         .iter()
         .filter_map(|calendar| Some(format!("{}: {}", calendar.name, calendar.trouble?)))
         .collect();
-    problems.extend(
-        calendars
-            .iter()
-            .filter(|calendar| calendar.trouble.is_none() && calendar.feed.skipped > 0)
-            .map(|calendar| match calendar.feed.skipped {
-                1 => format!("{}: 1 event cannot be read and is left out", calendar.name),
-                n => format!(
-                    "{}: {n} events cannot be read and are left out",
-                    calendar.name
-                ),
-            }),
-    );
+    for calendar in calendars.iter().filter(|one| one.trouble.is_none()) {
+        let name = &calendar.name;
+        if calendar.too_much {
+            problems.push(format!(
+                "{name}: not shown, its repeating events cannot be worked out in time"
+            ));
+        }
+        match calendar.feed.skipped {
+            0 => {}
+            1 => problems.push(format!("{name}: 1 event cannot be read and is left out")),
+            n => problems.push(format!(
+                "{name}: {n} events cannot be read and are left out"
+            )),
+        }
+        match calendar.feed.unknown_zone {
+            0 => {}
+            1 => problems.push(format!(
+                "{name}: 1 event is in an unknown time zone and is shown in the home's"
+            )),
+            n => problems.push(format!(
+                "{name}: {n} events are in an unknown time zone and are shown in the home's"
+            )),
+        }
+    }
     match unlinked {
         0 => {}
         1 => problems.push("1 calendar needs a link".to_owned()),

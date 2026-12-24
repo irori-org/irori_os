@@ -1,6 +1,7 @@
 //! What is on now, and what comes next, out of everything in a calendar.
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use irori_types::{CalendarEvent, CalendarState, CivilDate, ClockTime};
 use jiff::tz::TimeZone;
@@ -37,12 +38,17 @@ pub struct Agenda {
 /// Of several events that are on, `event` is the one that began last, and the shorter of two
 /// that began together: a dentist's appointment rather than the holiday it falls in. When it
 /// ends, the holiday is what is on again.
-pub fn at(feed: &Feed, now: Timestamp, home: &TimeZone) -> Agenda {
+///
+/// `None` if working it out takes longer than `most`: a small file can describe repeating events
+/// that would take hours. What was found by then isn't said, since what is missing isn't known.
+pub fn at(feed: &Feed, now: Timestamp, home: &TimeZone, most: Duration) -> Option<Agenda> {
+    let began = Instant::now();
+    let in_time = || began.elapsed() < most;
     let mut on: Vec<Instance<'_>> = Vec::new();
     let mut next: Option<Instance<'_>> = None;
     let order = |one: &Instance<'_>| (one.start, one.end, one.event.summary.clone());
     for event in &feed.events {
-        for instance in coming(event, now, home) {
+        for instance in coming(event, now, home, &in_time)? {
             if instance.start <= now {
                 on.push(instance);
             } else if next
@@ -75,11 +81,20 @@ pub fn at(feed: &Feed, now: Timestamp, home: &TimeZone) -> Agenda {
             next: None,
         },
     };
-    Agenda { state, until }
+    Some(Agenda { state, until })
 }
 
-/// The instances of `event` that are on at `now`, and the first one after.
-fn coming<'a>(event: &'a Event, now: Timestamp, home: &TimeZone) -> Vec<Instance<'a>> {
+/// The instances of `event` that are on at `now`, and the first one after. `None` when it isn't
+/// `in_time` any more.
+fn coming<'a>(
+    event: &'a Event,
+    now: Timestamp,
+    home: &TimeZone,
+    in_time: &impl Fn() -> bool,
+) -> Option<Vec<Instance<'a>>> {
+    if !in_time() {
+        return None;
+    }
     let instance = |event: &'a Event, start: crate::feed::When| {
         Some(Instance {
             event,
@@ -88,14 +103,20 @@ fn coming<'a>(event: &'a Event, now: Timestamp, home: &TimeZone) -> Vec<Instance
         })
     };
     let Some(series) = &event.series else {
-        return instance(event, event.start.clone())
-            .filter(|one| one.start > now || one.end > now)
-            .into_iter()
-            .collect();
+        let mut one = instance(event, event.start.clone());
+        if let (Some(one), Some(end)) = (&mut one, &event.end) {
+            one.end = end.instant(home).unwrap_or(one.end).max(one.start);
+        }
+        return Some(
+            one.filter(|one| one.start > now || one.end > now)
+                .into_iter()
+                .collect(),
+        );
     };
     let without: HashSet<Timestamp> = event
         .without
         .iter()
+        .chain(event.replaced.iter())
         .filter(|when| !when.is_day() || event.start.is_day())
         .filter_map(|when| when.instant(home))
         .collect();
@@ -103,13 +124,22 @@ fn coming<'a>(event: &'a Event, now: Timestamp, home: &TimeZone) -> Vec<Instance
     let days_without: HashSet<_> = event
         .without
         .iter()
+        .chain(event.replaced.iter())
         .filter(|when| when.is_day())
         .map(|when| when.civil().date())
+        .collect();
+    let changes: Vec<_> = event
+        .changes
+        .iter()
+        .filter_map(|change| Some((change.from.instant(home)?, change)))
         .collect();
     let mut found = Vec::new();
     // The library stops by itself at a rule that never comes to anything.
     let series = series.clone().limit();
     for date in (&series).into_iter().take(DATES_MOST) {
+        if !in_time() {
+            return None;
+        }
         // The day and time as written: see `feed::series`.
         let Ok(written) = Timestamp::from_second(date.timestamp()) else {
             break;
@@ -126,10 +156,8 @@ fn coming<'a>(event: &'a Event, now: Timestamp, home: &TimeZone) -> Vec<Instance
             continue;
         }
         // The last change to "this and all following" that this one follows.
-        let change = event
-            .changes
+        let change = changes
             .iter()
-            .filter_map(|change| Some((change.from.instant(home)?, change)))
             .filter(|(from, _)| *from <= at)
             .max_by_key(|(from, _)| *from);
         let one = match change {
@@ -148,7 +176,8 @@ fn coming<'a>(event: &'a Event, now: Timestamp, home: &TimeZone) -> Vec<Instance
             break;
         }
     }
-    found
+    // The last search for a date may have been the long one.
+    in_time().then_some(found)
 }
 
 /// An instance as the entity says it, in the home's own time.
@@ -197,6 +226,8 @@ fn shortened(text: &str, most: usize) -> String {
 mod tests {
     use super::*;
 
+    const AGES: Duration = Duration::from_secs(600);
+
     fn feed(events: &str) -> Feed {
         Feed::read(format!(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}\r\nEND:VCALENDAR\r\n",
@@ -222,7 +253,7 @@ mod tests {
         let now = home
             .to_timestamp(local.parse().expect("a time"))
             .expect("a moment");
-        let state = at(feed, now, &home).state;
+        let state = at(feed, now, &home, AGES).expect("in time").state;
         state.validate().expect("a valid state");
         let one = |event: &CalendarEvent| {
             let when = |day: CivilDate, time: Option<ClockTime>| match time {
@@ -271,7 +302,11 @@ mod tests {
             "SUMMARY:Dentist\nDTSTART:20261120T080000Z\nDURATION:PT30M",
         ));
         let when = |text: &str| text.parse::<Timestamp>().expect("a moment");
-        let until = |now: &str| at(&feed, when(now), &TimeZone::UTC).until;
+        let until = |now: &str| {
+            at(&feed, when(now), &TimeZone::UTC, AGES)
+                .expect("in time")
+                .until
+        };
         assert_eq!(
             until("2026-11-20T07:00:00Z"),
             Some(when("2026-11-20T08:00:00Z"))
@@ -397,6 +432,186 @@ mod tests {
         );
     }
 
+    /// A file with its own `zone`, and a call in it that begins at `start` and lasts an hour.
+    fn call(zone: &str, start: &str) -> Feed {
+        feed(&format!(
+            "BEGIN:VTIMEZONE\nTZID:Customized Time Zone\n{zone}\nEND:VTIMEZONE\n{}",
+            event(&format!(
+                "SUMMARY:Call\nDTSTART;TZID=Customized Time Zone:{start}\nDURATION:PT1H"
+            ))
+        ))
+    }
+
+    fn part(kind: &str, from: &str, to: &str, more: &str) -> String {
+        format!(
+            "BEGIN:{kind}\nDTSTART:16010101T020000\nTZOFFSETFROM:{from}\nTZOFFSETTO:{to}\n\
+             {more}\nEND:{kind}"
+        )
+    }
+
+    #[test]
+    fn a_zone_the_file_defines_by_its_offsets_is_used() {
+        let same = [
+            part("STANDARD", "+0900", "+0900", ""),
+            part("DAYLIGHT", "+0900", "+0900", ""),
+        ]
+        .join("\n");
+        let tokyo = call(&same, "20261120T170000");
+        assert_eq!(
+            told(&tokyo, "2026-11-20T07:00"),
+            "Call 2026-11-20 09:00..2026-11-20 10:00"
+        );
+        assert_eq!(tokyo.unknown_zone, 0);
+        let west = call(&part("STANDARD", "-0330", "-0330", ""), "20261120T080000");
+        assert_eq!(
+            told(&west, "2026-11-20T07:00"),
+            "Call 2026-11-20 12:30..2026-11-20 13:30"
+        );
+        // New York's rules: summer time from 8 March to 1 November 2026.
+        let new_york = [
+            part(
+                "STANDARD",
+                "-0400",
+                "-0500",
+                "RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=1SU;BYMONTH=11",
+            ),
+            part(
+                "DAYLIGHT",
+                "-0500",
+                "-0400",
+                "RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=2SU;BYMONTH=3",
+            ),
+            // And one from years ago.
+            part(
+                "DAYLIGHT",
+                "-0500",
+                "-0400",
+                "RRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=4;UNTIL=20060402T070000Z",
+            ),
+        ]
+        .join("\n");
+        for (day, utc) in [
+            ("20260307", 14),
+            ("20260308", 13),
+            ("20261031", 13),
+            ("20261101", 14),
+        ] {
+            let feed = call(&new_york, &format!("{day}T090000"));
+            let start = feed.events[0].start.instant(&TimeZone::UTC);
+            let start = start.expect("a moment").to_zoned(TimeZone::UTC);
+            assert_eq!(start.hour(), utc, "{day}");
+        }
+        let utc = feed(&event(
+            "SUMMARY:Call\nDTSTART;TZID=\"tzone://Microsoft/Utc\":20261120T090000\nDURATION:PT1H",
+        ));
+        assert_eq!(
+            told(&utc, "2026-11-20T07:00"),
+            "Call 2026-11-20 10:00..2026-11-20 11:00"
+        );
+        assert_eq!(utc.unknown_zone, 0);
+    }
+
+    #[test]
+    fn events_in_a_zone_that_cannot_be_told_are_counted() {
+        // Changes on days that aren't a weekday of a month.
+        let odd = [
+            part("STANDARD", "+0200", "+0100", "RDATE:20261025T030000"),
+            part("DAYLIGHT", "+0100", "+0200", "RDATE:20260329T020000"),
+        ]
+        .join("\n");
+        let odd = call(&odd, "20261120T170000");
+        assert_eq!(odd.unknown_zone, 1);
+        assert_eq!(
+            told(&odd, "2026-11-20T07:00"),
+            "Call 2026-11-20 17:00..2026-11-20 18:00"
+        );
+        // Neither a whole day nor a time in UTC needs the zone.
+        let without_need = feed(&event(
+            "DTSTART;TZID=Nowhere;VALUE=DATE:20261120\nEXDATE;TZID=Nowhere:20261120T080000Z",
+        ));
+        assert_eq!(without_need.unknown_zone, 0);
+    }
+
+    #[test]
+    fn an_event_without_a_zone_ends_when_it_says_though_the_clocks_change() {
+        let night = "SUMMARY:Night\nDTSTART:20261024T220000\n";
+        let written = feed(&event(&format!("{night}DTEND:20261025T070000")));
+        assert_eq!(
+            told(&written, "2026-10-24T12:00"),
+            "Night 2026-10-24 22:00..2026-10-25 07:00"
+        );
+        // Nine hours by the clock are over an hour earlier.
+        let lasting = feed(&event(&format!("{night}DURATION:PT9H")));
+        assert_eq!(
+            told(&lasting, "2026-10-24T12:00"),
+            "Night 2026-10-24 22:00..2026-10-25 06:00"
+        );
+        // What a change says of its first instance is not the end of the later ones.
+        let changed = feed(&format!(
+            "{}{}",
+            event(
+                "SUMMARY:Shift\nDTSTART:20261113T090000\nDTEND:20261113T100000\nRRULE:FREQ=WEEKLY"
+            ),
+            event(
+                "SUMMARY:Late shift\nRECURRENCE-ID;RANGE=THISANDFUTURE:20261120T090000\n\
+                 DTSTART:20261120T140000\nDTEND:20261120T160000"
+            ),
+        ));
+        assert_eq!(
+            told(&changed, "2026-11-28T00:00"),
+            "Late shift 2026-12-04 14:00..2026-12-04 16:00"
+        );
+    }
+
+    #[test]
+    fn series_with_one_uid_share_what_replaces_their_instances() {
+        let series = event("SUMMARY:Class\nDTSTART:20261102T080000Z\nRRULE:FREQ=DAILY");
+        let moved =
+            event("SUMMARY:Moved\nRECURRENCE-ID:20261103T080000Z\nDTSTART:20261103T090000Z");
+        let changed = event(
+            "SUMMARY:New\nRECURRENCE-ID;RANGE=THISANDFUTURE:20261105T080000Z\n\
+             DTSTART:20261105T080000Z",
+        );
+        let feed = feed(&format!("{series}{series}{moved}{changed}"));
+        let (one, other) = (&feed.events[0], &feed.events[1]);
+        assert_eq!((one.replaced.len(), one.changes.len()), (1, 1));
+        assert!(std::sync::Arc::ptr_eq(&one.replaced, &other.replaced));
+        assert!(std::sync::Arc::ptr_eq(&one.changes, &other.changes));
+    }
+
+    #[test]
+    fn a_calendar_that_takes_too_long_is_given_up() {
+        let rule = "RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30";
+        let feed = feed(&event(&format!("DTSTART:20260101T080000Z\n{rule}")).repeat(1000));
+        let began = Instant::now();
+        let most = Duration::from_millis(200);
+        assert!(at(&feed, Timestamp::UNIX_EPOCH, &TimeZone::UTC, most).is_none());
+        assert!(began.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn rules_that_would_fill_the_memory_are_left_out() {
+        let every = |most: u8| {
+            (0..most)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let seconds = event(&format!(
+            "DTSTART:20261120T080000Z\nRRULE:FREQ=YEARLY;BYHOUR={};BYMINUTE={};BYSECOND={}",
+            every(24),
+            every(60),
+            every(60)
+        ));
+        let many = event(&format!(
+            "DTSTART:20261120T080000Z\n{}",
+            "RRULE:FREQ=DAILY\n".repeat(11)
+        ));
+        let thrice = event("DTSTART:20261120T080000Z\nRRULE:FREQ=DAILY;BYHOUR=8,14,20");
+        let feed = feed(&format!("{seconds}{many}{thrice}"));
+        assert_eq!((feed.skipped, feed.events.len()), (2, 1));
+    }
+
     #[test]
     fn a_series_in_the_homes_zone_ends_when_utc_says() {
         // Nine in the morning in Oslo is eight in UTC.
@@ -500,7 +715,9 @@ mod tests {
             &feed,
             "2026-11-20T10:00:00Z".parse().expect("a moment"),
             &TimeZone::UTC,
-        );
+            AGES,
+        )
+        .expect("in time");
         let event = agenda.state.event.clone().expect("an event");
         assert_eq!(event.summary, "Lunch, with Kari; and\nOla");
         assert_eq!(event.location.map(|text| text.chars().count()), Some(4096));

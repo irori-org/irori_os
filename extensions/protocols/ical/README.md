@@ -40,8 +40,10 @@ useless, withdraw it where the calendar is kept.
 - **Follows the clock between reads**: an event begins and ends on time.
 - **Works out repeating events** (`RRULE`, `RDATE`, `EXDATE`), with moved and cancelled instances.
   A weekly event stays at its time of day in its own time zone when the clocks change.
+- **Knows time zones** by their usual names, by Windows' names, as Outlook writes them, and by the
+  offsets in the calendar file itself.
 - **Uses the home's time zone** for all-day events, for times without a zone, and for a zone it
-  doesn't know. Windows zone names, as Outlook writes them, are known.
+  can't work out. The extension's status says how many events are in such a zone.
 - **Keeps the last copy** when a calendar can't be read. After 24 hours without an answer the
   entity becomes unavailable. The copy is in memory only: after a restart of Irori or of the
   extension, or a change to its settings, a calendar is unavailable until it is read again. One
@@ -65,7 +67,12 @@ That also fires when a short event ends during a longer one, because `start` cha
 
 - Events that repeat every hour, minute or second are left out, and so is an event Irori can't
   read. The extension's status says how many.
+- An event with more than 10 repeat rules, or with a rule that gives more than 24 times a day, is
+  left out in the same way.
 - A calendar file can be at most 20 MB.
+- Working out a calendar can take at most 10 seconds. One that takes longer is unavailable, the
+  status says so, and Irori tries again after an hour or when the file changes. The other
+  calendars are not affected.
 - An event marked "free" counts like any other.
 - Tested against made-up calendars on a local stand-in server, not yet a real account.
 
