@@ -2558,132 +2558,6 @@ impl Events {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use irori_types::{Availability, Context, Origin, State, SwitchState, Timestamp};
-
-    use super::*;
-
-    fn state(at: &str, on: bool) -> EntityState {
-        let at: Timestamp = at.parse().expect("a valid timestamp");
-        EntityState {
-            entity_id: "switch.plug".parse().expect("a valid entity id"),
-            availability: Availability::Available,
-            state: Some(State::Switch(SwitchState { on })),
-            attributes: Default::default(),
-            last_changed: at,
-            last_updated: at,
-            last_reported: at,
-            context: Context {
-                id: "01K5B2Q9A1B2C3D4E5F6G7H8J9"
-                    .parse()
-                    .expect("a valid context id"),
-                parent_id: None,
-                origin: Origin::System,
-            },
-        }
-    }
-
-    #[test]
-    fn a_state_never_goes_backwards_on_the_page() {
-        let mut home = Home {
-            states: vec![state("2026-09-16T10:00:00Z", false)],
-            ..Home::default()
-        };
-
-        assert!(home.accept(state("2026-09-16T10:00:01Z", true)), "newer");
-        assert!(!home.accept(state("2026-09-16T10:00:00Z", false)), "older");
-        assert!(
-            !home.accept(state("2026-09-16T10:00:01Z", false)),
-            "the same instant is the same change, however it reached the page"
-        );
-        assert_eq!(
-            home.states[0].state,
-            Some(State::Switch(SwitchState { on: true }))
-        );
-    }
-
-    #[test]
-    fn events_are_read_whole_however_the_bytes_were_cut() {
-        let text = "data: {\"delta\":\"café\"}\n\ndata: {\"step\":\"list_devices\"}\n\n\
-                    data: {\"delta\":\" 🙂\"}\n\ndata: {\"done\":true}\n\n"
-            .as_bytes();
-        for cut in 1..text.len() {
-            let mut events = Events::default();
-            let mut got = events.push(&text[..cut]);
-            got.extend(events.push(&text[cut..]));
-            assert_eq!(
-                got,
-                vec![
-                    Streamed::Delta("café".into()),
-                    Streamed::Step("list_devices".into()),
-                    Streamed::Delta(" 🙂".into()),
-                    Streamed::Done,
-                ],
-                "cut at {cut}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_file_is_written_in_base64_whatever_its_length() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"A"), "QQ==");
-        assert_eq!(base64(b"AB"), "QUI=");
-        assert_eq!(base64(b"ABC"), "QUJD");
-        assert_eq!(base64(&[0xff, 0xfe, 0xfd, 0xfc]), "//79/A==");
-    }
-
-    /// A plan the model drew arrives whole, and one this page can't read is not taken.
-    #[test]
-    fn a_plan_the_model_drew_is_read_off_the_stream() {
-        let mut events = Events::default();
-        let got = events.push(
-            b"data: {\"plan\":{\"floors\":{\"ground\":{\"walls\":[{\"from\":[0,0],\"to\":[400,0]}]}}}}\n\n\
-              data: {\"plan\":{\"storeys\":{}}}\n\ndata: {\"done\":true}\n\n",
-        );
-        let [Streamed::Plan(plan), Streamed::Done] = got.as_slice() else {
-            panic!("{got:?}");
-        };
-        let ground = plan.floors.values().next().expect("one floor");
-        assert_eq!(ground.walls.len(), 1);
-    }
-
-    /// A helper the model filled in comes through whole, for the builder to take.
-    #[test]
-    fn a_helper_the_model_filled_in_is_read_off_the_stream() {
-        let mut events = Events::default();
-        let got = events.push(
-            b"data: {\"helper\":{\"kind\":\"toggles\",\"name\":\"Guests\",\"settings\":{}}}\n\n",
-        );
-        let [Streamed::Helper(helper)] = got.as_slice() else {
-            panic!("{got:?}");
-        };
-        assert_eq!(helper["kind"], "toggles");
-    }
-
-    /// A flow the model suggested comes through whole, for the canvas to take.
-    #[test]
-    fn a_flow_the_model_suggested_is_read_off_the_stream() {
-        let mut events = Events::default();
-        let got =
-            events.push(b"data: {\"flow\":{\"id\":\"hall\",\"name\":\"Hall\",\"nodes\":{}}}\n\n");
-        let [Streamed::Flow(flow)] = got.as_slice() else {
-            panic!("{got:?}");
-        };
-        assert_eq!(flow["id"], "hall");
-    }
-
-    #[test]
-    fn a_failure_is_an_event_of_its_own() {
-        let mut events = Events::default();
-        assert_eq!(
-            events.push(b"data: {\"error\":\"no model\"}\n"),
-            vec![Streamed::Failed("no model".into())]
-        );
-    }
-}
-
 // ---- who is there, and where the home is (`server/auth.rs`, `server/people.rs`) -----------
 
 const SESSION_URL: &str = "/api/session";
@@ -3214,4 +3088,130 @@ pub async fn save_dashboard_draft(
             .map_err(unreachable)?,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use irori_types::{Availability, Context, Origin, State, SwitchState, Timestamp};
+
+    use super::*;
+
+    fn state(at: &str, on: bool) -> EntityState {
+        let at: Timestamp = at.parse().expect("a valid timestamp");
+        EntityState {
+            entity_id: "switch.plug".parse().expect("a valid entity id"),
+            availability: Availability::Available,
+            state: Some(State::Switch(SwitchState { on })),
+            attributes: Default::default(),
+            last_changed: at,
+            last_updated: at,
+            last_reported: at,
+            context: Context {
+                id: "01K5B2Q9A1B2C3D4E5F6G7H8J9"
+                    .parse()
+                    .expect("a valid context id"),
+                parent_id: None,
+                origin: Origin::System,
+            },
+        }
+    }
+
+    #[test]
+    fn a_state_never_goes_backwards_on_the_page() {
+        let mut home = Home {
+            states: vec![state("2026-09-16T10:00:00Z", false)],
+            ..Home::default()
+        };
+
+        assert!(home.accept(state("2026-09-16T10:00:01Z", true)), "newer");
+        assert!(!home.accept(state("2026-09-16T10:00:00Z", false)), "older");
+        assert!(
+            !home.accept(state("2026-09-16T10:00:01Z", false)),
+            "the same instant is the same change, however it reached the page"
+        );
+        assert_eq!(
+            home.states[0].state,
+            Some(State::Switch(SwitchState { on: true }))
+        );
+    }
+
+    #[test]
+    fn events_are_read_whole_however_the_bytes_were_cut() {
+        let text = "data: {\"delta\":\"café\"}\n\ndata: {\"step\":\"list_devices\"}\n\n\
+                    data: {\"delta\":\" 🙂\"}\n\ndata: {\"done\":true}\n\n"
+            .as_bytes();
+        for cut in 1..text.len() {
+            let mut events = Events::default();
+            let mut got = events.push(&text[..cut]);
+            got.extend(events.push(&text[cut..]));
+            assert_eq!(
+                got,
+                vec![
+                    Streamed::Delta("café".into()),
+                    Streamed::Step("list_devices".into()),
+                    Streamed::Delta(" 🙂".into()),
+                    Streamed::Done,
+                ],
+                "cut at {cut}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_is_written_in_base64_whatever_its_length() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"A"), "QQ==");
+        assert_eq!(base64(b"AB"), "QUI=");
+        assert_eq!(base64(b"ABC"), "QUJD");
+        assert_eq!(base64(&[0xff, 0xfe, 0xfd, 0xfc]), "//79/A==");
+    }
+
+    /// A plan the model drew arrives whole, and one this page can't read is not taken.
+    #[test]
+    fn a_plan_the_model_drew_is_read_off_the_stream() {
+        let mut events = Events::default();
+        let got = events.push(
+            b"data: {\"plan\":{\"floors\":{\"ground\":{\"walls\":[{\"from\":[0,0],\"to\":[400,0]}]}}}}\n\n\
+              data: {\"plan\":{\"storeys\":{}}}\n\ndata: {\"done\":true}\n\n",
+        );
+        let [Streamed::Plan(plan), Streamed::Done] = got.as_slice() else {
+            panic!("{got:?}");
+        };
+        let ground = plan.floors.values().next().expect("one floor");
+        assert_eq!(ground.walls.len(), 1);
+    }
+
+    /// A helper the model filled in comes through whole, for the builder to take.
+    #[test]
+    fn a_helper_the_model_filled_in_is_read_off_the_stream() {
+        let mut events = Events::default();
+        let got = events.push(
+            b"data: {\"helper\":{\"kind\":\"toggles\",\"name\":\"Guests\",\"settings\":{}}}\n\n",
+        );
+        let [Streamed::Helper(helper)] = got.as_slice() else {
+            panic!("{got:?}");
+        };
+        assert_eq!(helper["kind"], "toggles");
+    }
+
+    /// A flow the model suggested comes through whole, for the canvas to take.
+    #[test]
+    fn a_flow_the_model_suggested_is_read_off_the_stream() {
+        let mut events = Events::default();
+        let got =
+            events.push(b"data: {\"flow\":{\"id\":\"hall\",\"name\":\"Hall\",\"nodes\":{}}}\n\n");
+        let [Streamed::Flow(flow)] = got.as_slice() else {
+            panic!("{got:?}");
+        };
+        assert_eq!(flow["id"], "hall");
+    }
+
+    #[test]
+    fn a_failure_is_an_event_of_its_own() {
+        let mut events = Events::default();
+        assert_eq!(
+            events.push(b"data: {\"error\":\"no model\"}\n"),
+            vec![Streamed::Failed("no model".into())]
+        );
+    }
 }

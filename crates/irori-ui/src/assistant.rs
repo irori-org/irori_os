@@ -2000,7 +2000,7 @@ pub fn Section() -> impl IntoView {
                         </div>
                         {move || progress.get().map(|step| {
                             let part = (step.total > 0)
-                                .then(|| step.completed as f64 / step.total as f64);
+                                .then_some(step.completed as f64 / step.total as f64);
                             view! {
                                 <div class="assistant-progress" class:unknown=part.is_none()>
                                     <div class="bar">
