@@ -11,7 +11,7 @@
 
 use axum::Json;
 use axum::extract::{Extension, Path, State};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use irori_core::Core;
 use irori_types::{
@@ -19,6 +19,7 @@ use irori_types::{
 };
 use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::Ordering;
 
 use super::{AppState, refused, trail};
 use crate::history::class_of;
@@ -31,6 +32,9 @@ const STRETCH_DAYS: i64 = 90;
 const EMPTY_DAYS: i64 = 2 * 366;
 /// How far back is ever looked. Home Assistant has kept statistics since 2021.
 const FURTHEST_DAYS: i64 = 20 * 366;
+
+/// The address, as the router and the activity log's table have it.
+const PATTERN: &str = "/api/extensions/{id}/history";
 
 /// A sensor whose hours the extension can bring over.
 #[derive(Debug, Serialize)]
@@ -73,7 +77,12 @@ pub(super) async fn list(State(state): State<AppState>, Path(id): Path<Extension
             let Capabilities::Sensor(sensor) = &entity.capabilities else {
                 return None;
             };
-            (core.history_lender(&entity.id)? == id).then(|| Importable {
+            if core.history_lender(&entity.id)? != id
+                || !core.lends_hours_of(&entity.id, state_class)
+            {
+                return None;
+            }
+            Some(Importable {
                 since: core.own_began(&entity.id, true),
                 device_class: sensor.device_class,
                 unit: sensor.unit.clone(),
@@ -134,34 +143,52 @@ pub(super) async fn import(
             format!("`{entity_id}` does not come through `{id}`"),
         );
     }
+    if !core.lends_hours_of(&entity_id, class) {
+        return refused(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "`{id}` and Irori do not summarize `{entity_id}` the same way: one keeps averages \
+                 and the other amounts, so its statistics cannot be imported"
+            ),
+        );
+    }
     // Never further back than hours are kept: they'd be deleted again within the hour.
     let kept_for = state.0.config.recorder().await.summary_days;
     let days = kept_for.map_or(FURTHEST_DAYS, |days| i64::from(days).min(FURTHEST_DAYS));
-    // In a task of its own, so a page that closes doesn't cut a stretch short.
-    let task = {
-        let (state, entity_id) = (state.clone(), entity_id.clone());
-        tokio::spawn(async move { bring_over(&state, &entity_id, class, days).await })
-    };
-    let (hours, stopped) = task
-        .await
-        .unwrap_or_else(|error| (0, Err(error.to_string())));
-    trail.detail(match hours {
-        1 => "1 hour".to_owned(),
-        n => format!("{n} hours"),
-    });
-    match stopped {
-        Ok(()) => Json(Imported {
-            hours,
-            since: core.own_began(&entity_id, true),
-            entity_id,
-        })
-        .into_response(),
-        Err(why) if hours == 0 => refused(StatusCode::BAD_GATEWAY, why),
-        Err(why) => refused(
-            StatusCode::BAD_GATEWAY,
-            format!("{why}. {hours} hours were imported; import again for the rest"),
-        ),
-    }
+    // In a task of its own, so a page that closes doesn't cut a stretch short. The task writes
+    // its row in the activity log too: the guard is gone with the page.
+    tokio::spawn(async move {
+        let (hours, stopped) = bring_over(&state, &entity_id, class, days).await;
+        trail.detail(match hours {
+            1 => "1 hour".to_owned(),
+            n => format!("{n} hours"),
+        });
+        let response = match stopped {
+            Ok(()) => Json(Imported {
+                hours,
+                since: state.0.core.own_began(&entity_id, true),
+                entity_id,
+            })
+            .into_response(),
+            Err(why) if hours == 0 => refused(StatusCode::BAD_GATEWAY, why),
+            Err(why) => refused(
+                StatusCode::BAD_GATEWAY,
+                format!("{why}. {hours} hours were imported; import again for the rest"),
+            ),
+        };
+        trail::record(
+            &state.0.audit,
+            &trail,
+            &Method::POST,
+            PATTERN,
+            PATTERN,
+            response.status(),
+        )
+        .await;
+        response
+    })
+    .await
+    .unwrap_or_else(|error| refused(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }
 
 /// Reads back from where Irori's own hours begin, writing each stretch as it comes. How many
@@ -183,6 +210,10 @@ async fn bring_over(
     while until > oldest
         && last_found.as_jiff().duration_since(until.as_jiff()) < days_of(EMPTY_DAYS)
     {
+        // The server waits for this request before it stops, and what's written stays.
+        if state.0.stopping.load(Ordering::SeqCst) {
+            return (added, Err("Irori is stopping".to_owned()));
+        }
         let since = back(until, STRETCH_DAYS).max(oldest);
         let hours = match core.hours_between(entity_id, since, until).await {
             Ok(hours) => hours,

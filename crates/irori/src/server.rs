@@ -83,6 +83,9 @@ struct Inner {
     /// once the server has stopped and re-execs itself instead of just stopping.
     restart: Arc<tokio::sync::Notify>,
     restarting: Arc<AtomicBool>,
+    /// The server is stopping, for whatever reason, and waits for the requests it has: a long
+    /// one ends at the next place it can.
+    stopping: Arc<AtomicBool>,
     /// When a restart was last *accepted* this boot, for `RESTART_COOLDOWN`. Fresh (`None`) in
     /// every new process, which is the point: the window resets with the boot, so the cap is one
     /// restart per cooldown per boot rather than a permanent lockout.
@@ -135,6 +138,7 @@ impl AppState {
             log,
             restart,
             restarting,
+            stopping: Arc::new(AtomicBool::new(false)),
             last_restart: Mutex::new(None),
             #[cfg(feature = "assist")]
             turns: crate::assistant::Turns::default(),
@@ -146,6 +150,11 @@ impl AppState {
 }
 
 impl AppState {
+    /// To be set once the server has been told to stop.
+    pub fn stopping(&self) -> Arc<AtomicBool> {
+        self.0.stopping.clone()
+    }
+
     /// Before anything is served: a home with no owner makes its setup code now and says it
     /// where the person starting Irori will see it, and a home with one drops a stale code.
     /// `new_home`: the data folder had no database before this start.
@@ -3305,6 +3314,14 @@ async fn lent_before_leaving(state: &AppState, protocol: &irori_types::ProtocolI
                         max: hour.max,
                     })
                     .collect()
+            })
+            // Averages can't be kept as a counter's amounts, nor the reverse.
+            .filter(|_| {
+                // whole-home: uninstalling is an owner's, and this answers nobody.
+                core.entity(&entity_id)
+                    .as_ref()
+                    .and_then(crate::history::class_of)
+                    .is_some_and(|class| core.lends_hours_of(&entity_id, class))
             })
             .unwrap_or_default();
         lent.push(Lent {
@@ -8709,6 +8726,142 @@ mod tests {
                     == jiff::SignedDuration::from_hours(1)
             }),
             "no hole"
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// The import goes on without the page that asked for it, and leaves its row all the same;
+    /// one that was waited for leaves one row, not two.
+    ///
+    /// On more than one thread: on one, the import is over before the page gets a turn to close.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_import_whose_page_closed_is_in_the_activity_log() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let app = server.app_with(host.clone())?;
+        let person = serde_json::json!({ "name": "Nico", "password": "correct horse" });
+        let (_, _, cookie) = ask(&app, "POST", "/api/setup", Some(person), None, true).await?;
+        let owner = cookie.expect("a cookie");
+        let path = "/api/extensions/statistics/history";
+        let energy = known_as(&core, "statistics", "energy");
+        let body = Some(serde_json::json!({ "entity_id": energy }));
+        let first_written = async {
+            while irori_core::HistorySource::began(&server.history, &energy, true).is_none() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            answer = ask(&app, "POST", path, body, Some(&owner), true) => {
+                anyhow::bail!("the page was meant to close first: {answer:?}")
+            }
+            () = first_written => {}
+        }
+        let imported = |rows: &[serde_json::Value], entity: &EntityId| {
+            rows.iter()
+                .filter(|row| {
+                    row["action"] == "statistics_imported" && row["target"] == entity.as_str()
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let rows = log_of(&app, &owner, |rows| !imported(rows, &energy).is_empty()).await?;
+        let row = &imported(&rows, &energy)[0];
+        assert_eq!(row["outcome"], "ok", "{row}");
+        assert_eq!(row["actor"]["name"], "Nico", "{row}");
+
+        // Rows are written in order, so a second one of the first import would be here too.
+        let power = known_as(&core, "statistics", "power");
+        let body = Some(serde_json::json!({ "entity_id": power }));
+        let (status, ..) = ask(&app, "POST", path, body, Some(&owner), true).await?;
+        assert_eq!(status, StatusCode::OK);
+        let (status, ..) = ask(&app, "DELETE", "/api/session", None, Some(&owner), true).await?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let login = serde_json::json!({ "user": "nico", "password": "correct horse" });
+        let (_, _, cookie) = ask(&app, "POST", "/api/session", Some(login), None, true).await?;
+        let owner = cookie.expect("a cookie");
+        let rows = log_of(&app, &owner, |rows| {
+            rows.iter().any(|row| row["action"] == "sign_out")
+        })
+        .await?;
+        assert_eq!(imported(&rows, &energy).len(), 1, "{rows:?}");
+        assert_eq!(imported(&rows, &power).len(), 1, "{rows:?}");
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// The server waits for its requests before it stops, so an import doesn't keep it.
+    #[tokio::test]
+    async fn an_import_ends_when_irori_is_stopping() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let state = AppState::new(
+            crate::db::open(server.dir.path())?,
+            core.clone(),
+            server.config.clone(),
+            host.clone(),
+            server.history.clone(),
+            server.audit.clone(),
+            Arc::clone(&server.log),
+            server.restart.clone(),
+            server.restarting.clone(),
+        );
+        state.stopping().store(true, Ordering::SeqCst);
+        let energy = known_as(&core, "statistics", "energy");
+        let (status, answer, _) = bare(
+            &router(state),
+            "POST",
+            "/api/extensions/statistics/history",
+            Some(serde_json::json!({ "entity_id": energy })),
+            &[(setup_code::HEADER, TEST_CODE)],
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+        assert_eq!(answer["error"], "Irori is stopping");
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// A bridge that called a counter a measurement has averages of it, and those aren't
+    /// amounts: nothing is imported rather than wrong totals.
+    #[tokio::test]
+    async fn averages_are_not_imported_as_a_counters_amounts() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let (bridged, native) = (
+            known_as(&core, "statistics", "power"),
+            known_as(&core, "native", "energy"),
+        );
+        let device_of = |entity: &EntityId| {
+            core.entity(entity)
+                .and_then(|entity| entity.device_id)
+                .expect("a device")
+        };
+        let (from, to) = (device_of(&bridged), device_of(&native));
+        let handover = irori_types::Handover {
+            to,
+            entities: [(bridged.clone(), native.clone())].into(),
+            at: hour_ago(10),
+            since: None,
+            unique_ids: [(bridged, "power".parse()?)].into(),
+        };
+        server
+            .config
+            .edit(&core, move |settings| {
+                settings.devices.remove(&from);
+                settings.handovers.insert(from, handover);
+                Ok(())
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let path = "/api/extensions/statistics/history";
+        assert_eq!(server.read(path).await?["entities"], serde_json::json!([]));
+        let (status, answer) = server
+            .json("POST", path, serde_json::json!({ "entity_id": native }))
+            .await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert!(
+            server
+                .history
+                .summaries(&native, hour_ago(24 * 30))
+                .is_empty()
         );
         host.shutdown().await;
         Ok(())

@@ -1921,6 +1921,26 @@ impl Core {
         self.lender(entity_id).map(|(extension, _, _)| extension)
     }
 
+    /// Whether the hours lent of an entity are of the sort `class` keeps: averages for a
+    /// measurement, amounts for a counter. A device handed over may have been described the
+    /// other way by the extension it came from. Yes when that one hasn't described it yet.
+    pub fn lends_hours_of(&self, entity_id: &EntityId, class: irori_types::StateClass) -> bool {
+        use irori_types::{Capabilities, StateClass};
+        let Some((extension, _, unique_id)) = self.lender(entity_id) else {
+            return false;
+        };
+        let Ok(protocol) = ProtocolId::try_from(extension.as_str()) else {
+            return false;
+        };
+        let home = read(&self.0.home);
+        let Some(described) = home.described(&protocol, &unique_id) else {
+            return true;
+        };
+        let measures = |class: StateClass| class == StateClass::Measurement;
+        matches!(described, Capabilities::Sensor(sensor)
+            if sensor.state_class.map(measures) == Some(measures(class)))
+    }
+
     /// Where Irori's own record of an entity begins, as its history is shown: with what the
     /// entities it took over from recorded while they stood for it, and without what it
     /// recorded itself meanwhile (`docs/specs/config.md` §3.11). Asked of the history source

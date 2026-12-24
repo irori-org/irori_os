@@ -60,6 +60,13 @@ fn standing(sensor: &Importable, progress: Option<&Progress>) -> String {
     }
 }
 
+/// Notes where a sensor's history begins now.
+fn begins(sensors: &mut [Importable], id: &EntityId, since: Option<Timestamp>) {
+    if let Some(sensor) = sensors.iter_mut().find(|sensor| sensor.entity_id == *id) {
+        sensor.since = since.or(sensor.since);
+    }
+}
+
 /// Whether a sensor is one the filter asks for: every word of it is in what the row says.
 fn matches(sensor: &Importable, device: &str, filter: &str) -> bool {
     let text = format!("{} {device} {}", sensor.name, sensor.entity_id).to_lowercase();
@@ -163,6 +170,8 @@ pub fn HistoryOffer(extension: ExtensionId) -> impl IntoView {
                     Ok(done) => {
                         // Left ticked when it failed, so Import tries those again.
                         let _ = chosen.try_update(|chosen| chosen.remove(&id));
+                        // What the row says once a later import has cleared the progress.
+                        let _ = sensors.try_update(|all| begins(all, &id, done.since));
                         Progress::Done(done)
                     }
                     Err(why) => Progress::Failed(why),
@@ -384,6 +393,25 @@ mod tests {
         assert_eq!(
             standing(&meter, Some(&done(0, None))),
             "There is nothing earlier to import"
+        );
+    }
+
+    /// The progress of one import is cleared by the next, and the row must not go back to
+    /// saying there is no history.
+    #[test]
+    fn an_imported_row_still_says_so_after_the_next_import() {
+        let mut meter = sensor(None, StateClass::Total);
+        meter.since = None;
+        let mut all = [meter];
+        let id = all[0].entity_id.clone();
+        begins(
+            &mut all,
+            &id,
+            Some("2024-12-03T10:00:00Z".parse().expect("a time")),
+        );
+        assert_eq!(
+            standing(&all[0], None),
+            "History in Irori starts on 2024-12-03"
         );
     }
 

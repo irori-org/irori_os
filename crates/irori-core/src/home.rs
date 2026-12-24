@@ -226,6 +226,24 @@ impl Home {
         self.found.get(device).map(|found| found.protocol.clone())
     }
 
+    /// What `protocol` last said an entity of its is, whether or not it's in the home.
+    pub fn described(
+        &self,
+        protocol: &ProtocolId,
+        unique_id: &UniqueId,
+    ) -> Option<&irori_types::Capabilities> {
+        self.entity_id(protocol, unique_id)
+            .and_then(|id| self.entities.get(id))
+            .map(|entity| &entity.capabilities)
+            .or_else(|| {
+                self.found
+                    .values()
+                    .filter(|found| found.protocol == *protocol)
+                    .find_map(|found| found.entities.get(unique_id))
+                    .map(|(_, description)| &description.capabilities)
+            })
+    }
+
     /// Whether two devices are one piece of hardware reached by two extensions, as their
     /// connections, addresses and serial numbers say (`identity`), in the home or not.
     pub fn same_hardware(&self, one: &DeviceId, other: &DeviceId) -> bool {

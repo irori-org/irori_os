@@ -256,8 +256,10 @@ and answers `{ "entity_id", "hours", "since"? }`: how many were added, and where
 It reads back from where Irori's own begin, newest first, until two years have nothing in them, 20
 years at most, and never past `summary_days`. An hour Irori has already is never replaced. It can
 take a minute or more, so it takes one sensor at a time. `404` when the extension isn't installed
-or has no statistics of the entity. `502` when the system behind it couldn't be read, or the hours
-couldn't be written; the message says how many hours were imported before that. Those are kept, and
+or has no statistics of the entity. `422` when a device handed over was a measurement where it came
+from and is a counter now, or the reverse: averages can't be kept as amounts, and the list leaves
+such a sensor out. `502` when the system behind it couldn't be read, or the hours
+couldn't be written, or Irori is stopping; the message says how many hours were imported before that. Those are kept, and
 asking again goes on from there. It is written in the activity log as `statistics_imported`, with
 the sensor as its target and the number of hours as its detail.
 

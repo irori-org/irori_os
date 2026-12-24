@@ -30,6 +30,8 @@ struct Notes {
     client: Option<std::net::IpAddr>,
     /// What the row is called when the handler knows better than the table.
     action: Option<&'static str>,
+    /// The row is written: by a handler whose work outlives its request.
+    recorded: bool,
 }
 
 impl Trail {
@@ -207,6 +209,9 @@ fn outcome_of(status: StatusCode) -> Outcome {
 /// Somebody who is nobody leaves a row only for signing in and for setting the home up: the
 /// rest is anyone on the network knocking, and a log that wrote it down would be a way to
 /// push out what matters.
+///
+/// A handler whose work goes on when the page closes calls this itself, from that work: the
+/// guard's own call never comes then, and does nothing when it does.
 pub async fn record(
     audit: &Audit,
     trail: &Trail,
@@ -215,7 +220,13 @@ pub async fn record(
     path: &str,
     status: StatusCode,
 ) {
-    let said = trail.notes().action;
+    let said = {
+        let mut notes = trail.notes();
+        if std::mem::replace(&mut notes.recorded, true) {
+            return;
+        }
+        notes.action
+    };
     let log = match find(method, pattern) {
         Some(Log::Quiet) => match said {
             Some(action) => Log::Row(action),
@@ -240,6 +251,7 @@ pub async fn record(
             context_id: notes.context_id.take(),
             client: notes.client.take(),
             action: notes.action.take(),
+            recorded: true,
         }
     };
     let actor = notes.actor.unwrap_or(AuditActor::Nobody);
