@@ -53,8 +53,10 @@ not have to answer.
 - When the network changes, or you come back to the app, it moves to the outside address if the home
   address stopped answering and the outside address works. It stays on the same page. If neither
   works, it leaves the page as it is and tries again.
-- It moves back to the home address when you return after more than five minutes. It does not move
-  sooner, because loading the page again loses what you were typing.
+- Phones often join Wi-Fi a moment after you open the app. So in the first minute after it starts, or
+  after you return from more than five minutes away, it moves to the home address as soon as that
+  answers. It stops doing so at your first touch, because loading the page again loses what you were
+  typing.
 
 If your Wi-Fi loses its internet connection, Android may send the app's traffic over mobile data. The
 home address then does not answer until you turn mobile data off.

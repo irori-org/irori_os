@@ -69,6 +69,9 @@ class MainActivity : ComponentActivity() {
     private var path = "/"
     private var loading = false
 
+    /** Something of the page being loaded is there to see, if not all of it. */
+    private var arrived = false
+
     /** What was at the home address when the page last failed to load from there. */
     private var insideFailure: Answer? = null
     private var outsideFailed = false
@@ -77,7 +80,13 @@ class MainActivity : ComponentActivity() {
     /** Goes up with each connection attempt, so an answer for an earlier one is dropped. */
     private var attempt = 0
     private var stoppedAt: Long? = null
-    private var awayLong = false
+
+    /**
+     * Until when an outside page may still be left for the home address (`elapsedRealtime`). Phones
+     * often join Wi-Fi only after the app is open. Over at the first touch: from then on, moving
+     * could lose something.
+     */
+    private var homeUntil = 0L
 
     /** The page stopped while the app was hidden. It is opened again when someone looks. */
     private var stoppedHidden = false
@@ -126,6 +135,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val recheck = Runnable { lookAgain() }
+    private val giveUp = Runnable { loadTookTooLong() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -174,10 +184,17 @@ class MainActivity : ComponentActivity() {
             stoppedHidden = false
             connect()
         }
-        awayLong = stoppedAt?.let { SystemClock.elapsedRealtime() - it > AWAY_LONG_MS } ?: false
+        val now = SystemClock.elapsedRealtime()
+        val fresh = stoppedAt?.let { now - it > AWAY_LONG_MS } ?: true
+        homeUntil = if (fresh) now + HOME_WAIT_MS else 0
         // Answers at once with the network there is, which also looks again after time away.
         getSystemService(ConnectivityManager::class.java)
             .registerDefaultNetworkCallback(networkChanges)
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        if (!cover.isVisible) homeUntil = 0
     }
 
     override fun onStop() {
@@ -255,8 +272,37 @@ class MainActivity : ComponentActivity() {
         loading = true
         // Going back must not lead to the other address.
         forgetHistory = true
+        arrived = false
+        main.removeCallbacks(giveUp)
+        main.postDelayed(giveUp, LOAD_MS)
         web.loadUrl(address.origin + path)
     }
+
+    private fun loadTookTooLong() {
+        when {
+            !loading -> return
+            // Android holds a hidden page back.
+            !isStarted() -> main.postDelayed(giveUp, LOAD_MS)
+            // Slow, but working: the person can see the rest come in.
+            arrived -> loaded()
+            else -> loadFailed(Answer.Nobody)
+        }
+    }
+
+    private fun loaded() {
+        loading = false
+        main.removeCallbacks(giveUp)
+        if (forgetHistory) web.clearHistory()
+        forgetHistory = false
+        cover.isVisible = false
+        // Wi-Fi may have joined meanwhile. Not if the page has just failed to load from home.
+        if (place == Place.OUTSIDE && insideFailure == null && mayGoHome()) {
+            main.removeCallbacks(recheck)
+            main.postDelayed(recheck, SETTLE_MS)
+        }
+    }
+
+    private fun mayGoHome() = SystemClock.elapsedRealtime() < homeUntil
 
     /** The page did not load from where it was opened, because of [why]. */
     private fun loadFailed(why: Answer) {
@@ -272,13 +318,11 @@ class MainActivity : ComponentActivity() {
     /**
      * The network changed, or the person came back. A page that still works is left alone, because
      * loading it again would lose what they were typing. So the page moves only away from an
-     * address that stopped answering, or back to the home address after a while away ([move]).
+     * address that stopped answering, or to the home address when the app was just opened ([move]).
      */
     private fun lookAgain() {
         // Nothing can answer. The callback says when there is a network again.
         if (getSystemService(ConnectivityManager::class.java).activeNetwork == null) return
-        val wasAwayLong = awayLong
-        awayLong = false
         if (!home.isSet || loading) return
         val from = place
         if (from == null) {
@@ -288,7 +332,7 @@ class MainActivity : ComponentActivity() {
         val inside = home.inside ?: return
         val outside = home.outside ?: return
         if (home.placeOf(web.url) != from) return
-        if (from == Place.OUTSIDE && !wasAwayLong) return
+        if (from == Place.OUTSIDE && !mayGoHome()) return
         val mine = attempt
         prober.execute {
             var answer = probe(inside, home.pin, PROBE_MS)
@@ -299,6 +343,7 @@ class MainActivity : ComponentActivity() {
             val better = move(from, answer) { answersOutside(outside, PROBE_MS) }
             runOnUiThread {
                 if (mine != attempt || loading) return@runOnUiThread
+                if (from == Place.OUTSIDE && !mayGoHome()) return@runOnUiThread
                 if (better == null) {
                     // Neither works yet, for example while mobile data is still starting.
                     if (from == Place.INSIDE && answer != Answer.Irori && isStarted()) {
@@ -445,7 +490,7 @@ class MainActivity : ComponentActivity() {
             request: WebResourceRequest,
             error: WebResourceError,
         ) {
-            if (request.isForMainFrame) failed(request.url.toString())
+            if (request.isForMainFrame) pageFailed(request.url.toString())
         }
 
         override fun onReceivedHttpError(
@@ -454,8 +499,14 @@ class MainActivity : ComponentActivity() {
             response: WebResourceResponse,
         ) {
             if (request.isForMainFrame && meansUnreachable(response.statusCode)) {
-                failed(request.url.toString())
+                pageFailed(request.url.toString())
             }
+        }
+
+        private fun pageFailed(url: String) {
+            val lock = home.placeOf(url) == null && place == Place.OUTSIDE
+            // Without the sign-in of the lock in front of the home there is no way in from outside.
+            if (lock) failed(home.outside?.origin + path) else failed(url)
         }
 
         /** The page at [url] did not load. An address already left is old news. */
@@ -480,10 +531,11 @@ class MainActivity : ComponentActivity() {
             val from = home.placeOf(url)
             // Another site here is a lock in front of the home, asking for its own sign-in.
             if (from != place && !(from == null && url.startsWith("https://"))) return
-            loading = false
-            if (forgetHistory) view.clearHistory()
-            forgetHistory = false
-            cover.isVisible = false
+            loaded()
+        }
+
+        override fun onPageCommitVisible(view: WebView, url: String) {
+            if (loading) arrived = true
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -650,6 +702,8 @@ class MainActivity : ComponentActivity() {
         const val PATH = "path"
         const val PROBE_MS = 3_000
         const val RETRY_MS = 5_000L
+        const val LOAD_MS = 20_000L
+        const val HOME_WAIT_MS = 60_000L
         const val CRASHED_AGAIN_MS = 60_000L
         const val SETTLE_MS = 1_000L
         const val AWAY_LONG_MS = 5 * 60 * 1_000L
