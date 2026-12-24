@@ -95,6 +95,8 @@ pub struct Route {
     pub service: String,
     /// Whether an https service's certificate is taken as it is.
     pub any_certificate: bool,
+    /// What a visitor's path has to match (a regular expression), when not every path does.
+    pub path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +123,8 @@ struct Rule {
     #[serde(default)]
     hostname: String,
     #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
     service: String,
     #[serde(default, rename = "originRequest")]
     origin: Origin,
@@ -143,6 +147,9 @@ fn routes_in(config: Versioned) -> Option<Vec<Route>> {
                 hostname: rule.hostname,
                 service: rule.service,
                 any_certificate: rule.origin.any_certificate,
+                path: rule
+                    .path
+                    .filter(|path| !matches!(path.as_str(), "" | "/" | "^/")),
             })
             .collect()
     })
@@ -230,8 +237,16 @@ mod tests {
                 hostname: "home.example.com".into(),
                 service: "http://localhost:8480".into(),
                 any_certificate: false,
+                path: None,
             }]
         );
+        let some = serde_json::json!({ "version": 1, "config": { "ingress": [
+            { "hostname": "a.example.com", "path": "^/app", "service": "http://localhost:8480" },
+            { "hostname": "b.example.com", "path": "/", "service": "http://localhost:8480" },
+        ] } });
+        let routes = routes_in(serde_json::from_value(some).expect("read")).expect("sent");
+        let paths: Vec<_> = routes.iter().map(|route| route.path.as_deref()).collect();
+        assert_eq!(paths, [Some("^/app"), None], "`/` is every path");
         let before = serde_json::json!({ "version": -1, "config": { "ingress": [] } });
         assert_eq!(
             routes_in(serde_json::from_value(before).expect("read")),

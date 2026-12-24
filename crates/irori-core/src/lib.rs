@@ -463,8 +463,9 @@ struct Shared {
     history: RwLock<Option<Arc<dyn HistorySource>>>,
     /// History borrowed from bridged systems, kept for a few minutes (`past.rs`).
     past: past::PastCache,
-    /// The config directory, handed to engines whose permissions name it.
+    /// Irori's own address on this machine, for extensions that say `expose`.
     local_url: RwLock<Option<String>>,
+    /// The config directory, handed to engines whose permissions name it.
     config_dir: RwLock<Option<PathBuf>>,
     /// Where the home is and its time zone (`home.toml`), for engines that fire by the clock.
     place: RwLock<irori_types::HomeSettings>,

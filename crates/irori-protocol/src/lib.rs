@@ -1107,6 +1107,14 @@ pub fn builtin<I: Protocol>() -> Result<Builtin, String> {
             ));
         }
     }
+    // The core holds back a program until an owner has a password, and stops it when none does.
+    // It has no such hold on what runs inside it.
+    if manifest.permissions.expose {
+        return Err(format!(
+            "extension `{id}`: one that makes Irori reachable from the internet (`expose`) can't \
+             be built in; it has to run as its own program"
+        ));
+    }
     let config_schema = serde_json::to_value(schemars::schema_for!(I::Config))
         .map_err(|e| format!("extension `{id}`: config schema: {e}"))?;
     // The manifest is what says there's an icon; the constant is only where a built-in keeps it.
@@ -1737,6 +1745,32 @@ mod tests {
         // Official packages declare `run` so the host can start them as a process. The same
         // crate can still be started in-process in tests; `run` is ignored then.
         assert!(builtin::<NoRun>().is_ok());
+    }
+
+    /// The rule that an owner needs a password first is kept by not starting a program.
+    #[test]
+    fn a_builtin_cannot_make_irori_reachable_from_the_internet() {
+        struct Tunnel;
+        impl Protocol for Tunnel {
+            type Config = NoSettings;
+            const MANIFEST: &'static str = r#"
+                [extension]
+                id = "tunnel"
+                name = "Tunnel"
+                version = "0.1.0"
+                irori = ">=0.0.0"
+                [[contributes.protocol]]
+                iot_class = "cloud_push"
+                entity_kinds = ["light"]
+                [permissions]
+                expose = true
+            "#;
+            async fn run(_: NoSettings, _: ProtocolContext) -> Result<(), ProtocolError> {
+                Ok(())
+            }
+        }
+        let refused = builtin::<Tunnel>().expect_err("refused");
+        assert!(refused.contains("expose"), "{refused}");
     }
 
     macro_rules! with_icon {
