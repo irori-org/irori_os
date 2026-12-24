@@ -549,11 +549,12 @@ is on in Home Assistant also acts on, naming it; `flows.list` names them in `als
 apart from the problems count. It never stops a flow, isn't in what `flows.propose` or `flow.brief`
 says, and switches nothing off. The match is by device, or by entity for one with no device; a
 device reached by one of Irori's own extensions is matched through its copy (`copies`,
-[automations.md](automations.md) §B2). A flow's own twin isn't counted, a flow brought over that is
+[automations.md](automations.md) §B2), and a group or a scene by what it holds. A flow's own twin isn't counted, a flow brought over that is
 off gets none, and a flow that runs another is warned about in that other flow. What the
 automations act on is asked of the Home Assistant extension (`automations.acting`, only reads) once
 it is first seen, and then when the page asks about flows and the last answer is over a minute old;
-a home without that extension is never asked. A regular user isn't told, as the names say what is
+what was known stays for an automation it gives no answer about (`unread`), and a home without that
+extension is never asked. A regular user isn't told, as the names say what is
 in the rest of the home. Not seen: a target worked out by a template, and what a script the
 automation runs does.
 

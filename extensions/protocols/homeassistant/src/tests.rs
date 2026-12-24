@@ -1290,7 +1290,7 @@ async fn an_edited_group_counts_and_a_setup_that_never_comes_does_not_stop_the_o
         acting().await,
         Ok(json!({ "automations": [
             { "entity_id": "automation.group", "name": "Group", "acts_on": ["e-light"] },
-        ] }))
+        ], "unread": ["automation.stuck"] }))
     );
 
     fake.set_state("group.evening", "on", holds("light.not_brought_over"));

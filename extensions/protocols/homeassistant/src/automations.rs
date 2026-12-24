@@ -26,8 +26,11 @@ pub const LIST: &str = "automations.list";
 /// One automation's setup, by the `id` [`LIST`] gave.
 pub const SETUP: &str = "automation.setup";
 /// The automations that are on, and what each acts on: `{ automations }`, each `entity_id`,
-/// `name` and `acts_on`, the `unique_id`s in Irori of the entities its actions reach. One that
-/// acts on nothing in Irori is left out.
+/// `name` and `acts_on`, the `unique_id`s in Irori of the entities its actions reach; when there
+/// are any, `beside`, the other entities of a device it acts on through one that was not brought
+/// over, and `within`, the groups and scenes that hold something it acts on. One that acts on
+/// nothing in Irori is left out. `unread` lists the automations whose setup did not come in time,
+/// when there are any: nothing is known about those.
 pub const ACTING: &str = "automations.acting";
 /// The most an automation's setup may be.
 pub const SETUP_MOST: usize = 1_000_000;

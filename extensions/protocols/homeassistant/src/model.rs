@@ -135,6 +135,9 @@ pub struct HaDevice {
     pub area_id: Option<String>,
     #[serde(default)]
     pub via_device_id: Option<String>,
+    /// The device this one is a part of (a relay's channel), since Home Assistant 2026.9.
+    #[serde(default)]
+    pub parent_device_id: Option<String>,
     /// `[["mac", "aa:bb:…"], ["zigbee", "00:11:…"]]`.
     #[serde(default)]
     pub connections: Vec<(String, String)>,

@@ -32,6 +32,10 @@ struct Ha {
     /// extension older than the question (issue #224). Asking for it is counted apart.
     acting: Option<BTreeMap<String, (String, Vec<String>)>>,
     acting_asked: usize,
+    /// More said of an automation: `beside` and `within`.
+    wider: BTreeMap<String, Value>,
+    /// Automations whose setup does not come in time.
+    unread: Vec<String>,
     /// No Home Assistant extension in this home.
     absent: bool,
     /// More of the home's entities, and which are copies, as the core says them.
@@ -91,10 +95,22 @@ fn answer(ha: &mut Ha, method: &str, params: &Value) -> Result<Value, String> {
         };
         let on = acting
             .iter()
-            .filter(|(id, _)| ha.on.get(*id) == Some(&true))
-            .map(|(id, (name, acts_on))| json!({ "entity_id": id, "name": name, "acts_on": acts_on }))
+            .filter(|(id, _)| ha.on.get(*id) == Some(&true) && !ha.unread.contains(*id))
+            .map(|(id, (name, acts_on))| {
+                let mut one = json!({ "entity_id": id, "name": name, "acts_on": acts_on });
+                for (key, more) in ha
+                    .wider
+                    .get(id)
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                {
+                    one[key] = more.clone();
+                }
+                one
+            })
             .collect::<Vec<_>>();
-        return Ok(json!({ "automations": on }));
+        return Ok(json!({ "automations": on, "unread": ha.unread }));
     }
     ha.asked.push(method.to_owned());
     if ha.absent {
@@ -511,7 +527,14 @@ fn acted_on() -> Shared {
             also("light.lamp_ring", "homeassistant", "r-ring", "ha_lamp"),
             also("light.porch", "esphome", "porch-light", "esphome_porch"),
             also("light.other", "homeassistant", "r-other", "ha_other"),
+            also("light.plug", "homeassistant", "r-plug", "ha_plug"),
+            also("light.evening", "homeassistant", "r-evening", "ha_evening"),
         ];
+        // It also switches a plug by an entity that is hidden there, and a lamp of this group.
+        ha.wider.insert(
+            "automation.porch".to_owned(),
+            json!({ "beside": ["r-plug"], "within": ["r-evening"] }),
+        );
         // Home Assistant's own copy of the porch lamp is not in the home.
         ha.copies = json!([
             { "protocol": "homeassistant", "unique_id": "r-porch", "device_id": "esphome_porch" },
@@ -662,6 +685,20 @@ async fn warns() {
             .await
             .is_empty()
     );
+    assert_eq!(
+        said(&mut page, None, mine("new", "light.plug")).await,
+        [
+            "The Home Assistant automation “Porch at dusk” also controls the device of \
+          `light.plug`. Their commands can conflict if both control the same part of the device."
+        ]
+    );
+    assert_eq!(
+        said(&mut page, None, mine("new", "light.evening")).await,
+        [
+            "The Home Assistant automation “Porch at dusk” also controls a device in \
+          `light.evening`. Irori and Home Assistant can send it conflicting commands."
+        ]
+    );
     // A regular user is not told what the rest of the home has.
     let ana = Caller {
         user: Some("ana".parse().expect("a user")),
@@ -727,7 +764,9 @@ async fn warns() {
         warned(&mut page).await.into_keys().collect::<Vec<_>>(),
         ["porch"]
     );
-    // Given back: Home Assistant runs it again.
+    // Given back: Home Assistant runs it again. It says nothing of the other one this time, and
+    // what was known of that one stays.
+    ha.lock().expect("ha").unread = vec!["automation.porch".to_owned()];
     page.ask(
         "flows.enable",
         json!({ "id": "hall_light", "enabled": false }),

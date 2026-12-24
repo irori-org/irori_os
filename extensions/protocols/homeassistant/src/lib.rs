@@ -754,27 +754,55 @@ async fn acting(client: &Client, reach: &acts_on::Reach) -> Result<Value, String
         .collect();
     let reach = &reach.with_states(&model::states(&states));
     drop(states);
-    let read: Vec<Option<Value>> = futures_util::stream::iter(on)
+    // Each automation's answer, or its `entity_id` when its setup did not come.
+    let read: Vec<Result<Value, Value>> = futures_util::stream::iter(on)
         .map(|automation| async move {
-            let entity_id = automation["entity_id"].as_str()?.to_owned();
+            let entity_id = &automation["entity_id"];
             let asked = Outgoing::AutomationConfig {
-                entity_id: entity_id.clone(),
+                entity_id: entity_id.as_str().unwrap_or_default().to_owned(),
             };
-            let setup = client
-                .request(asked, ACTING_EACH_WITHIN)
-                .await
-                // One removed just now, or that Home Assistant can't say: the others still count.
-                .inspect_err(|why| tracing::debug!(%entity_id, %why, "no setup for an automation"))
-                .ok()?;
-            let acts_on = reach.acted_on(&setup["config"]);
-            (!acts_on.is_empty()).then(|| {
-                json!({ "entity_id": entity_id, "name": automation["name"], "acts_on": acts_on })
-            })
+            let setup = match client.request(asked, ACTING_EACH_WITHIN).await {
+                Ok(setup) => setup,
+                Err(why) => {
+                    tracing::debug!(%entity_id, %why, "no setup for an automation");
+                    // Without a code no answer came: what it acts on is not known now. With one,
+                    // Home Assistant answered: it was removed just now, and acts on nothing.
+                    return match why.code {
+                        None => Err(entity_id.clone()),
+                        Some(_) => Ok(Value::Null),
+                    };
+                }
+            };
+            let acted = reach.acted_on(&setup["config"]);
+            if acted == acts_on::Acted::default() {
+                return Ok(Value::Null);
+            }
+            let mut one = json!({
+                "entity_id": entity_id, "name": automation["name"], "acts_on": acted.on,
+            });
+            for (key, more) in [("beside", acted.beside), ("within", acted.within)] {
+                if !more.is_empty() {
+                    one[key] = json!(more);
+                }
+            }
+            Ok(one)
         })
         .buffered(ACTING_AT_ONCE)
         .collect()
         .await;
-    Ok(json!({ "automations": read.into_iter().flatten().collect::<Vec<_>>() }))
+    let (mut known, mut unread) = (Vec::new(), Vec::new());
+    for one in read {
+        match one {
+            Ok(Value::Null) => {}
+            Ok(one) => known.push(one),
+            Err(entity_id) => unread.push(entity_id),
+        }
+    }
+    let mut answer = json!({ "automations": known });
+    if !unread.is_empty() {
+        answer["unread"] = json!(unread);
+    }
+    Ok(answer)
 }
 
 /// How long one history question may take, its turn included. Irori stops waiting soon after.

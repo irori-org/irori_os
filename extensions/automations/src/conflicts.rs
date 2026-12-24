@@ -40,6 +40,12 @@ pub struct Acting {
     pub name: String,
     /// The entities, by the Home Assistant extension's `unique_id`s.
     pub acts_on: Vec<String>,
+    /// Others of a device it acts on, through an entity that is not in Irori.
+    #[serde(default)]
+    pub beside: Vec<String>,
+    /// Groups and scenes that hold something it acts on.
+    #[serde(default)]
+    pub within: Vec<String>,
 }
 
 /// What was last read of them.
@@ -136,12 +142,15 @@ pub fn learned(
         // Irori switched one off or on meanwhile: the answer may be from before.
         Ok(_) if known.changes != changes => known.asked = None,
         Ok(answer) => {
-            known.acting = answer["automations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|one| Acting::deserialize(one).ok())
-                .collect();
+            let listed = |key: &str| answer[key].as_array().into_iter().flatten();
+            // Those Home Assistant didn't answer about in time: what was known of them stays.
+            let unread: BTreeSet<&str> = listed("unread").filter_map(Value::as_str).collect();
+            known
+                .acting
+                .retain(|one| unread.contains(one.entity_id.as_str()));
+            known
+                .acting
+                .extend(listed("automations").filter_map(|one| Acting::deserialize(one).ok()));
         }
         // Home Assistant is away, or its extension is older than the question: what was known
         // stays, and it is asked again later.
@@ -154,7 +163,9 @@ pub fn learned(
 pub struct Index<'a> {
     entities: BTreeMap<&'a EntityId, BTreeSet<&'a str>>,
     /// Each with the entity acted on, when it is in the home.
-    devices: BTreeMap<&'a DeviceId, Vec<(&'a Acting, Option<&'a EntityId>)>>,
+    devices: BTreeMap<&'a DeviceId, Vec<(&'a Acting, Through<'a>)>>,
+    /// The groups and scenes that hold something acted on.
+    groups: BTreeMap<&'a EntityId, Vec<&'a Acting>>,
     acting: BTreeMap<&'a str, &'a Acting>,
 }
 
@@ -186,11 +197,25 @@ impl<'a> Index<'a> {
                             .devices
                             .entry(device)
                             .or_default()
-                            .push((one, Some(&entity.id)));
+                            .push((one, Through::Entity(&entity.id)));
                     }
                 }
                 if let Some(device) = known.copies.get(unique) {
-                    index.devices.entry(device).or_default().push((one, None));
+                    let device = index.devices.entry(device).or_default();
+                    device.push((one, Through::Device));
+                }
+            }
+            for unique in &one.beside {
+                let entity = bridged.get(unique.as_str());
+                let device = entity.and_then(|entity| entity.device_id.as_ref());
+                for device in device.into_iter().chain(known.copies.get(unique)) {
+                    let device = index.devices.entry(device).or_default();
+                    device.push((one, Through::Device));
+                }
+            }
+            for unique in &one.within {
+                if let Some(entity) = bridged.get(unique.as_str()) {
+                    index.groups.entry(&entity.id).or_default().push(one);
                 }
             }
         }
@@ -198,7 +223,8 @@ impl<'a> Index<'a> {
     }
 
     /// The automations that act on what `flow` acts on, by the step that does: those on the very
-    /// entity, and those on another part of its device, each with that part when it is known.
+    /// entity, those on another part of its device, each with that part when it is known, and
+    /// those on something the entity holds, when it is a group or a scene.
     ///
     /// Not the flow's own twin, which turning the flow on switches off. And none for a flow
     /// brought over that is off: Home Assistant runs it, and nothing here acts yet.
@@ -223,7 +249,7 @@ impl<'a> Index<'a> {
                         node,
                         entity,
                         automation: self.acting[id],
-                        through: Some(entity),
+                        through: Through::Entity(entity),
                     },
                 );
             }
@@ -244,6 +270,16 @@ impl<'a> Index<'a> {
                         entity,
                         automation,
                         through: *through,
+                    });
+            }
+            for automation in self.groups.get(entity).into_iter().flatten() {
+                found
+                    .entry(automation.entity_id.as_str())
+                    .or_insert(Conflict {
+                        node,
+                        entity,
+                        automation,
+                        through: Through::Group,
                     });
             }
             out.extend(
@@ -273,8 +309,7 @@ impl<'a> Index<'a> {
 
     /// A warning at each step of `flow` that acts on what an automation acts on, naming it.
     pub fn warnings(&self, service: &Service, flow: &Flow) -> Vec<Problem> {
-        type Said<'c> =
-            BTreeMap<(&'c irori_flow_types::NodeId, Option<&'c EntityId>), Vec<Conflict<'c>>>;
+        type Said<'c> = BTreeMap<(&'c irori_flow_types::NodeId, Through<'c>), Vec<Conflict<'c>>>;
         let mut said: Said<'_> = BTreeMap::new();
         for conflict in self.conflicts(service, flow) {
             said.entry((conflict.node, conflict.through))
@@ -291,15 +326,19 @@ impl<'a> Index<'a> {
                 // Two parts of one device may have nothing to do with each other: two outlets of
                 // a power strip.
                 let (what, so) = match through {
-                    Some(other) if other == entity => (
+                    Through::Entity(other) if other == entity => (
                         format!("`{entity}`"),
                         "Irori and Home Assistant can send it conflicting commands.",
                     ),
-                    Some(other) => (
+                    Through::Group => (
+                        format!("a device in `{entity}`"),
+                        "Irori and Home Assistant can send it conflicting commands.",
+                    ),
+                    Through::Entity(other) => (
                         format!("`{other}`, on the same device as `{entity}`"),
                         "Their commands can conflict if both control the same part of the device.",
                     ),
-                    None => (
+                    Through::Device => (
                         format!("the device of `{entity}`"),
                         "Their commands can conflict if both control the same part of the device.",
                     ),
@@ -330,7 +369,17 @@ struct Conflict<'a> {
     node: &'a irori_flow_types::NodeId,
     entity: &'a EntityId,
     automation: &'a Acting,
-    /// The entity it acts on: the step's own, or another one of the device's. `None` when Irori
-    /// reaches the device another way than through Home Assistant.
-    through: Option<&'a EntityId>,
+    through: Through<'a>,
+}
+
+/// What the automation acts on, seen from the step's entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Through<'a> {
+    /// This entity: the step's own, or another one of the device's.
+    Entity(&'a EntityId),
+    /// The device, by an entity that isn't in Irori, or that Irori reaches another way than
+    /// through Home Assistant.
+    Device,
+    /// Something the step's entity holds, as a group or a scene.
+    Group,
 }

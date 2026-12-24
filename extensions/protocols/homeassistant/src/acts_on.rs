@@ -29,6 +29,22 @@ const READS: [&str; 4] = [
     "camera.record",
 ];
 
+/// The kinds `homeassistant.turn_on`, `turn_off` and `toggle` all reach. Home Assistant skips an
+/// entity whose kind has no such action of its own.
+const SWITCHED: [&str; 11] = [
+    "automation",
+    "climate",
+    "fan",
+    "humidifier",
+    "input_boolean",
+    "light",
+    "media_player",
+    "remote",
+    "script",
+    "siren",
+    "switch",
+];
+
 /// How many groups and scenes inside one another are followed.
 const DEEPEST: usize = 8;
 
@@ -36,16 +52,30 @@ const DEEPEST: usize = 8;
 #[derive(Debug, Clone, Default)]
 struct Placed {
     device: Option<String>,
-    /// Its own area, or else its device's.
+    /// The device its device is a part of: an action on that one reaches it too.
+    parent: Option<String>,
+    /// Its own area, or else its device's, or else its device's parent's.
     area: Option<String>,
     /// Its own labels: an action on one reaches it even when it's a setting or a diagnostic.
     labels: BTreeSet<String>,
-    /// Its device's labels and its area's.
+    /// Its device's labels, its device's parent's and its area's.
     around: BTreeSet<String>,
     hidden: bool,
     /// Whether it's one of its device's settings or diagnostics, which an action on the device
     /// or the area leaves out, as it does hidden entities.
     secondary: bool,
+}
+
+/// What an automation acts on, as Irori knows it: `unique_id`s of what was brought over, sorted.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Acted {
+    /// The very entities it acts on.
+    pub on: Vec<String>,
+    /// The others of a device it acts on through an entity that was not brought over: a hidden
+    /// one, or one of a kind Irori doesn't have.
+    pub beside: Vec<String>,
+    /// Groups and scenes that hold something it acts on.
+    pub within: Vec<String>,
 }
 
 /// Which entities a target reaches, from Home Assistant's registries.
@@ -77,13 +107,18 @@ impl Reach {
         let mut by_registry_id = HashMap::new();
         for entity in registry.entities.iter().filter(|e| e.disabled_by.is_none()) {
             let device = entity.device_id.as_deref().and_then(|id| devices.get(id));
+            let parent = device
+                .and_then(|device| device.parent_device_id.as_deref())
+                .and_then(|id| devices.get(id));
             let area = entity
                 .area_id
                 .clone()
-                .or_else(|| device.and_then(|device| device.area_id.clone()));
+                .or_else(|| device.and_then(|device| device.area_id.clone()))
+                .or_else(|| parent.and_then(|parent| parent.area_id.clone()));
             let around = device
-                .map(|device| &device.labels)
                 .into_iter()
+                .chain(parent)
+                .map(|device| &device.labels)
                 .chain(
                     area.as_deref()
                         .and_then(|id| areas.get(id))
@@ -97,6 +132,7 @@ impl Reach {
                 entity.entity_id.clone(),
                 Placed {
                     device: entity.device_id.clone(),
+                    parent: parent.map(|parent| parent.id.clone()),
                     area,
                     labels: entity.labels.iter().cloned().collect(),
                     around,
@@ -140,11 +176,40 @@ impl Reach {
         }
     }
 
-    /// The `unique_id`s in Irori of what `setup`'s actions act on, sorted.
-    pub fn acted_on(&self, setup: &Value) -> Vec<String> {
+    /// What `setup`'s actions act on.
+    pub fn acted_on(&self, setup: &Value) -> Acted {
         let acted = acted_on(setup, self);
-        let found: BTreeSet<&String> = acted.iter().filter_map(|id| self.brought.get(id)).collect();
-        found.into_iter().cloned().collect()
+        let device_of = |id: &String| self.entities.get(id)?.device.as_ref();
+        let devices: BTreeSet<&String> = acted.iter().filter_map(device_of).collect();
+        let left_out: BTreeSet<&String> = acted
+            .iter()
+            .filter(|id| !self.brought.contains_key(*id))
+            .filter_map(device_of)
+            .collect();
+        let mut out = Acted::default();
+        for (entity_id, unique_id) in &self.brought {
+            if acted.contains(entity_id) {
+                out.on.push(unique_id.clone());
+                continue;
+            }
+            if device_of(entity_id).is_some_and(|device| left_out.contains(device)) {
+                out.beside.push(unique_id.clone());
+            }
+            if self.members.contains_key(entity_id) {
+                let mut held = BTreeSet::new();
+                self.add(entity_id, 0, &mut held);
+                if held.iter().any(|member| {
+                    acted.contains(member)
+                        || device_of(member).is_some_and(|device| devices.contains(device))
+                }) {
+                    out.within.push(unique_id.clone());
+                }
+            }
+        }
+        out.on.sort();
+        out.beside.sort();
+        out.within.sort();
+        out
     }
 
     /// Adds `named` (an `entity_id`, or a registry entry's own id) and, for a group or a scene,
@@ -163,19 +228,39 @@ impl Reach {
         }
     }
 
-    /// Adds the entities an action of `service_domain` on `place` (a device, an area, a floor or
-    /// a label, by `key`) reaches: those of its own kind, or any for `homeassistant.turn_on` and
-    /// its like. `light.turn_on` on a room does not touch the room's blinds.
-    fn add_place(
-        &self,
-        key: &str,
-        place: &str,
-        service_domain: &str,
-        found: &mut BTreeSet<String>,
-    ) {
-        for (entity_id, placed) in &self.entities {
+    /// The entities `named` stands for in a target: itself, or what a `group.` holds, which Home
+    /// Assistant puts in the group's place before anything else.
+    fn expand(&self, named: &str, seen: &mut BTreeSet<String>, found: &mut BTreeSet<String>) {
+        let entity_id = self.by_registry_id.get(named).map_or(named, String::as_str);
+        match self.members.get(entity_id) {
+            Some(members) if domain(entity_id) == "group" => {
+                if seen.insert(entity_id.to_owned()) {
+                    for member in members {
+                        self.expand(member, seen, found);
+                    }
+                }
+            }
+            _ => {
+                found.insert(entity_id.to_owned());
+            }
+        }
+    }
+
+    /// The entities of `place` (a device, an area, a floor or a label, by `key`). An action
+    /// leaves out hidden ones and its devices' settings; `every` one is for what a target
+    /// excludes.
+    fn at<'a>(
+        &'a self,
+        key: &'a str,
+        place: &'a str,
+        every: bool,
+    ) -> impl Iterator<Item = &'a String> {
+        self.entities.iter().filter_map(move |(entity_id, placed)| {
             let there = match key {
-                "device_id" => placed.device.as_deref() == Some(place),
+                "device_id" => {
+                    placed.device.as_deref() == Some(place)
+                        || placed.parent.as_deref() == Some(place)
+                }
                 "area_id" => placed.area.as_deref() == Some(place),
                 "floor_id" => placed
                     .area
@@ -186,11 +271,9 @@ impl Reach {
                 _ => false,
             };
             let labelled = key == "label_id" && placed.labels.contains(place);
-            let reached = labelled || (there && !placed.secondary);
-            if reached && !placed.hidden && of_kind(service_domain, entity_id) {
-                self.add(entity_id, 0, found);
-            }
-        }
+            let reached = labelled || (there && (every || !placed.secondary));
+            (reached && (every || !placed.hidden)).then_some(entity_id)
+        })
     }
 }
 
@@ -211,8 +294,22 @@ fn members(states: &HashMap<String, HaState>) -> HashMap<String, Vec<String>> {
         .collect()
 }
 
-fn of_kind(service_domain: &str, entity_id: &str) -> bool {
-    service_domain == "homeassistant" || domain(entity_id) == service_domain
+/// Whether the action `of`.`name` reaches entities of this one's kind when it is on a place:
+/// `light.turn_on` on a room does not touch the room's blinds, nor does
+/// `homeassistant.turn_off`.
+fn of_kind(of: &str, name: &str, entity_id: &str) -> bool {
+    let kind = domain(entity_id);
+    if of != "homeassistant" {
+        return kind == of;
+    }
+    match name {
+        "turn_on" => {
+            SWITCHED.contains(&kind) || ["camera", "scene", "water_heater"].contains(&kind)
+        }
+        "turn_off" => SWITCHED.contains(&kind) || ["camera", "water_heater"].contains(&kind),
+        "toggle" => SWITCHED.contains(&kind) || ["cover", "valve"].contains(&kind),
+        _ => false,
+    }
 }
 
 /// The `entity_id`s the actions of `setup` act on.
@@ -307,7 +404,11 @@ fn read_step(step: &Map<String, Value>, reach: &Reach, found: &mut BTreeSet<Stri
             }
             None => {
                 for device in names(device) {
-                    reach.add_place("device_id", &device, of, found);
+                    for entity_id in reach.at("device_id", &device, false) {
+                        if domain(entity_id) == of {
+                            reach.add(entity_id, 0, found);
+                        }
+                    }
                 }
             }
         }
@@ -326,22 +427,41 @@ fn call(service: &str, step: &Map<String, Value>, reach: &Reach, found: &mut BTr
     let parts = ["target", "data", "service_data", "data_template"]
         .into_iter()
         .filter_map(|key| step.get(key)?.as_object());
+    let mut targeted = BTreeSet::new();
+    let mut excluded = BTreeSet::new();
     for part in std::iter::once(step).chain(parts) {
-        for key in ["entity_id", "media_player_entity_id"] {
-            for named in part.get(key).map(names).unwrap_or_default() {
-                if named == "all" {
-                    for entity_id in reach.entities.keys().filter(|id| of_kind(of, id)) {
-                        reach.add(entity_id, 0, found);
-                    }
-                } else {
-                    reach.add(&named, 0, found);
-                }
+        for named in part.get("entity_id").map(names).unwrap_or_default() {
+            if named == "all" {
+                let all = reach.entities.keys().filter(|id| of_kind(of, name, id));
+                targeted.extend(all.cloned());
+            } else {
+                reach.expand(&named, &mut BTreeSet::new(), &mut targeted);
             }
         }
         for key in PLACES {
             for place in part.get(key).map(names).unwrap_or_default() {
-                reach.add_place(key, &place, of, found);
+                let there = reach.at(key, &place, false);
+                targeted.extend(there.filter(|id| of_kind(of, name, id)).cloned());
             }
+        }
+        // What the target leaves out, since Home Assistant 2026.11: hidden entities and settings
+        // too.
+        if let Some(exclude) = part.get("exclude").and_then(Value::as_object) {
+            for named in exclude.get("entity_id").map(names).unwrap_or_default() {
+                reach.expand(&named, &mut BTreeSet::new(), &mut excluded);
+            }
+            for key in PLACES {
+                for place in exclude.get(key).map(names).unwrap_or_default() {
+                    excluded.extend(reach.at(key, &place, true).cloned());
+                }
+            }
+        }
+        for player in part
+            .get("media_player_entity_id")
+            .map(names)
+            .unwrap_or_default()
+        {
+            reach.add(&player, 0, found);
         }
         // `scene.apply` sets these to the states it gives.
         if service == "scene.apply"
@@ -350,6 +470,12 @@ fn call(service: &str, step: &Map<String, Value>, reach: &Reach, found: &mut BTr
             for entity_id in entities.keys() {
                 reach.add(entity_id, 0, found);
             }
+        }
+    }
+    for entity_id in targeted.difference(&excluded) {
+        // It skips even an entity named outright, when its kind has no such action.
+        if of != "homeassistant" || of_kind(of, name, entity_id) {
+            reach.add(entity_id, 0, found);
         }
     }
 }
@@ -526,7 +652,7 @@ mod tests {
         );
         assert_eq!(
             on(json!({ "label_id": "cosy" }), "homeassistant.turn_off"),
-            ["cover.blind", "light.lamp", "sensor.lamp_power"]
+            ["light.lamp"]
         );
         // A setting is reached by a label of its own.
         assert_eq!(
@@ -550,17 +676,83 @@ mod tests {
             acted(
                 json!([{ "action": "homeassistant.turn_off", "target": { "entity_id": "group.everything" } }])
             ),
-            [
-                "cover.blind",
-                "group.everything",
-                "light.group",
-                "light.lamp",
-                "light.moved"
-            ]
+            ["light.group", "light.lamp", "light.moved"]
+        );
+        assert_eq!(
+            acted(
+                json!([{ "action": "homeassistant.toggle", "target": { "entity_id": "group.everything" } }])
+            ),
+            ["cover.blind", "light.group", "light.lamp", "light.moved"]
         );
         assert_eq!(
             acted(json!([{ "scene": "scene.evening" }])),
             ["light.lamp", "scene.evening"]
+        );
+    }
+
+    #[test]
+    fn what_a_target_excludes_is_not_acted_on() {
+        let off = |target: Value| acted(json!([{ "action": "light.turn_off", "target": target }]));
+        for exclude in [
+            json!({ "entity_id": "light.lamp" }),
+            json!({ "area_id": "kitchen" }),
+            json!({ "label_id": ["cosy"] }),
+            json!({ "floor_id": "up" }),
+        ] {
+            assert_eq!(
+                off(json!({ "device_id": "lamp", "exclude": exclude })),
+                ["light.moved"],
+                "{exclude}"
+            );
+        }
+        assert!(
+            off(json!({ "area_id": "kitchen", "exclude": { "device_id": "lamp" } })).is_empty()
+        );
+    }
+
+    /// A relay with a channel as a part of it, and a plug whose switch is hidden behind a light.
+    #[test]
+    fn a_part_of_a_device_and_a_hidden_entity_lead_to_what_was_brought_over() {
+        let registry = Registry {
+            floors: Vec::new(),
+            areas: model::list(&json!([{ "area_id": "hall", "name": "Hall" }])),
+            devices: model::list(&json!([
+                { "id": "relay", "area_id": "hall", "labels": ["wired"] },
+                { "id": "channel", "parent_device_id": "relay" },
+                { "id": "plug" },
+            ])),
+            entities: model::list(&json!([
+                { "id": "e1", "entity_id": "switch.channel", "device_id": "channel", "platform": "x" },
+                { "id": "e2", "entity_id": "switch.plug", "device_id": "plug", "platform": "x", "hidden_by": "integration" },
+                { "id": "e3", "entity_id": "light.plug", "device_id": "plug", "platform": "x" },
+            ])),
+            states: model::states(&json!([
+                { "entity_id": "light.evening", "state": "on", "attributes": { "entity_id": ["light.plug"] } },
+            ])),
+        };
+        let mut reach = Reach::new(&registry, &[]);
+        for id in ["switch.channel", "light.plug", "light.evening"] {
+            reach.brought.insert(id.to_owned(), id.to_owned());
+        }
+        let off = |target: Value| {
+            reach.acted_on(
+                &json!({ "actions": [{ "action": "switch.turn_off", "target": target }] }),
+            )
+        };
+        for target in [
+            json!({ "device_id": "relay" }),
+            json!({ "label_id": "wired" }),
+            json!({ "area_id": "hall" }),
+        ] {
+            assert_eq!(off(target.clone()).on, ["switch.channel"], "{target}");
+        }
+        assert_eq!(
+            off(json!({ "entity_id": "switch.plug" })),
+            Acted {
+                on: Vec::new(),
+                beside: vec!["light.plug".to_owned()],
+                within: vec!["light.evening".to_owned()],
+            }
         );
     }
 

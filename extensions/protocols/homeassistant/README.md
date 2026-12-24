@@ -106,14 +106,18 @@ automation: on the flow in the list, and on the step in the editor. It is only a
 runs, and nothing is switched off in Home Assistant.
 
 - It counts what an automation's **actions** control, not what starts it: an entity, or a device,
-  area, floor or label (resolved as Home Assistant does), and what a group or a scene holds.
+  area, floor or label (resolved as Home Assistant does, without what the target excludes), and
+  what a group or a scene holds. A flow that controls a group or a scene is warned about an
+  automation on something it holds.
   Automations made from a blueprint or written in YAML without an `id` are included.
 - Automations that are off in Home Assistant don't count, and neither does the twin of a flow
   brought over. A flow brought over and still off isn't warned about: Home Assistant runs it.
 - A device that one of Irori's own extensions reaches counts too, when Irori recognises it as the
-  same device.
+  same device. So does a device the automation controls through an entity Irori doesn't have, such
+  as a hidden one.
 - It is read while the Automations page is open, at most once a minute, so a change in Home
-  Assistant can take a minute to show.
+  Assistant can take a minute to show. When Home Assistant doesn't answer about an automation,
+  what was last known of it stays.
 - **Not seen:** a target worked out by a template, and what a script run by the automation
   controls.
 
