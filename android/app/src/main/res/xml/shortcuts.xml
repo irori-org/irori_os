@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hold the app's icon to reach the addresses while the page itself works. The shortcut goes
+     through MainActivity, because SetupActivity is closed to other apps. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutId="addresses"
+        android:shortcutLongLabel="@string/change_addresses"
+        android:shortcutShortLabel="@string/change_addresses">
+        <intent
+            android:action="io.github.irori_org.app.ADDRESSES"
+            android:targetClass="io.github.irori_org.app.MainActivity"
+            android:targetPackage="io.github.irori_org.app" />
+    </shortcut>
+</shortcuts>
