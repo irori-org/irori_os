@@ -1294,7 +1294,17 @@ async fn an_edited_group_counts_and_a_setup_that_never_comes_does_not_stop_the_o
     );
 
     fake.set_state("group.evening", "on", holds("light.not_brought_over"));
-    fake.with_world(|world| world.silent_automations.clear());
+    fake.with_world(|world| {
+        world.silent_automations.clear();
+        world
+            .failing_automations
+            .insert("automation.stuck".to_owned());
+    });
+    assert_eq!(
+        acting().await,
+        Ok(json!({ "automations": [], "unread": ["automation.stuck"] }))
+    );
+    fake.with_world(|world| world.failing_automations.clear());
     assert_eq!(acting().await, Ok(json!({ "automations": [] })));
     world.stop().await;
 }

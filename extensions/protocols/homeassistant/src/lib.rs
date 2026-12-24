@@ -765,11 +765,11 @@ async fn acting(client: &Client, reach: &acts_on::Reach) -> Result<Value, String
                 Ok(setup) => setup,
                 Err(why) => {
                     tracing::debug!(%entity_id, %why, "no setup for an automation");
-                    // Without a code no answer came: what it acts on is not known now. With one,
-                    // Home Assistant answered: it was removed just now, and acts on nothing.
-                    return match why.code {
-                        None => Err(entity_id.clone()),
-                        Some(_) => Ok(Value::Null),
+                    // One removed just now acts on nothing. After any other error, or no answer,
+                    // what it acts on is not known now.
+                    return match why.code.as_deref() {
+                        Some("not_found") => Ok(Value::Null),
+                        _ => Err(entity_id.clone()),
                     };
                 }
             };
