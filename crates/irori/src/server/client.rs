@@ -29,11 +29,22 @@ pub struct Client {
     pub outside: bool,
 }
 
+/// A try at a password: who it counts against, and the name it was for.
+#[derive(Debug, Clone)]
+pub struct Trier {
+    pub counted: Counted,
+    /// As it was typed, tidied up, whether or not it is anybody's: a wait that depended on that
+    /// would tell a stranger which names exist.
+    pub name: String,
+}
+
 /// Whose password is being tried, and from where. Counted together, so somebody guessing from
 /// one machine can't make the owner wait on another. A name that isn't anybody's is counted
 /// as nobody, so made-up names can't fill the count.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Trier {
+pub struct Counted {
+    /// Never said of somebody outside: all the names they try count together, so that being made
+    /// to wait doesn't depend on whether a name exists.
     pub user: Option<UserId>,
     pub from: Option<IpAddr>,
     /// Counted apart from the home's own network, so a crowd outside can't use up the room to
@@ -62,13 +73,17 @@ impl Client {
         !self.outside && self.ip.is_some_and(|ip| ip.to_canonical().is_loopback())
     }
 
-    pub fn trier(&self, user: Option<UserId>) -> Trier {
+    /// `name` is what was typed, and `user` whose it is, if it is anybody's.
+    pub fn trier(&self, name: &str, user: Option<UserId>) -> Trier {
         Trier {
-            user,
-            from: self
-                .ip
-                .map(|ip| if self.outside { one_visitor(ip) } else { ip }),
-            outside: self.outside,
+            counted: Counted {
+                user: user.filter(|_| !self.outside),
+                from: self
+                    .ip
+                    .map(|ip| if self.outside { one_visitor(ip) } else { ip }),
+                outside: self.outside,
+            },
+            name: name.to_owned(),
         }
     }
 }
@@ -149,7 +164,7 @@ mod tests {
             ip: ip(text),
             outside,
         };
-        let trier = |text: &str, outside| from(text, outside).trier(None);
+        let trier = |text: &str, outside| from(text, outside).trier("", None).counted;
         assert_eq!(
             trier("2001:db8:1::1", true),
             trier("2001:db8:1:ffff::2", true)

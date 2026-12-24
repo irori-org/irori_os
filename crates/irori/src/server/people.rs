@@ -287,7 +287,7 @@ pub async fn edit_user(
     if own && ask.password.is_some() {
         let current = state.0.config.people().await.hashes.get(&id).cloned();
         if let Some(current) = current {
-            let trier = from.trier(Some(id.clone()));
+            let trier = from.trier(id.as_str(), Some(id.clone()));
             if let Some(no) =
                 check_current(&state.0.auth, &trier, ask.current_password.clone(), current).await
             {

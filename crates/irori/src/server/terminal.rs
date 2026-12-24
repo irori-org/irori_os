@@ -168,7 +168,7 @@ pub async fn ticket(
     let Some(session) = state.0.auth.live_session(&headers) else {
         return refused(StatusCode::UNAUTHORIZED, "Sign in again.".to_owned());
     };
-    let trier = from.trier(Some(user.id.clone()));
+    let trier = from.trier(user.id.as_str(), Some(user.id.clone()));
     if let Err(wait) = state.0.auth.try_now(&trier) {
         trail.detail("too many wrong passwords");
         return super::auth::too_many(wait);

@@ -29,7 +29,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::client::{self, Client, Trier};
+use super::client::{self, Client, Counted, Trier};
 use super::trail::{self, Trail};
 use super::{AppState, UI_HEADER, refused, setup_code};
 use crate::config::{EditError, People, Refused};
@@ -48,10 +48,14 @@ const TRIES: u32 = 5;
 /// who mistyped five times is back in before they've found the config directory.
 const LOCKOUT: Duration = Duration::from_secs(30);
 
-/// How many tries at one person's password from the internet, from all addresses together, before
+/// How many tries at one name's password from the internet, from all addresses together, before
 /// everybody outside waits. An address there can be one of many, or made up by a visitor who comes
 /// through some other proxy on this machine. Far more than a person mistypes.
 const TRIES_OUTSIDE: u32 = 50;
+
+/// How many counts the names tried from the internet are divided over. Which one a name falls in is
+/// different each time Irori starts, so nobody can choose two that share one.
+const NAMES: u64 = 4096;
 
 /// How many passwords are hashed at once. Each takes about 19 MB, and a small machine has to keep
 /// running the home while strangers try to sign in.
@@ -367,10 +371,12 @@ struct Attempts {
 /// Who has been trying passwords.
 #[derive(Debug, Default)]
 struct Tries {
-    by_trier: HashMap<Trier, Attempts>,
-    /// Tries from the internet at each person's password, from every address together. A name
-    /// nobody has counts as one person, so this grows no larger than the home.
-    from_outside: HashMap<Option<UserId>, Attempts>,
+    by_trier: HashMap<Counted, Attempts>,
+    /// Tries from the internet at each name's password, from every address together. By the name
+    /// that was typed, not by the person it belongs to: names nobody has must wait just as real
+    /// ones do. In [`NAMES`] counts, so made-up names can't make it grow without end.
+    from_outside: HashMap<u64, Attempts>,
+    names: std::hash::RandomState,
 }
 
 /// Sessions and sign-in attempts.
@@ -599,12 +605,10 @@ impl Attempts {
 
 impl Tries {
     fn count(&mut self, who: &Trier) -> Result<(), Duration> {
-        let person = who.outside.then(|| who.user.clone());
+        let (name, who) = (self.name_of(who), &who.counted);
         let waits = [
             self.by_trier.get(who).and_then(|tries| tries.wait(TRIES)),
-            person
-                .as_ref()
-                .and_then(|person| self.from_outside.get(person))
+            name.and_then(|name| self.from_outside.get(&name))
                 .and_then(|tries| tries.wait(TRIES_OUTSIDE)),
         ];
         if let Some(wait) = waits.into_iter().flatten().max() {
@@ -617,18 +621,26 @@ impl Tries {
             .entry(who.clone())
             .and_modify(|tries| tries.again(TRIES))
             .or_insert_with(Attempts::first);
-        if let Some(person) = person {
+        if let Some(name) = name {
             self.from_outside
-                .entry(person)
+                .entry(name)
                 .and_modify(|tries| tries.again(TRIES_OUTSIDE))
                 .or_insert_with(Attempts::first);
         }
         Ok(())
     }
 
+    /// Which of the counts in `from_outside` a try from the internet belongs to.
+    fn name_of(&self, who: &Trier) -> Option<u64> {
+        use std::hash::BuildHasher as _;
+        who.counted
+            .outside
+            .then(|| self.names.hash_one(&who.name) % NAMES)
+    }
+
     /// Room to count one more in, at home or outside.
     fn make_room(&mut self, outside: bool) -> Result<(), Duration> {
-        let full = |tries: &HashMap<Trier, Attempts>| {
+        let full = |tries: &HashMap<Counted, Attempts>| {
             tries.keys().filter(|who| who.outside == outside).count() >= MAX_TRIERS
         };
         if !full(&self.by_trier) {
@@ -645,7 +657,7 @@ impl Tries {
         }
         // On the internet a crowd costs little, and must not keep somebody new from signing in.
         // The oldest who isn't waiting gives up their place; what they tried still counts for the
-        // person they tried it on.
+        // name they tried it on.
         let oldest = self
             .by_trier
             .iter()
@@ -659,10 +671,18 @@ impl Tries {
     }
 
     fn got_in(&mut self, who: &Trier) {
-        self.by_trier.remove(who);
-        // Only the try that was right: the others may be somebody else's.
-        if who.outside
-            && let Some(tries) = self.from_outside.get_mut(&who.user)
+        let Some(name) = self.name_of(who) else {
+            self.by_trier.remove(&who.counted);
+            return;
+        };
+        // Only the try that was right. The others may be somebody else's, or at another name:
+        // signing in as oneself must not buy more tries at everybody else.
+        for tries in [
+            self.by_trier.get_mut(&who.counted),
+            self.from_outside.get_mut(&name),
+        ]
+        .into_iter()
+        .flatten()
         {
             tries.failed = tries.failed.saturating_sub(1);
         }
@@ -1111,7 +1131,7 @@ pub async fn sign_in(
         .iter()
         .find(|user| user.id.as_str() == typed || user.name.as_str().trim().to_lowercase() == typed)
         .cloned();
-    let trier = from.trier(found.as_ref().map(|user| user.id.clone()));
+    let trier = from.trier(&typed, found.as_ref().map(|user| user.id.clone()));
     // What was typed is written down only when it is somebody: a name that isn't anybody's may
     // be a password typed into the wrong box.
     let known = found.is_some();
@@ -1429,19 +1449,21 @@ mod tests {
         }
     }
 
-    fn outside(from: [u8; 4]) -> Trier {
+    fn trying(name: &str, from: [u8; 4], outside: bool) -> Trier {
         let client = Client {
             ip: Some(from.into()),
-            outside: true,
+            outside,
         };
-        client.trier(Some(UserId::try_from("nico").expect("an id")))
+        let user = (name == "nico").then(|| UserId::try_from("nico").expect("an id"));
+        client.trier(name, user)
+    }
+
+    fn outside(from: [u8; 4]) -> Trier {
+        trying("nico", from, true)
     }
 
     fn at_home(from: [u8; 4]) -> Trier {
-        Trier {
-            outside: false,
-            ..outside(from)
-        }
+        trying("nico", from, false)
     }
 
     /// A new address for every try doesn't get past the count, and people at home don't wait.
@@ -1463,6 +1485,77 @@ mod tests {
         }
     }
 
+    /// Being made to wait says nothing about whether a name exists, from one address or many.
+    #[test]
+    fn a_wait_outside_is_the_same_for_real_and_made_up_names() {
+        let here = [203, 0, 113, 9];
+        for name in ["nico", "nobody"] {
+            // One address, once it has used its tries, waits for every name.
+            let mut tries = Tries::default();
+            for n in 0..TRIES {
+                let other = trying(&format!("made-up-{n}"), here, true);
+                assert!(tries.count(&other).is_ok());
+            }
+            assert!(tries.count(&trying(name, here, true)).is_err(), "{name}");
+
+            // Many addresses: a name waits for the tries at it, and not for those at others.
+            let mut tries = Tries::default();
+            let at = |name: &str, n: u32| trying(name, [198, 51, 100, n as u8], true);
+            for n in 0..TRIES_OUTSIDE {
+                assert!(tries.count(&at("somebody else", n)).is_ok());
+            }
+            // Two names can share a count, by a chance of one in `NAMES`.
+            if tries.name_of(&at(name, 0)) != tries.name_of(&at("somebody else", 0)) {
+                for n in 0..TRIES_OUTSIDE {
+                    let who = at(name, 100 + n);
+                    assert!(tries.count(&who).is_ok(), "{name} {n}");
+                }
+            }
+            assert!(tries.count(&at(name, 200)).is_err(), "{name}");
+        }
+    }
+
+    /// Somebody with an account of their own can't sign in to be given more tries at others.
+    #[test]
+    fn signing_in_outside_does_not_forget_other_tries() {
+        let mut tries = Tries::default();
+        let (own, other) = (
+            trying("mina", [203, 0, 113, 9], true),
+            outside([203, 0, 113, 9]),
+        );
+        for _ in 0..TRIES - 1 {
+            assert!(tries.count(&other).is_ok());
+        }
+        assert!(tries.count(&own).is_ok());
+        tries.got_in(&own);
+        assert!(tries.count(&other).is_ok());
+        assert!(tries.count(&other).is_err());
+    }
+
+    #[test]
+    fn a_crowd_outside_does_not_keep_a_new_visitor_out() {
+        let place = |n: usize| [10, 0, (n / 256) as u8, (n % 256) as u8];
+        let crowd = |make: fn([u8; 4]) -> Trier| {
+            let mut tries = Tries::default();
+            for n in 0..MAX_TRIERS {
+                let who = make(place(n)).counted;
+                tries.by_trier.insert(who, Attempts::first());
+            }
+            tries
+        };
+        let mut tries = crowd(outside);
+        // The first is waiting: their place isn't given away, or they would start afresh.
+        let waiting = outside(place(0));
+        if let Some(first) = tries.by_trier.get_mut(&waiting.counted) {
+            first.failed = TRIES;
+        }
+        assert!(tries.count(&outside([203, 0, 113, 9])).is_ok());
+        assert_eq!(tries.by_trier.len(), MAX_TRIERS);
+        assert!(tries.count(&waiting).is_err());
+
+        assert!(crowd(at_home).count(&at_home([192, 168, 1, 7])).is_err());
+    }
+
     #[test]
     fn a_long_quiet_starts_the_count_again() {
         let Some(long_ago) = Instant::now().checked_sub(FORGET_AFTER) else {
@@ -1474,36 +1567,6 @@ mod tests {
         };
         tries.again(TRIES);
         assert_eq!(tries.failed, 1);
-    }
-
-    #[test]
-    fn a_crowd_outside_does_not_keep_a_new_visitor_out() {
-        let place = |n: usize| [10, 0, (n / 256) as u8, (n % 256) as u8];
-        let crowd = |make: fn([u8; 4]) -> Trier| {
-            let mut tries = Tries::default();
-            for n in 0..MAX_TRIERS {
-                let who = Trier {
-                    user: None,
-                    ..make(place(n))
-                };
-                tries.by_trier.insert(who, Attempts::first());
-            }
-            tries
-        };
-        let mut tries = crowd(outside);
-        // The first is waiting: their place isn't given away, or they would start afresh.
-        let waiting = Trier {
-            user: None,
-            ..outside(place(0))
-        };
-        if let Some(first) = tries.by_trier.get_mut(&waiting) {
-            first.failed = TRIES;
-        }
-        assert!(tries.count(&outside([203, 0, 113, 9])).is_ok());
-        assert_eq!(tries.by_trier.len(), MAX_TRIERS);
-        assert!(tries.count(&waiting).is_err());
-
-        assert!(crowd(at_home).count(&at_home([192, 168, 1, 7])).is_err());
     }
 
     #[tokio::test]

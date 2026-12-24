@@ -75,9 +75,11 @@ Then turn off Wi-Fi on your phone and open the address.
   way `cloudflared` was started.
 - **The terminal does not open from outside.** `[server] terminal = "any"` permits it
   ([config.md](specs/config.md) §3.5). We do not recommend it.
-- **After 5 wrong passwords, a visitor waits 30 seconds.** Other visitors, and people at home, do not.
-  After 50 wrong passwords for one person from any number of visitors, everyone outside waits 30
-  seconds to sign in as that person. Whoever is already signed in stays signed in.
+- **After 5 wrong passwords, a visitor waits 30 seconds**, whichever user names they tried. Other
+  visitors, and people at home, do not wait. After 50 wrong passwords for one user name from any
+  number of visitors, everyone outside waits 30 seconds to sign in with that name. A name that does
+  not exist is treated the same, so the wait does not show which names exist. Whoever is already
+  signed in stays signed in.
 - **The sign-in cookie is sent over https only.**
 
 For a second lock in front of Irori's own, put
@@ -106,7 +108,7 @@ leaked, also delete or rotate it in Cloudflare.
 If you already run `cloudflared` yourself, Irori still refuses its visitors while no owner has a
 password, still marks the cookie, and still refuses the terminal. It cannot tell its visitors apart,
 because it believes Cloudflare's headers only while this extension runs: wrong passwords from all of
-them count together. Irori does not recognise other reverse proxies. If another one runs on the same
+them count together, so after 5 by anyone, for any name, everyone outside waits 30 seconds. Irori does not recognise other reverse proxies. If another one runs on the same
 machine while this extension runs, make it remove the headers `cf-connecting-ip`, `cf-ray` and
 `cf-visitor`: otherwise its visitors can write their own address, and only the limit of 50 wrong
 passwords applies to them. See the note on `terminal` in

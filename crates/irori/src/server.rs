@@ -13276,6 +13276,38 @@ mod tests {
         Ok(())
     }
 
+    /// After tries at made-up names, a real name and another made-up one get the same answer.
+    #[tokio::test]
+    async fn sign_in_from_outside_does_not_say_which_names_exist() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, _, _host) = exposed_home(&server).await?;
+        let try_name = |name: String| {
+            let body = Some(serde_json::json!({ "user": name, "password": "battery staple" }));
+            from_outside(
+                &app,
+                "POST",
+                "/api/session",
+                "203.0.113.9",
+                "https",
+                None,
+                body,
+            )
+        };
+        assert_eq!(
+            try_name("nico".into()).await?,
+            try_name("nobody".into()).await?
+        );
+        for n in 0..3 {
+            let (status, _) = try_name(format!("made-up-{n}")).await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        for name in ["nico", "nobody"] {
+            let (status, _) = try_name(name.into()).await?;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{name}");
+        }
+        Ok(())
+    }
+
     /// With nothing that makes Irori reachable, the header is whatever its sender wrote: naming a
     /// new address for every try doesn't get past the wait.
     #[tokio::test]

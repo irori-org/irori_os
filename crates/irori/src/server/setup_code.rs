@@ -318,7 +318,7 @@ pub async fn enter(
             "this home already has an owner; sign in instead".to_owned(),
         );
     }
-    let trier = from.trier(None);
+    let trier = from.trier("", None);
     if let Err(wait) = state.0.auth.try_now(&trier) {
         // Not written down: a row per try while waiting is the flood the wait is for.
         return refused(
