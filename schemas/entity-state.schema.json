@@ -2600,6 +2600,17 @@
               "type": "string",
               "const": "calendar"
             },
+            "next": {
+              "description": "While an event is on, the next one to start. Absent when none is on (then `event` is the\nnext one), when there is none, and when the calendar doesn't say.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CalendarEvent"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "on": {
               "description": "An event is on now.",
               "type": "boolean"
@@ -2614,6 +2625,17 @@
         {
           "type": "object",
           "properties": {
+            "items": {
+              "description": "Its items, in its own order, done ones included. Absent for a list that only says how\nmany are left.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "$ref": "#/$defs/TodoItem"
+              },
+              "maxItems": 200
+            },
             "kind": {
               "type": "string",
               "const": "todo"
@@ -2657,6 +2679,33 @@
       "type": "string",
       "format": "date-time",
       "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$"
+    },
+    "TodoItem": {
+      "description": "One item of a list.",
+      "type": "object",
+      "properties": {
+        "done": {
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Which one it is, for as long as it's on the list. Two items can say the same.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        },
+        "text": {
+          "description": "What it says.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text",
+        "done"
+      ]
     },
     "TokenId": {
       "description": "Format of a slug (token id): lowercase letters a-z and digits, in words separated by single `_`. 1-64 characters.",

@@ -5,9 +5,9 @@ use irori_flow_types::api::{
     TestRequest, Timeline,
 };
 use irori_flow_types::trace::{RunRecord, TestKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use irori_flow_types::{Flow, Node, Trigger};
+use irori_flow_types::{Flow, Node, NodeId, Trigger};
 use irori_flows::engine::next_moment;
 use irori_flows::{sim, validate};
 use irori_protocol::engine::{AppRequest, Caller};
@@ -202,7 +202,7 @@ fn stamped(service: &Service, who: &Who, flow: &mut Flow) {
     // One brought over is turned on only by handing its twin over (`twin`): a save, a version
     // put back or the assistant leave it as it was.
     if let Some(existing) = existing
-        && existing.home_assistant.is_some()
+        && existing.automation_twin().is_some()
     {
         flow.enabled = existing.enabled;
     }
@@ -310,10 +310,17 @@ fn propose(service: &Service, who: &Who, raw: Value) -> Result<Value, String> {
 /// no saved layout reads left to right.
 fn arrange(flow: &mut Flow) {
     let mut depth: BTreeMap<_, usize> = flow.nodes.keys().map(|id| (id.clone(), 0)).collect();
+    // A wire back round a circle doesn't put the step it leads to further along.
+    let back = wires_back(flow);
     // As many passes as there are nodes settle every chain; a loop stops there.
     for _ in 0..flow.nodes.len() {
         let mut moved = false;
-        for wire in &flow.wires {
+        for (_, wire) in flow
+            .wires
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| !back.contains(n))
+        {
             let Some(from) = depth.get(&wire.from.node).copied() else {
                 continue;
             };
@@ -339,6 +346,47 @@ fn arrange(flow: &mut Flow) {
             (id, at)
         })
         .collect();
+}
+
+/// The wires that lead back to a step already on the way to them, by their place in the list,
+/// following each wire once from the steps nothing leads into.
+fn wires_back(flow: &Flow) -> BTreeSet<usize> {
+    let mut out: BTreeMap<&NodeId, Vec<(usize, &NodeId)>> = BTreeMap::new();
+    let mut reached: BTreeSet<&NodeId> = BTreeSet::new();
+    for (n, wire) in flow.wires.iter().enumerate() {
+        out.entry(&wire.from.node).or_default().push((n, &wire.to));
+        reached.insert(&wire.to);
+    }
+    let first = flow.nodes.keys().filter(|id| !reached.contains(id));
+    let mut back = BTreeSet::new();
+    let mut done: BTreeSet<&NodeId> = BTreeSet::new();
+    for start in first.chain(flow.nodes.keys()) {
+        if done.contains(start) {
+            continue;
+        }
+        // The way here, each step with how many of its wires were followed.
+        let mut way: Vec<(&NodeId, usize)> = vec![(start, 0)];
+        while let Some((node, followed)) = way.last_mut() {
+            let node = *node;
+            let next = out
+                .get(node)
+                .and_then(|wires| wires.get(*followed))
+                .copied();
+            *followed += 1;
+            match next {
+                None => {
+                    done.insert(node);
+                    way.pop();
+                }
+                Some((n, to)) if way.iter().any(|(on, _)| *on == to) => {
+                    back.insert(n);
+                }
+                Some((_, to)) if !done.contains(to) => way.push((to, 0)),
+                Some(_) => {}
+            }
+        }
+    }
+    back
 }
 
 /// Copies the saved flow's switch, positions and group names onto a suggestion.
@@ -884,23 +932,31 @@ pub fn finish_fetched(service: &mut Service, fetched: home_assistant::Fetched) {
         } => {
             let switched_off = switched_off(service, &twins);
             let answer = list.map(|list| {
-                let automations: Vec<Value> = home_assistant::listed(&list)
+                let row = |automation: home_assistant::Listed| {
+                    let flow = home_assistant::twin_of(service.store.flows(), &automation);
+                    let mut row = json!({
+                        "entity_id": automation.entity_id,
+                        "name": automation.name,
+                        "on": automation.on,
+                        "readable": automation.id.is_some(),
+                    });
+                    if let Some(flow) = flow {
+                        row["flow"] = json!(flow);
+                    }
+                    row
+                };
+                let automations: Vec<Value> =
+                    home_assistant::listed(&list).into_iter().map(row).collect();
+                let scripts: Vec<Value> = home_assistant::script::listed(&list)
+                    .unwrap_or_default()
                     .into_iter()
-                    .map(|automation| {
-                        let flow = home_assistant::twin_of(service.store.flows(), &automation);
-                        let mut row = json!({
-                            "entity_id": automation.entity_id,
-                            "name": automation.name,
-                            "on": automation.on,
-                            "readable": automation.id.is_some(),
-                        });
-                        if let Some(flow) = flow {
-                            row["flow"] = json!(flow);
-                        }
-                        row
-                    })
+                    .map(row)
                     .collect();
-                json!({ "automations": automations, "switched_off": switched_off })
+                json!({
+                    "automations": automations,
+                    "scripts": scripts,
+                    "switched_off": switched_off,
+                })
             });
             request.answer(answer);
         }
@@ -950,12 +1006,19 @@ pub fn finish_fetched(service: &mut Service, fetched: home_assistant::Fetched) {
             list,
             automation,
             setup,
+            scripts,
             asked,
         } => {
+            let read = Read {
+                list,
+                subject: automation,
+                setup,
+                scripts,
+            };
             let result = if request.method == home_assistant::CHECK {
-                check(service, &list, &automation, setup)
+                check(service, &read)
             } else {
-                bring_over(service, &list, &automation, setup, asked)
+                bring_over(service, &read, asked)
             };
             request.answer(Ok(result));
         }
@@ -1080,74 +1143,115 @@ pub fn restore_or_forget(service: &mut Service, request: AppRequest) {
     crate::twin::give_back(service, entity_id, Some(request), done);
 }
 
-/// Translates one automation as bringing it over would, and writes nothing. The answer says how
-/// it stands (`status`):
+/// What Home Assistant answered about one automation or script, to translate it from.
+struct Read {
+    list: Value,
+    subject: home_assistant::Listed,
+    setup: Result<Value, String>,
+    /// The setups of the scripts it runs.
+    scripts: home_assistant::script::Setups,
+}
+
+impl Read {
+    /// Translates it, with the scripts it runs that aren't flows yet, and checks each flow
+    /// against the home as one saved from the page is: one that couldn't run here isn't brought
+    /// over. Answers the flows to save, its own last, and every reason there are none.
+    fn translate(
+        &self,
+        service: &Service,
+        setup: &Value,
+    ) -> (
+        Result<Vec<Flow>, home_assistant::NotTranslated>,
+        home_assistant::Report,
+    ) {
+        let home =
+            home_assistant::Home::new(&service.registry, home_assistant::brought(&self.list));
+        let import = home_assistant::script::Import {
+            home: &home,
+            list: &self.list,
+            setups: &self.scripts,
+            saved: service.store.flows().collect(),
+        };
+        let (result, mut report) = import.translate(&self.subject, setup, |id| {
+            service.store.flow(id).is_some() || service.store.knows(id)
+        });
+        let mut flows = match result {
+            Ok(flows) => flows,
+            Err(why) => return (Err(why), report),
+        };
+        flows.iter_mut().for_each(arrange);
+        // Those it runs first, so what is wrong is said where it is.
+        for flow in &flows {
+            let errors: Vec<String> = service
+                .problems_beside(flow, &flows)
+                .into_iter()
+                .filter(Problem::is_error)
+                .map(|problem| match &flow.home_assistant {
+                    Some(twin) if twin.entity_id != self.subject.entity_id => {
+                        format!("the script `{}`: {}", twin.entity_id, problem.message)
+                    }
+                    _ => problem.message,
+                })
+                .collect();
+            if !errors.is_empty() {
+                report.reasons = errors
+                    .iter()
+                    .map(|why| home_assistant::Reason {
+                        why: why.clone(),
+                        device: false,
+                    })
+                    .collect();
+                return (
+                    Err(home_assistant::NotTranslated::Untranslatable(errors)),
+                    report,
+                );
+            }
+        }
+        (Ok(flows), report)
+    }
+}
+
+/// Translates one automation or script as bringing it over would, and writes nothing. The
+/// answer says how it stands (`status`):
 ///
 /// - `added`: a flow was brought over from it before (`flow`);
 /// - `ready`: it would come over as it is;
 /// - `needs_devices`: it would, once the devices it uses are added;
-/// - `waiting`: it waits only for devices and for work under way in Irori (a script, say);
 /// - `refused`: something in it can't be done by a flow yet;
 /// - `unreadable`: Home Assistant keeps no setup of it, or it could not be read.
 ///
-/// With every reason (`reasons`) and every Home Assistant entity it names, each with what it
-/// matched in Irori (`entities`).
-fn check(
-    service: &Service,
-    list: &Value,
-    automation: &home_assistant::Listed,
-    setup: Result<Value, String>,
-) -> Value {
-    let added = home_assistant::twin_of(service.store.flows(), automation);
-    let setup = match setup {
+/// With every reason (`reasons`), what to know about one that is `ready` (`notes`), and every
+/// Home Assistant entity it names, each with what it matched in Irori (`entities`).
+fn check(service: &Service, read: &Read) -> Value {
+    let subject = &read.subject;
+    let added = home_assistant::twin_of(service.store.flows(), subject);
+    let setup = match &read.setup {
         Ok(setup) => setup,
         Err(why) => {
             return json!({
-                "entity_id": automation.entity_id,
+                "entity_id": subject.entity_id,
                 "status": "unreadable",
                 "reasons": [{ "why": why }],
                 "entities": [],
             });
         }
     };
-    let id = home_assistant::free_id(&automation.entity_id, |id| {
-        service.store.flow(id).is_some() || service.store.knows(id)
-    })
-    .unwrap_or_else(|_| RuleId::try_from("home_assistant_check").expect("an id"));
-    let home = home_assistant::Home::new(&service.registry, home_assistant::brought(list));
-    let (result, mut report) = home_assistant::translate_reporting(&setup, automation, id, &home);
+    let (result, report) = read.translate(service, setup);
     let status = match result {
-        Ok(flow) => {
-            let errors: Vec<home_assistant::Reason> = service
-                .problems(&flow)
-                .into_iter()
-                .filter(Problem::is_error)
-                .map(|problem| home_assistant::Reason {
-                    why: problem.message,
-                    waits: None,
-                    device: false,
-                })
-                .collect();
-            if errors.is_empty() {
-                "ready"
-            } else {
-                report.reasons = errors;
-                "refused"
-            }
-        }
+        Ok(_) => "ready",
         Err(home_assistant::NotTranslated::NeedsDevices(_)) => "needs_devices",
-        Err(home_assistant::NotTranslated::Untranslatable(_)) if automation.id.is_none() => {
-            "unreadable"
-        }
-        Err(home_assistant::NotTranslated::Untranslatable(_)) if report.only_waiting() => "waiting",
         Err(home_assistant::NotTranslated::Untranslatable(_)) => "refused",
     };
     let mut answer = json!({
-        "entity_id": automation.entity_id,
+        "entity_id": subject.entity_id,
         "status": status,
         "reasons": report.reasons_json(),
         "entities": report.entities_json(),
     });
+    // Only once every step could be read: how many rounds fit depends on all of them.
+    if status == "ready" && !report.notes.is_empty() {
+        answer["notes"] = json!(report.notes);
+    }
     if let Some(flow) = added {
         answer["status"] = json!("added");
         answer["flow"] = json!(flow);
@@ -1155,32 +1259,21 @@ fn check(
     answer
 }
 
-/// Brings one automation over, or says why not: `{ "flow": id }` (with `already` when it was
-/// brought over before), or `{ "untranslatable": [why, …] }`, and then nothing is written.
-/// Nothing is written either once the page has stopped waiting.
-fn bring_over(
-    service: &mut Service,
-    list: &Value,
-    automation: &home_assistant::Listed,
-    setup: Result<Value, String>,
-    asked: tokio::time::Instant,
-) -> Value {
-    if let Some(flow) = home_assistant::twin_of(service.store.flows(), automation) {
+/// Brings one over with the scripts it runs, or says why not: `{ "flow": id }` (with `already`
+/// when it was brought over before, `scripts` for the flows made of scripts, and `notes`), or
+/// `{ "untranslatable": [why, …] }`, and then nothing is written. Nothing is written either once
+/// the page has stopped waiting.
+fn bring_over(service: &mut Service, read: &Read, asked: tokio::time::Instant) -> Value {
+    if let Some(flow) = home_assistant::twin_of(service.store.flows(), &read.subject) {
         return json!({ "flow": flow, "already": true });
     }
-    let setup = match setup {
+    let setup = match &read.setup {
         Ok(setup) => setup,
         Err(why) => return json!({ "untranslatable": [why] }),
     };
-    let id = match home_assistant::free_id(&automation.entity_id, |id| {
-        service.store.flow(id).is_some() || service.store.knows(id)
-    }) {
-        Ok(id) => id,
-        Err(why) => return json!({ "untranslatable": [why] }),
-    };
-    let home = home_assistant::Home::new(&service.registry, home_assistant::brought(list));
-    let mut flow = match home_assistant::translate(&setup, automation, id, &home) {
-        Ok(flow) => flow,
+    let (result, report) = read.translate(service, setup);
+    let flows = match result {
+        Ok(flows) => flows,
         Err(home_assistant::NotTranslated::Untranslatable(missing)) => {
             return json!({ "untranslatable": missing });
         }
@@ -1189,29 +1282,36 @@ fn bring_over(
             return json!({ "needs_devices": { "protocol": "homeassistant", "entities": entities } });
         }
     };
-    arrange(&mut flow);
-    // Checked against the home as a flow saved from the page is: one that couldn't run here
-    // isn't brought over either.
-    let errors: Vec<String> = service
-        .problems(&flow)
-        .into_iter()
-        .filter(Problem::is_error)
-        .map(|problem| problem.message)
-        .collect();
-    if !errors.is_empty() {
-        return json!({ "untranslatable": errors });
-    }
     // Checked last, just before anything is written.
     if asked.elapsed() > home_assistant::SAVE_WITHIN {
         return json!({ "untranslatable": [
             "the request timed out, so nothing was imported; try again"
         ] });
     }
-    if let Err(why) = service.store.save(&flow, now(), None) {
-        return json!({ "untranslatable": [why] });
+    for (n, flow) in flows.iter().enumerate() {
+        if let Err(why) = service.store.save(flow, now(), None) {
+            // All or nothing: those just made go again, and this one, whose file may be written
+            // although its version was not kept.
+            for made in &flows[..=n] {
+                if let Err(why) = service.store.delete(&made.id) {
+                    tracing::warn!(%why, flow = %made.id, "could not remove a half-made import");
+                }
+            }
+            return json!({ "untranslatable": [why] });
+        }
     }
     service.arm();
-    json!({ "flow": flow.id })
+    let Some((own, scripts)) = flows.split_last() else {
+        return json!({ "untranslatable": ["there was nothing to import"] });
+    };
+    let mut answer = json!({ "flow": own.id });
+    if !scripts.is_empty() {
+        answer["scripts"] = scripts.iter().map(|flow| json!(flow.id)).collect();
+    }
+    if !report.notes.is_empty() {
+        answer["notes"] = json!(report.notes);
+    }
+    answer
 }
 
 /// Whether the home has Home Assistant: its extension answered when last looked for, or some

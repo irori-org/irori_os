@@ -1,0 +1,14 @@
+{
+  "service": "todo.update_item",
+  "unique_id": "todo_shopping",
+  "data": {
+    "item": "Milk"
+  },
+  "context": {
+    "id": "01K5B2Q9A1B2C3D4E5F6G7H8J9",
+    "origin": {
+      "type": "user",
+      "user_id": "nico"
+    }
+  }
+}

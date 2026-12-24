@@ -175,6 +175,7 @@ which format it reads, and Irori converts down (`irori_types::format`):
 | 28 | `image`, `notify`, `remote`, `weather`, `calendar`, `todo` |
 | 29 | Water heaters' modes of their own, beside Home Assistant's (`manual_heating`); an older reader isn't sent a water heater that has one, nor a state in one |
 | 30 | `description` and `table` on entities (an older reader gets entities without them) |
+| 31 | To-do lists' `update` and `remove`, and their state's `items`; a calendar state's `next` (an older reader gets both kinds without them) |
 
 A reader of an older format isn't sent entities of newer kinds at all (nor their states, history
 or changes), and is sent the others without the newer fields or values. Every change to what an

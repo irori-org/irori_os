@@ -1655,14 +1655,29 @@ async fn home_assistant_core(
     let list = serde_json::json!({
         "automations": [
             { "entity_id": "automation.hall_light", "name": "Hall light", "on": true, "id": "1700000000001" },
+            { "entity_id": "automation.morning", "name": "Morning", "on": true, "id": "1700000000002" },
+        ],
+        "scripts": [
+            { "entity_id": "script.if_moving", "name": "If moving", "on": false, "id": "if_moving" },
         ],
         "entities": { "light.hall_ceiling": "r-hall-light", "binary_sensor.hall_motion": "r-hall-motion" },
+    });
+    let scripts = serde_json::json!({
+        "sequence": [
+            { "condition": "state", "entity_id": "binary_sensor.hall_motion", "state": "on" },
+            { "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } },
+        ],
     });
     let setup = serde_json::json!({
         "id": "1700000000001",
         "alias": "Hall light",
         "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on" }],
         "actions": [{ "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" } }],
+    });
+    let runs = serde_json::json!({
+        "alias": "Morning",
+        "triggers": [{ "trigger": "homeassistant", "event": "start" }],
+        "actions": [{ "action": "script.if_moving" }],
     });
     let send = |message: &ToExt| {
         let mut text = serde_json::to_string(message).expect("serializes");
@@ -1696,13 +1711,16 @@ async fn home_assistant_core(
                 id,
                 extension,
                 method,
-                ..
+                params,
             } => {
                 assert_eq!(extension.as_str(), "homeassistant");
                 let _ = asked.send(method.clone());
                 match method.as_str() {
                     "automations.list" => (*id, list.clone()),
+                    "automation.setup" if params["id"] == "1700000000002" => (*id, runs.clone()),
                     "automation.setup" => (*id, setup.clone()),
+                    "script.setup" => (*id, scripts.clone()),
+                    "twins.list" => (*id, serde_json::json!([])),
                     other => panic!("asked `{other}`"),
                 }
             }
@@ -1815,6 +1833,7 @@ async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
             ],
         })
     );
+    // The list is asked for once and used again for a moment; the setup is read each time.
     assert_eq!(asked.recv().await.as_deref(), Some("automations.list"));
     assert_eq!(asked.recv().await.as_deref(), Some("automation.setup"));
     assert_eq!(
@@ -1832,13 +1851,11 @@ async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
 
     let made = ask(&mut service, 2, Caller::owner(), BRING).await;
     assert_eq!(made, serde_json::json!({ "flow": "hall_light" }));
-    assert_eq!(asked.recv().await.as_deref(), Some("automations.list"));
     assert_eq!(asked.recv().await.as_deref(), Some("automation.setup"));
     // Checked again, it says it was added.
     let checked = ask(&mut service, 12, Caller::owner(), CHECK).await;
     assert_eq!(checked["status"], "added", "{checked}");
     assert_eq!(checked["flow"], "hall_light", "{checked}");
-    assert_eq!(asked.recv().await.as_deref(), Some("automations.list"));
     assert_eq!(asked.recv().await.as_deref(), Some("automation.setup"));
     let flow = rpc::handle(
         &mut service,
@@ -1912,6 +1929,112 @@ async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
         kept["flow"]["home_assistant"]["entity_id"],
         "automation.hall_light"
     );
+}
+
+/// An automation that runs a script comes over with it (issue #149): both flows are written, a
+/// check beforehand writes neither, and the script's own flow turns on and off like any other,
+/// with nothing asked of Home Assistant.
+#[tokio::test]
+async fn a_script_is_brought_over_with_the_automation_that_runs_it() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    std::fs::create_dir_all(dir.path().join("flows")).expect("mkdir");
+    let (core_end, engine_end) = tokio::io::duplex(1 << 20);
+    let (to_engine, to_engine_rx) = mpsc::unbounded_channel();
+    let (answers_tx, mut answers) = mpsc::unbounded_channel();
+    let (asked_tx, mut asked) = mpsc::unbounded_channel();
+    tokio::spawn(home_assistant_core(
+        core_end,
+        to_engine_rx,
+        answers_tx,
+        asked_tx,
+    ));
+    let (read, write) = tokio::io::split(engine_end);
+    let (_, client, mut incoming) = irori_protocol::engine::connect(read, write)
+        .await
+        .expect("connects");
+    let store = Store::open(dir.path().join("flows"), dir.path().join("data"));
+    let (mut service, _answers) = Service::start(client, store).await.expect("starts");
+    let mut ask = async |service: &mut Service, method: &str, entity_id: &str| {
+        to_engine
+            .send(ToExt::AppRequest {
+                id: 1,
+                method: format!("home_assistant.{method}"),
+                params: serde_json::json!({ "entity_id": entity_id }),
+                caller: Some(Caller::owner()),
+                from: None,
+            })
+            .expect("sent");
+        let request = incoming.recv().await.expect("the request");
+        assert!(service.incoming(request).await);
+        assert!(service.finish_one_fetched().await, "it answered");
+        match answers.recv().await.expect("an answer") {
+            FromExt::AppAnswer {
+                value, error: None, ..
+            } => value.unwrap_or_default(),
+            other => panic!("answered with {other:?}"),
+        }
+    };
+    let written = || {
+        std::fs::read_dir(dir.path().join("flows"))
+            .expect("the flows")
+            .count()
+    };
+
+    let listed = ask(&mut service, "automations", "").await;
+    assert_eq!(
+        listed["scripts"],
+        serde_json::json!([
+            { "entity_id": "script.if_moving", "name": "If moving", "on": false, "readable": true },
+        ])
+    );
+    let checked = ask(&mut service, "check", "automation.morning").await;
+    assert_eq!(checked["status"], "ready", "{checked}");
+    assert_eq!(
+        checked["entities"],
+        serde_json::json!([
+            { "home_assistant": "binary_sensor.hall_motion", "match": "matched", "entity": MOTION },
+            { "home_assistant": "light.hall_ceiling", "match": "matched", "entity": LIGHT },
+            { "home_assistant": "script.if_moving", "match": "matched", "entity": "if_moving" },
+        ])
+    );
+    assert_eq!(written(), 0, "a check writes nothing");
+
+    // A flow's file is written before its version is kept: when that fails, neither stays.
+    let versions = dir.path().join("data").join("versions");
+    std::fs::create_dir_all(dir.path().join("data")).expect("mkdir");
+    std::fs::write(&versions, "in the way").expect("written");
+    let failed = ask(&mut service, "bring_over", "automation.morning").await;
+    assert!(failed["untranslatable"][0].is_string(), "{failed}");
+    assert_eq!(written(), 0, "nothing is left behind");
+    std::fs::remove_file(&versions).expect("removed");
+
+    let made = ask(&mut service, "bring_over", "automation.morning").await;
+    assert_eq!(
+        made,
+        serde_json::json!({ "flow": "morning", "scripts": ["if_moving"] })
+    );
+    assert_eq!(written(), 2);
+    let flow = |id: &str| service.store.flow(&id.parse().expect("an id")).cloned();
+    let (morning, script) = (flow("morning").expect("it"), flow("if_moving").expect("it"));
+    assert!(!morning.enabled && script.enabled);
+    let again = ask(&mut service, "bring_over", "script.if_moving").await;
+    assert_eq!(
+        again,
+        serde_json::json!({ "flow": "if_moving", "already": true })
+    );
+
+    while asked.try_recv().is_ok() {}
+    for enabled in [false, true] {
+        rpc::handle(
+            &mut service,
+            &Caller::owner(),
+            "flows.enable",
+            serde_json::json!({ "id": "if_moving", "enabled": enabled }),
+        )
+        .await
+        .expect("switches");
+    }
+    assert!(asked.try_recv().is_err(), "Home Assistant was not asked");
 }
 
 /// Access codes from `secrets.toml` must be loaded before `Service::start_with_codes` resumes

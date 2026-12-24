@@ -9,7 +9,7 @@ use irori_protocol::types::{
 };
 
 use crate::computed::{self, Running, Spec};
-use crate::{HelperKind, Role, maths, schedule};
+use crate::{HelperKind, Role, list, maths, schedule};
 
 /// How far back a preview looks.
 const DAY: f64 = 24.0 * 3600.0;
@@ -106,6 +106,16 @@ impl HelperKind {
                 said: vec![Said {
                     at: now,
                     state: Some(State::Schedule(schedule::state(week, &zone, now))),
+                    problem: None,
+                }],
+                computed: false,
+            },
+            Role::List => Preview {
+                entity_id,
+                capabilities,
+                said: vec![Said {
+                    at: now,
+                    state: Some(State::Todo(list::Kept::default().state())),
                     problem: None,
                 }],
                 computed: false,

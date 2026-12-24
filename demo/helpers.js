@@ -219,6 +219,35 @@ const demoHelpers = (fetchRules, irori) => {
     }
   }
 
+  let items_ever = 0;
+
+  /** `crates/irori-helpers/src/list.rs`: the items after a command, or null for another one. */
+  function list(items, command, data) {
+    const named = () => {
+      const text = data.item.trim().toLowerCase();
+      const one = items.find(({ id }) => id === data.item) ?? items.find((item) => item.text.toLowerCase() === text);
+      if (!one) throw new Error(`there is no item \`${data.item}\``);
+      return one;
+    };
+    switch (command) {
+      case "add_item":
+        return [...items, { id: `item-${(items_ever += 1)}`, text: data.item.trim(), done: false }];
+      case "update_item": {
+        const one = named();
+        const next = { ...one, text: data.rename?.trim() ?? one.text, done: data.status ? data.status === "completed" : one.done };
+        return items.map((item) => (item === one ? next : item));
+      }
+      case "remove_item": {
+        const one = named();
+        return items.filter((item) => item !== one);
+      }
+      case "remove_completed_items":
+        return items.filter(({ done }) => !done);
+      default:
+        return null;
+    }
+  }
+
   /** What a command to a helper does: `{ value }` it then has, with `then` for what follows, or
       `{ pass }`, the commands to send to others. Null for an entity that is no helper, or a
       command no helper has a rule of its own for. */
@@ -248,6 +277,10 @@ const demoHelpers = (fetchRules, irori) => {
       case "timers": {
         const next = timer(entity, helper, command, data);
         return next && { value: next[0], then: () => next[1] && happened(...next[1]) };
+      }
+      case "lists": {
+        const items = list(now.items, command, data);
+        return items && { value: { kind: "todo", open: items.filter(({ done }) => !done).length, items } };
       }
       case "groups":
         return { pass: settings.members.map((member) => [member, command, data]) };

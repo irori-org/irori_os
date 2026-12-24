@@ -5,7 +5,8 @@
 //! - numbers, quoted text, `true`/`false`;
 //! - `states('…') | float`, and `states('…')` or `is_state('…', …)` compared with a state;
 //! - `now().hour`, `now().minute`;
-//! - a variable the automation sets to a fixed value;
+//! - a variable set to a fixed value, or a script's field, also with `| default(…)`;
+//! - `repeat.index` and `repeat.first`;
 //! - `and`, `or`, `not`, comparisons, `+ - * /` and parentheses.
 //!
 //! Everything else is refused, with what it was. A default for an unavailable entity
@@ -21,7 +22,7 @@ use irori_types::ValueShape;
 
 /// The type of a part of an expression.
 #[derive(Debug, Clone, PartialEq)]
-enum Ty {
+pub(super) enum Ty {
     Bool,
     Num,
     Text,
@@ -349,17 +350,33 @@ impl Build<'_, '_> {
     /// A template that must hold or not, as an expression; `None` (and the reason said) when
     /// it is outside what Irori can say.
     pub(super) fn template(&mut self, text: &str) -> Option<String> {
+        self.checked(text, |typed| match typed.ty {
+            Ty::Bool => Ok(typed.expr),
+            _ => Err("a value that is not true or false".to_owned()),
+        })
+    }
+
+    /// A template that gives a value, as an expression and its type; `None` as above.
+    pub(super) fn typed(&mut self, text: &str) -> Option<(String, Ty)> {
+        self.checked(text, |typed| match typed.ty {
+            Ty::State => Err("an entity's state as it is, without `| float`,".to_owned()),
+            ty => Ok((typed.expr, ty)),
+        })
+    }
+
+    fn checked<T>(
+        &mut self,
+        text: &str,
+        take: impl FnOnce(Typed) -> Result<T, String>,
+    ) -> Option<T> {
         let said = self.missing.len();
         let result = inner(text)
             .ok_or_else(|| "more than one `{{ … }}`, or a `{% … %}` block".to_owned())
             .and_then(parse)
             .and_then(|ast| self.emit(&ast))
-            .and_then(|typed| match typed.ty {
-                Ty::Bool => Ok(typed.expr),
-                _ => Err("a value that is not true or false".to_owned()),
-            });
+            .and_then(take);
         match result {
-            Ok(expr) => Some(expr),
+            Ok(taken) => Some(taken),
             Err(why) => {
                 // An entity it names that isn't in the home was said already.
                 if self.missing.len() == said {
@@ -381,14 +398,10 @@ impl Build<'_, '_> {
                 "true" | "True" => Ok(Typed::of("true", Ty::Bool)),
                 "false" | "False" => Ok(Typed::of("false", Ty::Bool)),
                 _ => match self.fixed_variables.get(name).cloned() {
-                    Some(value) => Ok(Typed::of(
-                        format!("var('{name}')"),
-                        match value {
-                            Value::Bool(_) => Ty::Bool,
-                            Value::Number(_) => Ty::Num,
-                            _ => Ty::Text,
-                        },
-                    )),
+                    Some(value) => {
+                        self.read_bare.insert(name.clone());
+                        Ok(Typed::of(format!("var('{name}')"), ty_of(&value)))
+                    }
                     None if self.templated_variables.contains(name) => Err(format!(
                         "the variable `{name}`, which is worked out by a template,"
                     )),
@@ -401,11 +414,58 @@ impl Build<'_, '_> {
                 (Ast::Call(now, args), "hour" | "minute") if now == "now" && args.is_empty() => {
                     Ok(Typed::of(format!("{field}()"), Ty::Num))
                 }
+                (Ast::Name(repeat), "index" | "first") if repeat == "repeat" => {
+                    let Some(round) = self.repeats.last() else {
+                        return Err(format!("`repeat.{field}` outside a `repeat`"));
+                    };
+                    Ok(if field == "index" {
+                        Typed::of(format!("var('{round}')"), Ty::Num)
+                    } else {
+                        Typed::of(format!("var('{round}') == 1"), Ty::Bool)
+                    })
+                }
                 _ => Err(match dotted(ast) {
                     Some(path) => format!("`{path}`"),
                     None => format!("the field `.{field}`"),
                 }),
             },
+            // A script's field, and what it is when the script isn't given one.
+            Ast::Filter(value, filter, args)
+                if matches!(filter.as_str(), "default" | "d")
+                    && matches!(&**value, Ast::Name(name) if self.inputs.contains_key(name)) =>
+            {
+                let Ast::Name(name) = &**value else {
+                    return Err(format!("the filter `{filter}`"));
+                };
+                let fallback = match args.as_slice() {
+                    [Ast::Num(n)] => n.parse::<f64>().ok().map(|n| {
+                        if n.fract() == 0.0 && n.abs() < 1e15 {
+                            serde_json::json!(n as i64)
+                        } else {
+                            serde_json::json!(n)
+                        }
+                    }),
+                    [Ast::Text(text)] => Some(serde_json::json!(text)),
+                    [Ast::Name(name)] if name.eq_ignore_ascii_case("true") => {
+                        Some(serde_json::json!(true))
+                    }
+                    [Ast::Name(name)] if name.eq_ignore_ascii_case("false") => {
+                        Some(serde_json::json!(false))
+                    }
+                    _ => None,
+                };
+                let ty = self.fixed_variables.get(name).map(ty_of);
+                let Some(fallback) = fallback.filter(|value| Some(ty_of(value)) == ty) else {
+                    return Err(format!(
+                        "`{name} | {filter}` with anything but one fixed value of the field's own type"
+                    ));
+                };
+                self.fallbacks
+                    .entry(name.clone())
+                    .or_default()
+                    .push(fallback);
+                Ok(Typed::of(format!("var('{name}')"), ty.unwrap_or(Ty::Text)))
+            }
             Ast::Filter(value, name, args) => {
                 if !args.is_empty() {
                     return Err(format!(
@@ -598,6 +658,15 @@ impl Build<'_, '_> {
             },
             Ty::Bool,
         ))
+    }
+}
+
+/// The type of a fixed value.
+fn ty_of(value: &Value) -> Ty {
+    match value {
+        Value::Bool(_) => Ty::Bool,
+        Value::Number(_) => Ty::Num,
+        _ => Ty::Text,
     }
 }
 

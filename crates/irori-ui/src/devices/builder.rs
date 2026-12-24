@@ -164,7 +164,7 @@ const SOURCE: Field = field(
 );
 const SOURCE_FIELD: Field = field("field", "Reading", Widget::SourceField);
 
-pub(crate) const HELPER_KINDS: [HelperKind; 23] = [
+pub(crate) const HELPER_KINDS: [HelperKind; 24] = [
     HelperKind {
         table: "toggles",
         word: "Toggle",
@@ -310,6 +310,16 @@ pub(crate) const HELPER_KINDS: [HelperKind; 23] = [
                    "fri": [["06:30", "08:30"], ["17:00", "23:00"]],
                    "sat": [["08:00", "23:00"]], "sun": [["08:00", "22:00"]]}"#,
         fields: &[field("week", "Hours", Widget::Week)],
+    },
+    HelperKind {
+        table: "lists",
+        word: "List",
+        prefix: "list",
+        about: "Things to buy or to do. Items are added and ticked off here or by a flow.",
+        example: "Shopping",
+        shelf: Shelf::Kept,
+        start: "{}",
+        fields: &[],
     },
     HelperKind {
         table: "groups",

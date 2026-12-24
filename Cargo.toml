@@ -28,6 +28,7 @@ members = [
     "extensions/protocols/petkit",
     "extensions/protocols/met_no",
     "extensions/protocols/forecast_solar",
+    "extensions/protocols/ical",
     "extensions/protocols/homeassistant",
     "extensions/protocols/tplink",
     "extensions/protocols/tuya",
@@ -85,6 +86,7 @@ irori-protocol-switchbot = { path = "extensions/protocols/switchbot" }
 irori-protocol-petkit = { path = "extensions/protocols/petkit" }
 irori-protocol-met-no = { path = "extensions/protocols/met_no" }
 irori-protocol-forecast-solar = { path = "extensions/protocols/forecast_solar" }
+irori-protocol-ical = { path = "extensions/protocols/ical" }
 irori-protocol-homeassistant = { path = "extensions/protocols/homeassistant" }
 irori-assist = { path = "extras/irori-assist" }
 

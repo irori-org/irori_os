@@ -1,0 +1,22 @@
+[extension]
+id = "ical"
+name = "Calendars (iCalendar)"
+version = "0.1.0"
+irori = ">=1.10.0"
+# 1.10.0 is the first whose calendars have a `next` event; an older core refuses a state with one.
+description = "Reads calendars from iCalendar (ICS) links: the secret iCal address of a Google calendar, or a published iCloud, Outlook or Nextcloud calendar. Shows the current and the next event. Read-only. Each link is stored as a secret and sent only to the server it names."
+icon = "icon.svg"
+config_schema = "config.schema.json"
+
+[[contributes.protocol]]
+iot_class = "cloud_polling"
+entity_kinds = ["calendar"]
+run = { command = "bin/irori-ext-ical" }
+
+[permissions]
+# Only for the home's time zone.
+api = ["registry:read"]
+# The owner chooses the server. These are the usual ones; a calendar can also be on the local
+# network.
+network = ["calendar.google.com", "*.icloud.com", "outlook.office365.com", "outlook.live.com"]
+lan = true

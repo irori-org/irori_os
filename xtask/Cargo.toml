@@ -24,6 +24,7 @@ irori-protocol-switchbot.workspace = true
 irori-protocol-petkit.workspace = true
 irori-protocol-met-no.workspace = true
 irori-protocol-forecast-solar.workspace = true
+irori-protocol-ical.workspace = true
 irori-protocol-tplink.workspace = true
 irori-protocol-tuya.workspace = true
 irori-protocol-cloudflared.workspace = true
