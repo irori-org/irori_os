@@ -245,6 +245,12 @@ fn days_of(days: i64) -> SignedDuration {
     SignedDuration::from_hours(days * 24)
 }
 
+/// `days` before `from`, at the start of that hour. Stretches have to meet between two hours:
+/// one that began partway through an hour would leave it out, and so would the next, which
+/// ends before that hour does.
 fn back(from: Timestamp, days: i64) -> Timestamp {
-    Timestamp::from_jiff(from.as_jiff() - days_of(days))
+    let at = from.as_jiff() - days_of(days);
+    let into_hour = at.as_nanosecond().rem_euclid(3_600_000_000_000);
+    let hour = jiff::Timestamp::from_nanosecond(at.as_nanosecond() - into_hour);
+    Timestamp::from_jiff(hour.unwrap_or(at))
 }

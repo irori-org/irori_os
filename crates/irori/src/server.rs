@@ -8462,7 +8462,8 @@ mod tests {
                     (since.max(first).as_second() + 3599).div_euclid(3600) * 3600,
                 )
                 .expect("a time");
-                while at < asked.until.as_jiff() {
+                // Only hours that are over by the end of the stretch, as Home Assistant has.
+                while at + hour <= asked.until.as_jiff() {
                     hours.push(irori_protocol::PastHour {
                         start: Timestamp::from_jiff(at),
                         value: 0.5,
