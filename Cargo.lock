@@ -1935,9 +1935,6 @@ dependencies = [
 name = "irori-cloud"
 version = "0.0.0"
 dependencies = [
- "irori-protocol",
- "irori-types",
- "jiff",
  "reqwest",
  "schemars",
  "serde",
@@ -2018,6 +2015,15 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "irori-forecast"
+version = "0.0.0"
+dependencies = [
+ "irori-protocol",
+ "irori-types",
+ "jiff",
 ]
 
 [[package]]
@@ -2174,6 +2180,7 @@ name = "irori-protocol-forecast-solar"
 version = "0.0.0"
 dependencies = [
  "irori-cloud",
+ "irori-forecast",
  "irori-protocol",
  "irori-types",
  "jiff",
@@ -2235,6 +2242,7 @@ name = "irori-protocol-met-no"
 version = "0.0.0"
 dependencies = [
  "irori-cloud",
+ "irori-forecast",
  "irori-protocol",
  "irori-types",
  "jiff",

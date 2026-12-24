@@ -9,7 +9,7 @@
 use irori_types::{WeatherCondition, WeatherState};
 use serde::{Deserialize, Serialize};
 
-use irori_cloud::Day;
+use irori_forecast::Day;
 
 const HOUR: i64 = 3600;
 

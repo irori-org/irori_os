@@ -12,6 +12,7 @@ irori-types.workspace = true
 irori-protocol.workspace = true
 # MET Norway's terms require clients to accept compressed answers.
 irori-cloud = { workspace = true, features = ["gzip"] }
+irori-forecast.workspace = true
 
 jiff.workspace = true
 schemars.workspace = true

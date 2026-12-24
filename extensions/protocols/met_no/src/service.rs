@@ -2,8 +2,9 @@
 //! that says who asks, never before the last answer expires, and with `If-Modified-Since` so an
 //! unchanged forecast isn't sent again.
 
+use irori_cloud::read_up_to;
 use irori_cloud::reqwest::{self, StatusCode, header};
-use irori_cloud::{Spot, read_up_to};
+use irori_forecast::Spot;
 
 use serde::{Deserialize, Serialize};
 
@@ -57,7 +58,7 @@ impl std::fmt::Display for Trouble {
 impl Service {
     pub fn new(base: &str) -> Result<Self, reqwest::Error> {
         Ok(Self {
-            http: irori_cloud::client(concat!("irori-met-no/", env!("CARGO_PKG_VERSION")))?,
+            http: irori_cloud::client(&format!("irori-met-no/{}", irori_types::VERSION))?,
             base: base.to_owned(),
         })
     }

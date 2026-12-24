@@ -3,8 +3,9 @@
 
 use std::collections::BTreeMap;
 
+use irori_cloud::read_up_to;
 use irori_cloud::reqwest::{self, StatusCode};
-use irori_cloud::{Spot, read_up_to};
+use irori_forecast::Spot;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
@@ -70,7 +71,7 @@ struct Estimate {
 impl Service {
     pub fn new(base: &str) -> Result<Self, reqwest::Error> {
         Ok(Self {
-            http: irori_cloud::client(concat!("irori-forecast-solar/", env!("CARGO_PKG_VERSION")))?,
+            http: irori_cloud::client(&format!("irori-forecast-solar/{}", irori_types::VERSION))?,
             base: base.to_owned(),
         })
     }

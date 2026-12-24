@@ -20,7 +20,7 @@ mod tests;
 use std::sync::Arc;
 use std::time::Duration;
 
-use irori_cloud::{Shown, Spot, Whereabouts};
+use irori_forecast::{Shown, Spot, Whereabouts};
 use irori_protocol::{Health, Protocol, ProtocolContext, ProtocolError};
 use serde::{Deserialize, Serialize};
 

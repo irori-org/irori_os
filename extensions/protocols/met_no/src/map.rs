@@ -6,7 +6,7 @@ use irori_types::{
     SensorState, SensorValue, SensorValueType, State, StateClass, UniqueId, WeatherCapabilities,
 };
 
-use irori_cloud::Day;
+use irori_forecast::Day;
 
 use crate::forecast::{self, Step, Totals24};
 

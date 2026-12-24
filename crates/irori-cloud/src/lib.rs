@@ -7,23 +7,16 @@
 //!   down before a vendor's limit is hit rather than after.
 //! - [`Backoff`] and [`retry_after`]: how long to wait after a failure, or as long as the vendor
 //!   asked.
-//! - [`Spot`]: the home's place, rounded, for a service that forecasts for a location.
-//! - [`Whereabouts`] and [`Shown`]: the home's place kept up to date, and one device whose
-//!   entities are reported only when they change.
 //! - [`read_up_to`]: an answer's body, never more of it than expected.
 
 mod budget;
 mod pace;
 mod secret;
-mod shown;
-mod spot;
 
 pub use budget::{Budget, Period};
 pub use pace::{Backoff, LONGEST_WAIT, retry_after};
 pub use reqwest;
 pub use secret::Secret;
-pub use shown::{Shown, Whereabouts};
-pub use spot::{Day, Spot};
 
 use std::time::Duration;
 

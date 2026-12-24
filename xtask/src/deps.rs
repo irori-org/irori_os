@@ -72,6 +72,7 @@ const ALLOWED_WORKSPACE_DEPS: &[(&str, &[&str])] = &[
             "irori-ha-discovery",
             "irori-node-runtime",
             "irori-cloud",
+            "irori-forecast",
         ],
     ),
     // A managed Node.js for protocols that wrap a Node program (Zigbee2MQTT, the Matter
@@ -80,6 +81,9 @@ const ALLOWED_WORKSPACE_DEPS: &[(&str, &[&str])] = &[
     // What a vendor-cloud protocol shares (SwitchBot, Tesla): an HTTPS client, secrets, a call
     // budget. Knows nothing of Irori itself, so local protocols never carry it.
     ("irori-cloud", &[]),
+    // What the forecast protocols share (MET Norway, Forecast.Solar): the home's place and days,
+    // and one device to report. Not in `irori-cloud`, which knows nothing of Irori.
+    ("irori-forecast", &["irori-types", "irori-protocol"]),
     // Pure HA-discovery logic shared by the mqtt and zigbee protocols. No protocol libraries of
     // its own, and it never talks to a broker itself (that's each protocol's own broker.rs).
     ("irori-ha-discovery", &["irori-types"]),
