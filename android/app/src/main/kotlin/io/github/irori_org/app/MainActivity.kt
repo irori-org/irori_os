@@ -410,7 +410,9 @@ class MainActivity : ComponentActivity() {
             if (to != null) {
                 // Written with the home's other address, which may not answer from here.
                 val here = place?.let(home::at) ?: return true
-                view.loadUrl(here.origin + Address.pathOf(url.toString()))
+                val same = here.origin + Address.pathOf(url.toString())
+                // Sent there by the server: asking this address again would go round for ever.
+                if (request.isRedirect) failed(same) else view.loadUrl(same)
                 return true
             }
             // A lock in front of the home, such as Cloudflare Access, sends the page to its own
@@ -614,8 +616,14 @@ class MainActivity : ComponentActivity() {
                     notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
                 val name = URLUtil.guessFileName(url, disposition, mime)
-                DownloadService.start(this, url, name, mime)
-                say(getString(R.string.downloading, name))
+                val started = try {
+                    DownloadService.start(this, url, name, mime)
+                    true
+                } catch (_: IllegalStateException) {
+                    // Android refuses when the file is only offered after the person has left.
+                    false
+                }
+                say(getString(if (started) R.string.downloading else R.string.download_failed_name, name))
             }
             else -> say(getString(R.string.download_failed))
         }
