@@ -1168,7 +1168,13 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
         Some("1700000000001"),
         setup.clone(),
     )
-    .automation("automation.from_yaml", "From YAML", false, None, json!({}));
+    .automation("automation.from_yaml", "From YAML", false, None, json!({}))
+    .script(
+        "script.say_it",
+        "announce",
+        "Say it",
+        json!({ "alias": "Say it", "sequence": [] }),
+    );
     let fake = FakeHa::start(home).await.expect("a fake");
     let world = world(&fake).await;
     world.running().await;
@@ -1194,6 +1200,15 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
         ])
     );
     assert_eq!(listed["entities"]["light.kitchen"], "e-light");
+    assert_eq!(
+        listed["scripts"],
+        json!([{ "entity_id": "script.say_it", "name": "Say it", "on": false, "id": "announce" }])
+    );
+    let script = world
+        .asked("automations", "script.setup", json!({ "id": "announce" }))
+        .await
+        .expect("a script's setup");
+    assert_eq!(script, json!({ "alias": "Say it", "sequence": [] }));
 
     let read = world
         .asked(
@@ -1238,6 +1253,7 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
     assert_eq!(
         fake.http_requests(),
         vec![
+            "GET /api/config/script/config/announce HTTP/1.1".to_owned(),
             "GET /api/config/automation/config/1700000000001 HTTP/1.1".to_owned(),
             "GET /api/config/automation/config/404 HTTP/1.1".to_owned(),
         ]

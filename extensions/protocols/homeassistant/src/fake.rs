@@ -33,6 +33,8 @@ pub struct World {
     /// Automations' setups, by their `id`, as `GET /api/config/automation/config/<id>` gives
     /// them.
     pub automation_setups: BTreeMap<String, Value>,
+    /// Scripts' setups, by their key, as `GET /api/config/script/config/<key>` gives them.
+    pub script_setups: BTreeMap<String, Value>,
     /// Automations whose setup is asked for over the WebSocket and never given, by `entity_id`.
     pub silent_automations: BTreeSet<String>,
     /// Automations whose setup Home Assistant fails to give, with an error of its own.
@@ -139,6 +141,23 @@ impl World {
                 attributes.as_object().cloned().unwrap_or_default(),
             ),
         );
+        self
+    }
+
+    /// A script, its setup under `key`: what its service is called, whatever its entity is.
+    pub fn script(&mut self, entity_id: &str, key: &str, name: &str, setup: Value) -> &mut Self {
+        self.entity(
+            &format!("script-{key}"),
+            entity_id,
+            None,
+            "off",
+            json!({ "friendly_name": name, "mode": "single" }),
+        );
+        if let Some(entity) = self.entities.last_mut() {
+            entity["platform"] = json!("script");
+            entity["unique_id"] = json!(key);
+        }
+        self.script_setups.insert(key.to_owned(), setup);
         self
     }
 
@@ -504,7 +523,7 @@ where
     }
 }
 
-/// One plain HTTP request: an automation's setup, with the token. Nothing else is served.
+/// One plain HTTP request: an automation's or a script's setup, with the token. Nothing else is served.
 async fn serve_http<S>(mut stream: S, head: &[u8], shared: &Shared)
 where
     S: tokio::io::AsyncWrite + Unpin,
@@ -519,9 +538,17 @@ where
         .push(first.clone());
     let mut words = first.split_whitespace();
     let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-    let (token, setups) = {
+    let (token, setup) = {
         let world = shared.lock_world();
-        (world.token.clone(), world.automation_setups.clone())
+        let setup = path
+            .strip_prefix("/api/config/automation/config/")
+            .and_then(|id| world.automation_setups.get(id))
+            .or_else(|| {
+                path.strip_prefix("/api/config/script/config/")
+                    .and_then(|key| world.script_setups.get(key))
+            })
+            .cloned();
+        (world.token.clone(), setup)
     };
     let authorized = head
         .lines()
@@ -530,11 +557,8 @@ where
         ("401 Unauthorized", json!({ "message": "Unauthorized" }))
     } else if method != "GET" {
         ("405 Method Not Allowed", json!({ "message": "not here" }))
-    } else if let Some(setup) = path
-        .strip_prefix("/api/config/automation/config/")
-        .and_then(|id| setups.get(id))
-    {
-        ("200 OK", setup.clone())
+    } else if let Some(setup) = setup {
+        ("200 OK", setup)
     } else {
         ("404 Not Found", json!({ "message": "Resource not found" }))
     };

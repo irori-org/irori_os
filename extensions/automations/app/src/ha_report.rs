@@ -1,4 +1,4 @@
-//! The report of how Home Assistant's automations would come over (issue #149). "Check all"
+//! The report of how Home Assistant's automations and scripts would come over (issue #149). "Check all"
 //! asks about each one in turn (`home_assistant.check`), which writes nothing in Irori or in Home
 //! Assistant. The report counts them by how they stand and lists the reasons seen most often.
 
@@ -8,7 +8,7 @@ use leptos::prelude::*;
 
 use crate::api;
 
-/// What "Check all" found so far, by the automation's `entity_id`.
+/// What "Check all" found so far, by the `entity_id` of the automation or script.
 pub type Checks = RwSignal<BTreeMap<String, Result<api::Checked, String>>>;
 
 /// How a check's `status` is shown: its label, the chip's class and what it means.
@@ -20,12 +20,6 @@ pub fn status_label(status: &str) -> (&'static str, &'static str, &'static str) 
             "Needs devices",
             "warn",
             "It can be added after the devices it uses are added to Irori. Add asks about them.",
-        ),
-        "waiting" => (
-            "Waiting",
-            "warn",
-            "It uses something that Irori does not support yet but is planned, such as a script. \
-             It can be added when that is available.",
         ),
         "refused" => (
             "Not supported yet",
@@ -41,24 +35,8 @@ pub fn status_label(status: &str) -> (&'static str, &'static str, &'static str) 
     }
 }
 
-/// What a reason waits for, said for the owner.
-pub fn waiting_for(key: &str) -> &'static str {
-    match key {
-        "reusable_flows" => "waiting for flows that call other flows and repeat steps",
-        "switch_as_light" => "waiting for switches that can be shown as lights",
-        _ => "waiting for planned support",
-    }
-}
-
 /// The order statuses are counted in.
-const STATUSES: [&str; 6] = [
-    "added",
-    "ready",
-    "needs_devices",
-    "waiting",
-    "refused",
-    "unreadable",
-];
+const STATUSES: [&str; 5] = ["added", "ready", "needs_devices", "refused", "unreadable"];
 
 /// The summary of a "Check all": how many stand each way, and the reasons seen most often.
 #[component]
@@ -70,27 +48,21 @@ pub fn CheckReport(checks: Checks) -> impl IntoView {
             }
             let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
             let mut failed = 0;
-            // Each reason, with how many automations it stops and what it waits for.
-            let mut reasons: BTreeMap<String, (usize, Option<String>)> = BTreeMap::new();
+            // Each reason, with how many it stops.
+            let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
             for checked in all.values() {
                 let Ok(checked) = checked else {
                     failed += 1;
                     continue;
                 };
                 *counts.entry(checked.status.as_str()).or_insert(0) += 1;
-                if matches!(checked.status.as_str(), "refused" | "waiting") {
+                if checked.status == "refused" {
                     for reason in checked.reasons.iter().filter(|r| !r.device) {
-                        let entry = reasons
-                            .entry(reason.why.clone())
-                            .or_insert((0, reason.waiting.clone()));
-                        entry.0 += 1;
+                        *reasons.entry(reason.why.clone()).or_insert(0) += 1;
                     }
                 }
             }
-            let mut reasons: Vec<(String, usize, Option<String>)> = reasons
-                .into_iter()
-                .map(|(why, (count, waiting))| (why, count, waiting))
-                .collect();
+            let mut reasons: Vec<(String, usize)> = reasons.into_iter().collect();
             reasons.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             let entities = entity_groups(all);
             let more = reasons.len().saturating_sub(10);
@@ -119,23 +91,20 @@ pub fn CheckReport(checks: Checks) -> impl IntoView {
                         <details open>
                             <summary>"Most common reasons"</summary>
                             <ul class="ha-reasons">
-                                {reasons.into_iter().map(|(why, count, waiting)| view! {
+                                {reasons.into_iter().map(|(why, count)| view! {
                                     <li>
                                         <span class="ha-count">{count}</span>" "{why}
-                                        {waiting.map(|key| view! {
-                                            " "<span class="chip warn">{waiting_for(&key)}</span>
-                                        })}
                                     </li>
                                 }).collect_view()}
                             </ul>
                             {(more > 0).then(|| view! {
-                                <p class="meta">{format!("{more} more reasons, shown on each automation.")}</p>
+                                <p class="meta">{format!("{more} more reasons, shown on each automation and script.")}</p>
                             })}
                         </details>
                     })}
                     {(!entities.is_empty()).then(|| view! {
                         <details>
-                            <summary>"Entities used by these automations"</summary>
+                            <summary>"Entities and scripts used"</summary>
                             {entities.into_iter().map(|(found, rows)| {
                                 let (label, means) = match_label(found);
                                 view! {
@@ -149,11 +118,8 @@ pub fn CheckReport(checks: Checks) -> impl IntoView {
                                                 {row.entity.map(|entity| view! {
                                                     " → "<span class="mono">{entity}</span>
                                                 })}
-                                                {row.waiting.map(|key| view! {
-                                                    " "<span class="chip warn">{waiting_for(&key)}</span>
-                                                })}
                                                 <span class="meta">{format!(
-                                                    " used by {} automation{}",
+                                                    " used {} time{}",
                                                     row.used_by,
                                                     if row.used_by == 1 { "" } else { "s" },
                                                 )}</span>
@@ -170,7 +136,7 @@ pub fn CheckReport(checks: Checks) -> impl IntoView {
     }
 }
 
-/// What the check said about one automation, under its row.
+/// What the check said about one automation or script, under its row.
 #[component]
 pub fn CheckedRow(checked: Result<api::Checked, String>) -> impl IntoView {
     match checked {
@@ -186,15 +152,11 @@ pub fn CheckedRow(checked: Result<api::Checked, String>) -> impl IntoView {
                     {(!reasons.is_empty()).then(|| view! {
                         <ul class="ha-reasons">
                             {reasons.into_iter().map(|reason| view! {
-                                <li>
-                                    {reason.why}
-                                    {reason.waiting.map(|key| view! {
-                                        " "<span class="chip warn">{waiting_for(&key)}</span>
-                                    })}
-                                </li>
+                                <li>{reason.why}</li>
                             }).collect_view()}
                         </ul>
                     })}
+                    <Notes notes=checked.notes />
                 </div>
             }
             .into_any()
@@ -202,11 +164,23 @@ pub fn CheckedRow(checked: Result<api::Checked, String>) -> impl IntoView {
     }
 }
 
-/// One of Home Assistant's entities, across every automation checked.
+/// What works differently in the flow of an automation or script that can be added.
+#[component]
+pub fn Notes(notes: Vec<String>) -> impl IntoView {
+    (!notes.is_empty()).then(|| {
+        view! {
+            <div class="meta ha-checked">"Differences from Home Assistant:"</div>
+            <ul class="ha-reasons">
+                {notes.into_iter().map(|note| view! { <li>{note}</li> }).collect_view()}
+            </ul>
+        }
+    })
+}
+
+/// One of Home Assistant's entities, across everything checked.
 struct EntityRow {
     home_assistant: String,
     entity: Option<String>,
-    waiting: Option<String>,
     used_by: usize,
 }
 
@@ -222,17 +196,16 @@ fn match_label(found: &str) -> (&'static str, &'static str) {
             "Waiting for their device to be added",
             "Imported, but their device is not added to Irori yet. Add asks about them.",
         ),
-        "waiting" => (
-            "Waiting for planned support",
-            "Things Irori does not have yet, such as scripts.",
+        "matched" => (
+            "Matched",
+            "Each is the Irori entity shown after the arrow, or the flow of a script.",
         ),
-        "matched" => ("Matched", "Each is the Irori entity shown after the arrow."),
         _ => ("Other", ""),
     }
 }
 
-/// The entities every checked automation names, grouped by what they matched (those needing
-/// attention first), each with how many automations use it.
+/// The entities everything checked names, grouped by what they matched (those needing
+/// attention first), each with how many use it.
 fn entity_groups(
     all: &BTreeMap<String, Result<api::Checked, String>>,
 ) -> Vec<(&'static str, Vec<EntityRow>)> {
@@ -245,14 +218,13 @@ fn entity_groups(
                 .or_insert_with(|| EntityRow {
                     home_assistant: entity.home_assistant.clone(),
                     entity: entity.entity.clone(),
-                    waiting: entity.waiting.clone(),
                     used_by: 0,
                 });
             row.used_by += 1;
             found.insert(entity.home_assistant.as_str(), entity.found.as_str());
         }
     }
-    ["not_imported", "needs_device", "waiting", "matched"]
+    ["not_imported", "needs_device", "matched"]
         .into_iter()
         .filter_map(|group| {
             let in_group: Vec<EntityRow> = found

@@ -7,12 +7,13 @@
 //! ```
 //!
 //! `--not-admin` makes the token a non-administrator's, to see what an Irori says about it.
-//! `--automations` adds seven automations, six on the first device: two that can be brought over as
-//! flows (one with a choice, a template condition and a wait on a template), one that can't yet
-//! (a template trigger), one that waits for flows that call flows (it runs a script), one that
-//! names a light Home Assistant has but Irori doesn't, and one written in YAML without an `id`.
-//! The seventh, in YAML too, turns off a whole room's lights, for the warning about a flow and an
-//! automation on the same device (issue #224).
+//! `--automations` adds eight automations, seven on the first device, and three scripts. Four
+//! automations can be brought over as flows: a plain one, one with a choice, a template condition
+//! and a wait on a template, one that runs a script, and one that repeats steps and runs a script
+//! with a value. One can't yet (a template trigger), one names a light Home Assistant has but
+//! Irori doesn't, and one is written in YAML without an `id`. The eighth, in YAML too, turns off a
+//! whole room's lights, for the warning about a flow and an automation on the same device (issue
+//! #224). Two of the scripts can be brought over; the third acts on a whole area.
 //!
 //! Prints `listening <url>` once it serves, then once a second how many changes it has sent.
 //!
@@ -173,7 +174,8 @@ fn twin(world: &mut World) {
         .named("Signal strength");
 }
 
-/// Six automations on the first device's light and motion sensor, and one on a whole room.
+/// Seven automations and three scripts on the first device's light and motion sensor, and one
+/// automation on a whole room.
 fn automations(world: &mut World) {
     world
         .automation(
@@ -249,6 +251,69 @@ fn automations(world: &mut World) {
                 "alias": "Porch light at sunset",
                 "triggers": [{ "trigger": "sun", "event": "sunset" }],
                 "actions": [{ "action": "light.turn_on", "target": { "entity_id": "light.porch" } }]
+            }),
+        )
+        .automation(
+            "automation.motion_alert",
+            "Motion alert",
+            true,
+            Some("1700000000006"),
+            json!({
+                "id": "1700000000006",
+                "alias": "Motion alert",
+                "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.d0_motion", "to": "on" }],
+                "actions": [
+                    { "action": "script.blink", "data": { "times": 2, "level": 60 } },
+                    { "repeat": {
+                        "until": "{{ is_state('binary_sensor.d0_motion', 'off') or repeat.index >= 5 }}",
+                        "sequence": [
+                            { "action": "light.toggle", "target": { "entity_id": "light.d0" } },
+                            { "delay": 2 },
+                        ],
+                    } },
+                ]
+            }),
+        )
+        .script(
+            "script.announce",
+            "announce",
+            "Announce",
+            json!({
+                "alias": "Announce",
+                "sequence": [
+                    { "action": "light.turn_on", "target": { "entity_id": "light.d0" } },
+                    { "delay": 1 },
+                    { "action": "light.turn_off", "target": { "entity_id": "light.d0" } },
+                ]
+            }),
+        )
+        .script(
+            "script.blink",
+            "blink",
+            "Blink",
+            json!({
+                "alias": "Blink",
+                "fields": {
+                    "times": { "name": "Times", "selector": { "number": { "min": 1, "max": 10 } } },
+                    "level": { "name": "Level", "selector": { "number": { "min": 1, "max": 100 } } },
+                },
+                "sequence": [
+                    { "repeat": { "count": "{{ times | default(3) }}", "sequence": [
+                        { "action": "light.turn_on", "target": { "entity_id": "light.d0" }, "data": { "brightness_pct": "{{ level }}" } },
+                        { "delay": 1 },
+                        { "action": "light.turn_off", "target": { "entity_id": "light.d0" } },
+                        { "delay": 1 },
+                    ] } },
+                ]
+            }),
+        )
+        .script(
+            "script.all_off",
+            "all_off",
+            "Everything off",
+            json!({
+                "alias": "Everything off",
+                "sequence": [{ "action": "light.turn_off", "target": { "area_id": "kitchen" } }]
             }),
         )
         .automation(

@@ -34,12 +34,12 @@ pub struct Listing {
     pub home_assistant: bool,
 }
 
-/// One of Home Assistant's own automations, as the engine lists them for bringing over.
+/// One of Home Assistant's own automations or scripts, as the engine lists them for bringing over.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct HaAutomation {
     pub entity_id: String,
     pub name: String,
-    /// Whether it's switched on in Home Assistant.
+    /// Whether it's switched on in Home Assistant; for a script, whether it is running.
     pub on: bool,
     /// Whether Home Assistant keeps a setup of it that can be read (one written in YAML without
     /// an `id` has none).
@@ -67,10 +67,12 @@ pub struct SwitchedOff {
 pub struct HaAutomations {
     pub automations: Vec<HaAutomation>,
     #[serde(default)]
+    pub scripts: Vec<HaAutomation>,
+    #[serde(default)]
     pub switched_off: Vec<SwitchedOff>,
 }
 
-/// Home Assistant's own automations, and those Irori switched off. Reading them changes
+/// Home Assistant's own automations and scripts, and those Irori switched off. Reading them changes
 /// nothing in Home Assistant.
 pub async fn ha_automations() -> Result<HaAutomations, String> {
     call("home_assistant.automations", json!({})).await
@@ -115,6 +117,12 @@ pub struct BroughtOver {
     pub flow: Option<String>,
     #[serde(default)]
     pub already: bool,
+    /// The flows made of the scripts it runs.
+    #[serde(default)]
+    pub scripts: Vec<String>,
+    /// What works differently in the flow.
+    #[serde(default)]
+    pub notes: Vec<String>,
     #[serde(default)]
     pub untranslatable: Vec<String>,
     /// Everything else could come over, but devices it uses aren't in the home yet.
@@ -138,18 +146,21 @@ pub async fn bring_over(entity_id: &str) -> Result<BroughtOver, String> {
     .await
 }
 
-/// How one of Home Assistant's automations would come over, as a check found it: nothing is
+/// How one of Home Assistant's automations or scripts would come over, as a check found it: nothing is
 /// written by asking (`docs/specs/flows.md` §8, `home_assistant.check`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Checked {
     pub entity_id: String,
-    /// `added`, `ready`, `needs_devices`, `waiting`, `refused` or `unreadable`.
+    /// `added`, `ready`, `needs_devices`, `refused` or `unreadable`.
     pub status: String,
     /// The flow brought over from it before, when `added`.
     #[serde(default)]
     pub flow: Option<String>,
     #[serde(default)]
     pub reasons: Vec<CheckReason>,
+    /// What would work differently in the flow.
+    #[serde(default)]
+    pub notes: Vec<String>,
     #[serde(default)]
     pub entities: Vec<EntityMatch>,
 }
@@ -158,9 +169,6 @@ pub struct Checked {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CheckReason {
     pub why: String,
-    /// What it waits for, when it is work under way in Irori (`reusable_flows`).
-    #[serde(default)]
-    pub waiting: Option<String>,
     /// It only needs a device added.
     #[serde(default)]
     pub device: bool,
@@ -170,14 +178,12 @@ pub struct CheckReason {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct EntityMatch {
     pub home_assistant: String,
-    /// `matched`, `needs_device`, `not_imported` or `waiting`.
+    /// `matched`, `needs_device` or `not_imported`.
     #[serde(rename = "match")]
     pub found: String,
-    /// The Irori entity, when `matched`.
+    /// The Irori entity, or the flow of a script, when `matched`.
     #[serde(default)]
     pub entity: Option<String>,
-    #[serde(default)]
-    pub waiting: Option<String>,
 }
 
 /// Checks how one would come over. Nothing is written, in Irori or in Home Assistant.

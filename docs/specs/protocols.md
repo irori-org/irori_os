@@ -297,9 +297,9 @@ for each chunk (`data` the bytes as base64) and `talk_stop { stream }`; the prot
 
 A protocol that bridges another system can answer questions about it that aren't devices or
 entities: the Home Assistant extension tells the Automations extension about Home Assistant's
-own automations, so the owner can bring one over as a flow
-([flows.md](flows.md) §8, issue #198), and what each of them acts on, so the owner is warned about
-a flow that acts on the same device (issue #224).
+own automations and scripts, so the owner can bring one over as a flow
+([flows.md](flows.md) §8, issue #198), and what each automation acts on, so the owner is warned
+about a flow that acts on the same device (issue #224).
 
 - **The one asked decides who may ask.** Its manifest names the extensions in `answers`
   ([extensions.md](extensions.md) §4). The core passes a question on only from one of them,

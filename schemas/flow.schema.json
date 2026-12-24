@@ -40,7 +40,7 @@
       }
     },
     "home_assistant": {
-      "description": "The Home Assistant automation this flow was brought over from: its twin, which goes on\nrunning in Home Assistant until the owner says otherwise. Absent for a flow made in\nIrori. Not part of the version.",
+      "description": "The Home Assistant automation this flow was brought over from: its twin, which goes on\nrunning in Home Assistant until the owner says otherwise. Or the script, which only runs\nwhen something runs it, there as here. Absent for a flow made in Irori. Not part of the\nversion.",
       "anyOf": [
         {
           "$ref": "#/$defs/HomeAssistantTwin"
@@ -598,7 +598,7 @@
       ]
     },
     "HomeAssistantTwin": {
-      "description": "Which Home Assistant automation a flow was brought over from.",
+      "description": "Which Home Assistant automation or script a flow was brought over from.",
       "type": "object",
       "properties": {
         "entity_id": {

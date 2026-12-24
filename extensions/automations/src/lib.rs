@@ -79,6 +79,8 @@ pub struct Service {
     /// The runs in progress that have been kept waiting: what a restart could resume, so what
     /// has to reach the disk before their next call goes out.
     kept_waiting: BTreeSet<ContextId>,
+    /// Home Assistant's automations as last listed, used again for a moment.
+    recent_list: home_assistant::Recent,
     /// What Home Assistant answered about its automations, read beside the loop
     /// ([`home_assistant`]); the loop finishes with it.
     fetched_tx: mpsc::UnboundedSender<home_assistant::Fetched>,
@@ -145,15 +147,26 @@ impl Service {
     /// against the rooms they have and what they may send (`docs/specs/access.md` §4).
     pub fn problems(&self, flow: &irori_flow_types::Flow) -> Vec<irori_flow_types::api::Problem> {
         let seen = RefCell::new(Checking::of(&flow.id));
-        self.problems_seen(flow, Some(flow), &seen)
+        self.problems_seen(flow, std::slice::from_ref(flow), &seen)
     }
 
-    /// As [`Service::problems`]. `draft` stands in for the saved flow of its id wherever a flow
-    /// runs it; `seen` are the flows being checked further up, where a ring stops.
+    /// As [`Service::problems`], with `beside` in place of the saved flows of their ids: flows
+    /// about to be saved together, which may run each other.
+    pub fn problems_beside(
+        &self,
+        flow: &irori_flow_types::Flow,
+        beside: &[Flow],
+    ) -> Vec<irori_flow_types::api::Problem> {
+        let seen = RefCell::new(Checking::of(&flow.id));
+        self.problems_seen(flow, beside, &seen)
+    }
+
+    /// As [`Service::problems`]. `drafts` stand in for the saved flows of their ids wherever a
+    /// flow runs them; `seen` are the flows being checked further up, where a ring stops.
     fn problems_seen(
         &self,
         flow: &irori_flow_types::Flow,
-        draft: Option<&Flow>,
+        drafts: &[Flow],
         seen: &RefCell<Checking>,
     ) -> Vec<irori_flow_types::api::Problem> {
         let view = match self.view(flow.owner.as_ref()) {
@@ -185,7 +198,7 @@ impl Service {
         let callees = Callees {
             service: self,
             owner: flow.owner.as_ref(),
-            draft,
+            drafts,
             seen,
         };
         let mut problems = validate::check_with(flow, view.registry, view.owner, &callees);
@@ -214,8 +227,8 @@ impl Service {
 pub struct Callees<'a> {
     pub service: &'a Service,
     pub owner: Option<&'a UserId>,
-    /// The flow being checked, in place of the saved one of its id.
-    pub draft: Option<&'a Flow>,
+    /// The flows being checked, in place of the saved ones of their ids.
+    pub drafts: &'a [Flow],
     pub seen: &'a RefCell<Checking>,
 }
 
@@ -240,9 +253,9 @@ impl Checking {
 
 impl validate::Flows for Callees<'_> {
     fn flow(&self, id: &RuleId) -> Option<&Flow> {
-        let flow = match self.draft {
-            Some(draft) if &draft.id == id => draft,
-            _ => self.service.store.flow(id)?,
+        let flow = match self.drafts.iter().find(|draft| &draft.id == id) {
+            Some(draft) => draft,
+            None => self.service.store.flow(id)?,
         };
         match self.owner {
             Some(user) if flow.owner.as_ref() != Some(user) => None,
@@ -259,7 +272,7 @@ impl validate::Flows for Callees<'_> {
         if !self.seen.borrow_mut().seen.insert(id.clone()) {
             return None;
         }
-        let problems = self.service.problems_seen(flow, self.draft, self.seen);
+        let problems = self.service.problems_seen(flow, self.drafts, self.seen);
         let why = problems
             .into_iter()
             .find(irori_flow_types::api::Problem::is_error)
@@ -284,7 +297,7 @@ impl Service {
             &Callees {
                 service: self,
                 owner: flow.owner.as_ref(),
-                draft: Some(flow),
+                drafts: std::slice::from_ref(flow),
                 seen: &seen,
             },
         )
@@ -394,6 +407,7 @@ impl Service {
             twins_underway: BTreeSet::new(),
             twins_reconciled: false,
             home_assistant_here: false,
+            recent_list: home_assistant::Recent::default(),
             automations_there: conflicts::Automations::default(),
             fetched_tx,
             fetched: Some(fetched),
@@ -585,7 +599,7 @@ impl Service {
                 let callees = Callees {
                     service: self,
                     owner: None,
-                    draft: None,
+                    drafts: &[],
                     seen: &seen,
                 };
                 let wrong_anyway = validate::check_with(flow, &self.registry, true, &callees)
@@ -740,6 +754,7 @@ impl Service {
                     request,
                     &self.client,
                     rpc::home_assistant(self),
+                    &self.recent_list,
                     &self.fetched_tx,
                 );
             }
