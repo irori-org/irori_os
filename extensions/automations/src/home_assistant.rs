@@ -900,10 +900,6 @@ fn weekdays(value: &Value) -> Result<Option<Value>, String> {
 }
 
 /// What a flow is made of, as it's built.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each is a fact of its own about what is being read"
-)]
 struct Build<'h, 'a> {
     home: &'h Home<'a>,
     nodes: Map<String, Value>,

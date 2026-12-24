@@ -1200,8 +1200,8 @@ impl Read {
 /// - `refused`: something in it can't be done by a flow yet;
 /// - `unreadable`: Home Assistant keeps no setup of it, or it could not be read.
 ///
-/// With every reason (`reasons`), what to know about one that does come over (`notes`), and
-/// every Home Assistant entity it names, each with what it matched in Irori (`entities`).
+/// With every reason (`reasons`), what to know about one that is `ready` (`notes`), and every
+/// Home Assistant entity it names, each with what it matched in Irori (`entities`).
 fn check(service: &Service, read: &Read) -> Value {
     let subject = &read.subject;
     let added = home_assistant::twin_of(service.store.flows(), subject);
@@ -1228,7 +1228,8 @@ fn check(service: &Service, read: &Read) -> Value {
         "reasons": report.reasons_json(),
         "entities": report.entities_json(),
     });
-    if !report.notes.is_empty() {
+    // Only once every step could be read: how many rounds fit depends on all of them.
+    if status == "ready" && !report.notes.is_empty() {
         answer["notes"] = json!(report.notes);
     }
     if let Some(flow) = added {

@@ -226,7 +226,7 @@ impl Import<'_> {
             };
             if !flow.enabled {
                 callee.report.notes.push(format!(
-                    "the flow `{}` it runs is off: turn it on, or that step fails",
+                    "its flow `{}` is off: turn it on, or the step that runs it fails",
                     flow.id
                 ));
             }
@@ -275,6 +275,15 @@ fn gather(
         }
         gather(&callee.uses, scripts, seen, out);
         out.extend(callee.flow.clone());
+    }
+}
+
+/// Something said about a script, with which one it is: the one it was first said about.
+fn of_script(ha: &str, said: String) -> String {
+    if said.starts_with("the script `") {
+        said
+    } else {
+        format!("the script `{ha}`: {said}")
     }
 }
 
@@ -492,16 +501,12 @@ impl Build<'_, '_> {
             self.entities.entry(entity).or_insert(found);
         }
         for note in callee.report.notes {
-            self.note(note);
+            self.note(of_script(ha, note));
         }
         let Some(flow) = callee.flow else {
             self.held.extend(callee.held);
             for reason in callee.report.reasons {
-                let why = if reason.why.starts_with("the script `") {
-                    reason.why
-                } else {
-                    format!("the script `{ha}`: {}", reason.why)
-                };
+                let why = of_script(ha, reason.why);
                 if reason.device {
                     self.said_for_held.insert(why.clone());
                 }

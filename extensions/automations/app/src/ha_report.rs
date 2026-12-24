@@ -169,7 +169,7 @@ pub fn CheckedRow(checked: Result<api::Checked, String>) -> impl IntoView {
 pub fn Notes(notes: Vec<String>) -> impl IntoView {
     (!notes.is_empty()).then(|| {
         view! {
-            <p class="meta">"Differences from Home Assistant:"</p>
+            <div class="meta ha-checked">"Differences from Home Assistant:"</div>
             <ul class="ha-reasons">
                 {notes.into_iter().map(|note| view! { <li>{note}</li> }).collect_view()}
             </ul>

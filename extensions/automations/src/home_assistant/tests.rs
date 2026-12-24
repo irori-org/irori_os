@@ -1603,19 +1603,22 @@ fn a_script_comes_over_as_a_flow_the_automation_runs() {
         id: Some("blink".into()),
     };
     let (alone, _) = import(&listed, &blink(), &scripts, &[]);
-    assert_eq!(alone.expect("a flow"), [script.clone()]);
+    assert_eq!(alone.expect("a flow"), std::slice::from_ref(script));
     let (again, _) = import(
         &automation(),
         &setup,
         &scripts,
         std::slice::from_ref(script),
     );
-    assert_eq!(again.expect("a flow"), [own.clone()]);
+    assert_eq!(again.expect("a flow"), std::slice::from_ref(own));
     let mut off = script.clone();
     off.enabled = false;
     let (_, report) = import(&automation(), &setup, &scripts, &[off]);
     assert!(
-        report.notes.iter().any(|note| note.contains("is off")),
+        report.notes
+            == [
+                "the script `script.blink`: its flow `blink` is off: turn it on, or the step that runs it fails"
+            ],
         "{:?}",
         report.notes
     );

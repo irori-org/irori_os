@@ -831,9 +831,9 @@ fn HaRow(
                             }}
                         </p>
                         {(!done.scripts.is_empty()).then(|| view! {
-                            <p class="meta">
+                            <div class="meta ha-checked">
                                 {format!("Added with the scripts it runs: {}.", done.scripts.join(", "))}
-                            </p>
+                            </div>
                         })}
                         <ha_report::Notes notes=done.notes />
                     }.into_any()
