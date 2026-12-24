@@ -254,6 +254,7 @@ pub fn describe(device: &DeviceId, kind: Kind, dps: &Dps) -> Result<Described, S
             // The device's main feature: it takes the device's name.
             name: None,
             device_unique_id: Some(device_id.clone()),
+            room_of: None,
             suggested_object_id: None,
             capabilities: Capabilities::BinarySensor(BinarySensorCapabilities {
                 device_class: Some(BinarySensorClass::Occupancy),
@@ -266,6 +267,7 @@ pub fn describe(device: &DeviceId, kind: Kind, dps: &Dps) -> Result<Described, S
             unique_id: switch_id(device)?,
             name: None,
             device_unique_id: Some(device_id.clone()),
+            room_of: None,
             suggested_object_id: None,
             capabilities: Capabilities::Switch(SwitchCapabilities {
                 device_class: Some(SwitchClass::Outlet),
@@ -281,6 +283,7 @@ pub fn describe(device: &DeviceId, kind: Kind, dps: &Dps) -> Result<Described, S
             unique_id: id(format!("{device}-{}", reading.suffix))?,
             name: Some(name(reading.name)?),
             device_unique_id: Some(device_id.clone()),
+            room_of: None,
             suggested_object_id: None,
             capabilities: Capabilities::Sensor(SensorCapabilities {
                 value_type: SensorValueType::Number,
@@ -298,6 +301,7 @@ pub fn describe(device: &DeviceId, kind: Kind, dps: &Dps) -> Result<Described, S
         unique_id: connection_id(device)?,
         name: Some(name("Connection")?),
         device_unique_id: Some(device_id.clone()),
+        room_of: None,
         suggested_object_id: None,
         capabilities: Capabilities::Sensor(SensorCapabilities {
             value_type: SensorValueType::Text,
