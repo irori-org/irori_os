@@ -74,6 +74,18 @@ fn automation() -> Listed {
     }
 }
 
+/// One automation on its own, in a home whose Home Assistant has no scripts.
+fn translate(
+    setup: &Value,
+    automation: &Listed,
+    id: RuleId,
+    home: &Home<'_>,
+) -> Result<Flow, NotTranslated> {
+    translate_reporting(setup, automation, id, home, &script::Scripts::default())
+        .0
+        .map(|(flow, _)| flow)
+}
+
 fn bring(setup: Value) -> Result<Flow, Vec<String>> {
     let registry = registry();
     let home = Home::new(&registry, brought());
@@ -579,17 +591,18 @@ fn a_mode_max_is_said_as_written_and_each_reason_once() {
     assert_eq!(nowhere, 1, "{missing:?}");
 }
 
-/// What a check reports: each entity with what it matched, and each reason with whether it only
-/// waits for something.
+/// What a check reports: each entity with what it matched, and each reason.
 fn report(setup: Value) -> (Result<Flow, NotTranslated>, Report) {
     let registry = registry();
     let home = Home::new(&registry, brought());
-    translate_reporting(
+    let (result, report) = translate_reporting(
         &setup,
         &automation(),
         RuleId::try_from("hall_light_on_motion").expect("an id"),
         &home,
-    )
+        &script::Scripts::default(),
+    );
+    (result.map(|(flow, _)| flow), report)
 }
 
 #[test]
@@ -617,53 +630,12 @@ fn a_check_names_each_entity_and_what_it_matched() {
         ])
     );
     // The held one only needs its device; the one never brought over is in the way.
-    assert!(!report.only_waiting(), "{:?}", report.reasons);
     assert!(
         report
             .reasons
             .iter()
             .any(|reason| reason.device && reason.why.contains("light.kitchen"))
     );
-}
-
-#[test]
-fn scripts_and_repeats_wait_for_flows_that_call_flows() {
-    let (result, report) = report(json!({
-        "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on" }],
-        "actions": [
-            { "action": "script.turn_on", "target": { "entity_id": "script.announce" } },
-            { "action": "script.feed", "data": { "portion": "{{ 2 }}" } },
-            { "repeat": { "count": 3, "sequence": [{ "action": "light.toggle", "target": { "entity_id": "light.hall_ceiling" } }] } },
-        ],
-    }));
-    let Err(NotTranslated::Untranslatable(said)) = result else {
-        panic!("refused");
-    };
-    assert_eq!(said.len(), 3, "{said:?}");
-    assert!(report.only_waiting(), "{:?}", report.reasons);
-    assert!(
-        report
-            .reasons
-            .iter()
-            .all(|reason| reason.waits == Some(Waits::ReusableFlows))
-    );
-    assert_eq!(
-        report.entities.get("script.announce"),
-        Some(&Match::Waiting(Waits::ReusableFlows))
-    );
-    assert_eq!(
-        report.entities.get("script.feed"),
-        Some(&Match::Waiting(Waits::ReusableFlows))
-    );
-    // Something refused besides: no longer only waiting.
-    let (_, report) = self::report(json!({
-        "triggers": [{ "trigger": "state", "entity_id": "binary_sensor.hall_motion", "to": "on" }],
-        "actions": [
-            { "action": "script.announce" },
-            { "action": "light.turn_on", "target": { "area_id": "hall" } },
-        ],
-    }));
-    assert!(!report.only_waiting(), "{:?}", report.reasons);
 }
 
 /// The flow's nodes and wires, once the checker has found no error in it.
@@ -1084,23 +1056,49 @@ fn steps_after_a_trigger_that_cant_be_read_are_still_reported() {
     );
 }
 
+/// Issue #153 is done: nothing waits for it. What Home Assistant shows as a light is a light in
+/// Irori too, one that only turns on and off, and a light command to a switch does nothing there.
 #[test]
-fn a_light_command_to_a_switch_waits_for_switches_shown_as_lights() {
-    let (result, report) = report(on_motion(json!([
-        { "action": "light.turn_on", "target": { "entity_id": "switch.lamp_plug" } },
-    ])));
-    assert!(result.is_err());
-    assert!(report.only_waiting(), "{:?}", report.reasons);
-    assert_eq!(report.reasons[0].waits, Some(Waits::SwitchAsLight));
+fn a_switch_home_assistant_shows_as_a_light_takes_light_commands() {
+    let mut registry = registry();
+    let lamp: Entity = serde_json::from_value(json!({
+        "id": "light.lamp", "protocol": "homeassistant", "unique_id": "r-lamp", "name": "Lamp",
+        "capabilities": { "kind": "light", "brightness": false, "rgb": false },
+    }))
+    .expect("an entity");
+    registry.entities.insert(lamp.id.clone(), lamp);
+    let mut brought = brought();
+    brought.insert("light.lamp".into(), "r-lamp".into());
+    let home = Home::new(&registry, brought);
+    let turn_on = |ha: &str, brightness: u8| {
+        translate_reporting(
+            &on_motion(json!([
+                { "action": "light.turn_on", "target": { "entity_id": ha }, "data": { "brightness": brightness } },
+            ])),
+            &automation(),
+            RuleId::try_from("x").expect("an id"),
+            &home,
+            &script::Scripts::default(),
+        )
+    };
+    let (flow, report) = turn_on("light.lamp", 200);
+    let (flow, _) = flow.expect("a flow");
     assert_eq!(
-        report.entities.get("switch.lamp_plug"),
-        Some(&Match::Waiting(Waits::SwitchAsLight))
+        serde_json::to_value(&flow).expect("json")["nodes"]["do_1"],
+        json!({ "type": "call", "service": "light.turn_on", "entity": "light.lamp" })
     );
-    // A switch's own command still comes over.
-    bring(on_motion(json!([
-        { "action": "switch.turn_on", "target": { "entity_id": "switch.lamp_plug" } },
-    ])))
-    .expect("a flow");
+    assert!(
+        report.notes[0].contains("`brightness` is left out"),
+        "{:?}",
+        report.notes
+    );
+    // 0 turns it off in Home Assistant.
+    assert!(turn_on("light.lamp", 0).0.is_err());
+    let said = reasons(turn_on("switch.lamp_plug", 200).0.expect_err("a switch"));
+    assert_eq!(
+        said,
+        ["`light.turn_on` on `switch.lamp_plug`, which Irori has as a switch"]
+    );
 }
 
 /// What the flow of `actions` asks for when the motion trigger fires at 20:00 UTC: each call's
@@ -1108,24 +1106,53 @@ fn a_light_command_to_a_switch_waits_for_switches_shown_as_lights() {
 fn commands(actions: Value) -> Vec<String> {
     let flow = bring(on_motion(actions)).expect("a flow");
     graph(&flow);
-    let run = irori_flows::sim::dry_run(
-        &flow,
+    let (run, sent) = dry(&flow, &[]);
+    assert!(
+        !matches!(
+            run.outcome,
+            Some(irori_flow_types::trace::Outcome::Error { .. })
+        ),
+        "{:?}",
+        run.outcome
+    );
+    sent
+}
+
+/// Fires `flow`'s motion trigger dry, with the flows it runs: its record, and each call sent.
+fn dry(flow: &Flow, callees: &[Flow]) -> (irori_flow_types::trace::RunRecord, Vec<String>) {
+    let run = irori_flows::sim::dry_run_with(
+        flow,
         &"when_1".parse().expect("a node id"),
         Vec::new(),
         &BTreeMap::new(),
         Some(irori_rules::clock::Place::new("UTC", None).expect("a place")),
         "2026-09-29T20:00:00Z".parse().expect("a time"),
+        irori_flows::sim::With {
+            callees,
+            inputs: BTreeMap::new(),
+        },
     )
     .expect("runs");
-    run.steps
-        .iter()
-        .filter(|step| step.call.is_some())
-        .map(|step| {
-            let node =
-                serde_json::to_value(&flow).expect("json")["nodes"][step.node.as_str()].clone();
-            node["service"].as_str().expect("a call").to_owned()
-        })
-        .collect()
+    let mut sent = Vec::new();
+    calls(&run, &mut sent);
+    (run, sent)
+}
+
+/// Every call of a run, those of the runs its steps called in their place.
+fn calls(run: &irori_flow_types::trace::RunRecord, out: &mut Vec<String>) {
+    for step in &run.steps {
+        if let Some(call) = &step.call {
+            let call = serde_json::to_value(call).expect("json");
+            let mut said = call["service"].as_str().expect("a service").to_owned();
+            if let Some(data) = call["data"].as_object().filter(|data| !data.is_empty()) {
+                said = format!("{said} {}", Value::Object(data.clone()));
+            }
+            out.push(said);
+        }
+        for run in &step.called {
+            calls(run, out);
+        }
+    }
 }
 
 fn light(service: &str) -> Value {
@@ -1283,19 +1310,9 @@ fn every_branch_is_read_even_when_its_condition_cant_come_over() {
         let (result, report) = report(on_motion(json!([action])));
         assert!(result.is_err());
         let named: Vec<&str> = report.entities.keys().map(String::as_str).collect();
-        for ha in [
-            "light.porch",
-            "light.kitchen",
-            "light.hall_ceiling",
-            "script.announce",
-        ] {
+        for ha in ["light.porch", "light.kitchen", "light.hall_ceiling"] {
             assert!(named.contains(&ha), "{ha} is not in {named:?} of {action}");
         }
-        assert!(
-            report.reasons.iter().any(|reason| reason.waits.is_some()),
-            "{:?}",
-            report.reasons
-        );
     }
     // Every entity of one condition, and every condition of a list.
     let (_, report) = report(on_motion(json!([
@@ -1305,4 +1322,513 @@ fn every_branch_is_read_even_when_its_condition_cant_come_over() {
         ] },
     ])));
     assert_eq!(report.reasons.len(), 4, "{:?}", report.reasons);
+}
+
+fn repeated(repeat: Value) -> Value {
+    json!([{ "repeat": repeat }, light("light.turn_off")])
+}
+
+#[test]
+fn a_repeat_goes_round_a_circle() {
+    let toggle = json!([light("light.toggle"), { "delay": 1 }]);
+    let flow = bring(on_motion(repeated(
+        json!({ "count": 3, "sequence": toggle }),
+    )))
+    .expect("a flow");
+    let (nodes, wires) = graph(&flow);
+    assert_eq!(
+        nodes["start_1"],
+        json!({ "type": "set", "name": "repeat_1", "expr": "0" })
+    );
+    assert_eq!(
+        nodes["round_1"],
+        json!({ "type": "set", "name": "repeat_1", "expr": "var('repeat_1') + 1" })
+    );
+    assert_eq!(
+        wires,
+        json!([
+            ["when_1", "start_1"],
+            ["start_1", "round_1"],
+            ["round_1", "do_1"],
+            ["do_1", "wait_1"],
+            ["wait_1", "again_1"],
+            ["again_1:yes", "round_1"],
+            ["again_1:no", "do_2"],
+        ])
+    );
+    let three = [
+        "light.toggle",
+        "light.toggle",
+        "light.toggle",
+        "light.turn_off",
+    ];
+    let index = |text: &str| json!({ "condition": "template", "value_template": text });
+    for repeat in [
+        json!({ "count": 3, "sequence": toggle }),
+        json!({ "count": "3", "sequence": toggle }),
+        json!({ "count": "{{ 7 / 2 }}", "sequence": toggle }),
+        json!({ "while": [index("{{ repeat.index <= 3 }}")], "sequence": toggle }),
+        json!({ "while": "{{ repeat.index <= 3 }}", "sequence": toggle }),
+        json!({ "until": [index("{{ repeat.index == 3 }}")], "sequence": toggle }),
+        // A condition step ends its round, and the next one starts.
+        json!({ "count": 4, "sequence": [index("{{ repeat.index > 1 }}"), light("light.toggle")] }),
+    ] {
+        assert_eq!(commands(repeated(repeat.clone())), three, "{repeat}");
+    }
+    // Checked before the first round, and after it.
+    assert_eq!(
+        commands(repeated(json!({ "while": [never()], "sequence": toggle }))),
+        ["light.turn_off"]
+    );
+    assert_eq!(
+        commands(repeated(
+            json!({ "until": "{{ true }}", "sequence": toggle })
+        )),
+        ["light.toggle", "light.turn_off"]
+    );
+    for count in [json!(0), json!("{{ 0 }}")] {
+        assert_eq!(
+            commands(repeated(json!({ "count": count, "sequence": toggle }))),
+            ["light.turn_off"]
+        );
+    }
+    // A stop inside ends the whole run, and one repeat may hold another.
+    assert_eq!(
+        commands(repeated(json!({ "count": 3, "sequence": [
+            light("light.toggle"),
+            { "if": [index("{{ repeat.index == 2 }}")], "then": [{ "stop": "enough" }] },
+        ] }))),
+        ["light.toggle", "light.toggle"]
+    );
+    assert_eq!(
+        commands(repeated(json!({ "count": 2, "sequence": [
+            { "repeat": { "count": 2, "sequence": [light("light.turn_on")] } },
+            { "if": [index("{{ repeat.first }}")], "then": [light("light.toggle")] },
+        ] }))),
+        [
+            "light.turn_on",
+            "light.turn_on",
+            "light.toggle",
+            "light.turn_on",
+            "light.turn_on",
+            "light.turn_off"
+        ]
+    );
+}
+
+#[test]
+fn a_repeat_irori_cant_do_is_refused_and_a_limit_is_said() {
+    for (repeat, why) in [
+        (json!({ "for_each": ["a"], "sequence": [] }), "`for_each`"),
+        (
+            json!({ "count": 100, "sequence": [light("light.toggle"), { "delay": 1 }] }),
+            "at most 256",
+        ),
+        (
+            json!({ "count": 2, "sequence": [{ "parallel": [light("light.toggle"), light("light.turn_on")] }] }),
+            "`parallel` inside a `repeat`",
+        ),
+        (json!({ "count": -1, "sequence": [] }), "`count` of -1"),
+        (json!({ "sequence": [] }), "no `count`"),
+    ] {
+        let said = bring(on_motion(repeated(repeat.clone()))).expect_err("refused");
+        assert!(
+            said.iter().any(|said| said.contains(why)),
+            "{repeat}: {said:?}"
+        );
+    }
+    // As many rounds as fit.
+    let sent = commands(repeated(
+        json!({ "count": 80, "sequence": [light("light.toggle")] }),
+    ));
+    assert_eq!(sent.len(), 81);
+    let (flow, report) = report(on_motion(repeated(
+        json!({ "until": "{{ is_state('binary_sensor.hall_motion', 'off') }}", "sequence": [light("light.toggle"), { "delay": 1 }] }),
+    )));
+    flow.expect("a flow");
+    assert!(
+        report.notes[0].contains("about 63 rounds"),
+        "{:?}",
+        report.notes
+    );
+}
+
+#[test]
+fn a_number_worked_out_by_a_template_comes_over_in_a_setting() {
+    let with = |level: &str| {
+        let mut on = light("light.turn_on");
+        on["data"] = json!({ "brightness_pct": level });
+        bring(on_motion(json!([on])))
+    };
+    let flow = with("{{ states('sensor.hall_lux') | float / 10 }}").expect("a flow");
+    assert_eq!(
+        graph(&flow).0["do_1"]["data"],
+        json!({ "brightness_pct": { "expr": "(num('sensor.hall_lux')) / (10)" } })
+    );
+    for (template, why) in [
+        ("{{ states('sensor.hall_lux') }}", "without `| float`"),
+        ("{{ 'half' }}", "not a number"),
+        ("{{ trigger.to_state.state }}", "trigger.to_state.state"),
+    ] {
+        let said = with(template).expect_err("refused").join("; ");
+        assert!(said.contains(why), "{template}: {said}");
+    }
+    let mut on = light("light.turn_on");
+    on["data"] = json!({ "effect": "{{ 'rainbow' }}" });
+    let said = bring(on_motion(json!([on])))
+        .expect_err("refused")
+        .join("; ");
+    assert!(said.contains("only a number"), "{said}");
+}
+
+/// Scripts by their key: each one's entity is `script.<key>` but `renamed`'s, `script.other`.
+fn import(
+    subject: &Listed,
+    setup: &Value,
+    scripts: &Value,
+    saved: &[Flow],
+) -> (Result<Vec<Flow>, Vec<String>>, Report) {
+    let registry = registry();
+    let home = Home::new(&registry, brought());
+    let entity = |key: &str| match key {
+        "renamed" => "script.other".to_owned(),
+        key => format!("script.{key}"),
+    };
+    let scripts = scripts.as_object().expect("scripts");
+    let list = json!({ "scripts": scripts
+        .keys()
+        .map(|key| json!({ "entity_id": entity(key), "name": key, "id": key }))
+        .collect::<Vec<_>>() });
+    let setups = scripts
+        .iter()
+        .map(|(key, setup)| (entity(key), Ok(setup.clone())))
+        .collect();
+    let (result, report) = script::Import {
+        home: &home,
+        list: &list,
+        setups: &setups,
+        saved: saved.iter().collect(),
+    }
+    .translate(subject, setup, |id| saved.iter().any(|flow| flow.id == *id));
+    if let Ok(flows) = &result {
+        let saved: BTreeMap<RuleId, Flow> = saved
+            .iter()
+            .chain(flows)
+            .map(|flow| (flow.id.clone(), flow.clone()))
+            .collect();
+        for flow in flows {
+            let errors: Vec<_> = irori_flows::validate::check_with(flow, &registry, true, &saved)
+                .into_iter()
+                .filter(|problem| problem.is_error())
+                .collect();
+            assert!(errors.is_empty(), "{}: {errors:?}", flow.id);
+        }
+    }
+    (result.map_err(reasons), report)
+}
+
+fn blink() -> Value {
+    json!({
+        "alias": "Blink",
+        "fields": {
+            "level": { "name": "Level", "default": 10, "selector": { "number": { "min": 1, "max": 100 } } },
+            "times": { "selector": { "number": {} } },
+            "why": { "description": "For the log", "example": "door" },
+        },
+        "sequence": [
+            { "repeat": { "count": "{{ times | default(2) }}", "sequence": [
+                { "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" }, "data": { "brightness_pct": "{{ level }}" } },
+                { "delay": 1 },
+                light("light.turn_off"),
+            ] } },
+        ],
+    })
+}
+
+/// Issue #149: an automation that runs a script comes over with it, as a flow it runs.
+#[test]
+fn a_script_comes_over_as_a_flow_the_automation_runs() {
+    let scripts = json!({ "blink": blink() });
+    let setup = on_motion(json!([
+        { "action": "script.blink", "data": { "level": "{{ 20 + 10 }}" } },
+        light("light.toggle"),
+    ]));
+    let (flows, report) = import(&automation(), &setup, &scripts, &[]);
+    let flows = flows.expect("flows");
+    let [script, own] = flows.as_slice() else {
+        panic!("{flows:?}");
+    };
+    let value = serde_json::to_value(script).expect("json");
+    assert_eq!(value["id"], "blink");
+    assert_eq!(value["name"], "Blink");
+    assert!(script.enabled, "nothing starts it but a flow that runs it");
+    assert!(!own.enabled);
+    assert_eq!(
+        value["home_assistant"],
+        json!({ "entity_id": "script.blink", "id": "blink" })
+    );
+    assert!(script.automation_twin().is_none() && own.automation_twin().is_some());
+    // `level` is read as it is, so it has to be given: Home Assistant's default for it only
+    // fills in its form. `times` falls back to what the script says, and nothing reads `why`.
+    assert_eq!(
+        value["callable"]["inputs"],
+        json!({
+            "level": "number",
+            "times": { "type": "number", "default": 2 },
+            "why": { "type": "text", "default": "" },
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(own).expect("json")["nodes"]["run_1"],
+        json!({ "type": "run", "flow": "blink", "inputs": { "level": { "expr": "(20) + (10)" } } })
+    );
+    assert_eq!(
+        report.entities["script.blink"],
+        Match::Matched("blink".into())
+    );
+    assert_eq!(
+        report.entities["light.hall_ceiling"],
+        Match::Matched("light.hall".into())
+    );
+    let (_, sent) = dry(own, std::slice::from_ref(script));
+    assert_eq!(sent.len(), 5, "{sent:?}");
+    assert!(sent[0].starts_with("light.turn_on"), "{sent:?}");
+    assert_eq!(sent[4], "light.toggle", "it waited for the script");
+
+    // On its own, and once it's here it is run as it is.
+    let listed = Listed {
+        entity_id: "script.blink".into(),
+        name: "Blink".into(),
+        on: false,
+        id: Some("blink".into()),
+    };
+    let (alone, _) = import(&listed, &blink(), &scripts, &[]);
+    assert_eq!(alone.expect("a flow"), [script.clone()]);
+    let (again, _) = import(
+        &automation(),
+        &setup,
+        &scripts,
+        std::slice::from_ref(script),
+    );
+    assert_eq!(again.expect("a flow"), [own.clone()]);
+    let mut off = script.clone();
+    off.enabled = false;
+    let (_, report) = import(&automation(), &setup, &scripts, &[off]);
+    assert!(
+        report.notes.iter().any(|note| note.contains("is off")),
+        "{:?}",
+        report.notes
+    );
+}
+
+/// `script.turn_on` doesn't wait, and takes the entity; `script.<key>` keeps its name when the
+/// entity is renamed. A script's own variable is what a field falls back to.
+#[test]
+fn a_script_started_aside_does_not_hold_up_the_steps_after_it() {
+    let scripts = json!({ "renamed": {
+        "fields": { "seconds": {} },
+        "variables": { "seconds": 5, "level": 40 },
+        "sequence": [
+            { "condition": "template", "value_template": "{{ seconds > 3 }}" },
+            { "delay": 3 },
+            { "action": "light.turn_on", "target": { "entity_id": "light.hall_ceiling" }, "data": { "brightness_pct": "{{ level }}" } },
+        ],
+    } });
+    let (flows, _) = import(
+        &automation(),
+        &on_motion(json!([
+            { "action": "script.turn_on", "target": { "entity_id": "script.other" }, "data": { "variables": { "seconds": 9 } } },
+            light("light.toggle"),
+        ])),
+        &scripts,
+        &[],
+    );
+    let flows = flows.expect("flows");
+    assert_eq!(
+        serde_json::to_value(&flows[0]).expect("json")["callable"]["inputs"],
+        json!({ "seconds": { "type": "number", "default": 5 } })
+    );
+    let (run, sent) = dry(&flows[1], &flows[..1]);
+    assert!(
+        sent.iter().any(|call| call == "light.toggle") && sent.len() == 2,
+        "{sent:?}"
+    );
+    let toggled = run
+        .steps
+        .iter()
+        .find(|step| step.call.is_some())
+        .expect("a call");
+    assert_eq!(toggled.at, run.started_at, "it did not wait");
+    let (flows, _) = import(
+        &automation(),
+        &on_motion(json!([{ "action": "script.renamed" }, light("light.toggle")])),
+        &scripts,
+        &[],
+    );
+    let flows = flows.expect("flows");
+    let (_, sent) = dry(&flows[1], &flows[..1]);
+    assert_eq!(sent.last().map(String::as_str), Some("light.toggle"));
+}
+
+#[test]
+fn a_script_that_cant_come_over_keeps_the_automation_from_coming_over() {
+    let slow = json!([{ "delay": 5 }]);
+    let start =
+        |script: &str| json!({ "action": "script.turn_on", "target": { "entity_id": script } });
+    let scripts = json!({
+        "blink": blink(),
+        "area": { "sequence": [{ "action": "light.turn_on", "target": { "area_id": "hall" } }] },
+        "outer": { "sequence": [{ "action": "script.area" }] },
+        "kitchen": { "sequence": [{ "action": "light.turn_on", "target": { "entity_id": "light.kitchen" } }] },
+        "ring_a": { "sequence": [{ "action": "script.ring_b" }] },
+        "ring_b": { "sequence": [{ "action": "script.ring_a" }] },
+        "timer": { "mode": "restart", "sequence": slow },
+        "slow": { "sequence": slow },
+        "starts": { "sequence": [start("script.slow")] },
+        "blueprint": { "use_blueprint": { "path": "x.yaml" } },
+    });
+    let level = |level: Value| json!([{ "action": "script.blink", "data": level }]);
+    for (actions, why) in [
+        (
+            json!([{ "action": "script.area" }]),
+            "the script `script.area`: `light.turn_on` on a whole area",
+        ),
+        (
+            json!([{ "action": "script.outer" }]),
+            "the script `script.area`: `light.turn_on` on a whole area",
+        ),
+        (
+            json!([{ "action": "script.kitchen" }]),
+            "needs devices: [\"r-kitchen\"]",
+        ),
+        (
+            json!([{ "action": "script.ring_a" }]),
+            "in a ring: script.ring_a → script.ring_b → script.ring_a",
+        ),
+        (json!([{ "action": "script.timer" }]), "its `restart` mode"),
+        (
+            json!([{ "action": "script.starts" }]),
+            "would wait for both",
+        ),
+        (
+            json!([start("script.slow"), { "stop": "done" }]),
+            "stop the script too",
+        ),
+        (json!([{ "action": "script.blueprint" }]), "blueprint"),
+        (
+            json!([{ "action": "script.nothing" }]),
+            "has no script `script.nothing`",
+        ),
+        (
+            json!([{ "action": "script.turn_off", "target": { "entity_id": "script.blink" } }]),
+            "cannot stop a run",
+        ),
+        (level(json!({})), "without `level`"),
+        (level(json!({ "level": "ten" })), "has to be a number"),
+        (
+            level(json!({ "level": 10, "speed": 2 })),
+            "`speed`, which is not one of",
+        ),
+        (
+            level(json!({ "level": "{{ 'ten' }}" })),
+            "has to be a number",
+        ),
+    ] {
+        let (flows, _) = import(&automation(), &on_motion(actions.clone()), &scripts, &[]);
+        let said = flows.expect_err("refused").join("; ");
+        assert!(said.contains(why), "{actions}: {said}");
+    }
+    // In a part switched off, it isn't run.
+    let (flows, _) = import(
+        &automation(),
+        &on_motion(json!([{ "action": "script.area", "enabled": false }, light("light.toggle")])),
+        &scripts,
+        &[],
+    );
+    assert_eq!(flows.expect("a flow").len(), 1);
+    // The Home Assistant extension from before it listed scripts.
+    let said = bring(on_motion(json!([{ "action": "script.blink" }]))).expect_err("refused");
+    assert!(
+        said[0].contains("update the Home Assistant extension"),
+        "{said:?}"
+    );
+}
+
+/// A flow that runs a script can be replayed over the last day before it is switched on, with
+/// what only the script reads.
+#[test]
+fn an_automation_with_a_script_replays_a_day() {
+    let scripts = json!({ "if_dark": { "sequence": [
+        { "condition": "numeric_state", "entity_id": "sensor.hall_lux", "below": 30 },
+        light("light.turn_on"),
+    ] } });
+    let (flows, _) = import(
+        &automation(),
+        &on_motion(json!([{ "action": "script.if_dark" }])),
+        &scripts,
+        &[],
+    );
+    let flows = flows.expect("flows");
+    assert!(
+        irori_flows::validate::watched(&flows[0], &registry())
+            .iter()
+            .any(|id| id.as_str() == "sensor.hall_lux")
+    );
+    let state = |id: &str, kind: Value, at: &str| -> irori_types::EntityState {
+        serde_json::from_value(json!({
+            "entity_id": id, "state": kind, "availability": "available", "attributes": {},
+            "last_changed": at, "last_updated": at, "last_reported": at,
+            "context": { "id": "01J8Z0000000000000000000AB", "origin": { "type": "system" } },
+        }))
+        .expect("a state")
+    };
+    let motion = |on: bool, at: &str| {
+        state(
+            "binary_sensor.hall_motion",
+            json!({ "kind": "binary_sensor", "on": on }),
+            at,
+        )
+    };
+    let lux = |value: f64, at: &str| {
+        state(
+            "sensor.hall_lux",
+            json!({ "kind": "sensor", "value": value }),
+            at,
+        )
+    };
+    let history = BTreeMap::from([
+        (
+            "binary_sensor.hall_motion".parse().expect("an id"),
+            vec![
+                motion(false, "2026-09-29T00:00:00Z"),
+                motion(true, "2026-09-29T12:00:00Z"),
+                motion(false, "2026-09-29T12:01:00Z"),
+                motion(true, "2026-09-29T21:00:00Z"),
+            ],
+        ),
+        (
+            "sensor.hall_lux".parse().expect("an id"),
+            vec![
+                lux(400.0, "2026-09-29T00:00:00Z"),
+                lux(5.0, "2026-09-29T20:00:00Z"),
+            ],
+        ),
+    ]);
+    let (runs, _) = irori_flows::sim::backtest_with(
+        &flows[1],
+        &history,
+        &[],
+        None,
+        "2026-09-29T23:00:00Z".parse().expect("a time"),
+        &flows[..1],
+    );
+    let sent: Vec<usize> = runs
+        .iter()
+        .map(|run| {
+            let mut sent = Vec::new();
+            calls(run, &mut sent);
+            sent.len()
+        })
+        .collect();
+    assert_eq!(sent, [0, 1], "dark only the second time");
 }

@@ -72,8 +72,9 @@ pub struct Flow {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<NodeId, Name>,
     /// The Home Assistant automation this flow was brought over from: its twin, which goes on
-    /// running in Home Assistant until the owner says otherwise. Absent for a flow made in
-    /// Irori. Not part of the version.
+    /// running in Home Assistant until the owner says otherwise. Or the script, which only runs
+    /// when something runs it, there as here. Absent for a flow made in Irori. Not part of the
+    /// version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_assistant: Option<HomeAssistantTwin>,
     /// Other flows may run this one from a `run` step, giving it these inputs. It then has one
@@ -240,7 +241,7 @@ impl<'de> Deserialize<'de> for Given {
     }
 }
 
-/// Which Home Assistant automation a flow was brought over from.
+/// Which Home Assistant automation or script a flow was brought over from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HomeAssistantTwin {
@@ -250,6 +251,23 @@ pub struct HomeAssistantTwin {
     /// The id Home Assistant keeps its setup under (its `id`), e.g. `1700000000001`.
     #[schemars(length(min = 1, max = 128))]
     pub id: String,
+}
+
+impl HomeAssistantTwin {
+    /// Whether it is an automation, which runs by itself in Home Assistant: turning its flow on
+    /// switches it off there. A script doesn't, so there is nothing to hand over.
+    pub fn is_automation(&self) -> bool {
+        self.entity_id.starts_with("automation.")
+    }
+}
+
+impl Flow {
+    /// The Home Assistant automation this flow takes over from when it is turned on.
+    pub fn automation_twin(&self) -> Option<&HomeAssistantTwin> {
+        self.home_assistant
+            .as_ref()
+            .filter(|twin| twin.is_automation())
+    }
 }
 
 fn yes() -> bool {

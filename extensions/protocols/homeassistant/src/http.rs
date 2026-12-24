@@ -1,13 +1,14 @@
 //! One plain `GET` to Home Assistant's HTTP API, for what its WebSocket API doesn't carry: a
 //! camera's picture (`/api/camera_proxy/<entity_id>`), its live stream (`/api/hls/…`), and an
-//! automation's setup (`/api/config/automation/config/<id>`).
+//! automation's or a script's setup (`/api/config/automation/config/<id>`,
+//! `/api/config/script/config/<key>`).
 //!
 //! A few lines of HTTP/1.1 over a connection from `transport.rs` (TCP, or TLS with its certificate
 //! checked) rather than a client library in the binary: one request per connection, the token in
 //! `Authorization`, the answer read up to a limit, within a time limit.
 //!
 //! **Only reads** (rule 5 of milestone 11): the request is always a `GET`, and only to an address
-//! under [`READ_PATHS`]. A `POST` to the same automation address would change it; there is no way
+//! under [`READ_PATHS`]. A `POST` to the same setup address would change it; there is no way
 //! to send one.
 
 use std::time::Duration;
@@ -29,6 +30,7 @@ pub const READ_PATHS: &[&str] = &[
     "/api/image_proxy/",
     "/api/hls/",
     "/api/config/automation/config/",
+    "/api/config/script/config/",
 ];
 
 /// Whether `path` is one this extension may read: under [`READ_PATHS`], one path with nothing
@@ -325,6 +327,7 @@ mod tests {
             "/api/hls/abc/master_playlist.m3u8",
             "/api/hls/abc/playlist.m3u8?_HLS_msn=3",
             "/api/config/automation/config/1700000000000",
+            "/api/config/script/config/announce",
         ] {
             assert!(readable(path), "{path}");
         }
@@ -336,7 +339,9 @@ mod tests {
             "/api/config/automation/config/x%2F..%2Fy",
             "/api/config/automation/config/a b",
             "/api/config/automation/config/a\r\nX: y",
-            "/api/config/script/config/x",
+            "/api/config/script/config",
+            "/api/config/script/config/../../services/light/turn_on",
+            "/api/config/scene/config/x",
             "/api/events/x",
             "/",
         ] {

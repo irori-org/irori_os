@@ -73,7 +73,7 @@ same file the canvas saves (rules.md D18).
 | `layout` | map of node id → `[x, y]` | no | `{}` | Canvas position, finite numbers. Not part of the version |
 | `groups` | map of node id → `Name` | no | `{}` | Names given to the canvas's branch backgrounds, by the node each starts at (a branch by its first trigger, a part of one by its first node). Not part of the version |
 | `callable` | `{ inputs? }` | no | | Other flows may run this one from a `run` step (§2.2.2). `inputs`: map of name (`ObjectId` slug, not `round`) → `"text"`, `"number"` or `"bool"`, or `{ "type": …, "default": … }` for one a caller may leave out; at most 16. Such a flow has one `called` trigger. Part of the version |
-| `home_assistant` | `{ entity_id, id }` | no | | The Home Assistant automation the flow was brought over from: its twin (§8). Home Assistant goes on running it while the flow is off; turning the flow on switches it off there. Set only by bringing one over; a save keeps what the saved flow had, whatever the page sends, and so does `enabled` for such a flow: it's turned on only by `flows.enable` with `hand_over`. Absent for a flow made in Irori. Not part of the version |
+| `home_assistant` | `{ entity_id, id }` | no | | The Home Assistant automation or script the flow was brought over from (§8). An automation is its twin: Home Assistant goes on running it while the flow is off; turning the flow on switches it off there. Set only by bringing one over; a save keeps what the saved flow had, whatever the page sends, and so does `enabled` for a flow with a twin: it's turned on only by `flows.enable` with `hand_over`. A flow made from a script (`script.…`) has no twin to switch off, so it turns on and off like any other. Absent for a flow made in Irori. Not part of the version |
 
 Unknown fields are rejected everywhere.
 
@@ -513,11 +513,11 @@ says what it is about, and a test fails for one that does not. The assistant cal
 | `clock.holds` | `conditions`: `time` and `sun` conditions | For each, whether it holds right now (`holds`), or `why` that can't be told (no time zone, no location, no sunset at home today, or a window that isn't well formed). With the home's `time_zone`, `location`, `now` and today's `sun`, as `clock.next`. Read-only. It is what colours a window's dot on the canvas, so the dot and a run read the same clock |
 | `live` | `id`, `after?` | What the canvas plays while the flow is open: runs finished and near-misses since `after` (none without it; at most 5 each, oldest first), the triggers holding a `for` and when they'd fire, and `now` to ask with next time |
 | `tests.get` / `tests.save` | `id`, `settings` | How the page last set up a test of this flow (up to 16 KB, kept as given), so it runs again the same way. Deleted with the flow |
-| `home_assistant.automations` | — | Owner only, and only in a home with Home Assistant: its extension answered when last looked for (about every 30 seconds, without asking Home Assistant), or its devices are in the home. Its devices needn't be added first. Home Assistant's own automations, read through the Home Assistant extension ([protocols.md](protocols.md) §5.5): each `entity_id`, `name`, `on` (in Home Assistant), `readable` (whether Home Assistant keeps a setup of it to read; one written in YAML without an `id` has none), and `flow` when one was brought over from it; and `switched_off`, what Irori switched off there (each `entity_id`, `name`, `flow` while its flow is on, and `waiting` while it's waiting to be switched back on). Read beside the engine's loop, so flows keep running meanwhile. Reading changes nothing; a twin on the list whose flow is off or gone is asked back |
+| `home_assistant.automations` | — | Owner only, and only in a home with Home Assistant: its extension answered when last looked for (about every 30 seconds, without asking Home Assistant), or its devices are in the home. Its devices needn't be added first. Home Assistant's own automations, read through the Home Assistant extension ([protocols.md](protocols.md) §5.5): each `entity_id`, `name`, `on` (in Home Assistant), `readable` (whether Home Assistant keeps a setup of it to read; one written in YAML without an `id` has none), and `flow` when one was brought over from it; its `scripts`, each said the same way (`on` while it runs; none with a Home Assistant extension from before 0.9.0); and `switched_off`, what Irori switched off there (each `entity_id`, `name`, `flow` while its flow is on, and `waiting` while it's waiting to be switched back on). Read beside the engine's loop, so flows keep running meanwhile. Reading changes nothing; a twin on the list whose flow is off or gone is asked back |
 | `home_assistant.restore` | `entity_id` | Owner only. Turns off every flow that is that automation's twin, then asks for the automation back on in Home Assistant. `{ turned_off, home_assistant_waiting? }` |
 | `home_assistant.forget` | `entity_id` | Owner only. Takes it off the Home Assistant extension's list without touching Home Assistant: for one the owner switched back on there themselves |
-| `home_assistant.check` | `entity_id` | Owner only, as above. Translates that automation as `home_assistant.bring_over` would, and writes nothing, in Irori or in Home Assistant. `{ entity_id, status, reasons, entities, flow? }`. `status`: `added` (a flow was brought over from it before, `flow`), `ready` (it would come over as it is), `needs_devices` (once the devices it uses are added), `waiting` (only devices and work under way in Irori are in the way: a script or a `repeat` waits for flows that call flows, #151), `refused` (a part can't be said as a flow yet, or the flow couldn't run in this home) or `unreadable` (no setup to read). Each of `reasons` is `{ why, waiting?, device? }`: `waiting` names what it waits for (`reusable_flows`, or `switch_as_light` for a light command to an entity Irori has as a switch, #153), `device` that it only needs a device added. Each of `entities` is one of Home Assistant's entities it names: `{ home_assistant, match, entity?, waiting? }`, `match` being `matched` (with the Irori `entity`), `needs_device`, `not_imported` or `waiting`. The page's **Check all** asks this of every automation in turn and reports how many stand each way, the reasons seen most often, and every entity they name, grouped as not imported, waiting for its device, waiting for planned support, and matched, each with how many automations use it |
-| `home_assistant.bring_over` | `entity_id` | Owner only, as above. Reads that automation's setup and translates it into a flow (below), switched off, with `home_assistant` set: `{ flow }`, or `{ flow, already: true }` when one was brought over before. When any part can't be said as a flow, or the flow couldn't run in this home, nothing is written: `{ untranslatable: [why, …] }`. When the only thing in the way is that devices it uses aren't added yet (found by the Home Assistant extension, and held), nothing is written either, and the answer says which: `{ needs_devices: { protocol: "homeassistant", entities: [unique_id, …] } }`. The page asks the shell to add them (`add_devices`, [automations.md](automations.md) §B4), which asks the owner, then asks again. "Add all" asks about every one's devices once. Nothing in Home Assistant changes: its automation keeps running |
+| `home_assistant.check` | `entity_id` | Owner only, as above. Translates that automation or script as `home_assistant.bring_over` would, and writes nothing, in Irori or in Home Assistant. `{ entity_id, status, reasons, entities, notes?, flow? }`. `status`: `added` (a flow was brought over from it before, `flow`), `ready` (it would come over as it is), `needs_devices` (once the devices it uses are added), `refused` (a part can't be said as a flow yet, or the flow couldn't run in this home) or `unreadable` (no setup to read). Each of `reasons` is `{ why, device? }`: `device` says that it only needs a device added. `notes` are what would work differently in the flow. Each of `entities` is one of Home Assistant's entities it names, those of the scripts it runs among them: `{ home_assistant, match, entity? }`, `match` being `matched` (with the Irori `entity`, or for a script the id of its flow), `needs_device` or `not_imported`. The page's **Check all** asks this of every automation and script in turn and reports how many stand each way, the reasons seen most often, and every entity they name, grouped as not imported, waiting for its device, and matched, each with how many use it |
+| `home_assistant.bring_over` | `entity_id` | Owner only, as above. Reads that automation's or script's setup and translates it into a flow (below), an automation's switched off, with `home_assistant` set: `{ flow, scripts?, notes? }`, or `{ flow, already: true }` when one was brought over before. The scripts it runs that aren't flows yet are brought over with it (`scripts`, their flows' ids): all of them are saved, or none. When any part can't be said as a flow, or the flow couldn't run in this home, nothing is written: `{ untranslatable: [why, …] }`. When the only thing in the way is that devices it uses aren't added yet (found by the Home Assistant extension, and held), nothing is written either, and the answer says which: `{ needs_devices: { protocol: "homeassistant", entities: [unique_id, …] } }`. The page asks the shell to add them (`add_devices`, [automations.md](automations.md) §B4), which asks the owner, then asks again. "Add all" asks about every one's devices once. Nothing in Home Assistant changes: its automation keeps running |
 
 **Handing an automation over** (issue #199). The one thing Irori changes in Home Assistant, by
 the owner's choice: when they turn on a flow brought over, after a warning that names the
@@ -562,63 +562,90 @@ would run differently from the whole one Home Assistant keeps running. What tran
   `time`, `sun`, `and`/`or`/`not`, and device conditions `is_on`/`is_off`. A `sun` condition with
   both `after` and `before` becomes both, as in Home Assistant (`after: sunset, before: sunrise`
   never holds there, so it doesn't here either), not one window over the night.
-- **Actions**, in order: a service call on named entities (`homeassistant.turn_on` and the like
-  take the entity's own kind), each entity its own call, with its settings checked as a flow's
-  are; `continue_on_error` wires a call's `error` port on too; device actions `turn_on`,
-  `turn_off` and `toggle`; `scene`; `delay`; a `condition` step; `stop`.
-  `choose` becomes a `switch` (each option a case, its conditions all of them; `default` after
-  `else`, or `else` straight on without one), `if` a `gate` (`then` after `yes`, `else` after
-  `no`, or `no` straight on), and the paths meet again at the step after (F4). `parallel`
-  starts every branch at once and waits for all of them at a `join` (`all`, with a 7-day
-  timeout whose port is not wired; a branch that splits meets itself at a `join` `first`
-  before it). A branch that ends the automation (a wait with `continue_on_timeout: false` that
-  times out, a call that fails) leaves the join to give up, so the run ends there once the other
-  branches are done, as in Home Assistant. A `condition` or `stop` inside a branch is refused, as whether the other
-  branches go on differs. `sequence` reads its steps in place. A `condition` step that does not
-  hold inside a `choose` option, an `if` branch or a `sequence` ends only those steps: its `no`
-  goes on to the step after the block. Elsewhere it ends the run. Variables with a fixed value
-  (a number, true or false, text), the automation's own and a `variables` step's, become `set`
-  steps, the automation's right after its triggers. One worked out by a template is refused
-  in a step and left out of the automation's own. A setting the import
+- **Actions**, in order: a service call on named entities (`homeassistant.turn_on` and the like take
+  the entity's own kind), each entity its own call, with its settings checked as a flow's are;
+  `continue_on_error` wires a call's `error` port on too; device actions `turn_on`, `turn_off` and
+  `toggle`; `scene`; `delay`; a `condition` step; `stop`. `choose` becomes a `switch` (each option a
+  case, its conditions all of them; `default` after `else`, or `else` straight on without one), `if`
+  a `gate` (`then` after `yes`, `else` after `no`, or `no` straight on), and the paths meet again at
+  the step after (F4). `parallel` starts every branch at once and waits for all of them at a `join`
+  (`all`, with a 7-day timeout whose port is not wired; a branch that splits meets itself at a
+  `join` `first` before it). A branch that ends the automation (a wait with `continue_on_timeout:
+  false` that times out, a call that fails) leaves the join to give up, so the run ends there once
+  the other branches are done, as in Home Assistant. A `condition` or `stop` inside a branch is
+  refused, as whether the other branches go on differs. `sequence` reads its steps in place. A
+  `condition` step that does not hold inside a `choose` option, an `if` branch or a `sequence` ends
+  only those steps: its `no` goes on to the step after the block. Elsewhere it ends the run.
+  Variables with a fixed value (a number, true or false, text), the automation's own and a
+  `variables` step's, become `set` steps, the automation's right after its triggers. One worked out
+  by a template is refused in a step and left out of the automation's own. A setting the import
   doesn't know beside an action (a device action's brightness, say) refuses the automation rather
-  than being left out; `data` and the older `data_template` are merged as Home Assistant does,
-  and one setting given in both is refused.
-- **Templates, a narrow part of them**: a template condition (written out, or as a text on its
-  own) becomes an `expr` condition, and a `wait_template` a `wait` on that expression (its
-  `timeout`, or 7 days without one; `continue_on_timeout: false` wires only `matched`). Only a
-  template that is one `{{ … }}` made of numbers, quoted text, `true`/`false`;
-  `states('…') | float` (as `num()`); `states('…')` compared with `==` to a state, and
-  `is_state('…', state or [states])` (each state as a state condition reads it: `on()`,
-  `num() ==` or `text() ==`; not for an `event` entity, whose state in Home Assistant is a
-  time); `now().hour` and `now().minute`; a variable set to a fixed value
-  (`var()`); `and`, `or`, `not`, comparisons, `+ - * /` and parentheses. Refused: a default for
-  an unavailable entity (`float(0)`) and `not`, `!=` or a comparison with true or false on what an entity
-  reports, since while it is unavailable Home Assistant's would hold and Irori's would not
+  than being left out; `data` and the older `data_template` are merged as Home Assistant does, and
+  one setting given in both is refused. A number a template works out in a call's settings
+  (`brightness_pct: "{{ level }}"`) becomes an expression. A light Home Assistant shows from a
+  switch only turns on and off, so a brightness or colour set on it, which does nothing there, is
+  left out with a note.
+- **`repeat`**, as steps that go round a circle (§2.3.1) in the same flow, so a `stop` inside ends
+  the whole run and variables carry on. A `set` starts the count (`repeat_1` to 0), another adds 1
+  as each round starts, the steps follow, and a `gate` sends the run back or on: `count` and
+  `until` are checked after a round, `while` before each. A `count` a template works out is kept
+  in a variable first (`times_1`) and checked before each round. `repeat.index` is that variable
+  and `repeat.first` whether it is 1. A `condition` step that does not hold ends only that round.
+  Refused: `for_each`; `parallel` inside, as a circle holds no `join`; and a `count` whose rounds
+  cannot fit in the 256 steps of one run (§9). When the number of rounds is not known beforehand,
+  a note says about how many fit; a run that reaches the limit ends with an error. An `until` that
+  cannot be worked out (its sensor is unavailable) goes round again here and ends the repeat in
+  Home Assistant.
+- **Scripts**, as callable flows (§2.2.1), on from the start, since nothing starts one but a flow
+  that runs it or a test. A script can be brought over on its own; those an automation runs, and
+  those they run, come over with it. One that is a flow already is run as that flow is, changes to
+  it included, with a note if it is off. Each of its `fields` is an input: a number or a boolean by
+  its selector or by how it is used, else text. The `default` of a field only fills in Home
+  Assistant's form and is not used when the script runs, so it is not used here either; an input's
+  default is the script's own variable of the same name, or the value of `| default(…)` where the
+  field is read, if every place says the same one. A field with neither must be given by the caller,
+  unless nothing reads it. `script.<name>` becomes a `run` step in line, which waits for the script
+  to end; `script.turn_on` a `run` step on a side path, as it does not wait. Its values are fixed
+  ones or numbers from a template. A script renamed in Home Assistant is found by its key. Refused:
+  scripts that run each other in a ring; a script made from a blueprint; `script.turn_off`,
+  `script.toggle` and `response_variable`; a value that is not one of the script's fields; a script
+  in `restart` or `queued` mode whose steps take time, as each call here is a run of its own; and
+  `script.turn_on` of a script that takes time where the caller would wait for it too (inside a
+  script) or would stop it (before a `stop`, or in `restart` mode). A `single` script called again
+  while it runs starts a second run here.
+- **Templates, a narrow part of them**: a template condition (written out, or as a text on its own)
+  becomes an `expr` condition, and a `wait_template` a `wait` on that expression (its `timeout`, or
+  7 days without one; `continue_on_timeout: false` wires only `matched`). Only a template that is
+  one `{{ … }}` made of numbers, quoted text, `true`/`false`; `states('…') | float` (as `num()`);
+  `states('…')` compared with `==` to a state, and `is_state('…', state or [states])` (each state as
+  a state condition reads it: `on()`, `num() ==` or `text() ==`; not for an `event` entity, whose
+  state in Home Assistant is a time); `now().hour` and `now().minute`; a variable set to a fixed
+  value (`var()`); `and`, `or`, `not`, comparisons, `+ - * /` and parentheses. Refused: a default
+  for an unavailable entity (`float(0)`) and `not`, `!=` or a comparison with true or false on what
+  an entity reports, since while it is unavailable Home Assistant's would hold and Irori's would not
   (rules.md K5); `or` after an entity's number, since while it is unavailable Home Assistant's
-  template fails and Irori's would go on to the other side; `/` by anything but a number other
-  than 0; `int`, which
-  drops the fraction; `trigger.*`, `states.x.y`, `{% … %}`, other functions and filters. A
-  template trigger, and a template anywhere else (a service call's settings, say), is still
+  template fails and Irori's would go on to the other side; `/` by anything but a number other than
+  0; `int`, which drops the fraction, but in a `repeat`'s `count`; `trigger.*`, `states.x.y`, `{% …
+  %}`, other functions and filters. In a script, a field on its own, or with `| default(…)` and a
+  fixed value. A template trigger, and a template anywhere else but the numbers above, is still
   refused.
 - **Its mode**: `single`, `restart`, and `queued`/`parallel` up to 32.
-- Both questions to Home Assistant together have 25 seconds, and nothing is saved later than 28
-  seconds after the page asked: the page waits 30, so a flow isn't made after the page was told it
-  wasn't.
+- All the questions to Home Assistant for one of them, its scripts included, have 25 seconds, and
+  nothing is saved later than 28 seconds after the page asked: the page waits 30, so a flow isn't
+  made after the page was told it wasn't.
 - `not_home` is refused: it means outside every one of Home Assistant's zones, and Irori only
   knows home or away, so it would match more. `home` comes over.
 - Entities are found through what the Home Assistant extension brought over. One it didn't bring
   is said as such. One whose device isn't added yet is said as such when something else is in the
   way too; when it's all that is, the answer is `needs_devices` (above).
 
-Not yet: automations made from a blueprint, templates beyond the part above, `wait_for_trigger`,
-events on Home Assistant's event bus (`event` triggers), calls on a whole area or device, triggers and conditions on attributes (but a button's
-`event_type`), and a
-state condition's `for`. Scripts and `repeat` wait for flows that call flows (#151), and a
-light command (`light.turn_on` and the like) to an entity Irori has as a switch waits for a switch
-to be given the light kind (#153): a check says `waiting`, not `refused`. Parts switched off in Home Assistant are left out, as they do nothing
-there either; one whose `enabled` is a template is refused. When a part can't come over, the
-steps inside it (both branches of an `if`, every option of a `choose`, the body of a `repeat`) are
-still read, so that a check names every reason and entity.
+Not yet: automations and scripts made from a blueprint, `repeat` over a list (`for_each`), templates
+beyond the part above, `wait_for_trigger`, events on Home Assistant's event bus (`event` triggers),
+calls on a whole area or device, triggers and conditions on attributes (but a button's
+`event_type`), and a state condition's `for`. Parts switched off in Home Assistant are left out, as
+they do nothing there either; one whose `enabled` is a template is refused. When a part can't come
+over, the steps inside it (both branches of an `if`, every option of a `choose`, the body of a
+`repeat`) are still read, so that a check names every reason and entity.
 
 ---
 

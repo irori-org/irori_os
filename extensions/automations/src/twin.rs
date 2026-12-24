@@ -34,10 +34,11 @@ pub fn takes(service: &Service, request: &AppRequest) -> bool {
         && twin(service, &request.params).is_some()
 }
 
-/// The flow a question names, and its twin.
+/// The flow a question names, and its twin: only an automation is one, as a script does not
+/// run by itself.
 fn twin(service: &Service, params: &Value) -> Option<(RuleId, HomeAssistantTwin)> {
     let id = RuleId::try_from(params["id"].as_str()?).ok()?;
-    let twin = service.store.flow(&id)?.home_assistant.clone()?;
+    let twin = service.store.flow(&id)?.automation_twin()?.clone();
     Some((id, twin))
 }
 

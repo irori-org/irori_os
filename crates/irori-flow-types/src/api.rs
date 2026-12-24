@@ -77,14 +77,24 @@ pub struct FlowSummary {
     /// Nodes by kind, for the row's little picture.
     pub triggers: usize,
     pub nodes: usize,
-    /// The Home Assistant automation it was brought over from, by its `entity_id`: its twin,
-    /// which Home Assistant goes on running. Absent for a flow made in Irori.
+    /// The Home Assistant automation or script it was brought over from, by its `entity_id`: its
+    /// twin, which stays in Home Assistant. Absent for a flow made in Irori.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_assistant: Option<String>,
     /// What it takes when another flow runs it; absent for a flow that isn't callable. The
     /// editor offers these to a `run` step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callable: Option<crate::Callable>,
+}
+
+impl FlowSummary {
+    /// The Home Assistant automation the flow takes over from when it is turned on: none for
+    /// one brought over from a script, which nothing but a flow that runs it starts.
+    pub fn automation_twin(&self) -> Option<&String> {
+        self.home_assistant
+            .as_ref()
+            .filter(|twin| twin.starts_with("automation."))
+    }
 }
 
 /// A run in a list: enough to pick it.

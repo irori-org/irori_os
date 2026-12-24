@@ -104,19 +104,24 @@ Irori doesn't yet warn that a flow and a Home Assistant automation act on the sa
 ## Bringing an automation over
 
 On the Automations page, **+ Add from Home Assistant** opens a window listing Home Assistant's
-own automations, each with **Add**, and **Add all**. It's there as soon as this extension is
+own automations and scripts, each with **Add**, and **Add all**. It's there as soon as this extension is
 installed, before any of its devices are added. Adding one makes it an Irori flow, **switched
 off**, that remembers which Home Assistant automation it came from (its twin). Home Assistant
 keeps running its own, and adding one changes nothing in Home Assistant. If it uses devices this
 extension found that aren't in your home yet, Irori names them in its own window first and adds
 them only if you say yes. The flows are then listed in two: **Run by Irori** and **Run by Home
-Assistant**, each with a button to move them all. When an automation uses something a flow can't do yet (a template, a
-`choose`, a call on a whole area…), nothing is brought over and every such part is listed. Only
-the home's owner can do this. What translates is in `docs/specs/flows.md` §8.
+Assistant**, each with a button to move them all. When an automation uses something a flow
+can't do yet (a template trigger, a call on a whole area…), nothing is brought over and every such part is listed. Only the
+home's owner can do this. What translates is in `docs/specs/flows.md` §8.
+
+A script becomes a flow that other flows run, with its fields as inputs. The scripts an automation
+runs are added with it. Such a flow is on, but does nothing until another flow runs it; the script
+in Home Assistant is not changed, and Home Assistant's own automations go on running it.
 
 This extension answers the Automations extension, and nobody else (its manifest's `answers`). It
-reads two things for it: the automations, from `get_states`, and one automation's setup, from Home
-Assistant's REST API (`GET /api/config/automation/config/<id>`). An automation written in YAML
+reads two things for it: the automations and scripts, from `get_states` and the entity registry,
+and the setup of one, from Home Assistant's REST API
+(`GET /api/config/automation/config/<id>` and `GET /api/config/script/config/<key>`). An automation written in YAML
 without an `id` has no setup there to read, and is listed as such.
 
 ### Turning the flow on switches its twin off
