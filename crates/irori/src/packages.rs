@@ -83,6 +83,10 @@ pub fn official_icon(id: &ExtensionId) -> Option<&'static str> {
         "matter" => include_str!("../../../extensions/protocols/matter/icon.svg"),
         "switchbot" => include_str!("../../../extensions/protocols/switchbot/icon.svg"),
         "petkit" => include_str!("../../../extensions/protocols/petkit/icon.svg"),
+        "met_no" => include_str!("../../../extensions/protocols/met_no/icon.svg"),
+        "forecast_solar" => {
+            include_str!("../../../extensions/protocols/forecast_solar/icon.svg")
+        }
         "ical" => include_str!("../../../extensions/protocols/ical/icon.svg"),
         "homeassistant" => include_str!("../../../extensions/protocols/homeassistant/icon.svg"),
         "automations" => include_str!("../../../extensions/automations/icon.svg"),

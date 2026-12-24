@@ -209,6 +209,7 @@ pub fn handed_over(
             return;
         }
     };
+    service.automations_there.switched_off(&entity_id);
     let turned_on = service.store.flow(&id).cloned().map(|mut flow| {
         flow.enabled = true;
         flow

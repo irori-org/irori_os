@@ -226,6 +226,24 @@ impl Home {
         self.found.get(device).map(|found| found.protocol.clone())
     }
 
+    /// What `protocol` last said an entity of its is, whether or not it's in the home.
+    pub fn described(
+        &self,
+        protocol: &ProtocolId,
+        unique_id: &UniqueId,
+    ) -> Option<&irori_types::Capabilities> {
+        self.entity_id(protocol, unique_id)
+            .and_then(|id| self.entities.get(id))
+            .map(|entity| &entity.capabilities)
+            .or_else(|| {
+                self.found
+                    .values()
+                    .filter(|found| found.protocol == *protocol)
+                    .find_map(|found| found.entities.get(unique_id))
+                    .map(|(_, description)| &description.capabilities)
+            })
+    }
+
     /// Whether two devices are one piece of hardware reached by two extensions, as their
     /// connections, addresses and serial numbers say (`identity`), in the home or not.
     pub fn same_hardware(&self, one: &DeviceId, other: &DeviceId) -> bool {
@@ -337,6 +355,44 @@ impl Home {
             .into_iter()
             .filter(|device| ids.contains(&device.id))
             .collect()
+    }
+
+    /// Every entity of a device that is a second way to another one: what its protocol calls it,
+    /// and the device it is the same hardware as. A copy another extension reaches too, in the
+    /// home or left out of it, or a device that was handed over. Empty in a home without either,
+    /// which is found out without looking at a device.
+    pub fn copies(&self) -> Vec<(ProtocolId, UniqueId, DeviceId)> {
+        if self.identities.is_none() && self.settings.handovers.is_empty() {
+            return Vec::new();
+        }
+        let copy_of = |id: &DeviceId| match self.settings.handovers.get(id) {
+            Some(handover) => Some(handover.to.clone()),
+            None => self.identities.as_ref()?.duplicate_of(id),
+        };
+        let of: HashMap<&DeviceId, DeviceId> = self
+            .devices
+            .keys()
+            .chain(self.found.keys())
+            .filter_map(|id| Some((id, copy_of(id)?)))
+            .collect();
+        let in_home = self.entities.values().filter_map(|entity| {
+            let to = of.get(entity.device_id.as_ref()?)?;
+            Some((
+                entity.protocol.clone(),
+                entity.unique_id.clone(),
+                to.clone(),
+            ))
+        });
+        let found = self.found.iter().flat_map(|(id, found)| {
+            let to = of.get(id);
+            found.entities.keys().filter_map(move |unique| {
+                Some((found.protocol.clone(), unique.clone(), to?.clone()))
+            })
+        });
+        let mut copies: Vec<_> = in_home.chain(found).collect();
+        copies.sort();
+        copies.dedup();
+        copies
     }
 
     /// Takes a device out of the home, keeping what its protocol said so it can be added again.
@@ -4469,6 +4525,59 @@ mod tests {
         );
         assert_eq!(home.devices[&ha].duplicate_of.as_ref(), Some(&native));
         assert!(home.held_devices().is_empty());
+    }
+
+    /// Which of a bridge's entities belong to a device Irori reaches itself, whether the copy
+    /// was left out of the home or handed over: what an engine warns about a flow by (#224).
+    #[test]
+    fn the_entities_of_a_copy_say_which_device_they_are() {
+        let bridge = ext("homeassistant");
+        let native = id_of("esphome", "AA:BB:CC:DD:EE:FF");
+        let of =
+            |unique: &str, device: &DeviceId| vec![(bridge.clone(), uid(unique), device.clone())];
+        let relay = || entity("ha-relay", None, Some("ha1"), dimmable());
+        let mut home = Home::default();
+        home.settle(asking(&[]));
+        home.describe_device(&ext("esphome"), device("AA:BB:CC:DD:EE:FF", "Plug"))
+            .expect("native");
+        assert!(home.copies().is_empty());
+        home.describe_device(
+            &bridge,
+            bridged("ha1", &[(irori_types::ConnectionKind::Mac, "aabbccddeeff")]),
+        )
+        .expect("bridged");
+        home.describe_device(&bridge, bridged("ha2", &[]))
+            .expect("another");
+        home.describe_entity(&bridge, ALL, relay(), &stamp(1))
+            .expect("its relay");
+        home.describe_entity(
+            &bridge,
+            ALL,
+            entity("ha-other", None, Some("ha2"), dimmable()),
+            &stamp(1),
+        )
+        .expect("another's");
+        assert_eq!(home.copies(), of("ha-relay", &native));
+
+        // Handed over: said by the handover, though nothing identifies them as one.
+        let mut home = Home::default();
+        let mut settings = asking(&[]);
+        settings.handovers.insert(
+            id_of("homeassistant", "ha1"),
+            irori_types::Handover {
+                to: native.clone(),
+                entities: BTreeMap::new(),
+                at: stamp(0).now,
+                since: None,
+                unique_ids: BTreeMap::new(),
+            },
+        );
+        home.settle(settings);
+        home.describe_device(&bridge, bridged("ha1", &[]))
+            .expect("bridged");
+        home.describe_entity(&bridge, ALL, relay(), &stamp(1))
+            .expect("its relay");
+        assert_eq!(home.copies(), of("ha-relay", &native));
     }
 
     /// Once the native device is gone the bridged one is the only way to it, and is offered

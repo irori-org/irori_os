@@ -1007,6 +1007,11 @@ took over keeps everything it had, and so does its history:
   summaries both, in place of what those recorded meanwhile.
 - What the bridge lends of them is read before it goes, as far back as Irori ever asks (a week of
   changes, a year of hourly summaries), and kept as Irori's own from before its record begins.
+  Hourly summaries the owner imported before ([api.md](api.md)) go back further, and are part of
+  what the first point keeps, unless the device was handed over, handed back and handed over
+  again. Then the first point starts at `since`, and what was imported before that stays under the
+  entity that stepped aside, where nothing shows it. To keep it, import again for the entity that
+  took over, before uninstalling.
 
 So their charts look as they did before the uninstall. Nothing can be handed back after that.
 

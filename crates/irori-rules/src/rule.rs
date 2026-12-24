@@ -1111,18 +1111,18 @@ impl CompactDuration {
     }
 }
 
-impl TryFrom<&str> for CompactDuration {
-    type Error = InvariantError;
-    fn try_from(text: &str) -> Result<Self, InvariantError> {
+impl std::str::FromStr for CompactDuration {
+    type Err = InvariantError;
+    fn from_str(text: &str) -> Result<Self, InvariantError> {
         parse_millis(text)?;
         Ok(Self(text.to_owned()))
     }
 }
 
-impl std::str::FromStr for CompactDuration {
-    type Err = InvariantError;
-    fn from_str(text: &str) -> Result<Self, InvariantError> {
-        Self::try_from(text)
+impl TryFrom<&str> for CompactDuration {
+    type Error = InvariantError;
+    fn try_from(text: &str) -> Result<Self, InvariantError> {
+        text.parse()
     }
 }
 
@@ -1421,19 +1421,19 @@ impl JsonSchema for ExprString {
     }
 }
 
-impl TryFrom<&str> for ExprString {
-    type Error = InvariantError;
-    fn try_from(text: &str) -> Result<Self, InvariantError> {
+impl std::str::FromStr for ExprString {
+    type Err = InvariantError;
+    fn from_str(text: &str) -> Result<Self, InvariantError> {
         let expr = Self(text.to_owned());
         expr.validate()?;
         Ok(expr)
     }
 }
 
-impl std::str::FromStr for ExprString {
-    type Err = InvariantError;
-    fn from_str(text: &str) -> Result<Self, InvariantError> {
-        Self::try_from(text)
+impl TryFrom<&str> for ExprString {
+    type Error = InvariantError;
+    fn try_from(text: &str) -> Result<Self, InvariantError> {
+        text.parse()
     }
 }
 

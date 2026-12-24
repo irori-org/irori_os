@@ -97,6 +97,14 @@ fn extension_config_schemas() -> Vec<(&'static str, schemars::Schema)> {
             schemars::schema_for!(irori_protocol_petkit::settings::Settings),
         ),
         (
+            "extensions/protocols/met_no",
+            schemars::schema_for!(irori_protocol_met_no::settings::Settings),
+        ),
+        (
+            "extensions/protocols/forecast_solar",
+            schemars::schema_for!(irori_protocol_forecast_solar::settings::Settings),
+        ),
+        (
             "extensions/protocols/ical",
             schemars::schema_for!(irori_protocol_ical::settings::Settings),
         ),

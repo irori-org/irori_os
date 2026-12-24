@@ -168,6 +168,14 @@ impl std::str::FromStr for TimeZoneName {
     }
 }
 
+impl TryFrom<&str> for TimeZoneName {
+    type Error = InvariantError;
+
+    fn try_from(text: &str) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
 impl JsonSchema for TimeZoneName {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "TimeZoneName".into()
@@ -213,7 +221,7 @@ mod tests {
             "America/Argentina/Buenos_Aires",
             "Etc/GMT+3",
         ] {
-            assert!(good.parse::<TimeZoneName>().is_ok(), "{good}");
+            assert!(TimeZoneName::try_from(good).is_ok(), "{good}");
         }
         for bad in [
             "",
@@ -222,7 +230,7 @@ mod tests {
             "Europe Brussels",
             "../etc/passwd",
         ] {
-            assert!(bad.parse::<TimeZoneName>().is_err(), "{bad}");
+            assert!(TimeZoneName::try_from(bad).is_err(), "{bad}");
         }
     }
 }

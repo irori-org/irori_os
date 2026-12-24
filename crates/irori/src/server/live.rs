@@ -577,7 +577,8 @@ pub async fn camera(
     if state.0.core.seen(&reach).state(&id).is_none() {
         return refused(StatusCode::NOT_FOUND, format!("there is no camera `{id}`"));
     }
-    let live = state.0.core.seen(&reach).entity(&id).is_some_and(|entity| {
+    // whole-home: a camera this person sees, checked just above
+    let live = state.0.core.entity(&id).is_some_and(|entity| {
         matches!(
             &entity.capabilities,
             irori_types::Capabilities::Camera(camera)
@@ -729,7 +730,8 @@ pub async fn talk(
     if state.0.core.seen(&reach).state(&id).is_none() {
         return refused(StatusCode::NOT_FOUND, format!("there is no camera `{id}`"));
     }
-    let speaks = state.0.core.seen(&reach).entity(&id).is_some_and(|entity| {
+    // whole-home: a camera this person sees, checked just above
+    let speaks = state.0.core.entity(&id).is_some_and(|entity| {
         matches!(
             &entity.capabilities,
             irori_types::Capabilities::Camera(camera) if camera.talk

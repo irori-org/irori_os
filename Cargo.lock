@@ -2074,6 +2074,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "irori-forecast"
+version = "0.0.0"
+dependencies = [
+ "irori-protocol",
+ "irori-types",
+ "jiff",
+]
+
+[[package]]
 name = "irori-ha-discovery"
 version = "0.0.0"
 dependencies = [
@@ -2223,6 +2232,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "irori-protocol-forecast-solar"
+version = "0.0.0"
+dependencies = [
+ "irori-cloud",
+ "irori-forecast",
+ "irori-protocol",
+ "irori-types",
+ "jiff",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "irori-protocol-homeassistant"
 version = "0.0.0"
 dependencies = [
@@ -2280,6 +2306,23 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.29.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "irori-protocol-met-no"
+version = "0.0.0"
+dependencies = [
+ "irori-cloud",
+ "irori-forecast",
+ "irori-protocol",
+ "irori-types",
+ "jiff",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
  "tracing",
  "tracing-subscriber",
 ]
@@ -5533,9 +5576,11 @@ dependencies = [
  "irori-protocol-bambu",
  "irori-protocol-cast",
  "irori-protocol-echonet",
+ "irori-protocol-forecast-solar",
  "irori-protocol-homeassistant",
  "irori-protocol-ical",
  "irori-protocol-matter",
+ "irori-protocol-met-no",
  "irori-protocol-mqtt",
  "irori-protocol-onvif",
  "irori-protocol-petkit",
