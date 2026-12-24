@@ -65,7 +65,9 @@ class MainActivity : ComponentActivity() {
     private var place: Place? = null
     private var path = "/"
     private var loading = false
-    private var insideFailed = false
+
+    /** What was at the home address when the page last failed to load from there. */
+    private var insideFailure: Answer? = null
     private var outsideFailed = false
     private var forgetHistory = false
 
@@ -177,7 +179,7 @@ class MainActivity : ComponentActivity() {
 
     /** Finds an address that answers, and opens the page there. */
     private fun connect() {
-        insideFailed = false
+        insideFailure = null
         outsideFailed = false
         find()
     }
@@ -189,8 +191,8 @@ class MainActivity : ComponentActivity() {
         web.stopLoading()
         showProgress()
         val inside = home.inside
-        if (inside == null || insideFailed) {
-            go(choose(home, null, outsideFailed))
+        if (inside == null || insideFailure != null) {
+            go(choose(home, insideFailure, outsideFailed))
             return
         }
         prober.execute {
@@ -221,11 +223,11 @@ class MainActivity : ComponentActivity() {
         web.loadUrl(address.origin + path)
     }
 
-    /** The page did not load from where it was opened. */
-    private fun loadFailed() {
+    /** The page did not load from where it was opened, because of [why]. */
+    private fun loadFailed(why: Answer) {
         if (!loading) return
         when (place) {
-            Place.INSIDE -> insideFailed = true
+            Place.INSIDE -> insideFailure = why
             Place.OUTSIDE -> outsideFailed = true
             null -> return
         }
@@ -261,7 +263,7 @@ class MainActivity : ComponentActivity() {
                 if (better != place) {
                     rememberPath()
                     attempt++
-                    insideFailed = false
+                    insideFailure = null
                     outsideFailed = false
                     showProgress()
                     open(better)
@@ -359,7 +361,11 @@ class MainActivity : ComponentActivity() {
                 handler.proceed()
             } else {
                 handler.cancel()
-                if (home.placeOf(error.url) == place) loadFailed()
+                // Only the page itself: a picture or a live update that is refused is not a
+                // reason to leave a page that is already there.
+                if (loading || samePage(error.url, view.url)) {
+                    failed(error.url, Answer.Stranger(shown.orEmpty()))
+                }
             }
         }
 
@@ -368,7 +374,7 @@ class MainActivity : ComponentActivity() {
             request: WebResourceRequest,
             error: WebResourceError,
         ) {
-            if (request.isForMainFrame) failed(request)
+            if (request.isForMainFrame) failed(request.url.toString())
         }
 
         override fun onReceivedHttpError(
@@ -376,23 +382,27 @@ class MainActivity : ComponentActivity() {
             request: WebResourceRequest,
             response: WebResourceResponse,
         ) {
-            if (request.isForMainFrame && meansUnreachable(response.statusCode)) failed(request)
-        }
-
-        /** Only for the load in progress: a late error from an address already left is old news. */
-        private fun failed(request: WebResourceRequest) {
-            val from = home.placeOf(request.url.toString())
-            if (from != null && from == place) {
-                if (!loading) {
-                    // The page was reloaded by itself, for example after a restart of Irori.
-                    path = Address.pathOf(request.url.toString())
-                    insideFailed = false
-                    outsideFailed = false
-                    loading = true
-                }
-                loadFailed()
+            if (request.isForMainFrame && meansUnreachable(response.statusCode)) {
+                failed(request.url.toString())
             }
         }
+
+        /** The page at [url] did not load. An address already left is old news. */
+        private fun failed(url: String, why: Answer = Answer.Nobody) {
+            val from = home.placeOf(url)
+            if (from == null || from != place) return
+            if (!loading) {
+                // The page loaded itself again, for example after a restart of Irori.
+                path = Address.pathOf(url)
+                insideFailure = null
+                outsideFailed = false
+                loading = true
+            }
+            loadFailed(why)
+        }
+
+        private fun samePage(one: String?, other: String?) =
+            one != null && one.substringBefore('#') == other?.substringBefore('#')
 
         override fun onPageFinished(view: WebView, url: String) {
             if (!loading) return

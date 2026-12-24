@@ -124,8 +124,8 @@ class SetupActivity : ComponentActivity() {
     }
 
     private fun keep(home: Home) {
-        val moved = (before.inside != null && before.inside != home.inside) ||
-            (before.pin != null && before.pin != home.pin) ||
+        val moved = (before.inside != null &&
+            (before.inside != home.inside || before.pin != home.pin)) ||
             (before.outside != null && before.outside != home.outside)
         // A sign-in must not reach whoever has an old address, or is behind a new certificate.
         if (moved) CookieManager.getInstance().run {
