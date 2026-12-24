@@ -513,186 +513,6 @@ async fn next_outgoing(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::http::HeaderValue;
-    use irori_types::{Availability, EntityId, EntityState};
-
-    fn state() -> EntityState {
-        serde_json::from_value(serde_json::json!({
-            "entity_id": "light.hall",
-            "availability": "available",
-            "state": { "kind": "light", "on": true },
-            "last_changed": "2026-01-01T00:00:00Z",
-            "last_updated": "2026-01-01T00:00:00Z",
-            "last_reported": "2026-01-01T00:00:00Z",
-            "context": {
-                "id": "01K5B2Q9A1B2C3D4E5F6G7H8J9",
-                "origin": { "type": "system" }
-            }
-        }))
-        .expect("a valid state")
-    }
-
-    #[test]
-    fn a_camera_page_asks_for_low_or_high_and_says_what_it_plays() {
-        use irori_types::LiveQuality;
-        assert_eq!(asked_quality(None), Ok(LiveQuality::Low));
-        assert_eq!(asked_quality(Some("quality=high")), Ok(LiveQuality::High));
-        assert_eq!(asked_quality(Some("x=1&quality=low")), Ok(LiveQuality::Low));
-        assert!(asked_quality(Some("quality=huge")).is_err());
-        let watching: Watching =
-            serde_json::from_str(r#"{"accepts":["avc1","mp4a"]}"#).expect("what it plays");
-        assert_eq!(watching.accepts, ["avc1", "mp4a"]);
-        assert!(
-            serde_json::from_str::<Watching>(r#"{"accepts":[],"more":1}"#).is_err(),
-            "nothing else"
-        );
-    }
-
-    #[test]
-    fn a_state_change_names_the_entity_and_anything_else_is_a_nudge() {
-        let whole = irori_core::Reach::Whole;
-        let entity_id = EntityId::try_from("light.hall").expect("valid");
-        let state_frame = frame(
-            Event::StateChanged {
-                entity_id: entity_id.clone(),
-                old_state: None,
-                new_state: Box::new(state()),
-            },
-            &whole,
-        );
-        assert!(matches!(
-            state_frame,
-            Some(LiveMessage::State { entity_id: id, state })
-                if id == entity_id && state.availability == Availability::Available
-        ));
-        assert_eq!(
-            frame(Event::SettingsChanged, &whole),
-            Some(LiveMessage::Changed)
-        );
-        assert_eq!(
-            frame(Event::FoundChanged, &whole),
-            Some(LiveMessage::Changed)
-        );
-    }
-
-    /// A person with only some rooms is told of what is in them and that the home changed
-    /// shape, and of nothing the owner's extensions are doing.
-    #[test]
-    fn a_person_with_rooms_is_told_only_of_theirs() {
-        let nobody = irori_core::Reach::nothing();
-        let entity_id = EntityId::try_from("light.hall").expect("valid");
-        assert_eq!(
-            frame(
-                Event::StateChanged {
-                    entity_id: entity_id.clone(),
-                    old_state: None,
-                    new_state: Box::new(state()),
-                },
-                &nobody,
-            ),
-            None,
-            "a change to a thing that is not theirs is not sent"
-        );
-        assert_eq!(
-            frame(
-                Event::ServiceCalled {
-                    entity_id,
-                    service: irori_types::ServiceName::LightTurnOn,
-                    context: state().context,
-                },
-                &nobody,
-            ),
-            None
-        );
-        assert_eq!(
-            frame(Event::SettingsChanged, &nobody),
-            Some(LiveMessage::Changed),
-            "the page reads the home again, and reads only what is theirs"
-        );
-        assert_eq!(frame(Event::FoundChanged, &nobody), None);
-        assert_eq!(frame(Event::InstallsChanged, &nobody), None);
-    }
-
-    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        for (name, value) in pairs {
-            headers.insert(
-                axum::http::HeaderName::from_bytes(name.as_bytes()).expect("a header name"),
-                HeaderValue::from_str(value).expect("a header"),
-            );
-        }
-        headers
-    }
-
-    #[test]
-    fn an_origin_has_to_be_this_server() {
-        let here = headers(&[
-            ("host", "127.0.0.1:8480"),
-            ("origin", "http://127.0.0.1:8480"),
-        ]);
-        assert!(same_server(&here).is_ok());
-        let path = headers(&[
-            ("host", "home.local"),
-            ("origin", "https://home.local/devices"),
-        ]);
-        assert!(same_server(&path).is_ok());
-        let away = headers(&[
-            ("host", "127.0.0.1:8480"),
-            ("origin", "http://evil.example"),
-        ]);
-        assert_eq!(
-            same_server(&away).expect_err("another site").status(),
-            StatusCode::FORBIDDEN
-        );
-        let hidden = headers(&[("host", "127.0.0.1:8480"), ("origin", "null")]);
-        assert!(same_server(&hidden).is_err());
-        assert!(same_server(&headers(&[("host", "127.0.0.1:8480")])).is_ok());
-        let mut opaque = headers(&[("host", "127.0.0.1:8480")]);
-        opaque.insert(
-            header::ORIGIN,
-            HeaderValue::from_bytes(&[0xff]).expect("bytes"),
-        );
-        assert!(same_server(&opaque).is_err());
-    }
-
-    #[test]
-    fn closing_one_token_leaves_the_other_socket() {
-        let sockets = Sockets::default();
-        let user = UserId::try_from("nico").expect("valid");
-        let tablet = TokenId::try_from("tablet").expect("valid");
-        let phone = TokenId::try_from("phone").expect("valid");
-        let tablet_socket = sockets.open(SeatKind::Token {
-            id: tablet.clone(),
-            user: user.clone(),
-        });
-        let phone_socket = sockets.open(SeatKind::Token {
-            id: phone,
-            user: user.clone(),
-        });
-        let browser = sockets.open(SeatKind::Session {
-            hash: "keep".to_owned(),
-            user: user.clone(),
-        });
-        sockets.close_token(&tablet);
-        assert!(tablet_socket.has_changed().expect("open"));
-        assert!(*tablet_socket.borrow());
-        assert!(!phone_socket.has_changed().expect("open"));
-        assert!(!browser.has_changed().expect("open"));
-
-        let other = sockets.open(SeatKind::Session {
-            hash: "other".to_owned(),
-            user: user.clone(),
-        });
-        sockets.close_user_sessions(&user, Some("keep"));
-        assert!(!browser.has_changed().expect("open"));
-        assert!(other.has_changed().expect("open"));
-        assert!(*other.borrow());
-    }
-}
-
 /// The quality `/api/entities/{id}/live` asks for: `?quality=high`, else low.
 fn asked_quality(query: Option<&str>) -> Result<irori_types::LiveQuality, String> {
     let asked = query
@@ -1059,4 +879,184 @@ async fn say_ended(socket: &mut WebSocket, reason: String) -> Result<(), ()> {
         })))
         .await
         .map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+    use irori_types::{Availability, EntityId, EntityState};
+
+    fn state() -> EntityState {
+        serde_json::from_value(serde_json::json!({
+            "entity_id": "light.hall",
+            "availability": "available",
+            "state": { "kind": "light", "on": true },
+            "last_changed": "2026-01-01T00:00:00Z",
+            "last_updated": "2026-01-01T00:00:00Z",
+            "last_reported": "2026-01-01T00:00:00Z",
+            "context": {
+                "id": "01K5B2Q9A1B2C3D4E5F6G7H8J9",
+                "origin": { "type": "system" }
+            }
+        }))
+        .expect("a valid state")
+    }
+
+    #[test]
+    fn a_camera_page_asks_for_low_or_high_and_says_what_it_plays() {
+        use irori_types::LiveQuality;
+        assert_eq!(asked_quality(None), Ok(LiveQuality::Low));
+        assert_eq!(asked_quality(Some("quality=high")), Ok(LiveQuality::High));
+        assert_eq!(asked_quality(Some("x=1&quality=low")), Ok(LiveQuality::Low));
+        assert!(asked_quality(Some("quality=huge")).is_err());
+        let watching: Watching =
+            serde_json::from_str(r#"{"accepts":["avc1","mp4a"]}"#).expect("what it plays");
+        assert_eq!(watching.accepts, ["avc1", "mp4a"]);
+        assert!(
+            serde_json::from_str::<Watching>(r#"{"accepts":[],"more":1}"#).is_err(),
+            "nothing else"
+        );
+    }
+
+    #[test]
+    fn a_state_change_names_the_entity_and_anything_else_is_a_nudge() {
+        let whole = irori_core::Reach::Whole;
+        let entity_id = EntityId::try_from("light.hall").expect("valid");
+        let state_frame = frame(
+            Event::StateChanged {
+                entity_id: entity_id.clone(),
+                old_state: None,
+                new_state: Box::new(state()),
+            },
+            &whole,
+        );
+        assert!(matches!(
+            state_frame,
+            Some(LiveMessage::State { entity_id: id, state })
+                if id == entity_id && state.availability == Availability::Available
+        ));
+        assert_eq!(
+            frame(Event::SettingsChanged, &whole),
+            Some(LiveMessage::Changed)
+        );
+        assert_eq!(
+            frame(Event::FoundChanged, &whole),
+            Some(LiveMessage::Changed)
+        );
+    }
+
+    /// A person with only some rooms is told of what is in them and that the home changed
+    /// shape, and of nothing the owner's extensions are doing.
+    #[test]
+    fn a_person_with_rooms_is_told_only_of_theirs() {
+        let nobody = irori_core::Reach::nothing();
+        let entity_id = EntityId::try_from("light.hall").expect("valid");
+        assert_eq!(
+            frame(
+                Event::StateChanged {
+                    entity_id: entity_id.clone(),
+                    old_state: None,
+                    new_state: Box::new(state()),
+                },
+                &nobody,
+            ),
+            None,
+            "a change to a thing that is not theirs is not sent"
+        );
+        assert_eq!(
+            frame(
+                Event::ServiceCalled {
+                    entity_id,
+                    service: irori_types::ServiceName::LightTurnOn,
+                    context: state().context,
+                },
+                &nobody,
+            ),
+            None
+        );
+        assert_eq!(
+            frame(Event::SettingsChanged, &nobody),
+            Some(LiveMessage::Changed),
+            "the page reads the home again, and reads only what is theirs"
+        );
+        assert_eq!(frame(Event::FoundChanged, &nobody), None);
+        assert_eq!(frame(Event::InstallsChanged, &nobody), None);
+    }
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).expect("a header name"),
+                HeaderValue::from_str(value).expect("a header"),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn an_origin_has_to_be_this_server() {
+        let here = headers(&[
+            ("host", "127.0.0.1:8480"),
+            ("origin", "http://127.0.0.1:8480"),
+        ]);
+        assert!(same_server(&here).is_ok());
+        let path = headers(&[
+            ("host", "home.local"),
+            ("origin", "https://home.local/devices"),
+        ]);
+        assert!(same_server(&path).is_ok());
+        let away = headers(&[
+            ("host", "127.0.0.1:8480"),
+            ("origin", "http://evil.example"),
+        ]);
+        assert_eq!(
+            same_server(&away).expect_err("another site").status(),
+            StatusCode::FORBIDDEN
+        );
+        let hidden = headers(&[("host", "127.0.0.1:8480"), ("origin", "null")]);
+        assert!(same_server(&hidden).is_err());
+        assert!(same_server(&headers(&[("host", "127.0.0.1:8480")])).is_ok());
+        let mut opaque = headers(&[("host", "127.0.0.1:8480")]);
+        opaque.insert(
+            header::ORIGIN,
+            HeaderValue::from_bytes(&[0xff]).expect("bytes"),
+        );
+        assert!(same_server(&opaque).is_err());
+    }
+
+    #[test]
+    fn closing_one_token_leaves_the_other_socket() {
+        let sockets = Sockets::default();
+        let user = UserId::try_from("nico").expect("valid");
+        let tablet = TokenId::try_from("tablet").expect("valid");
+        let phone = TokenId::try_from("phone").expect("valid");
+        let tablet_socket = sockets.open(SeatKind::Token {
+            id: tablet.clone(),
+            user: user.clone(),
+        });
+        let phone_socket = sockets.open(SeatKind::Token {
+            id: phone,
+            user: user.clone(),
+        });
+        let browser = sockets.open(SeatKind::Session {
+            hash: "keep".to_owned(),
+            user: user.clone(),
+        });
+        sockets.close_token(&tablet);
+        assert!(tablet_socket.has_changed().expect("open"));
+        assert!(*tablet_socket.borrow());
+        assert!(!phone_socket.has_changed().expect("open"));
+        assert!(!browser.has_changed().expect("open"));
+
+        let other = sockets.open(SeatKind::Session {
+            hash: "other".to_owned(),
+            user: user.clone(),
+        });
+        sockets.close_user_sessions(&user, Some("keep"));
+        assert!(!browser.has_changed().expect("open"));
+        assert!(other.has_changed().expect("open"));
+        assert!(*other.borrow());
+    }
 }

@@ -1119,6 +1119,13 @@ impl TryFrom<&str> for CompactDuration {
     }
 }
 
+impl std::str::FromStr for CompactDuration {
+    type Err = InvariantError;
+    fn from_str(text: &str) -> Result<Self, InvariantError> {
+        Self::try_from(text)
+    }
+}
+
 impl<'de> Deserialize<'de> for CompactDuration {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
@@ -1420,6 +1427,13 @@ impl TryFrom<&str> for ExprString {
         let expr = Self(text.to_owned());
         expr.validate()?;
         Ok(expr)
+    }
+}
+
+impl std::str::FromStr for ExprString {
+    type Err = InvariantError;
+    fn from_str(text: &str) -> Result<Self, InvariantError> {
+        Self::try_from(text)
     }
 }
 
