@@ -7,7 +7,7 @@
 const demoBoards = (recorded, page) => {
   "use strict";
 
-  const { origin, address, user } = page;
+  const { origin, address, user, deleted } = page;
   const SCRIPT = "/irori/v1/irori.js";
   const UNNAMED = "Dashboard";
   const BLANK = {
@@ -139,7 +139,10 @@ const demoBoards = (recorded, page) => {
     }
     const board = boards.get(id);
     const none = refused(404, `there is no dashboard \`${id}\``);
-    const gone = () => board && !board.saved && !board.draft && boards.delete(id);
+    const remove = () => {
+      boards.delete(id);
+      deleted(id);
+    };
     switch (`${method} ${what ?? ""}${restore ?? ""}`) {
       case "GET ":
         return board?.saved ? said({ ...board.saved, version: board.version }) : none;
@@ -172,11 +175,11 @@ const demoBoards = (recorded, page) => {
       }
       case "DELETE ":
         if (!board?.saved) return none;
-        boards.delete(id);
+        remove();
         return DONE;
       case "DELETE draft":
         if (board) board.draft = null;
-        gone();
+        if (board && !board.saved) remove();
         return DONE;
       case "POST versions/restore": {
         const kept = board?.versions.find(({ version }) => version === Number(number))?.kept;

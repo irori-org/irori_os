@@ -140,7 +140,7 @@ export default {
     // Too many at once. This comes first, so a flood doesn't reach the counter.
     if (env.BURST && !(await env.BURST.limit({ key: visitor })).success) return refuse(429, "model", cors);
 
-    const asked = read(await request.text());
+    const asked = read(await text(request));
     if (!asked) return refuse(400, "question", cors);
     const kind = KINDS[asked.kind];
     const said = messages(asked);
@@ -148,15 +148,11 @@ export default {
     const counter = env.COUNTER.get(env.COUNTER.idFromName("all"));
     const count = async (body) =>
       (await counter.fetch("https://counter/", { method: "POST", body: JSON.stringify(body) })).json();
-    // Two characters a token is more tokens than text has.
-    const length = said.reduce((sum, { content }) => sum + content.length, 0);
-    const most = neurons(env, length / 2, kind.answer);
+    // A token is at least one byte, in any language: text never has more tokens than bytes.
+    const bytes = said.reduce((sum, { content }) => sum + new TextEncoder().encode(content).length, 0);
+    const most = neurons(env, bytes, kind.answer);
     const { refused, date } = await count({ visitor, counts: kind.counts, neurons: most });
     if (refused) return refuse(429, refused, cors);
-    const settle = (used) => {
-      const settled = count({ date, back: most - used });
-      context?.waitUntil(settled);
-    };
 
     try {
       const answer = await env.AI.run(env.MODEL, {
@@ -168,11 +164,17 @@ export default {
         // Thinking costs as much as answering.
         chat_template_kwargs: { enable_thinking: false },
       });
-      return new Response(answer.pipeThrough(plain((usage) => settle(neurons(env, usage.prompt_tokens, usage.completion_tokens)))), {
+      const { readable, writable } = new TransformStream();
+      // It goes on after this returns, and for a while after a visitor has left.
+      const passed = pass(answer, writable).then((usage) =>
+        usage && count({ date, back: most - neurons(env, usage.prompt_tokens, usage.completion_tokens) }));
+      context?.waitUntil(passed);
+      return new Response(readable, {
         headers: { ...cors, "content-type": "text/event-stream", "cache-control": "no-store" },
       });
     } catch (error) {
-      settle(0);
+      // Nothing was answered, so it isn't one of the visitor's questions either.
+      await count({ date, back: most, visitor, counts: kind.counts }).catch(() => {});
       // 3036: the account's free allowance for the day is used up.
       return refuse(503, String(error?.message).includes("3036") ? "day" : "model", cors);
     }
@@ -188,9 +190,25 @@ function neurons(env, input, output) {
   return (input * Number(env.NEURONS_IN) + output * Number(env.NEURONS_OUT)) / 1_000_000;
 }
 
+/** A request's body, or null when it is longer than any question. It stops reading there. */
+async function text(request) {
+  // A character of a string is at most three bytes.
+  const most = 3 * MOST.body;
+  if (Number(request.headers.get("content-length")) > most) return null;
+  const decoder = new TextDecoder();
+  let body = "";
+  let length = 0;
+  for await (const chunk of request.body ?? []) {
+    length += chunk.length;
+    if (length > most) return null;
+    body += decoder.decode(chunk, { stream: true });
+  }
+  return body + decoder.decode();
+}
+
 /** The question in a request's body, or null when it isn't one the demo's page would send. */
 function read(body) {
-  if (body.length > MOST.body) return null;
+  if (body === null || body.length > MOST.body) return null;
   let asked;
   try {
     asked = JSON.parse(body);
@@ -235,23 +253,23 @@ export function network(address) {
   return groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":");
 }
 
-/** Turns the model's own stream into what the page reads: `delta`s, then `done` or `error`. `ended`
-    gets how many tokens it took, when the model says: an answer nobody waited for has no end. */
-function plain(ended) {
-  const decoder = new TextDecoder();
+/** Passes the model's own stream on as what the page reads: `delta`s, then `done` or `error`.
+    Answers how many tokens it took, or null when the model didn't say. When a visitor stops
+    listening it reads on to the end, because only the end says what the answer cost. */
+async function pass(answer, writable) {
   const encoder = new TextEncoder();
+  const writer = writable.getWriter();
+  // Fails once nobody listens.
+  const say = (event) => writer.write(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)).catch(() => {});
+  const decoder = new TextDecoder();
   let rest = "";
   let finished = false;
   let usage;
-  const say = (controller, event) =>
-    controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
-  const line = (text, controller) => {
+  const line = async (text) => {
     if (finished || !text.startsWith("data:")) return;
     const data = text.slice(5).trim();
     if (data === "[DONE]") {
       finished = true;
-      if (Number.isFinite(usage?.prompt_tokens) && Number.isFinite(usage.completion_tokens)) ended(usage);
-      say(controller, { done: true });
       return;
     }
     let event;
@@ -263,20 +281,24 @@ function plain(ended) {
     usage = event.usage ?? usage;
     // Newer models answer as OpenAI's do, older ones with `response`.
     const delta = event.choices?.[0]?.delta?.content ?? event.response;
-    if (typeof delta === "string" && delta) say(controller, { delta });
+    if (typeof delta === "string" && delta) await say({ delta });
   };
-  return new TransformStream({
-    transform(chunk, controller) {
+  try {
+    for await (const chunk of answer) {
       rest += decoder.decode(chunk, { stream: true });
       const lines = rest.split(/\r?\n/);
       rest = lines.pop();
-      for (const text of lines) line(text, controller);
-    },
-    flush(controller) {
-      line(rest, controller);
-      if (!finished) say(controller, { error: "model" });
-    },
-  });
+      for (const text of lines) await line(text);
+    }
+    await line(rest);
+  } catch {
+    // It broke off, which is said below.
+  }
+  const known = finished && Number.isFinite(usage?.prompt_tokens) && Number.isFinite(usage.completion_tokens);
+  // Not waited for: what the answer cost is written down whether or not anybody reads the end.
+  say(finished ? { done: true } : { error: "model" });
+  writer.close().catch(() => {});
+  return known ? usage : null;
 }
 
 /** The counts of one day, all in one place, so two questions at once can't both be the last. */
@@ -286,6 +308,13 @@ export class Counter {
     this.env = env;
   }
 
+  /** Where a visitor's count is kept on one day. */
+  async key({ salt }, visitor) {
+    const bytes = new TextEncoder().encode(`${salt}/${visitor}`);
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return `visitor/${[...hash.slice(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  }
+
   async fetch(request) {
     const { visitor, counts, neurons, date: asked, back } = await request.json();
     // The day changes when Cloudflare's own allowance does, at 00:00 UTC.
@@ -293,7 +322,15 @@ export class Counter {
     let day = await this.storage.get("day");
     if (back !== undefined) {
       // An answer that ends after midnight was paid for from the day before.
-      if (day?.date === asked) await this.storage.put({ day: { ...day, neurons: day.neurons - back } });
+      if (day?.date !== asked) return Response.json({});
+      const given = { day: { ...day, neurons: day.neurons - back } };
+      // With `counts`, the question is given back too.
+      if (counts) {
+        const key = await this.key(day, visitor);
+        given.day.total -= counts;
+        given[key] = (await this.storage.get(key)) - counts;
+      }
+      await this.storage.put(given);
       return Response.json({});
     }
     if (day?.date !== date) {
@@ -301,9 +338,7 @@ export class Counter {
       day = { date, salt: crypto.randomUUID(), total: 0, neurons: 0 };
     }
     const spent = (day.neurons ?? 0) + neurons;
-    const bytes = new TextEncoder().encode(`${day.salt}/${visitor}`);
-    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-    const key = `visitor/${[...hash.slice(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+    const key = await this.key(day, visitor);
     const before = (await this.storage.get(key)) ?? 0;
     if (before + counts > Number(this.env.VISITOR_LIMIT)) return Response.json({ refused: "visitor" });
     if (day.total + counts > Number(this.env.DAY_LIMIT)) return Response.json({ refused: "day" });

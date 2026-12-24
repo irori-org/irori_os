@@ -163,11 +163,13 @@ const demoChat = (relay, send, irori) => {
       [...byRoom].map(([room, lines]) => `${room}:\n${lines.join("\n")}`).join("\n")}\n`;
   }
 
+  /** A dashboard's description as the model reads and edits it. Who may open it is not its business. */
+  const describe = ({ people, ...rest }) => JSON.stringify(rest);
+
   /** The dashboard on the screen, with its files. */
   function onScreen(id, { dashboard, files, fresh }) {
     if (fresh) return `The dashboard \`${id}\` is new and empty: write all of it.\n`;
-    const { people, ...description } = dashboard;
-    return `The dashboard \`${id}\` as it is on the screen now. dashboard.json: ${JSON.stringify(description)}\n${
+    return `The dashboard \`${id}\` as it is on the screen now. dashboard.json: ${describe(dashboard)}\n${
       Object.entries(files).map(([path, text]) => `\`\`\`file:${path}\n${text.replace(/\n?$/, "\n")}\`\`\`\n`).join("")}`;
   }
 
@@ -241,6 +243,7 @@ Irori is free and open source, and keeps the home's data on the computer it runs
     const patience = new AbortController();
     const waiting = setTimeout(() => patience.abort(), PATIENCE);
     stopping.signal.addEventListener("abort", () => patience.abort());
+    if (stopping.signal.aborted) patience.abort();
     try {
       await listen(question, patience.signal, (delta) => {
         clearTimeout(waiting);
@@ -375,7 +378,7 @@ Irori is free and open source, and keeps the home's data on the computer it runs
     for (const { kind, path, text } of blocks) {
       if (path === "dashboard.json") {
         const { name, description, icon, theme, entities, control } =
-          read(path, kind === "edit" ? edited(path, JSON.stringify(dashboard), text) : text);
+          read(path, kind === "edit" ? edited(path, describe(next.dashboard), text) : text);
         const given = Object.entries({ name, description, icon, theme, entities, control });
         Object.assign(next.dashboard, Object.fromEntries(given.filter(([, value]) => value !== undefined)));
       } else if (kind === "file") {
@@ -466,6 +469,12 @@ Irori is free and open source, and keeps the home's data on the computer it runs
 
   const past = (scope) => said.get(scope) ?? [];
 
+  /** Ends a conversation, and the answer being written in it. */
+  function forget(scope) {
+    answering.get(scope)?.abort();
+    said.delete(scope);
+  }
+
   /** Answers with a stream, as Irori does. */
   function turn(snapshot, { scope, message, plan, attachment }) {
     const { home } = snapshot;
@@ -526,6 +535,8 @@ Irori is free and open source, and keeps the home's data on the computer it runs
               await carryOut(about.kind, blocks, { scope, home, say, desk, done });
               break;
             } catch (error) {
+              // Stopped, or its dashboard was deleted: there is nothing to put right.
+              if (stopping.signal.aborted) return;
               if (tried === TRIES) throw { said: `The assistant's suggestion could not be used: ${error.message}` };
               again = { answer: raw.slice(0, MOST.again), why: error.message.slice(0, MOST.turn) };
               if (answer.trim()) spoke("\n\n");
@@ -574,7 +585,7 @@ Irori is free and open source, and keeps the home's data on the computer it runs
   };
 
   /** The answer to a request about the assistant, or null for one the demo refuses. */
-  return async function answer(request, path, snapshot) {
+  async function answer(request, path, snapshot) {
     if (request.method === "GET" && path === "/api/assistant") return json(STATUS);
     if (request.method === "POST" && path === "/api/assistant/turns") {
       return turn(snapshot, await request.json());
@@ -586,8 +597,7 @@ Irori is free and open source, and keeps the home's data on the computer it runs
       case "GET transcript":
         return json({ turns: past(scope), pending: null, context: null });
       case "DELETE transcript":
-        answering.get(scope)?.abort();
-        said.delete(scope);
+        forget(scope);
         return new Response(null, { status: 204 });
       case "POST turns/stop":
         answering.get(scope)?.abort();
@@ -598,5 +608,7 @@ Irori is free and open source, and keeps the home's data on the computer it runs
       default:
         return null;
     }
-  };
+  }
+
+  return { answer, forget };
 };

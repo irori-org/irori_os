@@ -18,8 +18,8 @@ const LAMP = "light.living_room_lamp";
 const RELAY = "https://relay.example/";
 
 /** A page with the fake in it. `passed` is what reached the real network. With `cloudflare`, the
-    demo was built with an assistant. */
-async function page(path = "/floorplan", cloudflare = null) {
+    demo was built with an assistant. `failing` is what goes wrong first when it reads the home. */
+async function page(path = "/floorplan", cloudflare = null, failing = []) {
   const passed = [];
   class RealWebSocket {
     static CONNECTING = 0;
@@ -42,6 +42,7 @@ async function page(path = "/floorplan", cloudflare = null) {
       }
       const files = { "/demo/rules.wasm": "dist/demo/rules.wasm", "/demo/guide.md": "../crates/irori/dashboards/guide.md" };
       if (files[input]) return new Response(await readFile(join(import.meta.dirname, files[input])));
+      if (failing.length) throw failing.shift();
       return new Response(snapshot);
     },
   };
@@ -134,6 +135,13 @@ test("the page starts signed in, with a home recorded just now", async () => {
   const home = await (await window.fetch("/api/home")).json();
   const newest = Math.max(...home.states.map((state) => Date.parse(state.last_reported)));
   assert.ok(Math.abs(Date.now() - newest) < 60_000);
+});
+
+test("a home that couldn't be loaded is loaded when it is asked for again", async () => {
+  const { window } = await page("/floorplan", null, [new TypeError("Failed to fetch")]);
+  assert.deepEqual(await follow(window).next(), { closed: 1006 });
+  assert.equal((await follow(window).next()).type, "snapshot");
+  assert.equal((await window.fetch("/api/home")).status, 200);
 });
 
 test("a light switched off is answered, and said on the live socket", async () => {
@@ -672,6 +680,40 @@ test("an edit that fits in two places is refused, not made in the first", async 
   assert.match(files["app.js"], /function tile\(entity\) \{\n.*\n {2}\/\/ here\n/);
 });
 
+test("a dashboard's description is edited as the model was shown it, one edit after another", async () => {
+  const { dashboard } = (await api((await page()).window, "GET", "/api/dashboards/at_a_glance")).body;
+  const { people, ...shown } = dashboard;
+  const edit = (before, after) => block("edit:dashboard.json", `<<<<\n${before}\n====\n${after}\n>>>>`);
+  const { window, asked } = await saying(
+    `Done.\n${edit(JSON.stringify(shown), JSON.stringify({ ...shown, name: "Downstairs" }))}${edit('"theme":"auto"', '"theme":"dark"')}`,
+  );
+  await converse(window, "dashboard:at_a_glance", "Call it Downstairs, and make it dark");
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0].input.messages[0].content.includes(JSON.stringify(shown)));
+  const draft = (await api(window, "GET", "/api/dashboards/at_a_glance/draft")).body.dashboard;
+  assert.deepEqual(draft, { ...dashboard, name: "Downstairs", theme: "dark" });
+});
+
+test("a dashboard deleted while the assistant changes it ends the answer", async () => {
+  const change = `Done.\n${block("edit:style.css", "<<<<\n* { box-sizing: border-box; }\n====\n* { }\n>>>>")}`;
+  const asked = [];
+  const { env } = pretendCloudflare({ AI: pretendModel({ asked, answers: [change, change, change], pause: 2 }), VISITOR_LIMIT: "100" });
+  const { window } = await page("/floorplan", env);
+  const response = await window.fetch("/api/assistant/turns", {
+    method: "POST",
+    body: JSON.stringify({ scope: "dashboard:at_a_glance", message: "Change it" }),
+  });
+  const reader = response.body.getReader();
+  await reader.read();
+  assert.equal((await api(window, "DELETE", "/api/dashboards/at_a_glance")).status, 204);
+  let rest = "";
+  for (let piece = await reader.read(); !piece.done; piece = await reader.read()) rest += new TextDecoder().decode(piece.value);
+  assert.doesNotMatch(rest, /error/);
+  assert.equal(asked.length, 1);
+  const kept = await (await window.fetch("/api/assistant/transcript/dashboard%3Aat_a_glance")).json();
+  assert.deepEqual(kept.turns, []);
+});
+
 /** What the sample dashboard warns of, when its entities are in these states. */
 async function warnings(entities) {
   const source = await read("../examples/dashboards/at_a_glance/app.js");
@@ -694,6 +736,54 @@ test("the sample dashboard doesn't call a home secure when it can't reach a lock
     ["cover.gate", "gate", "unavailable", { state: "closed" }],
     ["binary_sensor.smoke", "smoke", "unavailable", { on: false }],
   ]), ["binary_sensor.smoke", "binary_sensor.back", "lock.front", "lock.side", "cover.gate"].map((id) => `${id} not responding`));
+  // One that was just added has not said how it is.
+  assert.deepEqual(await warnings([
+    ["lock.front", null, "available", null],
+    ["cover.gate", "gate", "available", null],
+    ["binary_sensor.back", "door", "available", null],
+  ]), ["binary_sensor.back", "lock.front", "cover.gate"].map((id) => `${id} state unknown`));
+});
+
+test("each press on the sample dashboard's thermostat counts, however slow it is to answer", async () => {
+  const source = await read("../examples/dashboards/at_a_glance/app.js");
+  const card = source.slice(source.indexOf("function thermostat"), source.indexOf("/** What is playing"));
+  const sent = [];
+  const timers = [];
+  const target = { current_temperature: 19, target_temperature: 20, hvac_mode: "heat" };
+  const context = {
+    sent, target, taken: true,
+    setTimeout: (run) => timers.push(run),
+    h: (tag, given = {}, ...inside) => ({ ...given, inside, classList: { toggle() {} } }),
+    watch: (_, redraw) => { context.redraw = redraw; redraw(); },
+    tell: async (_, command, { temperature }) => { sent.push(temperature); return context.taken; },
+    value: () => target, available: () => true, nameOf: () => "Hall", degrees: String, spark() {},
+  };
+  const { inside: [, { inside: [, { inside: [, shown, more] }] }] } =
+    vm.runInNewContext(`${card}\nthermostat({ capabilities: {} })`, context);
+  const settled = () => new Promise(setImmediate);
+  for (let i = 0; i < 4; i += 1) more.onclick();
+  assert.deepEqual([sent, shown.textContent], [[20.5, 21, 21.5, 22], "22"]);
+  // It says where it is on the way, and then that it is there.
+  target.target_temperature = 20.5;
+  context.redraw();
+  assert.equal(shown.textContent, "22");
+  target.target_temperature = 22;
+  context.redraw();
+  target.target_temperature = 18;
+  context.redraw();
+  assert.equal(shown.textContent, "18");
+  // One that doesn't do as asked shows what it has: at once when it refuses, else after a while.
+  context.taken = false;
+  more.onclick();
+  await settled();
+  assert.equal(shown.textContent, "18");
+  context.taken = true;
+  more.onclick();
+  await settled();
+  assert.equal(shown.textContent, "18.5");
+  timers.forEach((run) => run());
+  await settled();
+  assert.equal(shown.textContent, "18");
 });
 
 test("the assistant fills in the helper builder", async () => {

@@ -51,6 +51,10 @@
       });
       Object.assign(snapshot, demoParts(snapshot));
       return snapshot;
+    }).catch((error) => {
+      // The next request tries again.
+      loading = undefined;
+      throw error;
     });
     return loading;
   }
@@ -98,6 +102,8 @@
       origin: location.origin,
       address: (page) => URL.createObjectURL(new Blob([page], { type: "text/html" })),
       user: snapshot.session.user.name,
+      // Its chat goes with it, as in Irori.
+      deleted: (id) => chat.forget(`dashboard:${id}`),
     });
     const rooms = demoRooms(home, helpers, changed);
     const chat = demoChat(demoRelay, realFetch, {
@@ -671,7 +677,7 @@
     const past = request.method === "GET" && /^\/api\/history\/([a-z0-9_.]+?)(\/summary)?$/.exec(path);
     if (past) return lastDay(snapshot, past[1], past[2], searchParams);
     if (path.startsWith("/api/assistant")) {
-      return (await snapshot.chat(request, path, snapshot)) ?? refuse(403, REFUSED);
+      return (await snapshot.chat.answer(request, path, snapshot)) ?? refuse(403, REFUSED);
     }
     const kept = { dashboards: snapshot.boards, helpers: snapshot.helpers, areas: snapshot.rooms, floors: snapshot.rooms, floorplan: snapshot.rooms }[path.split("/")[2]];
     if (kept) {

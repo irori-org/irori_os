@@ -39,11 +39,15 @@ const entrances = () => all("cover").filter((e) => ENTRANCES.includes(cls(e)));
 const watched = () => [...binary(HAZARDS), ...binary(OPENINGS), ...all("lock"), ...entrances()];
 
 /** What somebody should look at: a door left open, a lock undone, water where there is none, and
-    whatever can't be reached. That one keeps the last value it had, which may not be true now. */
+    whatever can't be reached or has never said how it is. One that can't be reached keeps the last
+    value it had, which may not be true now. */
 function alerts() {
   const out = [];
   for (const e of binary(HAZARDS)) if (isOn(e)) out.push({ text: nameOf(e), urgent: true });
-  for (const e of watched()) if (!available(e)) out.push({ text: `${nameOf(e)} not responding` });
+  for (const e of watched()) {
+    if (!available(e)) out.push({ text: `${nameOf(e)} not responding` });
+    else if (!value(e)) out.push({ text: `${nameOf(e)} state unknown` });
+  }
   for (const e of all("lock")) if (available(e) && value(e) && value(e).state !== "locked") out.push({ text: `${nameOf(e)} unlocked` });
   for (const e of entrances()) if (available(e) && value(e) && value(e).state !== "closed") out.push({ text: `${nameOf(e)} open` });
   for (const e of binary(OPENINGS)) if (available(e) && isOn(e)) out.push({ text: `${nameOf(e)} open` });
@@ -107,12 +111,15 @@ function show(problem) {
   $("trouble").textContent = problem ?? "";
 }
 
+/** Sends a command, and answers whether it was taken. */
 async function tell(entity, command, data) {
   show(null);
   try {
     await irori.command(entity.id, command, data);
+    return true;
   } catch (error) {
     show(`${nameOf(entity)}: ${error.message ?? error}`);
+    return false;
   }
 }
 
@@ -176,10 +183,23 @@ function thermostat(entity) {
   const now = h("span", { class: "now" });
   const doing = h("span", { class: "doing" });
   const target = h("output", { class: "target" });
-  const turn = (by) => () => {
-    const wanted = value(entity)?.target_temperature;
-    if (typeof wanted !== "number") return;
-    tell(entity, "set_temperature", { temperature: Math.min(max, Math.max(min, wanted + by)) });
+  // The target somebody asked for, until the thermostat says it has it. It can take seconds, and
+  // each press adds to the one before.
+  let wanted = null;
+  let presses = 0;
+  const turn = (by) => async () => {
+    const from = wanted ?? value(entity)?.target_temperature;
+    if (typeof from !== "number") return;
+    wanted = Number(Math.min(max, Math.max(min, from + by)).toFixed(2));
+    presses += 1;
+    const press = presses;
+    redraw();
+    const taken = await tell(entity, "set_temperature", { temperature: wanted });
+    // One that never says so, or rounds it, shows what it has after a while.
+    if (taken) await new Promise((done) => setTimeout(done, 10_000));
+    if (press !== presses) return;
+    wanted = null;
+    redraw();
   };
   const less = h("button", { "aria-label": `Lower ${nameOf(entity)}`, onclick: turn(-step) }, "−");
   const more = h("button", { "aria-label": `Raise ${nameOf(entity)}`, onclick: turn(step) }, "+");
@@ -188,17 +208,19 @@ function thermostat(entity) {
     h("div", { class: "row" }, h("h2", {}, nameOf(entity)), doing),
     h("div", { class: "row" }, now, h("div", { class: "stepper" }, less, target, more)),
     chart);
-  watch([entity], () => {
+  const redraw = () => {
     const state = value(entity);
+    if (state?.target_temperature === wanted) wanted = null;
     const off = !state || state.hvac_mode === "off";
     const heating = state?.hvac_action === "heating"
       || (state?.hvac_action == null && state?.hvac_mode === "heat" && state.current_temperature < state.target_temperature);
     now.textContent = degrees(state?.current_temperature);
-    target.textContent = off ? "Off" : degrees(state.target_temperature);
+    target.textContent = off ? "Off" : degrees(wanted ?? state.target_temperature);
     doing.textContent = off ? "Off" : heating ? "Heating" : state.hvac_action === "cooling" ? "Cooling" : "Holding";
     card.classList.toggle("warm", !off && heating);
     less.disabled = more.disabled = off || typeof state.target_temperature !== "number" || !available(entity);
-  });
+  };
+  watch([entity], redraw);
   spark(chart, entity);
   return card;
 }
@@ -366,7 +388,7 @@ function sensor(entity, glyphName, yes, no) {
   watch([entity], () => {
     line.classList.toggle("open", isOn(entity) && glyphName !== "motion");
     line.classList.toggle("moving", isOn(entity) && glyphName === "motion");
-    word.textContent = !available(entity) ? "Unavailable" : isOn(entity) ? yes : `${no}${glyphName === "motion" ? ` ${ago(entity)}` : ""}`;
+    word.textContent = !available(entity) ? "Unavailable" : !value(entity) ? "Unknown" : isOn(entity) ? yes : `${no}${glyphName === "motion" ? ` ${ago(entity)}` : ""}`;
   });
   return line;
 }

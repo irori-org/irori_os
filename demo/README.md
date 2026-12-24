@@ -78,7 +78,10 @@ about 60 quick requests through first: it slows a flood, and the counts above ar
 
 Cloudflare has no spending limit for Workers AI, so the relay keeps one: the answers of a day may
 cost `DAY_NEURONS` (9,000). Before it asks the model it takes off the most the answer could cost, and
-afterwards gives back what wasn't used, so many questions at once can't pass the limit either. The
+afterwards gives back what wasn't used, so many questions at once can't pass the limit either. When
+a visitor stops an answer, the relay reads it to its end to learn what it cost; if Cloudflare ends
+the Worker first, the whole amount stays taken off. A question the model never got costs nothing and
+doesn't count. The
 first 10,000 Neurons a day are free on the free plan and the paid one. Another model needs its own
 prices in `NEURONS_IN` and `NEURONS_OUT`. A `DAY_LIMIT` of 0 turns the assistant off.
 

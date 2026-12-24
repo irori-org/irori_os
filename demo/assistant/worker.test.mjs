@@ -100,8 +100,8 @@ test("a visitor and a day have a limit, and a refused question costs nothing", a
 });
 
 test("the day's answers can't cost more than the allowance", async () => {
-  // Each answer may be 500 tokens, which is 15, and what is asked adds about 5. It takes 13.
-  const { env, kept } = pretendCloudflare({ DAY_NEURONS: "55" });
+  // Each answer may be 500 tokens, which is 15, and what is asked adds about 9. It takes 13.
+  const { env, kept } = pretendCloudflare({ DAY_NEURONS: "60" });
   const spent = () => Math.round(kept.get("day").neurons);
   const [one, two] = [await ask(env), await ask(env, { from: "192.0.2.2" })];
   assert.ok(spent() > 30);
@@ -125,6 +125,64 @@ test("an answer that never came costs nothing, and one that broke off all it cou
   await (await ask(broken.env)).text();
   await new Promise(setImmediate);
   assert.ok(broken.kept.get("day").neurons > 15);
+});
+
+test("what is taken off is enough for any writing", async () => {
+  const cost = async (home) => {
+    const { env, kept } = pretendCloudflare({ AI: answering('{"response":"Ye"}') });
+    await (await ask(env, { body: { ...QUESTION, home } })).text();
+    return kept.get("day").neurons;
+  };
+  // At 10,000 a million, as many tokens as there are bytes.
+  const more = async (letter) => Math.round((await cost(letter.repeat(30_000))) - (await cost("")));
+  assert.deepEqual([await more("a"), await more("\u7384"), await more("\u{1f3e0}")], [300, 900, 1_200]);
+});
+
+test("a question the model never got isn't one of the visitor's", async () => {
+  const works = pretendModel();
+  let down = true;
+  const AI = { run: async (...given) => { if (down) throw new Error("3040"); return works.run(...given); } };
+  const { env, kept } = pretendCloudflare({ AI, VISITOR_LIMIT: "4", DAY_LIMIT: "4" });
+  const body = { ...QUESTION, kind: "dashboard" };
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal((await ask(env, { body })).status, 503);
+    await new Promise(setImmediate);
+  }
+  assert.deepEqual([kept.get("day").total, kept.get("day").neurons], [0, 0]);
+  down = false;
+  assert.equal((await ask(env, { body })).status, 200);
+  assert.equal((await ask(env, { body })).status, 429);
+});
+
+test("an answer somebody stops costs what it took, not all it could", async () => {
+  const { env, kept } = pretendCloudflare();
+  const waited = [];
+  const request = new Request("https://relay.example/", { method: "POST", headers: { origin: "https://try.example" }, body: JSON.stringify(QUESTION) });
+  const reader = (await relay.fetch(request, env, { waitUntil: (one) => waited.push(one) })).body.getReader();
+  await reader.read();
+  assert.ok(kept.get("day").neurons > 15);
+  await reader.cancel();
+  await Promise.all(waited);
+  assert.equal(Math.round(kept.get("day").neurons), 13);
+});
+
+test("a body longer than any question is not read to its end", async () => {
+  const { env } = pretendCloudflare();
+  const send = (body, headers = {}) =>
+    relay.fetch(new Request("https://relay.example/", { method: "POST", headers: { origin: "https://try.example", ...headers }, body, duplex: "half" }), env);
+  let sent = 0;
+  const endless = new ReadableStream({ pull(controller) {
+    sent += 100_000;
+    controller.enqueue(new Uint8Array(100_000).fill(97));
+  } });
+  assert.equal((await send(endless)).status, 400);
+  assert.ok(sent < 1_000_000, `${sent} bytes`);
+  let touched = false;
+  const said = new ReadableStream({ pull: (controller) => { touched = true; controller.close(); } }, { highWaterMark: 0 });
+  assert.equal((await send(said, { "content-length": "50000000" })).status, 400);
+  assert.equal(touched, false);
+  // The longest home there may be, in a script that takes three bytes a letter.
+  assert.equal((await ask(env, { body: { ...QUESTION, home: "\u7384".repeat(90_000) } })).status, 200);
 });
 
 test("too many questions at once don't reach the counter", async () => {
