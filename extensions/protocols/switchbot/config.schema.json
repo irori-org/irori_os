@@ -22,7 +22,7 @@
     },
     "bluetooth_proxies": {
       "title": "Use ESPHome Bluetooth proxies",
-      "description": "Receive SwitchBot advertisements from the ESPHome Bluetooth proxies listed in the ESPHome\nextension's settings. Extends coverage beyond this machine's Bluetooth range and does not\nrequire a Bluetooth adapter on this machine.",
+      "description": "Receive SwitchBot advertisements from the ESPHome Bluetooth proxies listed in the ESPHome\nextension's settings. Extends coverage beyond this machine's Bluetooth range and does not\nrequire a Bluetooth adapter on this machine. Requires the ESPHome extension, with at least\none proxy listed in its settings; otherwise this setting has no effect.",
       "type": "boolean",
       "default": true,
       "x-irori-group": "Bluetooth"

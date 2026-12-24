@@ -48,7 +48,8 @@ pub struct Settings {
     pub bluetooth_adapter: u8,
     /// Receive SwitchBot advertisements from the ESPHome Bluetooth proxies listed in the ESPHome
     /// extension's settings. Extends coverage beyond this machine's Bluetooth range and does not
-    /// require a Bluetooth adapter on this machine.
+    /// require a Bluetooth adapter on this machine. Requires the ESPHome extension, with at least
+    /// one proxy listed in its settings; otherwise this setting has no effect.
     #[schemars(
         title = "Use ESPHome Bluetooth proxies",
         default = "yes",

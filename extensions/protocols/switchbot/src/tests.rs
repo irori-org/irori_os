@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, watch};
 use crate::cloud::Cloud;
 use crate::fake::{Answer, Fake};
 use crate::settings::{Account, Settings};
-use crate::{Timing, drive, sign};
+use crate::{RadioState, Timing, drive, no_source, sign};
 
 const HUB: &str = "AABBCCDDEE01";
 const METER: &str = "AABBCCDDEE02";
@@ -159,6 +159,7 @@ async fn world_hearing(
     // The test is the radio: a world given one hears through it.
     let settings = Settings {
         bluetooth: radio.is_some(),
+        bluetooth_proxies: radio.is_some(),
         ..settings
     };
     let drive = tokio::spawn(drive(settings, ctx, cloud, radio, timing));
@@ -719,6 +720,9 @@ async fn without_an_account_bluetooth_alone_finds_and_reads_devices() {
     world
         .health("Bluetooth is not working (no Bluetooth adapter found)")
         .await;
+    // Both other ways to reach the devices are offered.
+    world.health("enter the SwitchBot token").await;
+    world.health("or list a Bluetooth proxy").await;
 
     // A retry that scans again is working again, before anything is heard.
     radio
@@ -781,6 +785,21 @@ async fn a_device_heard_through_a_proxy_is_read_without_a_radio_of_its_own() {
             (log.health.last() == Some(&Health::Running)).then_some(())
         })
         .await;
+
+    // The proxy going offline is what's wrong then, not that none is listed.
+    let hall = |online| {
+        crate::ble::Radio::Proxies(vec![crate::ble::Proxy {
+            device: "11:22:33:44:55:66".into(),
+            name: "Hall proxy".into(),
+            host: Some("hall-proxy.local".into()),
+            online,
+        }])
+    };
+    radio.send(hall(false)).await.expect("listening");
+    world
+        .health("The ESPHome Bluetooth proxies are offline")
+        .await;
+    radio.send(hall(true)).await.expect("listening");
 
     // An advert naming one device from another's address is refused through a proxy too.
     let mut impostor = meter_advert("AABBCCDDEE09");
@@ -1299,4 +1318,32 @@ async fn a_lock_whose_adverts_the_cloud_contradicts_goes_by_the_cloud() {
         "an advert the cloud contradicted is left out"
     );
     world.shutdown().await;
+}
+
+/// With nothing to read devices through, the message says only what would help: a proxy isn't
+/// offered as if listing it were enough while the setting is off, nor when one is already listed.
+#[test]
+fn no_device_source_says_what_would_help() {
+    let failed = RadioState::Failed("no adapter".into());
+    for radio in [&RadioState::Off, &failed] {
+        let on = no_source(radio, true, false);
+        assert!(on.contains("SwitchBot's cloud"), "{on}");
+        assert!(on.contains("or list a Bluetooth proxy"), "{on}");
+        assert!(on.contains("requires the ESPHome extension"), "{on}");
+
+        // Off: proxies ESPHome named don't matter, and the setting has to come on first.
+        for known in [false, true] {
+            let off = no_source(radio, false, known);
+            assert!(
+                off.contains("turn on \"Use ESPHome Bluetooth proxies\" and list"),
+                "{off}"
+            );
+        }
+
+        let offline = no_source(radio, true, true);
+        assert!(offline.contains("proxies are offline"), "{offline}");
+        assert!(!offline.contains("list a Bluetooth proxy"), "{offline}");
+    }
+    assert!(no_source(&failed, true, true).contains("no adapter"));
+    assert!(no_source(&RadioState::Off, true, false).contains("enable Bluetooth"));
 }
