@@ -31,7 +31,8 @@ pub const SETUP_MOST: usize = 1_000_000;
 /// What [`LIST`] answers: `automations` (each `entity_id`, `name`, `on`, and `id` when Home
 /// Assistant keeps its setup where it can be read), `scripts` (the same; a script is `on` while
 /// it runs), and `entities`, each Home Assistant `entity_id` brought over with its `unique_id` in
-/// Irori. `registry` is Home Assistant's entity registry.
+/// Irori. `registry` is Home Assistant's entity registry, null when it could not be read: then no
+/// script has an `id`.
 pub fn list(states: &Value, registry: &Value, brought: &[Bridged]) -> Value {
     let mut automations: Vec<Value> = states
         .as_array()
@@ -105,8 +106,13 @@ fn scripts(states: &Value, registry: &Value) -> Vec<Value> {
                 "name": name,
                 "on": state["state"] == "on",
             });
-            let key = keys.get(entity_id).copied().unwrap_or(object);
-            if script_path(key).is_ok() {
+            // Without the registry a key can't be told: after a rename, the entity's own name
+            // may be another script's key.
+            let key = keys
+                .get(entity_id)
+                .copied()
+                .or_else(|| registry.is_array().then_some(object));
+            if let Some(key) = key.filter(|key| script_path(key).is_ok()) {
                 script["id"] = json!(key);
             }
             Some(script)
@@ -206,6 +212,11 @@ mod tests {
                 { "entity_id": "script.blink", "name": "script.blink", "on": true, "id": "blink" },
             ])
         );
+        // The registry could not be read: `say_it` could be any script's key.
+        let unread = list(&states, &Value::Null, &[]);
+        for script in unread["scripts"].as_array().expect("scripts") {
+            assert!(script.get("id").is_none(), "{script}");
+        }
         assert!(crate::http::readable(
             &script_path("announce").expect("a path")
         ));

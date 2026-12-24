@@ -1392,6 +1392,30 @@ fn a_repeat_goes_round_a_circle() {
             ["light.turn_off"]
         );
     }
+    // A `parallel` with one branch has nothing to wait for, so it can go round.
+    assert_eq!(
+        commands(repeated(json!({ "count": 2, "sequence": [{ "parallel": [
+            { "if": [index("{{ repeat.first }}")], "then": [light("light.toggle")] },
+        ] }] }))),
+        ["light.toggle", "light.turn_off"]
+    );
+    // Repeats side by side each count their own rounds.
+    let mut side = commands(json!([{ "parallel": [
+        { "repeat": { "count": 2, "sequence": toggle } },
+        { "repeat": { "while": "{{ repeat.index <= 3 }}", "sequence": [light("light.turn_on"), { "delay": 1 }] } },
+    ] }, light("light.turn_off")]));
+    assert_eq!(side.pop().as_deref(), Some("light.turn_off"));
+    side.sort();
+    assert_eq!(
+        side,
+        [
+            "light.toggle",
+            "light.toggle",
+            "light.turn_on",
+            "light.turn_on",
+            "light.turn_on"
+        ]
+    );
     // A stop inside ends the whole run, and one repeat may hold another.
     assert_eq!(
         commands(repeated(json!({ "count": 3, "sequence": [
@@ -1843,4 +1867,40 @@ fn an_automation_with_a_script_replays_a_day() {
         })
         .collect();
     assert_eq!(sent, [0, 1], "dark only the second time");
+}
+
+/// A field nothing reads needs no value, also when the script works out its own by a template.
+#[test]
+fn a_field_nothing_reads_is_not_asked_for() {
+    let odd = |sequence: Value| {
+        json!({ "odd": {
+            "fields": { "x": { "selector": { "number": {} } } },
+            "variables": { "x": "{{ now().hour }}" },
+            "sequence": sequence,
+        } })
+    };
+    let run = on_motion(json!([{ "action": "script.odd" }]));
+    let (flows, _) = import(
+        &automation(),
+        &run,
+        &odd(json!([light("light.toggle")])),
+        &[],
+    );
+    let flows = flows.expect("flows");
+    assert_eq!(dry(&flows[1], &flows[..1]).1, ["light.toggle"]);
+    let reads = json!([{ "condition": "template", "value_template": "{{ x > 3 }}" }, light("light.toggle")]);
+    let (flows, _) = import(&automation(), &run, &odd(reads), &[]);
+    assert!(flows.expect_err("refused")[0].contains("without `x`"));
+}
+
+/// The list without a script's key (the registry could not be read): it is still found, so its
+/// setup is what can't be read, not the script that is missing.
+#[test]
+fn a_script_whose_key_is_unknown_is_still_found() {
+    let listed: Vec<Listed> = serde_json::from_value(json!([
+        { "entity_id": "script.blink", "name": "Blink", "on": false },
+    ]))
+    .expect("listed");
+    let found = script::scripts_in(&json!([{ "action": "script.blink" }]), &listed);
+    assert_eq!(found[0].entity_id, "script.blink");
 }

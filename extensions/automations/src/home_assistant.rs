@@ -16,6 +16,7 @@
 //! Nothing here asks Home Assistant to change anything, and only the home's owner may ask.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use irori_flow_types::{Flow, FlowCallData, InputKind};
@@ -114,7 +115,10 @@ impl Listed {
         client: &EngineClient,
         deadline: tokio::time::Instant,
     ) -> Result<Value, String> {
-        let id = self.id.as_ref().ok_or_else(|| NO_ID.to_owned())?;
+        let id = self.id.as_ref().ok_or_else(|| {
+            let why = if self.is_script() { NO_KEY } else { NO_ID };
+            why.to_owned()
+        })?;
         let method = if self.is_script() {
             "script.setup"
         } else {
@@ -134,12 +138,35 @@ impl Listed {
 /// What the owner is told when Home Assistant took too long.
 const LATE: &str = "Home Assistant did not respond in time; nothing was imported";
 
+/// The Home Assistant extension's list, kept for a moment. "Check all" and "Add all" ask about
+/// one automation after another, and each list is every state and the whole entity registry.
+#[derive(Debug, Clone, Default)]
+pub struct Recent(Arc<Mutex<Option<(tokio::time::Instant, Value)>>>);
+
+/// How long a list is used again. What each automation does is always read anew.
+const RECENT: Duration = Duration::from_secs(10);
+
+impl Recent {
+    fn get(&self) -> Option<Value> {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.as_ref()
+            .filter(|(read, _)| read.elapsed() < RECENT)
+            .map(|(_, list)| list.clone())
+    }
+
+    fn keep(&self, list: &Value) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((tokio::time::Instant::now(), list.clone()));
+    }
+}
+
 /// Starts answering one of the page's questions about Home Assistant: the reading goes on
 /// beside the service's loop and comes back through `fetched`.
 pub fn start(
     request: AppRequest,
     client: &EngineClient,
     bridged: bool,
+    recent: &Recent,
     fetched: &mpsc::UnboundedSender<Fetched>,
 ) {
     if !request.caller.owner {
@@ -156,17 +183,24 @@ pub fn start(
     }
     let client = client.clone();
     let fetched = fetched.clone();
+    let recent = recent.clone();
     let asked = tokio::time::Instant::now();
     tokio::spawn(async move {
         let bridge = ExtensionId::try_from(BRIDGE).expect("a valid id");
         let deadline = asked + WITHIN;
-        let list = tokio::time::timeout_at(
-            deadline,
-            client.ask_extension(bridge.clone(), "automations.list", json!({})),
-        )
-        .await
-        .map_err(|_| LATE.to_owned())
-        .and_then(|answer| answer.map_err(|e| e.to_string()));
+        // The list the page shows is always read anew.
+        let kept = recent.get().filter(|_| request.method != AUTOMATIONS);
+        let list = match kept {
+            Some(list) => Ok(list),
+            None => tokio::time::timeout_at(
+                deadline,
+                client.ask_extension(bridge.clone(), "automations.list", json!({})),
+            )
+            .await
+            .map_err(|_| LATE.to_owned())
+            .and_then(|answer| answer.map_err(|e| e.to_string()))
+            .inspect(|list| recent.keep(list)),
+        };
         if request.method == AUTOMATIONS {
             // Read too, for the list and to switch back on any whose flow is gone.
             let twins = match &list {
@@ -302,6 +336,10 @@ const UNREAD: &str = "unread";
 /// Why one without an id can't come over.
 const NO_ID: &str = "it is defined in Home Assistant's YAML without an `id`, so Home Assistant \
  has no stored configuration to read";
+
+/// What the owner is told when Home Assistant's registry, which has a script's key, was not read.
+const NO_KEY: &str = "Home Assistant did not say which configuration belongs to this script; try \
+                      again shortly";
 
 /// The automations in the Home Assistant extension's list.
 pub fn listed(list: &Value) -> Vec<Listed> {
@@ -1619,6 +1657,8 @@ impl Build<'_, '_> {
         if !self.repeats.is_empty() && branches.len() > 1 {
             self.miss("a `parallel` inside a `repeat`, which this import does not support yet");
         }
+        // One branch has nothing to wait for, so its paths go on as they are.
+        let alone = branches.len() == 1;
         self.parallel += 1;
         let mut ends = Vec::new();
         for branch in branches {
@@ -1629,7 +1669,7 @@ impl Build<'_, '_> {
             let end = self.sequence(steps, tails.clone());
             // A branch whose paths split (a choice in it) meets itself again first, so the
             // join below counts it once.
-            let end = if end.len() > 1 {
+            let end = if end.len() > 1 && !alone {
                 let merged = self.add("merge", json!({ "type": "join", "mode": "first" }));
                 self.wire(&end, &merged);
                 vec![merged]
@@ -1639,7 +1679,7 @@ impl Build<'_, '_> {
             ends.extend(end);
         }
         self.parallel -= 1;
-        if ends.len() < 2 {
+        if alone || ends.len() < 2 {
             return ends;
         }
         // A branch that ends the automation (a wait with `continue_on_timeout: false` that times

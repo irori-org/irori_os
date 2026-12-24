@@ -774,6 +774,12 @@ fn HaRow(
             }
             .into_any()
         }
+        (None, false) if is_script => view! {
+            <span class="muted" title="Home Assistant did not say which configuration belongs to this script. Open this window again to retry.">
+                "Cannot be read now"
+            </span>
+        }
+        .into_any(),
         (None, false) => view! {
             <span class="muted" title="Home Assistant stores no configuration for an automation defined in YAML without an ID">
                 "Cannot be read: written in YAML without an id"

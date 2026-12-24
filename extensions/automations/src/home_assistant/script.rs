@@ -49,7 +49,14 @@ fn run_by(action: &Value, scripts: &[Listed]) -> Vec<Result<Listed, String>> {
     }
     let found = scripts
         .iter()
-        .find(|script| script.id.as_deref() == Some(name));
+        .find(|script| script.id.as_deref() == Some(name))
+        // One whose key could not be read: reading its setup says so.
+        .or_else(|| {
+            let named = format!("script.{name}");
+            scripts
+                .iter()
+                .find(|script| script.id.is_none() && script.entity_id == named)
+        });
     vec![found.cloned().ok_or_else(|| format!("script.{name}"))]
 }
 
@@ -369,9 +376,9 @@ impl Build<'_, '_> {
             let read = steps.contains(&format!("var('{name}')"));
             let default = match own {
                 Some(own) if literal(&own).is_some() && !templated(&own) => Some(own),
-                Some(_) => None,
                 // Nothing reads it, so whatever it is does nothing.
-                None if !read => Some(blank(kind)),
+                _ if !read => Some(blank(kind)),
+                Some(_) => None,
                 None if self.read_bare.contains(&name) => None,
                 None => match self.fallbacks.get(&name).map(Vec::as_slice) {
                     Some([first, rest @ ..]) if rest.iter().all(|other| other == first) => {

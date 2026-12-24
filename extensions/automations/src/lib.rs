@@ -78,6 +78,8 @@ pub struct Service {
     /// The runs in progress that have been kept waiting: what a restart could resume, so what
     /// has to reach the disk before their next call goes out.
     kept_waiting: BTreeSet<ContextId>,
+    /// Home Assistant's automations as last listed, used again for a moment.
+    recent_list: home_assistant::Recent,
     /// What Home Assistant answered about its automations, read beside the loop
     /// ([`home_assistant`]); the loop finishes with it.
     fetched_tx: mpsc::UnboundedSender<home_assistant::Fetched>,
@@ -400,6 +402,7 @@ impl Service {
             twins_underway: BTreeSet::new(),
             twins_reconciled: false,
             home_assistant_here: false,
+            recent_list: home_assistant::Recent::default(),
             fetched_tx,
             fetched: Some(fetched),
         };
@@ -744,6 +747,7 @@ impl Service {
                     request,
                     &self.client,
                     rpc::home_assistant(self),
+                    &self.recent_list,
                     &self.fetched_tx,
                 );
             }

@@ -1651,9 +1651,11 @@ impl Session<'_> {
                         client.request(Outgoing::GetStates, client::READ_TIMEOUT),
                         client.request(Outgoing::EntityRegistry, client::READ_TIMEOUT),
                     );
-                    // Without the registry a renamed script's key isn't known, and its setup
-                    // would not be found: said when it's read.
-                    let registry = registry.unwrap_or(Value::Null);
+                    // Without the registry no script's key is known; the automations still are.
+                    let registry = registry.unwrap_or_else(|why| {
+                        tracing::warn!(%why, "could not read which configuration each script has");
+                        Value::Null
+                    });
                     let answer = states
                         .map(|states| automations::list(&states, &registry, &brought))
                         .map_err(|why| {

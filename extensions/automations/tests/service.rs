@@ -1833,6 +1833,7 @@ async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
             ],
         })
     );
+    // The list is asked for once and used again for a moment; the setup is read each time.
     assert_eq!(asked.recv().await.as_deref(), Some("automations.list"));
     assert_eq!(asked.recv().await.as_deref(), Some("automation.setup"));
     assert_eq!(
@@ -1850,13 +1851,11 @@ async fn a_home_assistant_automation_is_brought_over_once_and_keeps_its_twin() {
 
     let made = ask(&mut service, 2, Caller::owner(), BRING).await;
     assert_eq!(made, serde_json::json!({ "flow": "hall_light" }));
-    assert_eq!(asked.recv().await.as_deref(), Some("automations.list"));
     assert_eq!(asked.recv().await.as_deref(), Some("automation.setup"));
     // Checked again, it says it was added.
     let checked = ask(&mut service, 12, Caller::owner(), CHECK).await;
     assert_eq!(checked["status"], "added", "{checked}");
     assert_eq!(checked["flow"], "hall_light", "{checked}");
-    assert_eq!(asked.recv().await.as_deref(), Some("automations.list"));
     assert_eq!(asked.recv().await.as_deref(), Some("automation.setup"));
     let flow = rpc::handle(
         &mut service,
