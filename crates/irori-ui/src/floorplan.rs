@@ -36,7 +36,8 @@ mod snapping;
 mod source;
 pub(crate) mod zoom;
 
-use look::{Look, look_for};
+use look::Look;
+pub(crate) use look::look_for;
 use many::Group;
 use snapping::{Hosts, Placed, hosts, on_grid, place, room_angles, twin};
 
@@ -99,9 +100,6 @@ const ANGLE_ARC: f64 = 55.0;
 /// fits; at the high end a centimetre is a pixel and a half.
 const MIN_SCALE: f64 = 0.06;
 const MAX_SCALE: f64 = 1.5;
-
-/// The screens laid out for a phone: the same width as the page's own rules (`index.html`).
-const PHONE: &str = "(max-width: 720px)";
 
 /// How much of the canvas the chrome around it takes up, in screen pixels, when a plan is being
 /// framed into what's left.
@@ -328,6 +326,31 @@ impl Tool {
             Tool::Device => "Choose a device, then click where it lives.",
         }
     }
+
+    /// The same for fingers, which have no right button, no keys, and move the plan when they
+    /// drag, whatever they land on.
+    fn touch_hint(self) -> &'static str {
+        match self {
+            Tool::Select => {
+                "Tap an item to select it. Drag to move the plan, and pinch to zoom. Moving an \
+                 item needs a mouse."
+            }
+            Tool::Many => "Selecting several items needs a mouse.",
+            Tool::Wall => {
+                "Tap to start a wall, then tap at each corner. Choose another tool to finish."
+            }
+            Tool::Door => "Tap a wall to cut a door into it.",
+            Tool::Window => "Tap a wall to cut a window into it.",
+            Tool::Area => {
+                "Choose a room, then tap at each of its corners. Tap the first corner again to \
+                 close the shape."
+            }
+            Tool::Device => {
+                "Choose a device, then tap where it is. To move a device, choose it again under \
+                 All."
+            }
+        }
+    }
 }
 
 /// The one thing the editor is working on.
@@ -532,14 +555,7 @@ pub fn Floorplan() -> impl IntoView {
     });
 
     let foot = NodeRef::<Div>::new();
-    let phone = RwSignal::new(crate::app_frame::media(PHONE));
-    let resized = window_event_listener(ev::resize, move |_| {
-        let now = crate::app_frame::media(PHONE);
-        if phone.get_untracked() != now {
-            phone.set(now);
-        }
-    });
-    on_cleanup(move || resized.remove());
+    let phone = crate::phone::narrow();
 
     // Where the canvas is in the window, so a pointer position can be turned into a place on the
     // plan. Read at the moment of the event rather than kept: the sidebar folds, and a canvas
@@ -2658,6 +2674,8 @@ pub fn Floorplan() -> impl IntoView {
                 <p class="hint">
                     {move || if floors.get().is_empty() {
                         ""
+                    } else if editing.get() && phone.get() {
+                        tool.get().touch_hint()
                     } else if editing.get() {
                         tool.get().hint()
                     } else if level.get().is_empty() {

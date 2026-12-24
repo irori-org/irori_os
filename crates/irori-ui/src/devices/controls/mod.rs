@@ -322,7 +322,7 @@ pub(crate) fn knob(
     on: Option<bool>,
     offline: bool,
     controls: Controls,
-) -> impl IntoView {
+) -> impl IntoView + use<> {
     let entity_id = entity.id.clone();
     let busy = {
         let entity_id = entity_id.clone();

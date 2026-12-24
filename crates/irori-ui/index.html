@@ -20,6 +20,20 @@
   <link data-trunk rel="copy-file" href="src/camera_talk_worklet.js">
   <script src="/camera_talk.js" defer></script>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <!-- Added to a phone's home screen, Irori opens full screen like an app. Android reads the
+       manifest; an iPhone also reads the icon and the `web-app` lines. The manifest opens the
+       Devices list, so a full-screen dashboard hides it (dashboards.rs) and opens itself instead. -->
+  <link data-trunk rel="copy-file" href="../irori/assets/manifest.webmanifest">
+  <link data-trunk rel="copy-file" href="../irori/assets/icon-192.png">
+  <link data-trunk rel="copy-file" href="../irori/assets/icon-512.png">
+  <link data-trunk rel="copy-file" href="../irori/assets/apple-touch-icon.png">
+  <link id="manifest" rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Irori">
+  <meta name="theme-color" content="#fffdfb" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#241e1a" media="(prefers-color-scheme: dark)">
   <!-- Motion off, said before anything is drawn: the page sets this itself once it runs
        (src/main.rs, `MOTION_KEY`), but the sign-in card is on screen by then. -->
   <script>
@@ -457,6 +471,12 @@
     .cell.name-col .description { display: block; overflow: hidden; text-overflow: ellipsis;
                                   color: var(--muted); font-size: .8rem; font-weight: 400; }
     .cell.room { color: var(--muted); }
+    /* What a device is doing, on a phone (devices/glance.rs). */
+    .cell.glance { display: flex; align-items: center; justify-content: flex-end; gap: .6rem;
+                   overflow: visible; color: var(--muted); font-size: .85rem;
+                   font-variant-numeric: tabular-nums; }
+    .glance-words { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; }
+    .cell.glance .why { max-width: 9rem; margin: 0; white-space: normal; }
     .cell.number, .cell.battery { font-variant-numeric: tabular-nums; text-align: right; }
     /* An entity: its row, and the drawer its last 24 hours rolls down in. */
     .entity-block { border-bottom: 1px solid var(--line); }
@@ -4387,6 +4407,85 @@
     @media (max-width: 40rem) {
       .nm-find { width: 100%; }
       .nm-name.small { display: none; }
+    }
+
+    /* A phone's own rules, for every page. Last, so they win over what they change; what belongs
+       to one page's layout is beside that page's rules.
+
+       A finger needs about 44 pixels. A button grows to that, and one that is drawn small on
+       purpose (a switch, a pencil beside a name) keeps its size and takes presses around it. */
+    @media (max-width: 720px) {
+      button:not(.toggle, .marker, .icon-button, .about, .swatch), summary, select,
+      a.quiet-button, a.press, label.press, .add, .danger-button, .sidebar nav a,
+      .sidebar .settings-link, .sidebar a.mark { min-width: 2.75rem; min-height: 2.75rem; }
+      a.quiet-button, a.add { display: inline-flex; align-items: center; justify-content: center; }
+      .sidebar nav a, .sidebar .settings-link, .unroll { justify-content: center; }
+      /* What the bar's links grew by, taken from the space around them. */
+      .sidebar { padding-inline: .25rem; gap: 0; }
+      .sidebar nav, .sidebar-bottom { gap: 0; }
+      /* With more pages than fit, the one being read stays in sight. */
+      .sidebar nav a[aria-current="page"] { position: sticky; left: 0; right: 0; z-index: 2; }
+      .icon-button { min-width: 2.75rem; min-height: 2.75rem; }
+      .toggle, .icon-button.pencil, button.about { position: relative; }
+      .icon-button.pencil { min-width: 0; min-height: 0; }
+      .toggle::after, .icon-button.pencil::after, button.about::after { content: "";
+          position: absolute; left: 50%; top: 50%; width: 2.75rem; height: 2.75rem;
+          min-width: 100%; translate: -50% -50%; }
+
+      /* An iPhone zooms the page into a box whose letters are smaller than this. */
+      input:not([type="range"], [type="checkbox"], [type="radio"], [type="color"]), select,
+      textarea, .plan-code pre { font-size: 16px !important; }
+      input:not([type="range"], [type="checkbox"], [type="radio"], [type="color"]) {
+          min-height: 2.75rem; }
+      h1 input:not([type="range"]) { font-size: inherit !important; }
+      /* While a name is typed, what can be done to the page goes under it. */
+      .page-head:has(h1 .editing) { flex-wrap: wrap; }
+
+      /* A device's row: its name with its room under it, what it is doing, and its switch. The
+         whole row leads to the device's page. */
+      .device-list .grouped-inner { min-width: 0; }
+      .device-list .line.columns, .device-line > :is(.make, .model, .battery, .number) {
+          display: none; }
+      .device-line { position: relative; grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+                     column-gap: .75rem; min-height: 3.5rem; padding: .4rem .8rem; }
+      .device-line > .icon-col { grid-row: 1 / span 2; }
+      .device-line > .name-col { grid-column: 2; }
+      .device-line > .room { grid-column: 2; grid-row: 2; font-size: .8rem; }
+      .device-line > .glance { grid-column: 3; grid-row: 1 / span 2; }
+      .device-line:not(:has(> .room)) > .name-col { grid-row: 1 / span 2; }
+      .device-line .name-col a::after { content: ""; position: absolute; inset: 0; }
+      .device-line .toggle { z-index: 1; }
+
+      /* The assistant's chat ends above the bottom of the screen, as tall as that is with the
+         browser's own bars showing. */
+      .chat-page, .studio.centered .studio-chat .chat { height: calc(100dvh - 10rem); }
+
+      input[type="range"], .volume-group { height: 2.75rem; }
+      .chip-device { padding-block: 0; }
+      .chip-device .row-link { display: inline-flex; align-items: center;
+                               min-width: 2.75rem; min-height: 2.75rem; }
+      .modal-close { flex: none; }
+      .setting > .toggle { margin-block: .5rem; }
+      /* A list's item is ticked by its words too. */
+      .todo-items label { flex: 1; min-height: 2.75rem; }
+
+      /* Editing a plan: every button of the bar fits in it, Save included, without the title;
+         and the tools stand above what is along the bottom, where two fingers zoom instead of
+         buttons. */
+      .floorplan.editing .plan-head h1, .floorplan.editing .plan-foot .zoom { display: none; }
+      .floorplan.editing .plan-actions { flex: 1; justify-content: space-between; gap: .25rem; }
+      .floorplan.editing .plan-actions button:not(.step) { margin: 0; padding-inline: .5rem; }
+      .floorplan.editing .toolbar { bottom: 10rem; padding: .3rem 0; gap: 0; }
+      .floorplan .toolbar button { flex: 1; min-width: 0; }
+      /* The devices to place: between the floors and the tools. */
+      .floorplan .device-picker { top: 8rem; bottom: 14rem; max-height: none; }
+
+      /* A device's page: what it does before what it is. */
+      main:has(> .device-info) { display: flex; flex-direction: column; }
+      main > .device-info { order: 1; }
+      /* A name too long to share the line with its control keeps it, and the control goes under. */
+      .entity { padding-inline: 0; column-gap: .6rem; }
+      .entity > .names { flex: 1 1 7rem; }
     }
   </style>
 </head>

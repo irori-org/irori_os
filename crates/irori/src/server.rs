@@ -4322,6 +4322,38 @@ mod tests {
         Ok(())
     }
 
+    /// What a phone needs to add Irori to its home screen: the manifest, every icon it names
+    /// at the size it says, and the one an iPhone uses.
+    #[cfg(feature = "ui")]
+    #[tokio::test]
+    async fn serves_what_a_home_screen_needs() -> anyhow::Result<()> {
+        use anyhow::Context as _;
+
+        let (status, content_type, body) = get("/manifest.webmanifest").await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(content_type.as_deref(), Some("application/manifest+json"));
+        let manifest: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(manifest["display"], "standalone");
+        assert_eq!(manifest["start_url"], "/devices");
+        let mut icons = vec![("/apple-touch-icon.png".to_owned(), "180x180".to_owned())];
+        for icon in manifest["icons"].as_array().context("no icons")? {
+            let said = |key: &str| icon[key].as_str().map(str::to_owned).context("not said");
+            icons.push((said("src")?, said("sizes")?));
+        }
+        for (path, size) in icons {
+            let (status, content_type, body) = get(&path).await?;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(content_type.as_deref(), Some("image/png"), "{path}");
+            // A PNG's header holds its width and height, four bytes each.
+            let side = |at: usize| -> anyhow::Result<u32> {
+                let bytes = body.get(at..at + 4).context("not a whole PNG")?;
+                Ok(u32::from_be_bytes(bytes.try_into()?))
+            };
+            assert_eq!(format!("{}x{}", side(16)?, side(20)?), size, "{path}");
+        }
+        Ok(())
+    }
+
     /// The page keeps its name from one build to the next, so a browser must ask before reusing
     /// it, or an update wouldn't show. Whichever copy is sent (the placeholder in CI, gzip after
     /// `cargo xtask ui`), it unpacks to the page and says what it is.
@@ -4596,6 +4628,8 @@ mod tests {
             "map.js",
             "network_map.js",
             "favicon.svg",
+            "manifest.webmanifest",
+            "icon-192.png",
             "irori-ui.js",
             "irori-ui_bg.wasm",
             // Not 16 hex digits.
