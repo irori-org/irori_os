@@ -198,7 +198,7 @@ mod tests {
     use super::*;
 
     fn feed(events: &str) -> Feed {
-        Feed::read(&format!(
+        Feed::read(format!(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}\r\nEND:VCALENDAR\r\n",
             events.trim().replace("\n", "\r\n")
         ))
