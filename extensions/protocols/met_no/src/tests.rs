@@ -385,3 +385,21 @@ async fn trouble_keeps_the_forecast_for_a_day_slows_down_and_never_says_where_th
         })
         .await;
 }
+
+#[test]
+fn a_changed_setting_does_not_cut_short_the_wait_met_norway_asked_for() {
+    use crate::{EVERY, Saved, service::Trouble};
+    let spot = irori_forecast::Spot::of(&oslo()).expect("a spot");
+    let after = |trouble| {
+        let mut saved = Saved::default();
+        saved.settle(&spot, None);
+        saved.take(Err(trouble), MORNING, MORNING, 0);
+        saved.settle(&spot, Some(90));
+        (saved.next_at, saved.trouble)
+    };
+    for trouble in [Trouble::Refused, Trouble::Busy] {
+        assert_eq!(after(trouble), (MORNING + EVERY, Some(trouble)));
+    }
+    // Any other failure may have been about what was asked: the new question goes out at once.
+    assert_eq!(after(Trouble::Failed(422)), (0, None));
+}

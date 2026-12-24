@@ -56,7 +56,7 @@ the home's entities; the extension keeps only the location and the time zone, an
   are accepted.
 - The user agent is `irori-met-no/<Irori's version>`.
 - After a failure it waits 10 minutes, then 20, 40, up to three hours; three hours at once when it is
-  refused (403) or limited (429).
+  refused (403) or limited (429), even if the location or the altitude is changed meanwhile.
 - A version of the service about to be retired (HTTP 203) is logged as a warning.
 
 A forecast is shown for up to 24 hours after MET Norway last confirmed it. After that the device is

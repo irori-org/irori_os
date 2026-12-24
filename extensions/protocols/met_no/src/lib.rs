@@ -169,12 +169,16 @@ async fn drive(
 const LONGEST_EXPIRY: i64 = 12 * 3600;
 
 impl Saved {
-    /// Starts afresh when the home, or its altitude, isn't what the forecast is for.
+    /// Starts afresh when the home, or its altitude, isn't what the forecast is for. The wait after
+    /// a refusal or at the request limit stays: that is for who asks, not for what was asked.
     fn settle(&mut self, spot: &Spot, altitude: Option<i32>) {
         let place = format!("{},{},{altitude:?}", spot.latitude(), spot.longitude());
         if self.place != place {
+            let held = matches!(self.trouble, Some(Trouble::Refused | Trouble::Busy));
             *self = Self {
                 place,
+                next_at: if held { self.next_at } else { 0 },
+                trouble: self.trouble.filter(|_| held),
                 ..Self::default()
             };
         }
