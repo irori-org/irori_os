@@ -358,17 +358,22 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
                 restarting.clone(),
             );
             state.setup_code_at_start(new_home).await;
+            let stopping = state.stopping();
+            let told_to_stop = async move {
+                shutdown_signal(restart).await;
+                stopping.store(true, Ordering::SeqCst);
+            };
             let app =
                 server::router(state).into_make_service_with_connect_info::<tls::ClientAddr>();
             let served = match tls_config {
                 Some(config) => {
                     axum::serve(tls::TlsListener::new(listener, config)?, app)
-                        .with_graceful_shutdown(shutdown_signal(restart))
+                        .with_graceful_shutdown(told_to_stop)
                         .await
                 }
                 None => {
                     axum::serve(listener, app)
-                        .with_graceful_shutdown(shutdown_signal(restart))
+                        .with_graceful_shutdown(told_to_stop)
                         .await
                 }
             }

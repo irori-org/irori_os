@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "altitude": {
+      "title": "Altitude (m)",
+      "description": "Height of the home above sea level in metres, -500 to 9000. Makes temperatures more\naccurate in hilly terrain. If omitted, MET Norway estimates it from the location.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "int32",
+      "default": null,
+      "maximum": 9000,
+      "minimum": -500
+    }
+  },
+  "additionalProperties": false
+}

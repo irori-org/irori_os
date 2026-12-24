@@ -7,16 +7,21 @@
 //! ```
 //!
 //! `--not-admin` makes the token a non-administrator's, to see what an Irori says about it.
-//! `--automations` adds six automations on the first device: two that can be brought over as
+//! `--automations` adds seven automations, six on the first device: two that can be brought over as
 //! flows (one with a choice, a template condition and a wait on a template), one that can't yet
 //! (a template trigger), one that waits for flows that call flows (it runs a script), one that
 //! names a light Home Assistant has but Irori doesn't, and one written in YAML without an `id`.
+//! The seventh, in YAML too, turns off a whole room's lights, for the warning about a flow and an
+//! automation on the same device (issue #224).
 //!
 //! Prints `listening <url>` once it serves, then once a second how many changes it has sent.
 //!
 //! `--twin` adds a Zigbee plug in the kitchen (IEEE address `0x00158d0001a2b3c4`), with a switch,
 //! a power sensor and a signal sensor: the same plug Irori's own MQTT extension reaches through
 //! Zigbee2MQTT, for trying a handover (`docs/specs/config.md` §3.11) by hand.
+//!
+//! `--energy` adds an electricity meter that counts energy, and `--statistics-days <n>` says how
+//! long ago Home Assistant began keeping statistics, for trying their import by hand.
 
 use std::time::Duration;
 
@@ -54,6 +59,15 @@ async fn main() -> std::io::Result<()> {
     if std::env::args().any(|a| a == "--automations") && devices > 0 {
         automations(&mut world);
     }
+    if std::env::args().any(|a| a == "--energy") {
+        energy(&mut world);
+    }
+    let statistics_days = arg("--statistics-days", 0);
+    if statistics_days > 0
+        && let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+    {
+        world.statistics_since = Some(now.as_secs_f64() - statistics_days as f64 * 86_400.0);
+    }
     if std::env::args().any(|a| a == "--twin") {
         twin(&mut world);
     }
@@ -87,6 +101,32 @@ async fn main() -> std::io::Result<()> {
         if ticks.is_multiple_of(10) {
             println!("sent {sent} connections {}", fake.connections());
         }
+    }
+}
+
+/// An electricity meter: what came in from the grid and what went out, in kWh.
+fn energy(world: &mut World) {
+    world.device(json!({
+        "id": "meter",
+        "name": "Electricity meter",
+        "manufacturer": "Fake",
+        "model": "Meter",
+        "area_id": "kitchen",
+    }));
+    for (id, name) in [("import", "Grid import"), ("export", "Grid export")] {
+        world
+            .entity(
+                &format!("meter-{id}"),
+                &format!("sensor.grid_{id}"),
+                Some("meter"),
+                "4821.3",
+                json!({
+                    "device_class": "energy",
+                    "unit_of_measurement": "kWh",
+                    "state_class": "total_increasing",
+                }),
+            )
+            .named(name);
     }
 }
 
@@ -133,7 +173,7 @@ fn twin(world: &mut World) {
         .named("Signal strength");
 }
 
-/// Six automations on the first device's light and motion sensor.
+/// Six automations on the first device's light and motion sensor, and one on a whole room.
 fn automations(world: &mut World) {
     world
         .automation(
@@ -217,6 +257,17 @@ fn automations(world: &mut World) {
             false,
             None,
             json!({}),
+        )
+        .automation(
+            "automation.everything_off",
+            "Lights off at midnight",
+            true,
+            None,
+            json!({
+                "alias": "Lights off at midnight",
+                "triggers": [{ "trigger": "time", "at": "00:00:00" }],
+                "actions": [{ "action": "light.turn_off", "target": { "area_id": "kitchen" } }]
+            }),
         );
 }
 

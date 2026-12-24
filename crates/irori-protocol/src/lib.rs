@@ -754,6 +754,20 @@ impl ProtocolContext {
         self.home = Some(home);
     }
 
+    /// Where the home is and its time zone, as the owner set them: either is absent until they
+    /// do. For a protocol that needs them, such as a weather forecast. Its manifest asks for
+    /// `registry:read`, since on the wire this is `get_registry`, of which only the place is
+    /// kept; without the scope the core refuses. Nothing says when the place changes, so ask
+    /// again now and then.
+    pub async fn place(&self) -> Result<irori_types::HomeSettings, Rejected> {
+        let (reply, answer) = oneshot::channel();
+        self.ops
+            .send(host::Op::Place(reply))
+            .await
+            .map_err(|_| Rejected(CORE_GONE.into()))?;
+        answer.await.map_err(|_| Rejected(CORE_GONE.into()))?
+    }
+
     async fn request(&self, op: impl FnOnce(host::Reply) -> host::Op) -> Result<(), Rejected> {
         let (reply, result) = oneshot::channel();
         self.ops
@@ -1287,6 +1301,8 @@ pub mod host {
             serde_json::Value,
             oneshot::Sender<Result<serde_json::Value, String>>,
         ),
+        /// Where the home is and its time zone.
+        Place(oneshot::Sender<Result<irori_types::HomeSettings, Rejected>>),
     }
 
     /// Bounded, so a runaway protocol waits instead of growing the core's memory.

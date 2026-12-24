@@ -4,9 +4,9 @@
 //! **This extension never changes Home Assistant's setup** (rule 5 of milestone 11). Everything it
 //! sends is an [`Outgoing`], a closed list: signing in, the reads, subscribing and unsubscribing,
 //! asking for a camera's stream to watch (`camera/stream`, which reads and changes nothing),
-//! reading one entity's recorded history or hourly statistics (`history/history_during_period`,
-//! `recorder/statistics_during_period`: reads, never the recorder's writes), and
-//! `call_service`, which [`crate`] sends only in answer to a command someone gave in Irori, or as
+//! reading one automation's setup (`automation/config`), reading one entity's recorded history or
+//! hourly statistics (`history/history_during_period`, `recorder/statistics_during_period`: reads,
+//! never the recorder's writes), and `call_service`, which [`crate`] sends only in answer to a command someone gave in Irori, or as
 //! [`Outgoing::TwinSwitch`]. There is no way to send a registry, area or automation write, and
 //! [`Client::request`] checks every message's type against [`ALLOWED`] once more before it leaves.
 //!
@@ -37,12 +37,14 @@ pub const ALLOWED: &[&str] = &[
     "config/floor_registry/list",
     "config/area_registry/list",
     "config/device_registry/list",
+    "config/device_registry/list_composite_splits",
     "config/entity_registry/list",
     "get_states",
     "subscribe_entities",
     "subscribe_events",
     "unsubscribe_events",
     "camera/stream",
+    "automation/config",
     "history/history_during_period",
     "recorder/statistics_during_period",
     "call_service",
@@ -83,6 +85,8 @@ pub enum Outgoing {
     FloorRegistry,
     AreaRegistry,
     DeviceRegistry,
+    /// Which devices each older device was split into, since Home Assistant 2026.8. A read.
+    DeviceSplits,
     EntityRegistry,
     GetStates,
     /// Compact state changes for these entities only.
@@ -97,6 +101,11 @@ pub enum Outgoing {
     },
     /// Where to watch a camera: an HLS playlist of fragmented MP4, for as long as it's read.
     CameraStream {
+        entity_id: String,
+    },
+    /// One automation's setup as Home Assistant holds it in memory: a blueprint's inputs filled
+    /// in, and `null` for one it could not set up. A read.
+    AutomationConfig {
         entity_id: String,
     },
     /// One entity's recorded changes from `start_time` to `end_time` (RFC 3339), compressed.
@@ -139,12 +148,14 @@ impl Outgoing {
             Self::FloorRegistry => "config/floor_registry/list",
             Self::AreaRegistry => "config/area_registry/list",
             Self::DeviceRegistry => "config/device_registry/list",
+            Self::DeviceSplits => "config/device_registry/list_composite_splits",
             Self::EntityRegistry => "config/entity_registry/list",
             Self::GetStates => "get_states",
             Self::SubscribeEntities { .. } => "subscribe_entities",
             Self::SubscribeEvents { .. } => "subscribe_events",
             Self::Unsubscribe { .. } => "unsubscribe_events",
             Self::CameraStream { .. } => "camera/stream",
+            Self::AutomationConfig { .. } => "automation/config",
             Self::HistoryDuringPeriod { .. } => "history/history_during_period",
             Self::StatisticsDuringPeriod { .. } => "recorder/statistics_during_period",
             Self::CallService { .. } | Self::TwinSwitch { .. } => "call_service",
@@ -172,6 +183,7 @@ impl Outgoing {
                 body["entity_id"] = json!(entity_id);
                 body["format"] = json!("hls");
             }
+            Self::AutomationConfig { entity_id } => body["entity_id"] = json!(entity_id),
             Self::HistoryDuringPeriod {
                 entity_id,
                 start_time,
@@ -636,6 +648,7 @@ mod tests {
             Outgoing::FloorRegistry,
             Outgoing::AreaRegistry,
             Outgoing::DeviceRegistry,
+            Outgoing::DeviceSplits,
             Outgoing::EntityRegistry,
             Outgoing::GetStates,
             Outgoing::SubscribeEntities {
@@ -647,6 +660,9 @@ mod tests {
             Outgoing::Unsubscribe { subscription: 3 },
             Outgoing::CameraStream {
                 entity_id: "camera.front".into(),
+            },
+            Outgoing::AutomationConfig {
+                entity_id: "automation.hall".into(),
             },
             Outgoing::HistoryDuringPeriod {
                 entity_id: "sensor.power".into(),
@@ -684,12 +700,14 @@ mod tests {
                 | Outgoing::FloorRegistry
                 | Outgoing::AreaRegistry
                 | Outgoing::DeviceRegistry
+                | Outgoing::DeviceSplits
                 | Outgoing::EntityRegistry
                 | Outgoing::GetStates
                 | Outgoing::SubscribeEntities { .. }
                 | Outgoing::SubscribeEvents { .. }
                 | Outgoing::Unsubscribe { .. }
                 | Outgoing::CameraStream { .. }
+                | Outgoing::AutomationConfig { .. }
                 | Outgoing::HistoryDuringPeriod { .. }
                 | Outgoing::StatisticsDuringPeriod { .. }
                 | Outgoing::CallService { .. } => {}
@@ -711,12 +729,19 @@ mod tests {
             let subscribes = kind.starts_with("subscribe_") || kind.starts_with("unsubscribe_");
             // Where to watch a camera: an address to read, nothing changed.
             let watches = *kind == "camera/stream";
+            // One automation's setup, read from memory. Saving one is a REST `POST`, which
+            // nothing here can send.
+            let setup = *kind == "automation/config";
+            // Which devices an older one was split into, by its full name: a list, only read.
+            let splits = *kind == "config/device_registry/list_composite_splits";
             // Named one by one: the recorder's other commands write.
             let history = HISTORY_READS.contains(kind);
             assert!(
                 reads
                     || subscribes
                     || watches
+                    || setup
+                    || splits
                     || history
                     || *kind == "auth"
                     || *kind == "call_service",

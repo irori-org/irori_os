@@ -48,6 +48,9 @@ pub struct Changes {
     pub truncated: bool,
 }
 
+/// Why nothing could be written or read once the writer has stopped.
+const STOPPED: &str = "the recorder has stopped";
+
 /// Saves waiting on the writer. Past this, new changes are dropped.
 const QUEUE: usize = 1_024;
 
@@ -251,7 +254,9 @@ enum Job {
     /// left as it is.
     Hours {
         entity_id: EntityId,
+        class: StateClass,
         hours: Vec<SummaryPoint>,
+        reply: std::sync::mpsc::Sender<Result<usize, String>>,
     },
     /// What `from` recorded between `since` (or always) and `until` becomes `to`'s, in place
     /// of what `to` recorded then.
@@ -349,6 +354,9 @@ fn abandon(job: Job) {
         Job::Began { reply, .. } => {
             let _ = reply.send(None);
         }
+        Job::Hours { reply, .. } => {
+            let _ = reply.send(Err(STOPPED.to_owned()));
+        }
         Job::Configure { reply, .. } => {
             let _ = reply.send(());
         }
@@ -356,8 +364,7 @@ fn abandon(job: Job) {
         | Job::Forget(_)
         | Job::Notice { .. }
         | Job::Convert { .. }
-        | Job::Move { .. }
-        | Job::Hours { .. } => {}
+        | Job::Move { .. } => {}
     }
 }
 
@@ -570,19 +577,30 @@ impl Recorder {
     }
 
     /// Keeps hourly summaries read from elsewhere as this entity's own: what a bridge kept
-    /// from before Irori, for when the bridge is about to go. An hour already summarized here
-    /// stays as it is. Queued like [`Self::forget`].
-    pub fn keep_hours(&self, entity_id: &EntityId, hours: Vec<SummaryPoint>) {
+    /// from before Irori. An hour already summarized here stays as it is. `class` says which
+    /// column an hour's value belongs in: a measurement's is its mean, a counter's is its sum.
+    ///
+    /// Waits for the write, behind the jobs already queued, and says how many hours it added.
+    /// All of `hours` are kept or, on an error, none.
+    pub fn keep_hours(
+        &self,
+        entity_id: &EntityId,
+        class: StateClass,
+        hours: Vec<SummaryPoint>,
+    ) -> Result<usize, String> {
         if hours.is_empty() {
-            return;
+            return Ok(0);
         }
-        self.enqueue(
-            Job::Hours {
-                entity_id: entity_id.clone(),
-                hours,
-            },
-            "a bridge's hourly summaries were not kept",
-        );
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        if !self.enqueue_waiting(Job::Hours {
+            entity_id: entity_id.clone(),
+            class,
+            hours,
+            reply: reply_tx,
+        }) {
+            return Err(STOPPED.to_owned());
+        }
+        reply_rx.recv().unwrap_or_else(|_| Err(STOPPED.to_owned()))
     }
 
     fn enqueue(&self, job: Job, stopped: &str) {
@@ -904,8 +922,18 @@ fn apply(
                 convert_once(connection, &entity_id, &from_unit, (scale, offset), before),
             );
         }
-        Job::Hours { entity_id, hours } => {
-            note_write(last_write_ok, keep_hours(connection, &entity_id, &hours));
+        Job::Hours {
+            entity_id,
+            class,
+            hours,
+            reply,
+        } => {
+            let kept = keep_hours(connection, &entity_id, class, &hours);
+            note_write(
+                last_write_ok,
+                kept.as_ref().map(|_| ()).map_err(Clone::clone),
+            );
+            let _ = reply.send(kept);
         }
         Job::Move {
             from,
@@ -1118,23 +1146,30 @@ fn forget(connection: &Connection, entity_id: &EntityId) -> Result<(), String> {
 fn keep_hours(
     connection: &mut Connection,
     entity_id: &EntityId,
+    class: StateClass,
     hours: &[SummaryPoint],
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let text = |error: rusqlite::Error| error.to_string();
     let transaction = connection.transaction().map_err(text)?;
+    let mut added = 0;
     for hour in hours {
         let Some(start) = nanos(hour.start) else {
             continue;
         };
-        transaction
+        let (mean, sum) = match class {
+            StateClass::Measurement => (Some(hour.value), None),
+            StateClass::Total | StateClass::TotalIncreasing => (None, Some(hour.value)),
+        };
+        added += transaction
             .execute(
-                "INSERT OR IGNORE INTO statistics (entity_id, start_ns, mean, min, max)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![entity_id.as_str(), start, hour.value, hour.min, hour.max],
+                "INSERT OR IGNORE INTO statistics (entity_id, start_ns, mean, min, max, sum)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![entity_id.as_str(), start, mean, hour.min, hour.max, sum],
             )
             .map_err(text)?;
     }
-    transaction.commit().map_err(text)
+    transaction.commit().map_err(text)?;
+    Ok(added)
 }
 
 /// See [`Recorder::hand_over`]. All of it or none.
@@ -1614,14 +1649,22 @@ mod tests {
             min: Some(value - 1.0),
             max: Some(value + 1.0),
         };
-        recorder.keep_hours(&power, vec![hour("2026-12-01T10:00:00Z", 5.0)]);
+        let measured = StateClass::Measurement;
+        assert_eq!(
+            recorder.keep_hours(&power, measured, vec![hour("2026-12-01T10:00:00Z", 5.0)]),
+            Ok(1)
+        );
         // Kept again, the hour already there stays as it was.
-        recorder.keep_hours(
-            &power,
-            vec![
-                hour("2026-12-01T10:00:00Z", 50.0),
-                hour("2026-12-01T11:00:00Z", 7.0),
-            ],
+        assert_eq!(
+            recorder.keep_hours(
+                &power,
+                measured,
+                vec![
+                    hour("2026-12-01T10:00:00Z", 50.0),
+                    hour("2026-12-01T11:00:00Z", 7.0),
+                ],
+            ),
+            Ok(1)
         );
         let kept: Vec<(Timestamp, f64)> = recorder
             .summaries(&power, at("2026-12-01T00:00:00Z"))
@@ -1635,6 +1678,42 @@ mod tests {
                 (at("2026-12-01T11:00:00Z"), 7.0)
             ]
         );
+    }
+
+    /// What reads the table must be able to tell how much a counter counted from the average of
+    /// a measurement, so a kept hour goes in the column one of Irori's own would.
+    #[test]
+    fn a_counters_kept_hours_are_sums_and_a_measurements_are_means() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let recorder = open(&dir);
+        let hour = |value: f64| {
+            vec![SummaryPoint {
+                start: at("2020-12-01T10:00:00Z"),
+                value,
+                min: None,
+                max: None,
+            }]
+        };
+        for (id, class) in [
+            ("sensor.energy", StateClass::TotalIncreasing),
+            ("sensor.net", StateClass::Total),
+            ("sensor.power", StateClass::Measurement),
+        ] {
+            assert_eq!(recorder.keep_hours(&entity(id), class, hour(2.0)), Ok(1));
+        }
+        let connection = Connection::open(dir.path().join("irori.db")).expect("the database");
+        let columns = |id: &str| {
+            connection
+                .query_row(
+                    "SELECT mean, sum FROM statistics WHERE entity_id = ?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .expect("a row")
+        };
+        assert_eq!(columns("sensor.energy"), (None, Some(2.0)));
+        assert_eq!(columns("sensor.net"), (None, Some(2.0)));
+        assert_eq!(columns("sensor.power"), (Some(2.0), None));
     }
 
     #[test]
