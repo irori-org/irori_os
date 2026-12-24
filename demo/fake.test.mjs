@@ -656,6 +656,46 @@ test("a change that can't be made is said to be one, and leaves the dashboard al
   assert.equal((await api(window, "GET", "/api/dashboards/at_a_glance/draft")).status, 404);
 });
 
+test("an edit that fits in two places is refused, not made in the first", async () => {
+  const line = "  watch([entity], () => {";
+  const { window, asked } = await saying(
+    `Done.\n${block("edit:app.js", `<<<<\n${line}\n====\n  // here\n${line}\n>>>>`)}`,
+    // The same lines, indented another way.
+    `Done.\n${block("edit:app.js", `<<<<\n${line.trim()}\n====\n  // here\n${line}\n>>>>`)}`,
+    `Now it is.\n${block("edit:app.js", `<<<<\n  const word = h("span", { class: "muted" });\n  const press = () => {\n====\n  // here\n  const word = h("span", { class: "muted" });\n  const press = () => {\n>>>>`)}`,
+  );
+  await converse(window, "dashboard:at_a_glance", "Change the tiles");
+  assert.equal(asked.length, 3);
+  for (const { input } of asked.slice(1)) assert.match(input.messages.at(-1).content, /app\.js more than once/);
+  const { files } = (await api(window, "GET", "/api/dashboards/at_a_glance/draft")).body;
+  assert.equal(files["app.js"].split("// here").length, 2);
+  assert.match(files["app.js"], /function tile\(entity\) \{\n.*\n {2}\/\/ here\n/);
+});
+
+/** What the sample dashboard warns of, when its entities are in these states. */
+async function warnings(entities) {
+  const source = await read("../examples/dashboards/at_a_glance/app.js");
+  const logic = source.slice(source.indexOf("const states"), source.indexOf("// ---- Drawing"));
+  const home = { devices: [], areas: [], entities: entities.map(([id, device_class]) => ({ id, name: id, capabilities: { device_class } })) };
+  const now = entities.map(([id, , availability, state]) => [id, { availability, state }]);
+  const run = `${logic}\nhome = ${JSON.stringify(home)};\nfor (const [id, state] of ${JSON.stringify(now)}) states.set(id, state);\nJSON.stringify(alerts().map(({ text }) => text));`;
+  return JSON.parse(vm.runInNewContext(run));
+}
+
+test("the sample dashboard doesn't call a home secure when it can't reach a lock or a sensor", async () => {
+  assert.deepEqual(await warnings([
+    ["lock.front", null, "available", { state: "locked" }],
+    ["binary_sensor.back", "door", "available", { on: false }],
+  ]), []);
+  assert.deepEqual(await warnings([
+    ["lock.front", null, "unavailable", { state: "locked" }],
+    ["lock.side", null, "unavailable", { state: "unlocked" }],
+    ["binary_sensor.back", "door", "unavailable", null],
+    ["cover.gate", "gate", "unavailable", { state: "closed" }],
+    ["binary_sensor.smoke", "smoke", "unavailable", { on: false }],
+  ]), ["binary_sensor.smoke", "binary_sensor.back", "lock.front", "lock.side", "cover.gate"].map((id) => `${id} not responding`));
+});
+
 test("the assistant fills in the helper builder", async () => {
   const helper = (source) => block("helper", JSON.stringify({ kind: "thresholds", name: "Too warm", settings: { source, above: 26 } }));
   const { window, asked } = await saying(`It turns on above 26.\n${helper("sensor.nowhere")}`, `Now it does.\n${helper("sensor.outside_temperature")}`);
@@ -688,6 +728,22 @@ test("the assistant draws on the plan being edited, and makes the room first", a
   const home = (await api(window, "GET", "/api/home")).body;
   assert.ok(home.areas.some(({ id }) => id === "study") && home.areas.some(({ id }) => id === "kitchen"));
   assert.deepEqual(home.floorplan, floorplan);
+});
+
+test("a list of rooms with a mistake in it adds none, so writing it again adds each once", async () => {
+  const add = '{"op":"add_floor","name":"Attic","level":1},{"op":"add_area","name":"Study","floor":"attic"}';
+  const wrong = ['{"op":"remove_area","area":"nowhere"}', '{"op":"add_area","name":" "}'];
+  const { window, asked } = await saying(
+    ...wrong.map((op) => `One.\n${block("rooms", `[${add},${op}]`)}`),
+    `Two.\n${block("rooms", `[${add}]`)}`,
+  );
+  const { floorplan } = (await api(window, "GET", "/api/home")).body;
+  await converse(window, "floorplan:ground", "Add a study in the attic", { plan: floorplan });
+  assert.equal(asked.length, 3);
+  assert.match(asked[1].input.messages.at(-1).content, /no room `nowhere`/);
+  const { areas, floors } = (await api(window, "GET", "/api/home")).body;
+  assert.deepEqual(areas.filter(({ name }) => name === "Study"), [{ id: "study", name: "Study", floor_id: "attic" }]);
+  assert.equal(floors.filter(({ name }) => name === "Attic").length, 1);
 });
 
 test("other code in an answer stays in it", async () => {

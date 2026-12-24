@@ -35,13 +35,18 @@ const all = (...kinds) => home.entities.filter((e) => !e.entity_category && kind
 const binary = (classes) => all("binary_sensor").filter((e) => classes.includes(cls(e)));
 const entrances = () => all("cover").filter((e) => ENTRANCES.includes(cls(e)));
 
-/** What somebody should look at: a door left open, a lock undone, water where there is none. */
+/** What says whether the home is safe. */
+const watched = () => [...binary(HAZARDS), ...binary(OPENINGS), ...all("lock"), ...entrances()];
+
+/** What somebody should look at: a door left open, a lock undone, water where there is none, and
+    whatever can't be reached. That one keeps the last value it had, which may not be true now. */
 function alerts() {
   const out = [];
   for (const e of binary(HAZARDS)) if (isOn(e)) out.push({ text: nameOf(e), urgent: true });
-  for (const e of all("lock")) if (value(e) && value(e).state !== "locked") out.push({ text: `${nameOf(e)} unlocked` });
-  for (const e of entrances()) if (value(e) && value(e).state !== "closed") out.push({ text: `${nameOf(e)} open` });
-  for (const e of binary(OPENINGS)) if (isOn(e)) out.push({ text: `${nameOf(e)} open` });
+  for (const e of watched()) if (!available(e)) out.push({ text: `${nameOf(e)} not responding` });
+  for (const e of all("lock")) if (available(e) && value(e) && value(e).state !== "locked") out.push({ text: `${nameOf(e)} unlocked` });
+  for (const e of entrances()) if (available(e) && value(e) && value(e).state !== "closed") out.push({ text: `${nameOf(e)} open` });
+  for (const e of binary(OPENINGS)) if (available(e) && isOn(e)) out.push({ text: `${nameOf(e)} open` });
   return out;
 }
 
@@ -331,7 +336,8 @@ function entry(entity) {
     const state = value(entity)?.state ?? "unknown";
     line.classList.toggle("open", !shut());
     glyph.replaceChildren(icon(lock ? (shut() ? "lock" : "unlocked") : "door"));
-    word.textContent = [state[0].toUpperCase() + state.slice(1), areaName(entity)].filter(Boolean).join(" · ");
+    const now = available(entity) ? state[0].toUpperCase() + state.slice(1) : "Unavailable";
+    word.textContent = [now, areaName(entity)].filter(Boolean).join(" · ");
     const action = shut() ? (lock ? "Unlock" : "Open") : lock ? "Lock" : "Close";
     button.textContent = sure ? "Press again" : action;
     button.setAttribute("aria-label", `${sure ? `Press again to ${action.toLowerCase()}` : action} ${nameOf(entity)}`);
@@ -372,8 +378,8 @@ function group(title, lines) {
 function security() {
   const status = h("div", { class: "status" });
   const cameras = all("camera").sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
-  const watched = [...binary(HAZARDS), ...binary(OPENINGS), ...all("lock"), ...entrances()];
-  watch(watched, () => {
+  const safety = watched();
+  watch(safety, () => {
     const found = alerts();
     status.classList.toggle("alarmed", found.length > 0);
     status.replaceChildren(icon(found.length ? "hazard" : "shield"), h("div", {},
@@ -387,7 +393,7 @@ function security() {
     group("Smoke and water", binary(HAZARDS).map((e) => sensor(e, "hazard", "Alarm", "Clear"))),
   ].filter(Boolean);
   return [
-    ...(watched.length ? [status] : []),
+    ...(safety.length ? [status] : []),
     ...(cameras.length ? [h("div", { class: "cameras" }, ...cameras.map(camera))] : []),
     h("div", { class: "groups" }, ...lines),
   ];
@@ -403,7 +409,7 @@ function chips() {
     lit.textContent = count === 0 ? "All lights off" : count === 1 ? "1 light on" : `${count} lights on`;
   });
   const guard = h("button", { class: "chip", onclick: () => choose("security", true) });
-  watch([...binary(HAZARDS), ...binary(OPENINGS), ...all("lock"), ...entrances()], () => {
+  watch(watched(), () => {
     const count = alerts().length;
     guard.textContent = count ? (count === 1 ? "1 thing to look at" : `${count} things to look at`) : "All secure";
     guard.classList.toggle("warn", count > 0);

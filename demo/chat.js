@@ -342,14 +342,19 @@ Irori is free and open source, and keeps the home's data on the computer it runs
     for (const [, before, after] of parts) {
       let from = text.indexOf(before);
       let length = before.length;
+      let more = text.indexOf(before, from + 1) >= 0;
       if (from < 0 || !before.trim()) {
         // The same lines, indented another way.
         const loose = before.trim() && before.trim().split(/\s*\n\s*/)
           .map((one) => one.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s*\\n\\s*");
-        const found = loose && new RegExp(`[ \\t]*${loose}[ \\t]*\\n?`).exec(text);
+        const [found, another] = loose ? text.matchAll(new RegExp(`[ \\t]*${loose}[ \\t]*\\n?`, "g")) : [];
         if (!found) throw new Error(`these lines are not in ${path}, so nothing was changed:\n${before}`);
         from = found.index;
         length = found[0].length;
+        more = !!another;
+      }
+      if (more) {
+        throw new Error(`these lines are in ${path} more than once, so nothing was changed. Copy more of the lines around them:\n${before}`);
       }
       text = text.slice(0, from) + after + text.slice(from + length);
     }

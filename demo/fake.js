@@ -189,14 +189,27 @@
           to be asked about. */
       arrange(ops, here) {
         if (ops.length > 12) throw new Error("that is more than 12 changes at once");
+        // All of it is checked before any of it is done: the model writes a refused list again in
+        // full, and what had been added would be there twice.
+        const coming = ops.filter(({ op }) => op === "add_floor").map(({ name }) => helpers.slug(String(name), "floor"));
+        for (const { op, name, floor: on, area: room } of ops) {
+          if (op === "add_floor" || op === "add_area") {
+            if (typeof name !== "string" || !name.trim()) throw new Error("a name must not be empty");
+            if (op === "add_area" && on != null && !of("floors", on) && !coming.includes(on)) throw new Error(`there is no floor \`${on}\``);
+          } else if (op === "remove_area") {
+            if (!of("areas", room)) throw new Error(`there is no room \`${room}\``);
+          } else if (op === "remove_floor") {
+            if (!of("floors", on)) throw new Error(`there is no floor \`${on}\``);
+          } else {
+            throw new Error(`there is no change called \`${op}\``);
+          }
+        }
         return ops.flatMap(({ op, name, level, floor: on, area: room }) => {
-          if (op === "add_floor") floor(name, level);
-          else if (op === "add_area") area(name, on ?? here);
+          if (op === "add_floor") floor(name.trim(), level);
+          else if (op === "add_area") area(name.trim(), on ?? here);
           else {
             const [list, kind, id] = op === "remove_area" ? ["areas", "area", room] : ["floors", "floor", on];
-            const known = of(list, id);
-            if (!known) throw new Error(`there is no ${kind} \`${id}\``);
-            return [{ kind, id, name: known.name }];
+            return [{ kind, id, name: of(list, id).name }];
           }
           return [];
         });
