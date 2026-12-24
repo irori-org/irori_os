@@ -45,12 +45,58 @@ const SWITCHED: [&str; 11] = [
     "switch",
 ];
 
+/// Kinds whose own actions Home Assistant carries out only on entities of that kind, whatever
+/// else a group in the target holds. `tts` is left out: its older actions name the player to
+/// speak on.
+const KINDS: [&str; 38] = [
+    "alarm_control_panel",
+    "assist_satellite",
+    "automation",
+    "button",
+    "calendar",
+    "camera",
+    "climate",
+    "counter",
+    "cover",
+    "date",
+    "datetime",
+    "fan",
+    "humidifier",
+    "image",
+    "input_boolean",
+    "input_button",
+    "input_datetime",
+    "input_number",
+    "input_select",
+    "input_text",
+    "lawn_mower",
+    "light",
+    "lock",
+    "media_player",
+    "number",
+    "remote",
+    "scene",
+    "select",
+    "siren",
+    "switch",
+    "text",
+    "time",
+    "timer",
+    "todo",
+    "update",
+    "vacuum",
+    "valve",
+    "water_heater",
+];
+
 /// How many groups and scenes inside one another are followed.
 const DEEPEST: usize = 8;
 
 /// One of Home Assistant's entities, and where it is.
 #[derive(Debug, Clone, Default)]
 struct Placed {
+    /// The integration it comes from.
+    platform: String,
     device: Option<String>,
     /// The device its device is a part of: an action on that one reaches it too.
     parent: Option<String>,
@@ -85,6 +131,8 @@ pub struct Reach {
     /// Each entity's `entity_id` by its registry entry's own id, which device actions name.
     by_registry_id: HashMap<String, String>,
     floor_of_area: HashMap<String, String>,
+    /// The devices an older device was split into, by its id ([`Registry::splits`]).
+    splits: HashMap<String, Vec<String>>,
     /// What a group or a scene acts on: the entities its state lists.
     members: HashMap<String, Vec<String>>,
     /// The `unique_id` in Irori of each entity brought over.
@@ -131,6 +179,7 @@ impl Reach {
             entities.insert(
                 entity.entity_id.clone(),
                 Placed {
+                    platform: entity.platform.clone(),
                     device: entity.device_id.clone(),
                     parent: parent.map(|parent| parent.id.clone()),
                     area,
@@ -154,6 +203,7 @@ impl Reach {
                 .iter()
                 .filter_map(|area| Some((area.area_id.clone(), area.floor_id.clone()?)))
                 .collect(),
+            splits: registry.splits.clone(),
             members: members(&registry.states),
             brought: brought
                 .iter()
@@ -255,12 +305,17 @@ impl Reach {
         place: &'a str,
         every: bool,
     ) -> impl Iterator<Item = &'a String> {
+        let split = self.splits.get(place).filter(|_| key == "device_id");
+        let devices = split.map_or_else(
+            || vec![place],
+            |ids| ids.iter().map(String::as_str).collect(),
+        );
         self.entities.iter().filter_map(move |(entity_id, placed)| {
             let there = match key {
-                "device_id" => {
-                    placed.device.as_deref() == Some(place)
-                        || placed.parent.as_deref() == Some(place)
-                }
+                "device_id" => [&placed.device, &placed.parent]
+                    .into_iter()
+                    .flatten()
+                    .any(|device| devices.contains(&device.as_str())),
                 "area_id" => placed.area.as_deref() == Some(place),
                 "floor_id" => placed
                     .area
@@ -274,6 +329,19 @@ impl Reach {
             let reached = labelled || (there && (every || !placed.secondary));
             (reached && (every || !placed.hidden)).then_some(entity_id)
         })
+    }
+
+    /// Whether the action `of`.`name` reaches this one when it is on a place or on all: an
+    /// entity of its kind or, for an integration's own action (`lifx.effect_pulse`), one of the
+    /// integration's.
+    fn takes(&self, of: &str, name: &str, entity_id: &str) -> bool {
+        of_kind(of, name, entity_id)
+            || (of != "homeassistant"
+                && !KINDS.contains(&of)
+                && self
+                    .entities
+                    .get(entity_id)
+                    .is_some_and(|e| e.platform == of))
     }
 }
 
@@ -294,7 +362,7 @@ fn members(states: &HashMap<String, HaState>) -> HashMap<String, Vec<String>> {
         .collect()
 }
 
-/// Whether the action `of`.`name` reaches entities of this one's kind when it is on a place:
+/// Whether the action `of`.`name` reaches entities of this one's kind:
 /// `light.turn_on` on a room does not touch the room's blinds, nor does
 /// `homeassistant.turn_off`.
 fn of_kind(of: &str, name: &str, entity_id: &str) -> bool {
@@ -432,7 +500,7 @@ fn call(service: &str, step: &Map<String, Value>, reach: &Reach, found: &mut BTr
     for part in std::iter::once(step).chain(parts) {
         for named in part.get("entity_id").map(names).unwrap_or_default() {
             if named == "all" {
-                let all = reach.entities.keys().filter(|id| of_kind(of, name, id));
+                let all = reach.entities.keys().filter(|id| reach.takes(of, name, id));
                 targeted.extend(all.cloned());
             } else {
                 reach.expand(&named, &mut BTreeSet::new(), &mut targeted);
@@ -441,7 +509,7 @@ fn call(service: &str, step: &Map<String, Value>, reach: &Reach, found: &mut BTr
         for key in PLACES {
             for place in part.get(key).map(names).unwrap_or_default() {
                 let there = reach.at(key, &place, false);
-                targeted.extend(there.filter(|id| of_kind(of, name, id)).cloned());
+                targeted.extend(there.filter(|id| reach.takes(of, name, id)).cloned());
             }
         }
         // What the target leaves out, since Home Assistant 2026.11: hidden entities and settings
@@ -473,8 +541,13 @@ fn call(service: &str, step: &Map<String, Value>, reach: &Reach, found: &mut BTr
         }
     }
     for entity_id in targeted.difference(&excluded) {
-        // It skips even an entity named outright, when its kind has no such action.
-        if of != "homeassistant" || of_kind(of, name, entity_id) {
+        // Home Assistant skips even an entity named outright, or held by a group, when its kind
+        // has no such action. An integration's own action may be on entities of any kind, and so
+        // may a script run by its name: they are what it is given.
+        let by_kind = of == "homeassistant"
+            || KINDS.contains(&of)
+            || ["script.turn_on", "script.turn_off", "script.toggle"].contains(&service);
+        if !by_kind || of_kind(of, name, entity_id) {
             reach.add(entity_id, 0, found);
         }
     }
@@ -563,6 +636,7 @@ mod tests {
                     ),
                     state("scene.evening", json!(["light.lamp"])),
                 ])),
+                splits: HashMap::new(),
             },
             &[],
         )
@@ -691,6 +765,78 @@ mod tests {
     }
 
     #[test]
+    fn an_action_of_a_kind_leaves_out_what_else_a_group_holds() {
+        let on = |service: &str, entity_id: &str| {
+            acted(json!([{ "action": service, "target": { "entity_id": entity_id } }]))
+        };
+        assert_eq!(
+            on("light.turn_off", "group.everything"),
+            ["light.group", "light.lamp", "light.moved"]
+        );
+        assert_eq!(on("cover.close_cover", "group.everything"), ["cover.blind"]);
+        assert!(on("light.turn_off", "cover.blind").is_empty());
+        assert!(on("script.turn_on", "cover.blind").is_empty());
+        // These are on entities of other kinds than their own name.
+        for service in ["sonos.snapshot", "tts.cloud_say", "script.announce"] {
+            assert_eq!(
+                on(service, "media_player.radio"),
+                ["media_player.radio"],
+                "{service}"
+            );
+        }
+    }
+
+    /// A lamp two integrations knew as one device until Home Assistant 2026.8, with a part.
+    #[test]
+    fn an_older_device_id_reaches_what_the_device_was_split_into() {
+        let registry = Registry {
+            areas: model::list(&json!([{ "area_id": "hall", "name": "Hall" }])),
+            devices: model::list(&json!([
+                { "id": "new1", "area_id": "hall" },
+                { "id": "new2", "area_id": "hall" },
+                { "id": "part", "parent_device_id": "new2" },
+                { "id": "other", "area_id": "hall" },
+            ])),
+            entities: model::list(&json!([
+                { "id": "e1", "entity_id": "light.one", "device_id": "new1", "platform": "lifx" },
+                { "id": "e2", "entity_id": "light.two", "device_id": "new2", "platform": "hue" },
+                { "id": "e3", "entity_id": "light.part", "device_id": "part", "platform": "hue" },
+                { "id": "e4", "entity_id": "light.other", "device_id": "other", "platform": "lifx" },
+            ])),
+            splits: model::splits(&json!({
+                "old": { "split_ids": ["new1", "new2"], "primary_id": "new1" },
+            })),
+            ..Registry::default()
+        };
+        let reach = Reach::new(&registry, &[]);
+        let acted = |action: Value| -> Vec<String> {
+            acted_on(&json!({ "actions": [action] }), &reach)
+                .into_iter()
+                .collect()
+        };
+        let split = ["light.one", "light.part", "light.two"];
+        assert_eq!(
+            acted(json!({ "action": "light.turn_on", "target": { "device_id": "old" } })),
+            split
+        );
+        assert_eq!(
+            acted(json!({ "device_id": "old", "domain": "light", "type": "toggle" })),
+            split
+        );
+        assert_eq!(
+            acted(json!({ "action": "light.turn_on", "target": {
+                "area_id": "hall", "exclude": { "device_id": "old" },
+            } })),
+            ["light.other"]
+        );
+        // An integration's own action on a place is on that integration's entities.
+        assert_eq!(
+            acted(json!({ "action": "lifx.effect_pulse", "target": { "area_id": "hall" } })),
+            ["light.one", "light.other"]
+        );
+    }
+
+    #[test]
     fn what_a_target_excludes_is_not_acted_on() {
         let off = |target: Value| acted(json!([{ "action": "light.turn_off", "target": target }]));
         for exclude in [
@@ -729,6 +875,7 @@ mod tests {
             states: model::states(&json!([
                 { "entity_id": "light.evening", "state": "on", "attributes": { "entity_id": ["light.plug"] } },
             ])),
+            splits: HashMap::new(),
         };
         let mut reach = Reach::new(&registry, &[]);
         for id in ["switch.channel", "light.plug", "light.evening"] {

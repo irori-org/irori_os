@@ -37,6 +37,7 @@ pub const ALLOWED: &[&str] = &[
     "config/floor_registry/list",
     "config/area_registry/list",
     "config/device_registry/list",
+    "config/device_registry/list_composite_splits",
     "config/entity_registry/list",
     "get_states",
     "subscribe_entities",
@@ -84,6 +85,8 @@ pub enum Outgoing {
     FloorRegistry,
     AreaRegistry,
     DeviceRegistry,
+    /// Which devices each older device was split into, since Home Assistant 2026.8. A read.
+    DeviceSplits,
     EntityRegistry,
     GetStates,
     /// Compact state changes for these entities only.
@@ -145,6 +148,7 @@ impl Outgoing {
             Self::FloorRegistry => "config/floor_registry/list",
             Self::AreaRegistry => "config/area_registry/list",
             Self::DeviceRegistry => "config/device_registry/list",
+            Self::DeviceSplits => "config/device_registry/list_composite_splits",
             Self::EntityRegistry => "config/entity_registry/list",
             Self::GetStates => "get_states",
             Self::SubscribeEntities { .. } => "subscribe_entities",
@@ -644,6 +648,7 @@ mod tests {
             Outgoing::FloorRegistry,
             Outgoing::AreaRegistry,
             Outgoing::DeviceRegistry,
+            Outgoing::DeviceSplits,
             Outgoing::EntityRegistry,
             Outgoing::GetStates,
             Outgoing::SubscribeEntities {
@@ -695,6 +700,7 @@ mod tests {
                 | Outgoing::FloorRegistry
                 | Outgoing::AreaRegistry
                 | Outgoing::DeviceRegistry
+                | Outgoing::DeviceSplits
                 | Outgoing::EntityRegistry
                 | Outgoing::GetStates
                 | Outgoing::SubscribeEntities { .. }
@@ -726,6 +732,8 @@ mod tests {
             // One automation's setup, read from memory. Saving one is a REST `POST`, which
             // nothing here can send.
             let setup = *kind == "automation/config";
+            // Which devices an older one was split into, by its full name: a list, only read.
+            let splits = *kind == "config/device_registry/list_composite_splits";
             // Named one by one: the recorder's other commands write.
             let history = HISTORY_READS.contains(kind);
             assert!(
@@ -733,6 +741,7 @@ mod tests {
                     || subscribes
                     || watches
                     || setup
+                    || splits
                     || history
                     || *kind == "auth"
                     || *kind == "call_service",

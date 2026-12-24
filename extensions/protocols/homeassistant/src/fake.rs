@@ -37,6 +37,9 @@ pub struct World {
     pub silent_automations: BTreeSet<String>,
     /// Automations whose setup Home Assistant fails to give, with an error of its own.
     pub failing_automations: BTreeSet<String>,
+    /// The answer to `config/device_registry/list_composite_splits`; `null` for a Home Assistant
+    /// older than 2026.8, which doesn't know the command.
+    pub device_splits: Value,
     /// Service calls refused with this message, as Home Assistant refuses one it can't carry
     /// out: none when `None`.
     pub refuse_calls: Option<String>,
@@ -698,6 +701,9 @@ fn answer_to(shared: &Shared, connection: u64, asked: &Value) -> Vec<Value> {
         "config/floor_registry/list" => vec![registry(&world.floors)],
         "config/area_registry/list" => vec![registry(&world.areas)],
         "config/device_registry/list" => vec![registry(&world.devices)],
+        "config/device_registry/list_composite_splits" if !world.device_splits.is_null() => {
+            vec![result(id, world.device_splits.clone())]
+        }
         "config/entity_registry/list" => vec![registry(&world.entities)],
         "automation/config" => {
             // As Home Assistant has it in memory: one without an `id` is kept here under its

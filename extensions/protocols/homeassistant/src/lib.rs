@@ -1027,6 +1027,16 @@ async fn read(client: Client) -> Result<Registry, HaError> {
     let floors = ask(Outgoing::FloorRegistry).await?;
     let areas = ask(Outgoing::AreaRegistry).await?;
     let devices = ask(Outgoing::DeviceRegistry).await?;
+    // Only the warning about automations uses it, so an answer that is an error (an older Home
+    // Assistant doesn't know the question) leaves it out and stops nothing else.
+    let splits = match ask(Outgoing::DeviceSplits).await {
+        Ok(splits) => model::splits(&splits),
+        Err(why) if why.code.is_some() => {
+            tracing::debug!(%why, "no list of split devices");
+            HashMap::new()
+        }
+        Err(why) => return Err(why),
+    };
     let entities = ask(Outgoing::EntityRegistry).await?;
     let states = ask(Outgoing::GetStates).await?;
     Ok(Registry {
@@ -1035,6 +1045,7 @@ async fn read(client: Client) -> Result<Registry, HaError> {
         devices: model::list(&devices),
         entities: model::list(&entities),
         states: model::states(&states),
+        splits,
     })
 }
 

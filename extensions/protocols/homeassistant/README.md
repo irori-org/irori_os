@@ -107,7 +107,10 @@ runs, and nothing is switched off in Home Assistant.
 
 - It counts what an automation's **actions** control, not what starts it: an entity, or a device,
   area, floor or label (resolved as Home Assistant does, without what the target excludes), and
-  what a group or a scene holds. A flow that controls a group or a scene is warned about an
+  what a group or a scene holds, when the action works on that kind: `light.turn_off` on a group
+  leaves the group's blinds out. A device named by the id it had before Home Assistant 2026.8
+  split it counts as the devices it became. An integration's own action (`lifx.effect_pulse`) on a
+  device, area, floor or label counts for that integration's entities there. A flow that controls a group or a scene is warned about an
   automation on something it holds.
   Automations made from a blueprint or written in YAML without an `id` are included.
 - Automations that are off in Home Assistant don't count, and neither does the twin of a flow
@@ -118,8 +121,9 @@ runs, and nothing is switched off in Home Assistant.
 - It is read while the Automations page is open, at most once a minute, so a change in Home
   Assistant can take a minute to show. When Home Assistant doesn't answer about an automation,
   what was last known of it stays.
-- **Not seen:** a target worked out by a template, and what a script run by the automation
-  controls.
+- **Not seen:** a target worked out by a template, what a script run by the automation
+  controls, and what an integration's own action on a device, area, floor or label does to
+  another integration's entities.
 
 ## Bringing an automation over
 
@@ -185,7 +189,8 @@ A big Home Assistant must not crowd out a home's own devices, so this extension 
 ## Never changes Home Assistant's setup, with one exception
 
 What this extension can send is a closed list, checked again before anything leaves: signing in,
-`get_config`, the four registries' `list`, `get_states`, `subscribe_entities`,
+`get_config`, the four registries' `list`, the devices' `list_composite_splits` (which devices an
+older one was split into), `get_states`, `subscribe_entities`,
 `subscribe_events`, `unsubscribe_events`, `camera/stream` (which only starts a stream to read),
 `automation/config` (one automation's setup),
 `history/history_during_period` and `recorder/statistics_during_period` (reads of the recorder,

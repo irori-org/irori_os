@@ -1247,6 +1247,43 @@ async fn what_automations_act_on_is_read_and_nothing_written() {
     assert!(fake.http_requests().is_empty());
 }
 
+/// An automation saved before Home Assistant 2026.8 may name a device by the id it had before it
+/// was split. A Home Assistant that doesn't know the question is read as before.
+#[tokio::test]
+async fn an_automation_naming_a_device_from_before_the_split_is_read() {
+    for (splits, expected) in [
+        (
+            json!({ "before": { "split_ids": ["bulb"], "primary_id": null } }),
+            json!({ "automations": [
+                { "entity_id": "automation.old", "name": "Old", "acts_on": ["e-light"] },
+            ] }),
+        ),
+        (serde_json::Value::Null, json!({ "automations": [] })),
+    ] {
+        let mut home = home();
+        home.device_splits = splits;
+        home.automation(
+            "automation.old",
+            "Old",
+            true,
+            None,
+            json!({ "actions": [
+                { "action": "light.turn_on", "target": { "device_id": "before" } }
+            ] }),
+        );
+        let fake = FakeHa::start(home).await.expect("a fake");
+        let world = world(&fake).await;
+        world.running().await;
+        assert_eq!(
+            world
+                .asked("automations", "automations.acting", json!({}))
+                .await,
+            Ok(expected)
+        );
+        world.stop().await;
+    }
+}
+
 /// A group edited in Home Assistant changes its state and no registry: what it holds now counts.
 /// And an automation whose setup never comes leaves the others' answers alone.
 #[tokio::test]

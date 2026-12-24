@@ -555,8 +555,9 @@ automations act on is asked of the Home Assistant extension (`automations.acting
 it is first seen, and then when the page asks about flows and the last answer is over a minute old;
 what was known stays for an automation it gives no answer about (`unread`), and a home without that
 extension is never asked. A regular user isn't told, as the names say what is
-in the rest of the home. Not seen: a target worked out by a template, and what a script the
-automation runs does.
+in the rest of the home. Not seen: a target worked out by a template, what a script the
+automation runs does, and what an integration's own action on a device, area, floor or label does
+to another integration's entities.
 
 **Bringing a Home Assistant automation over** (issue #198). All or nothing: half an automation
 would run differently from the whole one Home Assistant keeps running. What translates:
