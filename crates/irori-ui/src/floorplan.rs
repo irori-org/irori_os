@@ -326,6 +326,31 @@ impl Tool {
             Tool::Device => "Choose a device, then click where it lives.",
         }
     }
+
+    /// The same for fingers, which have no right button, no keys, and move the plan when they
+    /// drag, whatever they land on.
+    fn touch_hint(self) -> &'static str {
+        match self {
+            Tool::Select => {
+                "Tap an item to select it. Drag to move the plan, and pinch to zoom. Moving an \
+                 item needs a mouse."
+            }
+            Tool::Many => "Selecting several items needs a mouse.",
+            Tool::Wall => {
+                "Tap to start a wall, then tap at each corner. Choose another tool to finish."
+            }
+            Tool::Door => "Tap a wall to cut a door into it.",
+            Tool::Window => "Tap a wall to cut a window into it.",
+            Tool::Area => {
+                "Choose a room, then tap at each of its corners. Tap the first corner again to \
+                 close the shape."
+            }
+            Tool::Device => {
+                "Choose a device, then tap where it is. To move a device, choose it again under \
+                 All."
+            }
+        }
+    }
 }
 
 /// The one thing the editor is working on.
@@ -2651,6 +2676,8 @@ pub fn Floorplan() -> impl IntoView {
                 <p class="hint">
                     {move || if floors.get().is_empty() {
                         ""
+                    } else if editing.get() && phone.get() {
+                        tool.get().touch_hint()
                     } else if editing.get() {
                         tool.get().hint()
                     } else if level.get().is_empty() {
