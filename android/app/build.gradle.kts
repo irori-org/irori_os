@@ -18,6 +18,15 @@ android {
         versionName = "0.1.0"
     }
 
+    buildTypes {
+        // `debug`, and also trusts certificates installed on the device. Only for testing against
+        // a stand-in for the tunnel, never for a phone in daily use.
+        create("standin") {
+            initWith(getByName("debug"))
+            matchingFallbacks += "debug"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

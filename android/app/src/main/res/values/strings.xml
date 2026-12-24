@@ -25,7 +25,8 @@
     <string name="certificate_title">Is this your Irori?</string>
     <string name="certificate_body">Irori made its own certificate, so the phone cannot check it for you. The app remembers this certificate and connects to the home address only when it sees the same one.\n\nContinue only on your own home network. To be certain, compare this SHA-256 fingerprint with the one of tls/cert.pem in Irori\'s data directory:\n\n%1$s</string>
     <string name="certificate_changed_title">The certificate changed</string>
-    <string name="certificate_changed_body">The home address shows a different certificate from the one the app remembers. This is normal if you installed Irori again or replaced its certificate. If you did not, do not continue: another device may be using this address.\n\nThe new SHA-256 fingerprint:\n\n%1$s</string>
+    <string name="certificate_changed_body">The home address shows a different certificate from before. This is normal if you installed Irori again or replaced its certificate. If you did not, or if you are away from home, select Keep the old one: another device may be using this address.\n\nThe new SHA-256 fingerprint:\n\n%1$s</string>
+    <string name="certificate_keep">Keep the old one</string>
     <string name="certificate_accept">This is my Irori</string>
 
     <string name="unreachable_title">Can\'t reach your home</string>
@@ -35,9 +36,14 @@
     <string name="changed_title">This may not be your home</string>
     <string name="changed_body">A device answers at the home address with a certificate the app does not know. The app sent it nothing. If you are away from home, this is a different network. If you replaced Irori\'s certificate, save the home address again.</string>
 
+    <string name="crashed_title">The page stopped working</string>
+    <string name="crashed_body">Irori\'s page stopped twice in a short time. The phone may not have enough free memory. Close other apps, then try again.</string>
+
+    <string name="downloads_channel">Downloads</string>
     <string name="downloading">Downloading %1$s</string>
     <string name="downloaded">Saved %1$s in Downloads</string>
     <string name="download_failed">Could not download the file</string>
+    <string name="download_failed_name">Could not download %1$s</string>
     <string name="no_app_for_link">No app can open this link</string>
     <string name="no_file_picker">No app can choose a file</string>
 </resources>

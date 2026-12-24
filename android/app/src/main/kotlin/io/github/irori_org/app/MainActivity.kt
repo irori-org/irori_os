@@ -6,10 +6,12 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -41,6 +43,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
 import java.util.concurrent.Executors
 
 /**
@@ -53,7 +56,7 @@ import java.util.concurrent.Executors
 class MainActivity : ComponentActivity() {
     private val main = Handler(Looper.getMainLooper())
     private val prober = Executors.newSingleThreadExecutor()
-    private val downloader = Executors.newSingleThreadExecutor()
+    private val writer = Executors.newSingleThreadExecutor()
 
     private lateinit var home: Home
     private lateinit var root: FrameLayout
@@ -75,6 +78,13 @@ class MainActivity : ComponentActivity() {
     private var attempt = 0
     private var stoppedAt: Long? = null
     private var awayLong = false
+
+    /** The page stopped while the app was hidden. It is opened again when someone looks. */
+    private var stoppedHidden = false
+    private var crashedAt: Long? = null
+
+    /** The title and text on the cover; null while it shows a wait. */
+    private var message: Pair<Int, Int>? = null
 
     private var fullScreen: View? = null
     private var fullScreenDone: WebChromeClient.CustomViewCallback? = null
@@ -101,6 +111,10 @@ class MainActivity : ComponentActivity() {
         microphoneWanted = null
     }
 
+    private val notifications = registerForActivityResult(RequestPermission()) {
+        // Without it a download still runs; only its notification is missing.
+    }
+
     private val networkChanges = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = later()
         override fun onLost(network: Network) = later()
@@ -118,11 +132,9 @@ class MainActivity : ComponentActivity() {
         setContentView(R.layout.activity_main)
         root = findViewById(R.id.root)
         pageHolder = findViewById(R.id.page)
-        cover = findViewById(R.id.cover)
+        makeCover()
         keepClearOfSystemBars(root)
         matchBarsToTheme(this, root)
-        findViewById<Button>(R.id.try_again).setOnClickListener { connect() }
-        findViewById<Button>(R.id.change_addresses).setOnClickListener { changeAddresses() }
         onBackPressedDispatcher.addCallback(this) { back() }
 
         home = Home.load(this)
@@ -142,9 +154,26 @@ class MainActivity : ComponentActivity() {
         openAddressesIfAsked(intent)
     }
 
+    /** Light to dark, or another text size or language, without losing the page. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        window.setBackgroundDrawableResource(R.color.paper)
+        web.setBackgroundColor(getColor(R.color.paper))
+        matchBarsToTheme(this, root)
+        val covered = cover.isVisible
+        root.removeView(cover)
+        makeCover()
+        cover.isVisible = covered
+        drawMessage()
+    }
+
     override fun onStart() {
         super.onStart()
         web.onResume()
+        if (stoppedHidden) {
+            stoppedHidden = false
+            connect()
+        }
         awayLong = stoppedAt?.let { SystemClock.elapsedRealtime() - it > AWAY_LONG_MS } ?: false
         // Answers at once with the network there is, which also looks again after time away.
         getSystemService(ConnectivityManager::class.java)
@@ -170,7 +199,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
         prober.shutdownNow()
-        downloader.shutdown()
+        writer.shutdown()
         web.destroy()
         super.onDestroy()
     }
@@ -184,10 +213,16 @@ class MainActivity : ComponentActivity() {
         find()
     }
 
-    private fun find() {
-        val mine = ++attempt
+    /** There is no page, and no answer that is still on its way will open one. */
+    private fun leavePage() {
+        attempt++
         loading = false
         place = null
+    }
+
+    private fun find() {
+        leavePage()
+        val mine = attempt
         web.stopLoading()
         showProgress()
         val inside = home.inside
@@ -237,30 +272,40 @@ class MainActivity : ComponentActivity() {
     /**
      * The network changed, or the person came back. A page that still works is left alone, because
      * loading it again would lose what they were typing. So the page moves only away from an
-     * address that stopped answering, or back to the home address after a while away.
+     * address that stopped answering, or back to the home address after a while away ([move]).
      */
     private fun lookAgain() {
+        // Nothing can answer. The callback says when there is a network again.
+        if (getSystemService(ConnectivityManager::class.java).activeNetwork == null) return
         val wasAwayLong = awayLong
         awayLong = false
         if (!home.isSet || loading) return
-        if (place == null) {
-            if (findViewById<View>(R.id.message).isVisible) connect()
+        val from = place
+        if (from == null) {
+            if (message != null) connect()
             return
         }
         val inside = home.inside ?: return
-        if (home.outside == null || home.placeOf(web.url) != place) return
-        if (place == Place.OUTSIDE && !wasAwayLong) return
+        val outside = home.outside ?: return
+        if (home.placeOf(web.url) != from) return
+        if (from == Place.OUTSIDE && !wasAwayLong) return
         val mine = attempt
         prober.execute {
             var answer = probe(inside, home.pin, PROBE_MS)
             // One slow answer is no reason to leave a page that works.
-            if (answer != Answer.Irori && place == Place.INSIDE) {
+            if (answer != Answer.Irori && from == Place.INSIDE) {
                 answer = probe(inside, home.pin, PROBE_MS)
             }
+            val better = move(from, answer) { answersOutside(outside, PROBE_MS) }
             runOnUiThread {
                 if (mine != attempt || loading) return@runOnUiThread
-                val better = if (answer == Answer.Irori) Place.INSIDE else Place.OUTSIDE
-                if (better != place) {
+                if (better == null) {
+                    // Neither works yet, for example while mobile data is still starting.
+                    if (from == Place.INSIDE && answer != Answer.Irori && isStarted()) {
+                        main.removeCallbacks(recheck)
+                        main.postDelayed(recheck, RETRY_MS)
+                    }
+                } else {
                     rememberPath()
                     attempt++
                     insideFailure = null
@@ -285,19 +330,36 @@ class MainActivity : ComponentActivity() {
 
     // What is on screen
 
+    private fun makeCover() {
+        cover = layoutInflater.inflate(R.layout.cover, root, false)
+        // Over the page, and under a camera that fills the screen.
+        root.addView(cover, root.indexOfChild(pageHolder) + 1)
+        cover.findViewById<Button>(R.id.try_again).setOnClickListener { connect() }
+        cover.findViewById<Button>(R.id.change_addresses).setOnClickListener { changeAddresses() }
+    }
+
     private fun showProgress() {
+        message = null
         cover.isVisible = true
-        findViewById<View>(R.id.progress).isVisible = true
-        findViewById<View>(R.id.message).isVisible = false
+        drawMessage()
     }
 
     private fun showMessage(title: Int, body: Int) {
+        message = title to body
         cover.isVisible = true
-        findViewById<View>(R.id.progress).isVisible = false
-        findViewById<View>(R.id.message).isVisible = true
-        findViewById<TextView>(R.id.message_title).setText(title)
-        findViewById<TextView>(R.id.message_body).setText(body)
+        drawMessage()
     }
+
+    private fun drawMessage() {
+        val shown = message
+        cover.findViewById<View>(R.id.progress).isVisible = shown == null
+        cover.findViewById<View>(R.id.message).isVisible = shown != null
+        if (shown == null) return
+        cover.findViewById<TextView>(R.id.message_title).setText(shown.first)
+        cover.findViewById<TextView>(R.id.message_body).setText(shown.second)
+    }
+
+    private fun isStarted() = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
     private fun back() {
         when {
@@ -343,7 +405,14 @@ class MainActivity : ComponentActivity() {
             val url = request.url
             val web = url.scheme == "https" || url.scheme == "http"
             if (!request.isForMainFrame) return !web && url.scheme !in IN_PAGE
-            if (home.placeOf(url.toString()) != null) return false
+            val to = home.placeOf(url.toString())
+            if (to != null && to == place) return false
+            if (to != null) {
+                // Written with the home's other address, which may not answer from here.
+                val here = place?.let(home::at) ?: return true
+                view.loadUrl(here.origin + Address.pathOf(url.toString()))
+                return true
+            }
             // A lock in front of the home, such as Cloudflare Access, sends the page to its own
             // sign-in and back.
             val signingIn = request.isRedirect || home.placeOf(view.url) == null
@@ -421,7 +490,22 @@ class MainActivity : ComponentActivity() {
             pageHolder.removeView(view)
             view.destroy()
             makeWebView()
-            connect()
+            val now = SystemClock.elapsedRealtime()
+            val again = crashedAt?.let { now - it < CRASHED_AGAIN_MS } ?: false
+            crashedAt = now
+            when {
+                !isStarted() -> {
+                    leavePage()
+                    showProgress()
+                    stoppedHidden = true
+                }
+                // The page itself may be the cause. Opening it for ever would help nobody.
+                again -> {
+                    leavePage()
+                    showMessage(R.string.crashed_title, R.string.crashed_body)
+                }
+                else -> connect()
+            }
             return true
         }
     }
@@ -522,26 +606,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun download(url: String, disposition: String?, mime: String?) {
-        val saver = Downloads(applicationContext)
         val data = DataUrl.parse(url)
-        val from = home.placeOf(url)
-        val name = if (data != null) "irori.txt" else URLUtil.guessFileName(url, disposition, mime)
-        val work: () -> Unit = when {
-            data != null -> { -> saver.keep(data, name) }
-            from != null -> {
-                val pin = home.pin.takeIf { from == Place.INSIDE }
-                val cookie = CookieManager.getInstance().getCookie(url);
-                { saver.fetch(url, name, mime, pin, cookie) }
+        when {
+            data != null -> keepFile(data, "irori.txt")
+            home.placeOf(url) != null -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                val name = URLUtil.guessFileName(url, disposition, mime)
+                DownloadService.start(this, url, name, mime)
+                say(getString(R.string.downloading, name))
             }
-            else -> {
-                say(getString(R.string.download_failed))
-                return
-            }
+            else -> say(getString(R.string.download_failed))
         }
-        say(getString(R.string.downloading, name))
-        downloader.execute {
+    }
+
+    private fun keepFile(data: DataUrl, name: String) {
+        val saver = Downloads(applicationContext)
+        writer.execute {
             val said = try {
-                work()
+                saver.keep(data, name)
                 getString(R.string.downloaded, name)
             } catch (_: Exception) {
                 getString(R.string.download_failed)
@@ -556,7 +640,9 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val ADDRESSES = "io.github.irori_org.app.ADDRESSES"
         const val PATH = "path"
-        const val PROBE_MS = 2_000
+        const val PROBE_MS = 3_000
+        const val RETRY_MS = 5_000L
+        const val CRASHED_AGAIN_MS = 60_000L
         const val SETTLE_MS = 1_000L
         const val AWAY_LONG_MS = 5 * 60 * 1_000L
         val IN_PAGE = setOf("about", "blob", "data")

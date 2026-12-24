@@ -18,10 +18,18 @@ class AddressTest {
     }
 
     @Test
+    fun `names that are not plain letters work as they do in a browser`() {
+        assertEquals("https://irori_pi.lan:8480", good("irori_pi.lan:8480"))
+        assertEquals("https://xn--bro-hoa.example", good("Büro.example"))
+        assertTrue(Address("xn--bro-hoa.example", 443).owns("https://xn--bro-hoa.example/devices"))
+        assertEquals("https://irori", good("irori"))
+    }
+
+    @Test
     fun `plain http and nonsense are refused`() {
         assertEquals(Address.Parsed.NotHttps, Address.parse("HTTP://192.168.1.20:8480"))
         assertEquals(Address.Parsed.Empty, Address.parse("  "))
-        for (bad in listOf("ftp://x", "a b", "home.example.com:99999", "x:0", "https://", "me@home")) {
+        for (bad in listOf("ftp://x", "a b", "home.example.com:99999", "x:0", "https://", "me@home", "a..b", "h:", "h:80:80", "[fd00::1", "é%")) {
             assertEquals(bad, Address.Parsed.Invalid, Address.parse(bad))
         }
     }

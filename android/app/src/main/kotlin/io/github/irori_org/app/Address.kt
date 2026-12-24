@@ -1,7 +1,6 @@
 package io.github.irori_org.app
 
-import java.net.URI
-import java.net.URISyntaxException
+import java.net.IDN
 
 /** An address a home is reached at: `https`, a host and a port, and nothing after it. */
 data class Address(val host: String, val port: Int) {
@@ -34,18 +33,23 @@ data class Address(val host: String, val port: Int) {
 
         /** The https origin of [url], or null if it has none. */
         fun ofUrl(url: String): Address? {
-            val origin = AUTHORITY.find(url)?.value ?: return null
-            val uri = try {
-                // Only the origin: a page's path may hold what `URI` refuses.
-                URI(origin)
-            } catch (_: URISyntaxException) {
+            val authority = AUTHORITY.find(url)?.value?.substring(SCHEME.length) ?: return null
+            // Read by hand: `java.net.URI` finds no host in a name with an underscore or an accent.
+            val (name, digits) = HOST_AND_PORT.matchEntire(authority)?.destructured ?: return null
+            val port = if (digits.isEmpty()) HTTPS else digits.toIntOrNull() ?: return null
+            if (port !in 1..65535) return null
+            return Address(asBrowsersWrite(name) ?: return null, port)
+        }
+
+        /** A host as it is in a page's address: lowercase, and accents in their ASCII form. */
+        private fun asBrowsersWrite(name: String): String? {
+            if (name.startsWith("[")) return name.lowercase()
+            val ascii = try {
+                IDN.toASCII(name, IDN.ALLOW_UNASSIGNED).lowercase()
+            } catch (_: IllegalArgumentException) {
                 return null
             }
-            val host = uri.host ?: return null
-            if (uri.userInfo != null) return null
-            val port = if (uri.port == -1) HTTPS else uri.port
-            if (port !in 1..65535) return null
-            return Address(host.lowercase(), port)
+            return ascii.takeIf(NAME::matches)
         }
 
         /** What follows the origin in [url]: path, query and fragment. "/" if there is nothing. */
@@ -54,6 +58,9 @@ data class Address(val host: String, val port: Int) {
             return if (rest.startsWith("/")) rest else "/$rest"
         }
 
+        private const val SCHEME = "https://"
+        private val HOST_AND_PORT = Regex("""(\[[0-9a-fA-F:.]+]|[^\[\]:@\s]+)(?::([0-9]{1,5}))?""")
+        private val NAME = Regex("""[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?""")
         private val AUTHORITY = Regex("^https://[^/?#\\\\]+", RegexOption.IGNORE_CASE)
     }
 }

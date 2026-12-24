@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Test builds only: also trusts certificates installed on the device, so a stand-in for the
+<!-- The `standin` build only: also trusts certificates installed on the device, so a stand-in for the
      tunnel can be used (android/README.md). -->
 <network-security-config xmlns:tools="http://schemas.android.com/tools">
     <base-config cleartextTrafficPermitted="false">

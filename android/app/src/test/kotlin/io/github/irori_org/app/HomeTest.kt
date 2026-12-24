@@ -32,6 +32,24 @@ class HomeTest {
     }
 
     @Test
+    fun `an open page leaves home only for an outside address that works`() {
+        assertEquals(Place.OUTSIDE, move(Place.INSIDE, Answer.Nobody) { true })
+        assertEquals(null, move(Place.INSIDE, Answer.Nobody) { false })
+        assertEquals(null, move(Place.INSIDE, Answer.Irori) { error("not asked") })
+        assertEquals(Place.INSIDE, move(Place.OUTSIDE, Answer.Irori) { error("not asked") })
+        assertEquals(null, move(Place.OUTSIDE, stranger) { error("not asked") })
+    }
+
+    @Test
+    fun `a question has one time limit, whatever is slow`() {
+        val began = System.nanoTime()
+        assertEquals("none", within(100, "none") { Thread.sleep(5_000); "late" })
+        assertTrue((System.nanoTime() - began) / 1_000_000 < 2_000)
+        assertEquals("yes", within(2_000, "none") { "yes" })
+        assertEquals("none", within(2_000, "none") { error("broken") })
+    }
+
+    @Test
     fun `an untrusted certificate passes only at the home address and only if it is the one`() {
         assertTrue(both.accepts("https://192.168.1.20:8480/api/ws", "AA"))
         assertFalse(both.accepts("https://192.168.1.20:8480/", "BB"))

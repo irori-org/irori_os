@@ -1,6 +1,10 @@
 package io.github.irori_org.app
 
 import java.io.IOException
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import javax.net.ssl.SSLException
 import org.json.JSONException
 import org.json.JSONObject
@@ -16,8 +20,55 @@ sealed interface Answer {
     data object Nobody : Answer
 }
 
-/** Asks who is at [address], without a sign-in. Blocks: never call it from the main thread. */
-fun probe(address: Address, pin: String?, timeoutMs: Int): Answer {
+/**
+ * Asks who is at [address], without a sign-in, and gives up after [timeoutMs]. Blocks: never call
+ * it from the main thread.
+ */
+fun probe(address: Address, pin: String?, timeoutMs: Int): Answer =
+    within(timeoutMs, Answer.Nobody) { ask(address, pin, timeoutMs) }
+
+/**
+ * Whether the way in from outside works. A lock in front of the home may answer with its own page,
+ * so any answer will do, except a proxy's "I can't reach it". Blocks, as [probe] does.
+ */
+fun answersOutside(address: Address, timeoutMs: Int): Boolean = within(timeoutMs, false) {
+    val connection = HomeTrust(null).open("${address.origin}/api/health")
+    connection.connectTimeout = timeoutMs
+    connection.readTimeout = timeoutMs
+    try {
+        !meansUnreachable(connection.responseCode)
+    } catch (_: IOException) {
+        false
+    } finally {
+        connection.disconnect()
+    }
+}
+
+private val asking = Executors.newCachedThreadPool { work ->
+    Thread(work, "probe").apply { isDaemon = true }
+}
+
+/**
+ * The connection's own limits don't cover looking up a name, and start again for each address a
+ * name has. This one covers everything; a lookup that is still waiting ends by itself.
+ */
+fun <T> within(timeoutMs: Int, otherwise: T, work: () -> T): T {
+    val answer = asking.submit(work)
+    return try {
+        answer.get(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+    } catch (_: TimeoutException) {
+        answer.cancel(true)
+        otherwise
+    } catch (_: ExecutionException) {
+        otherwise
+    } catch (_: InterruptedException) {
+        // The screen that asked is gone.
+        answer.cancel(true)
+        otherwise
+    }
+}
+
+private fun ask(address: Address, pin: String?, timeoutMs: Int): Answer {
     val trust = HomeTrust(pin)
     val connection = trust.open("${address.origin}/api/health")
     connection.connectTimeout = timeoutMs

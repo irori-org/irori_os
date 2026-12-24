@@ -58,6 +58,16 @@ fun choose(home: Home, inside: Answer?, outsideFailed: Boolean): Next = when {
     else -> Next.Unreachable
 }
 
+/**
+ * Where a page that is open at [from] should move, or null to leave it alone. It leaves the home
+ * address only for an outside one that works: with neither, the page itself waits for the
+ * connection to return, and what the person was typing is still there.
+ */
+fun move(from: Place, inside: Answer, outsideAnswers: () -> Boolean): Place? = when (from) {
+    Place.OUTSIDE -> Place.INSIDE.takeIf { inside == Answer.Irori }
+    Place.INSIDE -> Place.OUTSIDE.takeIf { inside != Answer.Irori && outsideAnswers() }
+}
+
 sealed interface Next {
     data class Go(val place: Place) : Next
     data object Stranger : Next

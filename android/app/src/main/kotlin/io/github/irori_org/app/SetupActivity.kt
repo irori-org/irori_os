@@ -81,9 +81,13 @@ class SetupActivity : ComponentActivity() {
                 if (isDestroyed) return@runOnUiThread
                 save.isEnabled = true
                 status.text = null
+                // An address that is already saved needs no answer: the person may be away from home,
+                // here to add the outside one.
+                val saved = before.inside == home
                 when (answer) {
                     Answer.Irori -> keep(Home(home, known, away))
-                    is Answer.Stranger -> confirm(home, away, answer.fingerprint, known != null)
+                    is Answer.Stranger -> confirm(home, away, answer.fingerprint, saved)
+                    else if saved -> keep(Home(home, known, away))
                     Answer.NotHttps -> status.setText(R.string.error_home_no_https)
                     Answer.NotIrori -> status.setText(R.string.error_home_not_irori)
                     Answer.Nobody -> status.setText(R.string.error_home_no_answer)
@@ -92,17 +96,21 @@ class SetupActivity : ComponentActivity() {
         }
     }
 
-    private fun confirm(home: Address, away: Address?, shown: String, changed: Boolean) {
-        val title = if (changed) R.string.certificate_changed_title else R.string.certificate_title
-        val body = if (changed) R.string.certificate_changed_body else R.string.certificate_body
-        AlertDialog.Builder(this)
+    /** [saved]: the home address is not new, so its certificate is not the one it had before. */
+    private fun confirm(home: Address, away: Address?, shown: String, saved: Boolean) {
+        val title = if (saved) R.string.certificate_changed_title else R.string.certificate_title
+        val body = if (saved) R.string.certificate_changed_body else R.string.certificate_body
+        val dialog = AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(getString(body, shown))
             .setNegativeButton(R.string.cancel, null)
             // Asked again with the certificate accepted: now it is told apart from a server that
             // isn't Irori, which an unknown certificate hides.
             .setPositiveButton(R.string.certificate_accept) { _, _ -> verify(home, away, shown) }
-            .show()
+        if (saved) dialog.setNeutralButton(R.string.certificate_keep) { _, _ ->
+            keep(Home(home, before.pin, away))
+        }
+        dialog.show()
     }
 
     private fun verify(home: Address, away: Address?, accepted: String) {

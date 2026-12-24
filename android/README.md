@@ -24,6 +24,9 @@ you have accepted the SDK's licence.
 Each installation replaces the previous one and keeps your addresses and sign-ins. A test build made
 on another computer has another key: uninstall the app first.
 
+This is a test build. Someone with your unlocked phone and a USB cable can inspect its page, so turn
+off USB debugging when you don't need it.
+
 ## Set it up
 
 Irori needs an owner with a password, and must run with `--tls`: the app connects over https only.
@@ -40,14 +43,16 @@ Irori needs an owner with a password, and must run with `--tls`: the app connect
   certificate must be one that phones trust.
 
 One address is enough. You sign in once at each. To change them later, hold the app's icon and select
-**Change addresses**.
+**Change addresses**. You can do that away from home too: a home address that is already saved does
+not have to answer.
 
 ## Which address it uses
 
-- When it starts, the app uses the home address if your Irori answers there within two seconds, and
+- When it starts, the app uses the home address if your Irori answers there within three seconds, and
   the outside address if not.
 - When the network changes, or you come back to the app, it moves to the outside address if the home
-  address stopped answering. It stays on the same page.
+  address stopped answering and the outside address works. It stays on the same page. If neither
+  works, it leaves the page as it is and tries again.
 - It moves back to the home address when you return after more than five minutes. It does not move
   sooner, because loading the page again loses what you were typing.
 
@@ -70,5 +75,6 @@ home address then does not answer until you turn mobile data off.
 ./gradlew build     # both builds, the tests and lint, as CI does
 ```
 
-Test builds also trust certificates that you install on the device, for a stand-in for the tunnel.
-Release builds do not. Nothing signs a release yet.
+To test against a stand-in for the tunnel, install the `standin` build (`./gradlew installStandin`).
+It also trusts certificates that you install on the device, so do not use it on your own phone. The
+other builds do not trust them. Nothing signs a release yet.
