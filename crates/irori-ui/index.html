@@ -4426,7 +4426,7 @@
          browser's own bars showing. */
       .chat-page, .studio.centered .studio-chat .chat { height: calc(100dvh - 10rem); }
 
-      input[type="range"] { height: 2.75rem; }
+      input[type="range"], .volume-group { height: 2.75rem; }
       .chip-device { padding-block: 0; }
       .chip-device .row-link { display: inline-flex; align-items: center;
                                min-width: 2.75rem; min-height: 2.75rem; }
@@ -4440,6 +4440,8 @@
       .floorplan.editing .plan-actions button:not(.step) { margin: 0; padding-inline: .5rem; }
       .floorplan.editing .toolbar { bottom: 10rem; padding: .3rem 0; gap: 0; }
       .floorplan .toolbar button { flex: 1; min-width: 0; }
+      /* The devices to place: between the floors and the tools. */
+      .floorplan .device-picker { top: 8rem; bottom: 14rem; max-height: none; }
 
       /* A device's page: what it does before what it is. */
       main:has(> .device-info) { display: flex; flex-direction: column; }

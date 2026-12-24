@@ -58,20 +58,29 @@ fn glance(home: &Home, device: &DeviceId) -> Glance {
         .copied()
         .filter(|entity| entity.entity_category.is_none())
         .collect();
-    let look = crate::floorplan::look_for(&entities, &home.states);
+    // A switch beside what a device is (a fan's oscillation, a lock's keypad sound) is not the
+    // device's own, though the floorplan takes any switch for it.
+    let more_than_switches = main
+        .iter()
+        .any(|entity| says_what_it_is(entity.capabilities.kind()));
+    let look = Some(crate::floorplan::look_for(&entities, &home.states)).filter(|look| {
+        !more_than_switches
+            || !main.iter().any(|entity| {
+                look.switch.as_ref() == Some(&entity.id)
+                    && entity.capabilities.kind() == EntityKind::Switch
+            })
+    });
+    let reading = look.as_ref().and_then(|look| look.reading.clone());
 
-    let switched = match &look.switch {
-        Some(id) => main
-            .iter()
+    let first = |wanted: &dyn Fn(EntityKind) -> bool| {
+        main.iter()
             .copied()
-            .find(|entity| &entity.id == id && switchable(entity.capabilities.kind())),
-        // What the floorplan has no switch for: a fan, a humidifier.
-        None => main
-            .iter()
-            .copied()
-            .find(|entity| switchable(entity.capabilities.kind()))
-            .filter(|entity| entity.capabilities.kind() != EntityKind::Switch),
+            .find(|entity| wanted(entity.capabilities.kind()))
     };
+    // A light first, as on the floorplan.
+    let switched = first(&|kind| kind == EntityKind::Light).or_else(|| {
+        first(&|kind| switchable(kind) && !(more_than_switches && kind == EntityKind::Switch))
+    });
     if let Some(entity) = switched {
         let peers: Vec<&Entity> = main
             .iter()
@@ -91,7 +100,7 @@ fn glance(home: &Home, device: &DeviceId) -> Glance {
             };
         }
         return Glance {
-            words: look.reading,
+            words: reading,
             offline: away(entity),
             switch: Some((
                 entity.clone(),
@@ -103,48 +112,56 @@ fn glance(home: &Home, device: &DeviceId) -> Glance {
     // Otherwise what the floorplan writes on it, or what the device itself says.
     let spoken = speaks_for(&main);
     Glance {
-        words: look.reading.or_else(|| {
+        words: reading.or_else(|| {
             let entity = spoken?;
             let state = reported(entity).filter(|state| state.state.is_some())?;
             Some(crate::device::reading_of(entity, state))
         }),
-        offline: look.offline || spoken.is_some_and(away),
+        offline: look.is_some_and(|look| look.offline) || spoken.is_some_and(away),
         switch: None,
     }
+}
+
+/// Whether an entity of this kind is what its device is: a lock, a garage door, a vacuum. Not
+/// what a device measures, nor what is set, pressed or happens on it.
+fn says_what_it_is(kind: EntityKind) -> bool {
+    !matches!(
+        kind,
+        EntityKind::Sensor
+            | EntityKind::BinarySensor
+            | EntityKind::Switch
+            | EntityKind::Number
+            | EntityKind::Select
+            | EntityKind::Text
+            | EntityKind::Date
+            | EntityKind::Time
+            | EntityKind::Datetime
+            | EntityKind::Button
+            | EntityKind::Scene
+            | EntityKind::Notify
+            | EntityKind::Event
+            | EntityKind::Image
+            | EntityKind::Update
+    )
 }
 
 /// The entity whose state says what a device is doing: the lock and not whether its door is
 /// shut, the garage door and not what is in its way. A device that only measures has one when
 /// it measures one thing: "OK" or "21" from one of several wouldn't say what is.
 fn speaks_for<'a>(main: &[&'a Entity]) -> Option<&'a Entity> {
-    let measures = |kind: EntityKind| matches!(kind, EntityKind::Sensor | EntityKind::BinarySensor);
-    // What is set, pressed or happens, rather than what a device is.
-    let aside = |kind: EntityKind| {
-        matches!(
-            kind,
-            EntityKind::Number
-                | EntityKind::Select
-                | EntityKind::Text
-                | EntityKind::Date
-                | EntityKind::Time
-                | EntityKind::Datetime
-                | EntityKind::Button
-                | EntityKind::Scene
-                | EntityKind::Notify
-                | EntityKind::Event
-                | EntityKind::Image
-                | EntityKind::Update
-        )
-    };
-    let kinds = || {
-        main.iter()
-            .map(|entity| (*entity, entity.capabilities.kind()))
-    };
-    if let Some((entity, _)) = kinds().find(|(_, kind)| !measures(*kind) && !aside(*kind)) {
-        return Some(entity);
+    let kind = |entity: &Entity| entity.capabilities.kind();
+    let is = main
+        .iter()
+        .copied()
+        .find(|entity| says_what_it_is(kind(entity)));
+    if is.is_some() {
+        return is;
     }
-    let mut measured = kinds().filter(|(_, kind)| measures(*kind));
-    let (only, _) = measured.next()?;
+    let mut measured = main
+        .iter()
+        .copied()
+        .filter(|entity| matches!(kind(entity), EntityKind::Sensor | EntityKind::BinarySensor));
+    let only = measured.next()?;
     measured.next().is_none().then_some(only)
 }
 
@@ -290,6 +307,38 @@ mod tests {
             vec![says("fan.tower", "available", State::Fan(turning))],
         );
         assert_eq!(switches(&row), Some(("fan.tower", Some(true))));
+    }
+
+    /// The floorplan takes any switch for the device's own. In a list it would turn on the wrong
+    /// thing, or hide that a door is unlocked.
+    #[test]
+    fn a_switch_beside_what_a_device_is_does_not_stand_for_it() {
+        let turning = serde_json::from_value(on_or_off(false)).expect("a fan's state");
+        let fan = look(
+            vec![
+                switch("switch.oscillation"),
+                entity("fan.tower", Capabilities::Fan(Default::default())),
+            ],
+            vec![
+                switched("switch.oscillation", true),
+                says("fan.tower", "available", State::Fan(turning)),
+            ],
+        );
+        assert_eq!(switches(&fan), Some(("fan.tower", Some(false))));
+
+        let unlocked = serde_json::from_value(json!({"state": "unlocked"})).expect("a lock's");
+        let lock = look(
+            vec![
+                switch("switch.keypad_sound"),
+                entity("lock.front", Capabilities::Lock(Default::default())),
+            ],
+            vec![
+                switched("switch.keypad_sound", true),
+                says("lock.front", "available", State::Lock(unlocked)),
+            ],
+        );
+        assert_eq!(switches(&lock), None);
+        assert_eq!(lock.words.as_deref(), Some("Unlocked"));
     }
 
     /// One switch wouldn't say which socket it is.
