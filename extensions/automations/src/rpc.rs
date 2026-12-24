@@ -389,6 +389,11 @@ pub async fn handle(
 ) -> Result<Value, String> {
     let who = who_asks(service, caller).await?;
     allowed(service, &who, method, &raw)?;
+    // The page is looking at flows: what it is told about Home Assistant's automations is
+    // brought up to date beside this answer, for the next one.
+    if who.owner && matches!(method, "flows.list" | "flows.get" | "flows.validate") {
+        crate::conflicts::refresh(service);
+    }
     ask(service, &who, method, raw).await
 }
 
@@ -487,7 +492,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
                 .unwrap_or(Armed::Disabled);
             answer(FlowDetail {
                 version: flow.version(),
-                problems: service.problems(&flow),
+                problems: warned(service, who, &flow),
                 armed,
                 flow,
             })
@@ -497,7 +502,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
             answer(match draft(flow) {
                 Ok(mut flow) => {
                     stamped(service, who, &mut flow);
-                    service.problems(&flow)
+                    warned(service, who, &flow)
                 }
                 Err(problem) => vec![problem],
             })
@@ -530,7 +535,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
             service.arm();
             answer(Saved {
                 version: flow.version(),
-                problems: service.problems(&flow),
+                problems: warned(service, who, &flow),
             })
         }
         "flows.enable" => {
@@ -583,7 +588,7 @@ async fn ask(service: &mut Service, who: &Who, method: &str, raw: Value) -> Resu
             service.arm();
             answer(Saved {
                 version: flow.version(),
-                problems: service.problems(&flow),
+                problems: warned(service, who, &flow),
             })
         }
         "runs.list" => {
@@ -909,10 +914,25 @@ pub fn finish_fetched(service: &mut Service, fetched: home_assistant::Fetched) {
             request,
             done,
             answer,
-        } => crate::twin::gave_back(request, done, answer),
+        } => {
+            service.automations_there.changed();
+            crate::twin::gave_back(request, done, answer);
+        }
+        Fetched::Acting {
+            acting,
+            copies,
+            changes,
+        } => crate::conflicts::learned(service, acting, copies, changes),
         Fetched::Twins { twins, looking } => {
             if looking {
+                let was = service.home_assistant_here;
                 service.home_assistant_here = twins.is_ok();
+                match (was, service.home_assistant_here) {
+                    // Read once it's seen, so the first page opened has the warnings.
+                    (false, true) => crate::conflicts::refresh(service),
+                    (true, false) => service.automations_there.forget(),
+                    _ => {}
+                }
             }
             match twins {
                 // Looking only puts things right the first time it finds the extension.
@@ -1208,8 +1228,19 @@ pub(crate) fn bridged(registry: &irori_rules::MapRegistry) -> bool {
         .any(|entity| entity.protocol.as_str() == "homeassistant")
 }
 
+/// What is wrong with `flow`, and for the home's owner, which of Home Assistant's automations
+/// act on what it acts on. Only the owner is told: they name what is in the whole home.
+fn warned(service: &Service, who: &Who, flow: &Flow) -> Vec<Problem> {
+    let mut problems = service.problems(flow);
+    if who.owner {
+        problems.extend(crate::conflicts::Index::of(service).warnings(service, flow));
+    }
+    problems
+}
+
 fn list(service: &Service, who: &Who) -> Vec<FlowSummary> {
     let armed = service.engine.armed();
+    let there = who.owner.then(|| crate::conflicts::Index::of(service));
     service
         .store
         .flows()
@@ -1248,6 +1279,10 @@ fn list(service: &Service, who: &Who) -> Vec<FlowSummary> {
                     .as_ref()
                     .map(|twin| twin.entity_id.clone()),
                 callable: flow.callable.clone(),
+                also_controlled_by: there
+                    .as_ref()
+                    .map(|there| there.names(service, flow))
+                    .unwrap_or_default(),
             }
         })
         .collect()

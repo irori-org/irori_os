@@ -1163,6 +1163,189 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
     assert!(fake.calls().is_empty());
 }
 
+/// Issue #224: what each automation that is on acts on, with every target resolved to what came
+/// over: read, and nothing written.
+#[tokio::test]
+async fn what_automations_act_on_is_read_and_nothing_written() {
+    let mut home = home();
+    let on = |target: serde_json::Value| {
+        json!({
+            "triggers": [{ "trigger": "state", "entity_id": "sensor.kitchen_temperature" }],
+            "actions": [{ "action": "light.turn_on", "target": target }],
+        })
+    };
+    home.automation(
+        "automation.by_name",
+        "By name",
+        true,
+        Some("1"),
+        on(json!({ "entity_id": "light.kitchen" })),
+    )
+    // Written in YAML without an `id`: Home Assistant still says what it does.
+    .automation(
+        "automation.by_room",
+        "By room",
+        true,
+        None,
+        on(json!({ "area_id": "kitchen" })),
+    )
+    .automation(
+        "automation.by_device",
+        "By device",
+        true,
+        Some("3"),
+        on(json!({ "device_id": "bulb" })),
+    )
+    .automation(
+        "automation.off",
+        "Off",
+        false,
+        Some("4"),
+        on(json!({ "entity_id": "light.kitchen" })),
+    )
+    .automation(
+        "automation.elsewhere",
+        "Elsewhere",
+        true,
+        Some("5"),
+        on(json!({ "area_id": "bedroom" })),
+    )
+    .automation(
+        "automation.broken",
+        "Broken",
+        true,
+        Some("6"),
+        serde_json::Value::Null,
+    );
+    let fake = FakeHa::start(home).await.expect("a fake");
+    let world = world(&fake).await;
+    world.running().await;
+
+    let acting = world
+        .asked("automations", "automations.acting", json!({}))
+        .await
+        .expect("an answer");
+    assert_eq!(
+        acting,
+        json!({ "automations": [
+            { "entity_id": "automation.by_device", "name": "By device", "acts_on": ["e-light"] },
+            { "entity_id": "automation.by_name", "name": "By name", "acts_on": ["e-light"] },
+            { "entity_id": "automation.by_room", "name": "By room", "acts_on": ["e-light"] },
+        ] })
+    );
+    let stranger = world
+        .asked("someone", "automations.acting", json!({}))
+        .await
+        .expect_err("refused");
+    assert!(stranger.contains("cannot ask"), "{stranger}");
+    world.stop().await;
+
+    for kind in fake.received_types() {
+        assert!(ALLOWED.contains(&kind.as_str()), "{kind} was sent");
+    }
+    assert!(fake.calls().is_empty());
+    assert!(fake.http_requests().is_empty());
+}
+
+/// An automation saved before Home Assistant 2026.8 may name a device by the id it had before it
+/// was split. A Home Assistant that doesn't know the question is read as before.
+#[tokio::test]
+async fn an_automation_naming_a_device_from_before_the_split_is_read() {
+    for (splits, expected) in [
+        (
+            json!({ "before": { "split_ids": ["bulb"], "primary_id": null } }),
+            json!({ "automations": [
+                { "entity_id": "automation.old", "name": "Old", "acts_on": ["e-light"] },
+            ] }),
+        ),
+        (serde_json::Value::Null, json!({ "automations": [] })),
+    ] {
+        let mut home = home();
+        home.device_splits = splits;
+        home.automation(
+            "automation.old",
+            "Old",
+            true,
+            None,
+            json!({ "actions": [
+                { "action": "light.turn_on", "target": { "device_id": "before" } }
+            ] }),
+        );
+        let fake = FakeHa::start(home).await.expect("a fake");
+        let world = world(&fake).await;
+        world.running().await;
+        assert_eq!(
+            world
+                .asked("automations", "automations.acting", json!({}))
+                .await,
+            Ok(expected)
+        );
+        world.stop().await;
+    }
+}
+
+/// A group edited in Home Assistant changes its state and no registry: what it holds now counts.
+/// And an automation whose setup never comes leaves the others' answers alone.
+#[tokio::test]
+async fn an_edited_group_counts_and_a_setup_that_never_comes_does_not_stop_the_others() {
+    let mut home = home();
+    for (id, name) in [("automation.group", "Group"), ("automation.stuck", "Stuck")] {
+        home.automation(
+            id,
+            name,
+            true,
+            None,
+            json!({ "actions": [
+                { "action": "homeassistant.turn_on", "target": { "entity_id": "group.evening" } }
+            ] }),
+        );
+    }
+    let holds = |member: &str| json!({ "entity_id": [member] });
+    home.states.insert(
+        "group.evening".to_owned(),
+        (
+            "on".to_owned(),
+            holds("light.not_brought_over")
+                .as_object()
+                .cloned()
+                .expect("an object"),
+        ),
+    );
+    let fake = FakeHa::start(home).await.expect("a fake");
+    let world = world(&fake).await;
+    world.running().await;
+    let acting = || world.asked("automations", "automations.acting", json!({}));
+    assert_eq!(acting().await, Ok(json!({ "automations": [] })));
+
+    fake.set_state("group.evening", "on", holds("light.kitchen"));
+    fake.with_world(|world| {
+        world
+            .silent_automations
+            .insert("automation.stuck".to_owned())
+    });
+    assert_eq!(
+        acting().await,
+        Ok(json!({ "automations": [
+            { "entity_id": "automation.group", "name": "Group", "acts_on": ["e-light"] },
+        ], "unread": ["automation.stuck"] }))
+    );
+
+    fake.set_state("group.evening", "on", holds("light.not_brought_over"));
+    fake.with_world(|world| {
+        world.silent_automations.clear();
+        world
+            .failing_automations
+            .insert("automation.stuck".to_owned());
+    });
+    assert_eq!(
+        acting().await,
+        Ok(json!({ "automations": [], "unread": ["automation.stuck"] }))
+    );
+    fake.with_world(|world| world.failing_automations.clear());
+    assert_eq!(acting().await, Ok(json!({ "automations": [] })));
+    world.stop().await;
+}
+
 impl Running {
     /// The core saying the extension is about to be removed.
     async fn removing(&self) -> Result<(), String> {

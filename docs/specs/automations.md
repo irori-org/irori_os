@@ -138,7 +138,7 @@ instead:
 
 | Message | Scope | Answer (`value`) |
 |---|---|---|
-| `get_registry { id }` | `registry:read` | `{ entities: [Entity], timezone: bool, location: bool, place?: { time_zone?, latitude?, longitude? } }`. The flags say whether the home has each; `place` is what `home.toml` holds, left out when it holds nothing. A change to it is a `registry_changed`. |
+| `get_registry { id }` | `registry:read` | `{ entities: [Entity], timezone: bool, location: bool, place?: { time_zone?, latitude?, longitude? }, copies?: [{ protocol, unique_id, device_id }] }`. The flags say whether the home has each; `place` is what `home.toml` holds, left out when it holds nothing. A change to it is a `registry_changed`. `copies` are the entities of devices that are a second way to another device ([protocols.md](protocols.md) §6.1) or were handed over, in the home or not: each by its extension and `unique_id`, with the device that is the same hardware. Left out when there are none, and by a core older than the field |
 | `get_states { id }` | `states:read` | `[EntityState]` |
 | `get_history { id, entities: [EntityId], since: Timestamp }` | `history:read` | `{ "<entity_id>": [EntityState] }`, oldest first |
 | `subscribe { id, states: bool, registry: bool }` | `events:read` | `null`. Afterwards the core pushes the events asked for |

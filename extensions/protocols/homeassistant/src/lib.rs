@@ -12,6 +12,7 @@
 //! own backoff (a second, doubling to a minute) and marks what it brought over unavailable
 //! meanwhile, so the host's restart is never needed.
 
+pub mod acts_on;
 pub mod automations;
 pub mod client;
 pub mod http;
@@ -35,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
 use irori_protocol::{
     AvailabilityTarget, Health, Incoming, IncomingAsk, IncomingCall, IncomingHistory, IncomingLive,
     IncomingPicture, IncomingRemoving, Past, Picture, Protocol, ProtocolContext, ProtocolError,
@@ -704,6 +706,8 @@ struct Session<'a> {
     commands: bool,
     bridge: &'a mut Bridge,
     entities: Vec<Bridged>,
+    /// Which entities an automation's targets reach ([`acts_on`]), as last read.
+    reach: std::sync::Arc<acts_on::Reach>,
     by_entity_id: BTreeMap<String, usize>,
     by_unique_id: HashMap<UniqueId, usize>,
     /// Each entity's state and attributes, as the compact changes build them up.
@@ -723,6 +727,82 @@ struct Session<'a> {
     history_turn: std::sync::Arc<tokio::sync::Semaphore>,
     /// Steps of switching a twin, back to the loop.
     twin_tx: mpsc::Sender<TwinStep>,
+}
+
+/// How long reading what every automation acts on may take: inside the core's 20 s for an answer.
+const ACTING_WITHIN: Duration = Duration::from_secs(15);
+
+/// How long one automation's setup may take. It is read from memory, and one that never comes must
+/// not take the others with it when [`ACTING_WITHIN`] runs out.
+const ACTING_EACH_WITHIN: Duration = Duration::from_secs(3);
+
+/// How many automations' setups are asked for at once.
+const ACTING_AT_ONCE: usize = 8;
+
+/// Answers [`automations::ACTING`]: every message sent is a read.
+async fn acting(client: &Client, reach: &acts_on::Reach) -> Result<Value, String> {
+    let states = client
+        .request(Outgoing::GetStates, client::READ_TIMEOUT)
+        .await
+        .map_err(|why| format!("could not read Home Assistant's automations: {why}"))?;
+    let on: Vec<Value> = automations::list(&states, &[])["automations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|automation| automation["on"] == true)
+        .cloned()
+        .collect();
+    let reach = &reach.with_states(&model::states(&states));
+    drop(states);
+    // Each automation's answer, or its `entity_id` when its setup did not come.
+    let read: Vec<Result<Value, Value>> = futures_util::stream::iter(on)
+        .map(|automation| async move {
+            let entity_id = &automation["entity_id"];
+            let asked = Outgoing::AutomationConfig {
+                entity_id: entity_id.as_str().unwrap_or_default().to_owned(),
+            };
+            let setup = match client.request(asked, ACTING_EACH_WITHIN).await {
+                Ok(setup) => setup,
+                Err(why) => {
+                    tracing::debug!(%entity_id, %why, "no setup for an automation");
+                    // One removed just now acts on nothing. After any other error, or no answer,
+                    // what it acts on is not known now.
+                    return match why.code.as_deref() {
+                        Some("not_found") => Ok(Value::Null),
+                        _ => Err(entity_id.clone()),
+                    };
+                }
+            };
+            let acted = reach.acted_on(&setup["config"]);
+            if acted == acts_on::Acted::default() {
+                return Ok(Value::Null);
+            }
+            let mut one = json!({
+                "entity_id": entity_id, "name": automation["name"], "acts_on": acted.on,
+            });
+            for (key, more) in [("beside", acted.beside), ("within", acted.within)] {
+                if !more.is_empty() {
+                    one[key] = json!(more);
+                }
+            }
+            Ok(one)
+        })
+        .buffered(ACTING_AT_ONCE)
+        .collect()
+        .await;
+    let (mut known, mut unread) = (Vec::new(), Vec::new());
+    for one in read {
+        match one {
+            Ok(Value::Null) => {}
+            Ok(one) => known.push(one),
+            Err(entity_id) => unread.push(entity_id),
+        }
+    }
+    let mut answer = json!({ "automations": known });
+    if !unread.is_empty() {
+        answer["unread"] = json!(unread);
+    }
+    Ok(answer)
 }
 
 /// How long one history question may take, its turn included. Irori stops waiting soon after.
@@ -801,6 +881,7 @@ async fn session(
         commands: settings.commands,
         bridge,
         entities: Vec::new(),
+        reach: std::sync::Arc::default(),
         by_entity_id: BTreeMap::new(),
         by_unique_id: HashMap::new(),
         cache: HashMap::new(),
@@ -946,6 +1027,16 @@ async fn read(client: Client) -> Result<Registry, HaError> {
     let floors = ask(Outgoing::FloorRegistry).await?;
     let areas = ask(Outgoing::AreaRegistry).await?;
     let devices = ask(Outgoing::DeviceRegistry).await?;
+    // Only the warning about automations uses it, so an answer that is an error (an older Home
+    // Assistant doesn't know the question) leaves it out and stops nothing else.
+    let splits = match ask(Outgoing::DeviceSplits).await {
+        Ok(splits) => model::splits(&splits),
+        Err(why) if why.code.is_some() => {
+            tracing::debug!(%why, "no list of split devices");
+            HashMap::new()
+        }
+        Err(why) => return Err(why),
+    };
     let entities = ask(Outgoing::EntityRegistry).await?;
     let states = ask(Outgoing::GetStates).await?;
     Ok(Registry {
@@ -954,6 +1045,7 @@ async fn read(client: Client) -> Result<Registry, HaError> {
         devices: model::list(&devices),
         entities: model::list(&entities),
         states: model::states(&states),
+        splits,
     })
 }
 
@@ -994,6 +1086,7 @@ impl Session<'_> {
             self.reported.remove(&gone.description.unique_id);
         }
         self.entities = plan.entities;
+        self.reach = std::sync::Arc::new(acts_on::Reach::new(registry, &self.entities));
         self.by_entity_id = model::by_entity_id(&self.entities);
         self.by_unique_id = self
             .entities
@@ -1634,7 +1727,7 @@ impl Session<'_> {
     }
 
     /// The Automations extension asking about Home Assistant's own automations, to bring one
-    /// over (see [`automations`]). Both answers are reads.
+    /// over or to warn about one (see [`automations`]). Every answer is a read.
     fn ask(&self, ask: IncomingAsk, settings: &Settings) {
         if ask.from != automations::ASKER {
             let why = format!("`{}` cannot ask this extension", ask.from);
@@ -1691,6 +1784,18 @@ impl Session<'_> {
                                 .to_owned()
                         })
                     });
+                    ask.reply(answer);
+                });
+            }
+            automations::ACTING => {
+                let client = self.client.clone();
+                let reach = self.reach.clone();
+                tokio::spawn(async move {
+                    let answer = tokio::time::timeout(ACTING_WITHIN, acting(&client, &reach))
+                        .await
+                        .unwrap_or_else(
+                            |_| Err("Home Assistant did not answer in time".to_owned()),
+                        );
                     ask.reply(answer);
                 });
             }
