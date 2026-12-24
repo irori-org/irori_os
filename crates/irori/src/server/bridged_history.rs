@@ -76,7 +76,7 @@ pub(super) async fn list(State(state): State<AppState>, Path(id): Path<Extension
             (core.history_lender(&entity.id)? == id).then(|| Importable {
                 since: core.own_began(&entity.id, true),
                 device_class: sensor.device_class,
-                unit: sensor.unit.clone().map(Into::into),
+                unit: sensor.unit.clone(),
                 state_class,
                 name: entity.name,
                 device_id: entity.device_id,
