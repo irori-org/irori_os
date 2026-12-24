@@ -52,6 +52,8 @@ The home's coordinates rounded to two decimals (about 1 km), the tilt, direction
 each array, and the extension's name with Irori's version, over HTTPS to `api.forecast.solar`. The
 coordinates are never written to Irori's log or shown in an error.
 
+A redirect to any server other than `api.forecast.solar` is not followed.
+
 The extension gets the location through the `registry:read` permission. The core's answer also lists
 the home's entities; the extension keeps only the location and the time zone, and drops the rest.
 

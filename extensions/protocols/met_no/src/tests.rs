@@ -403,3 +403,30 @@ fn a_changed_setting_does_not_cut_short_the_wait_met_norway_asked_for() {
     // Any other failure may have been about what was asked: the new question goes out at once.
     assert_eq!(after(Trouble::Failed(422)), (0, None));
 }
+
+#[test]
+fn another_altitude_asks_again_and_keeps_the_forecast_but_another_place_does_not() {
+    use crate::{Saved, service::Answer};
+    let spot = irori_forecast::Spot::of(&oslo()).expect("a spot");
+    let mut saved = Saved::default();
+    saved.settle(&spot, None);
+    let steps = crate::forecast::read(forecast(MORNING, 21.0).as_bytes(), MORNING);
+    let answer = Answer {
+        steps,
+        last_modified: Some("then".to_owned()),
+        expires: None,
+    };
+    saved.take(Ok(answer), MORNING, MORNING, 0);
+    let steps = saved.steps.clone();
+    assert!(!steps.is_empty());
+
+    saved.settle(&spot, Some(90));
+    assert_eq!((&saved.steps, saved.confirmed_at), (&steps, MORNING));
+    assert_eq!((saved.next_at, &saved.last_modified), (0, &None));
+
+    let mut away = oslo();
+    away.location = Some(Location::new(10.0, 20.0, None).expect("a location"));
+    let away = irori_forecast::Spot::of(&away).expect("a spot");
+    saved.settle(&away, Some(90));
+    assert!(saved.steps.is_empty());
+}

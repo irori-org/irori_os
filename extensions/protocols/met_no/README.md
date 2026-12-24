@@ -36,12 +36,16 @@ and asks nothing. One setting is optional:
 altitude = 90   # metres above sea level; more accurate temperatures in hilly terrain
 ```
 
+Changing the altitude asks for a new forecast and keeps the hours of today that have passed.
+
 ## What leaves the home
 
 The home's coordinates rounded to two decimals (about 1 km), the altitude if set, and the
 extension's name with Irori's version, over HTTPS to `api.met.no`. MET Norway keeps the internet address and
 the coordinates of requests in its logs. The coordinates are never written to Irori's log or shown
 in an error.
+
+A redirect to any server other than `api.met.no` is not followed.
 
 The extension gets the location through the `registry:read` permission. The core's answer also lists
 the home's entities; the extension keeps only the location and the time zone, and drops the rest.

@@ -86,8 +86,10 @@ const KEY: &str = "forecast";
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
-    /// What the forecast is for, as it was asked. Another place starts afresh.
+    /// Where the forecast is for, as it was asked. Another place starts afresh.
     place: String,
+    /// The altitude it was asked with.
+    altitude: Option<i32>,
     steps: Vec<Step>,
     last_modified: Option<String>,
     /// When MET Norway last said this is the forecast.
@@ -169,18 +171,25 @@ async fn drive(
 const LONGEST_EXPIRY: i64 = 12 * 3600;
 
 impl Saved {
-    /// Starts afresh when the home, or its altitude, isn't what the forecast is for. The wait after
-    /// a refusal or at the request limit stays: that is for who asks, not for what was asked.
+    /// Starts afresh when the home isn't where the forecast is for. For another altitude it only
+    /// asks again: what there is stays, or the rain of today's past hours would be lost. The wait
+    /// after a refusal or at the request limit stays: that is for who asks, not for what was asked.
     fn settle(&mut self, spot: &Spot, altitude: Option<i32>) {
-        let place = format!("{},{},{altitude:?}", spot.latitude(), spot.longitude());
+        let place = format!("{},{}", spot.latitude(), spot.longitude());
+        if self.place == place && self.altitude == altitude {
+            return;
+        }
         if self.place != place {
-            let held = matches!(self.trouble, Some(Trouble::Refused | Trouble::Busy));
-            *self = Self {
-                place,
-                next_at: if held { self.next_at } else { 0 },
-                trouble: self.trouble.filter(|_| held),
-                ..Self::default()
-            };
+            self.steps = Vec::new();
+            self.confirmed_at = 0;
+        }
+        self.place = place;
+        self.altitude = altitude;
+        self.last_modified = None;
+        self.failures = 0;
+        if !matches!(self.trouble, Some(Trouble::Refused | Trouble::Busy)) {
+            self.next_at = 0;
+            self.trouble = None;
         }
     }
 
