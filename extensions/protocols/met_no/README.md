@@ -39,21 +39,22 @@ altitude = 90   # metres above sea level; more accurate temperatures in hilly te
 ## What leaves the home
 
 The home's coordinates rounded to two decimals (about 1 km), the altitude if set, and the
-extension's name and version, over HTTPS to `api.met.no`. MET Norway keeps the internet address and
+extension's name with Irori's version, over HTTPS to `api.met.no`. MET Norway keeps the internet address and
 the coordinates of requests in its logs. The coordinates are never written to Irori's log or shown
 in an error.
 
-The extension reads the location through the `registry:read` permission; it reads nothing else.
+The extension gets the location through the `registry:read` permission. The core's answer also lists
+the home's entities; the extension keeps only the location and the time zone, and drops the rest.
 
 ## Keeping to MET Norway's terms
 
 [Terms of service](https://api.met.no/doc/TermsOfService):
 
-- **At most one request every three hours**, never before the last answer's `Expires`, with a random
+- **After an answer, no request for three hours**, and never before the last answer's `Expires`, with a random
   delay of up to 15 minutes. The forecast is kept across restarts, so a restart doesn't ask again.
 - `If-Modified-Since` is sent, so an unchanged forecast isn't downloaded again. Compressed answers
   are accepted.
-- The user agent is `irori-met-no/<version>`.
+- The user agent is `irori-met-no/<Irori's version>`.
 - After a failure it waits 10 minutes, then 20, 40, up to three hours; three hours at once when it is
   refused (403) or limited (429).
 - A version of the service about to be retired (HTTP 203) is logged as a warning.

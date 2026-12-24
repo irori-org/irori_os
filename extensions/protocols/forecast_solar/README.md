@@ -49,10 +49,11 @@ south; the extension converts it.
 ## What leaves the home
 
 The home's coordinates rounded to two decimals (about 1 km), the tilt, direction and peak power of
-each array, and the extension's name and version, over HTTPS to `api.forecast.solar`. The
+each array, and the extension's name with Irori's version, over HTTPS to `api.forecast.solar`. The
 coordinates are never written to Irori's log or shown in an error.
 
-The extension reads the location through the `registry:read` permission; it reads nothing else.
+The extension gets the location through the `registry:read` permission. The core's answer also lists
+the home's entities; the extension keeps only the location and the time zone, and drops the rest.
 
 ## Trying it without the real service
 
