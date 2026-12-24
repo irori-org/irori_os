@@ -36,6 +36,9 @@ pub struct World {
     /// Service calls refused with this message, as Home Assistant refuses one it can't carry
     /// out: none when `None`.
     pub refuse_calls: Option<String>,
+    /// When its recorder began keeping statistics, in seconds since the epoch: as far back as
+    /// anyone asks when `None`.
+    pub statistics_since: Option<f64>,
 }
 
 impl World {
@@ -795,6 +798,7 @@ fn answer_to(shared: &Shared, connection: u64, asked: &Value) -> Vec<Value> {
                     continue;
                 }
                 let mut rows = Vec::new();
+                let start = world.statistics_since.map_or(start, |since| start.max(since));
                 let mut hour = (start / 3600.0).ceil() * 3600.0;
                 while hour + 3600.0 <= end {
                     let mean: f64 = past_value(state, hour + 1800.0).parse().unwrap_or(0.0);

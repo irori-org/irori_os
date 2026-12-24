@@ -127,6 +127,7 @@ pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("PATCH", "/api/entities/{id}", Later("entity_changed")),
     ("PUT", "/api/extensions/{id}/secrets", Later("extension_secret_given")),
     ("POST", "/api/extensions/{id}/layout", Later("layout_brought_over")),
+    ("POST", "/api/extensions/{id}/history", Later("statistics_imported")),
     ("POST", "/api/extensions/{id}/settings", Later("extension_settings_changed")),
     ("POST", "/api/extensions/{id}/actions/{action_id}", Later("extension_action_started")),
     ("DELETE", "/api/extensions/{id}/actions/{action_id}", Later("extension_action_stopped")),

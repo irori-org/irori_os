@@ -349,10 +349,16 @@ that doesn't, so a home without one does no extra work.
 - **Only onto all of Irori's own.** When Irori's own changes were cut to the newest 2,000,
   nothing is lent: it would end where Irori's record begins, and the stretch between that and
   the oldest change shown would be covered by neither. A page says it was cut instead.
-- **Never stored.** What's lent is joined with Irori's own history in the answer and kept in
-  memory for up to 10 minutes. It's never written to `irori.db`. Pages say where it came from:
+- **Not stored, unless the owner asks.** What's lent is joined with Irori's own history in the answer and kept in
+  memory for up to 10 minutes. It isn't written to `irori.db`. Pages say where it came from:
   `/api/history/{id}` and its `summary` carry `borrowed: { from, until }` ([api.md](api.md)).
-- **Bounded.** At most 7 days of changes and 366 days of hours; at most 2,000 changes (the
+- **Kept, for the sensors the owner chooses.** `POST /api/extensions/<id>/history`
+  ([api.md](api.md)) asks for one sensor's hours in stretches of 90 days, back from where Irori's
+  own begin, and writes each to `irori.db` as Irori's own. The protocol sees ordinary questions
+  for hours, further back than a chart's. It answers one from before its system kept anything
+  with no hours, and one it couldn't read with an error: the first is how the start is found, and
+  the second stops the import and is told to the owner.
+- **Bounded.** To show, at most 7 days of changes and 366 days of hours; at most 2,000 changes (the
   newest) and 8,784 hours in an answer, and 2,000 changes for an entity once joined with Irori's
   own; two questions at a time across the home; 8 seconds to answer, after which Irori's own
   history is shown alone. An engine's one question fills in at most 24 entities this way, all

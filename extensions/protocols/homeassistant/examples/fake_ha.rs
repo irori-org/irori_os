@@ -17,6 +17,9 @@
 //! `--twin` adds a Zigbee plug in the kitchen (IEEE address `0x00158d0001a2b3c4`), with a switch,
 //! a power sensor and a signal sensor: the same plug Irori's own MQTT extension reaches through
 //! Zigbee2MQTT, for trying a handover (`docs/specs/config.md` §3.11) by hand.
+//!
+//! `--energy` adds an electricity meter that counts energy, and `--statistics-days <n>` says how
+//! long ago Home Assistant began keeping statistics, for trying their import by hand.
 
 use std::time::Duration;
 
@@ -54,6 +57,15 @@ async fn main() -> std::io::Result<()> {
     if std::env::args().any(|a| a == "--automations") && devices > 0 {
         automations(&mut world);
     }
+    if std::env::args().any(|a| a == "--energy") {
+        energy(&mut world);
+    }
+    let statistics_days = arg("--statistics-days", 0);
+    if statistics_days > 0
+        && let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+    {
+        world.statistics_since = Some(now.as_secs_f64() - statistics_days as f64 * 86_400.0);
+    }
     if std::env::args().any(|a| a == "--twin") {
         twin(&mut world);
     }
@@ -87,6 +99,32 @@ async fn main() -> std::io::Result<()> {
         if ticks.is_multiple_of(10) {
             println!("sent {sent} connections {}", fake.connections());
         }
+    }
+}
+
+/// An electricity meter: what came in from the grid and what went out, in kWh.
+fn energy(world: &mut World) {
+    world.device(json!({
+        "id": "meter",
+        "name": "Electricity meter",
+        "manufacturer": "Fake",
+        "model": "Meter",
+        "area_id": "kitchen",
+    }));
+    for (id, name) in [("import", "Grid import"), ("export", "Grid export")] {
+        world
+            .entity(
+                &format!("meter-{id}"),
+                &format!("sensor.grid_{id}"),
+                Some("meter"),
+                "4821.3",
+                json!({
+                    "device_class": "energy",
+                    "unit_of_measurement": "kWh",
+                    "state_class": "total_increasing",
+                }),
+            )
+            .named(name);
     }
 }
 

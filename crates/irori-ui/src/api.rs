@@ -1416,6 +1416,62 @@ pub async fn accept_layout(
     checked(response).await
 }
 
+/// A sensor whose hourly statistics from before Irori an extension can bring over.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Importable {
+    pub entity_id: EntityId,
+    pub name: irori_types::Name,
+    #[serde(default)]
+    pub device_id: Option<DeviceId>,
+    #[serde(default)]
+    pub device_class: Option<irori_types::SensorClass>,
+    pub state_class: irori_types::StateClass,
+    #[serde(default)]
+    pub unit: Option<String>,
+    /// Where Irori's own hours of it begin. Absent when it has none yet.
+    #[serde(default)]
+    pub since: Option<irori_types::Timestamp>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ImportableHistory {
+    pub entities: Vec<Importable>,
+    /// How many days hourly values are kept. Absent when they're kept for good.
+    #[serde(default)]
+    pub kept_days: Option<u32>,
+}
+
+/// What importing one sensor's statistics added.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Imported {
+    pub hours: u64,
+    #[serde(default)]
+    pub since: Option<irori_types::Timestamp>,
+}
+
+/// The sensors whose statistics from before Irori `extension` can bring over.
+pub async fn importable_history(extension: &ExtensionId) -> Result<ImportableHistory, String> {
+    let response = Request::get(&format!("/api/extensions/{extension}/history"))
+        .send()
+        .await
+        .map_err(unreachable)?;
+    read(response).await
+}
+
+/// Keeps one sensor's statistics from before Irori as Irori's own. It can take a minute.
+pub async fn import_history(
+    extension: &ExtensionId,
+    entity_id: &EntityId,
+) -> Result<Imported, String> {
+    let response = post(&format!("/api/extensions/{extension}/history"))
+        .json(&serde_json::json!({ "entity_id": entity_id }))
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(unreachable)?;
+    read(response).await
+}
+
 pub async fn give_secret(
     extension: &ExtensionId,
     path: &[String],

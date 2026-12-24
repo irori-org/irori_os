@@ -871,12 +871,16 @@ impl Core {
     /// someone editing the files (`irori-config`). The core itself never touches the disk.
     pub fn apply_settings(&self, settings: Settings) {
         let stamp = self.stamp();
-        let events = {
+        let (events, handed_over) = {
             let mut home = write(&self.0.home);
+            let handed_over = home.settings().handovers != settings.handovers;
             let mut events = home.apply_settings(settings, &stamp);
             events.extend(home.follow_rooms());
-            events
+            (events, handed_over)
         };
+        if handed_over {
+            self.0.past.clear();
+        }
         self.keep_known();
         self.publish(events);
     }
@@ -1912,16 +1916,53 @@ impl Core {
         Some((extension, name, unique_id))
     }
 
-    /// Where Irori's own record of an entity begins, asked of the history source once it has
-    /// one.
-    fn own_began(&self, entity_id: &EntityId, hourly: bool) -> Option<Timestamp> {
+    /// The extension that would lend an entity's history from before Irori, if one would.
+    pub fn history_lender(&self, entity_id: &EntityId) -> Option<ExtensionId> {
+        self.lender(entity_id).map(|(extension, _, _)| extension)
+    }
+
+    /// Where Irori's own record of an entity begins, as its history is shown: with what the
+    /// entities it took over from recorded while they stood for it, and without what it
+    /// recorded itself meanwhile (`docs/specs/config.md` §3.11). Asked of the history source
+    /// once it has one.
+    pub fn own_began(&self, entity_id: &EntityId, hourly: bool) -> Option<Timestamp> {
         if let Some(at) = self.0.past.began(entity_id, hourly) {
             return Some(at);
         }
         let history = read(&self.0.history).clone()?;
-        let at = history.began(entity_id, hourly)?;
+        let mut first = history.began(entity_id, hourly);
+        for (earlier, handover) in self.took_over_from(entity_id) {
+            if first.is_some_and(|at| handover.spans(at)) {
+                first = Some(handover.at);
+            }
+            let theirs = history
+                .began(&earlier, hourly)
+                .map(|at| handover.since.map_or(at, |since| at.max(since)))
+                .filter(|at| handover.spans(*at));
+            first = match (first, theirs) {
+                (Some(own), Some(theirs)) => Some(own.min(theirs)),
+                (own, theirs) => own.or(theirs),
+            };
+        }
+        let at = first?;
         self.0.past.note_began(entity_id, hourly, at);
         Some(at)
+    }
+
+    /// Which entity's record a moment of this one's history belongs in: that of the entity
+    /// that stood for it then, when another did, and its own otherwise. What is kept anywhere
+    /// else for that moment isn't shown.
+    pub fn recorded_as(&self, entity_id: &EntityId, at: Timestamp) -> EntityId {
+        self.took_over_from(entity_id)
+            .into_iter()
+            .find(|(_, handover)| handover.spans(at))
+            .map_or_else(|| entity_id.clone(), |(earlier, _)| earlier)
+    }
+
+    /// Hours from before Irori were just written to this entity's record, so it begins earlier
+    /// than was remembered. Without this they'd be borrowed as well, and shown twice.
+    pub fn history_arrived(&self, entity_id: &EntityId) {
+        self.0.past.forget(entity_id);
     }
 
     /// An entity's changes from `since` up to where Irori's own record of it begins, read from
@@ -2063,22 +2104,7 @@ impl Core {
                 &extension, entity_id, unique_id, since, until, true, deadline,
             )
             .await?;
-        let mut hours: Vec<irori_protocol::PastHour> = answer
-            .hours
-            .into_iter()
-            .filter(|hour| hour.start >= since && hour.start < until)
-            .filter(|hour| {
-                hour.value.is_finite()
-                    && hour.min.is_none_or(f64::is_finite)
-                    && hour.max.is_none_or(f64::is_finite)
-            })
-            .collect();
-        hours.sort_by_key(|hour| hour.start);
-        hours.dedup_by_key(|hour| hour.start);
-        let extra = hours
-            .len()
-            .saturating_sub(irori_protocol::history::MAX_PAST_HOURS);
-        hours.drain(..extra);
+        let hours = past::checked_hours(answer.hours, since, until);
         if fresh {
             self.0.past.put(
                 entity_id,
@@ -2096,6 +2122,34 @@ impl Core {
             hours,
             borrowed: past::Borrowed { from, until },
         })
+    }
+
+    /// The hours the system an entity's protocol bridges kept from `since` until `until`,
+    /// oldest first: for keeping them (`docs/specs/protocols.md` §5.7), so unlike
+    /// [`Self::past_hours`] an answer that didn't come is an error and not "nothing", and
+    /// nothing is remembered. `until - since` is at most [`past::PAST_HOURS_DAYS`].
+    pub async fn hours_between(
+        &self,
+        entity_id: &EntityId,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<irori_protocol::PastHour>, String> {
+        let (extension, _, unique_id) = self
+            .lender(entity_id)
+            .ok_or("the extension that has this history is not running")?;
+        let ask = irori_protocol::PastAsk {
+            unique_id,
+            since,
+            until,
+            hourly: true,
+        };
+        let deadline = tokio::time::Instant::now() + past::PAST_TIMEOUT;
+        let _turn = tokio::time::timeout_at(deadline, self.0.past.at_once.acquire())
+            .await
+            .map_err(|_| "the extension took too long to answer")?
+            .map_err(|_| "Irori is stopping")?;
+        let answer = self.ask_lender(&extension, ask, deadline).await?;
+        Ok(past::checked_hours(answer.hours, since, until))
     }
 
     /// The stretch to borrow: from `since`, no further back than `days`, up to where Irori's own
@@ -2152,28 +2206,42 @@ impl Core {
         if tokio::time::Instant::now() >= deadline {
             return None;
         }
-        let sender = read(&self.0.action_links).get(extension).cloned()?;
-        let (incoming, result) = irori_protocol::host::incoming_history(irori_protocol::PastAsk {
+        let ask = irori_protocol::PastAsk {
             unique_id,
             since,
             until,
             hourly,
-        });
-        let answer = match tokio::time::timeout_at(deadline, sender.send(incoming)).await {
-            Ok(Ok(())) => tokio::time::timeout_at(deadline, result).await,
-            _ => return None,
         };
-        match answer {
-            Ok(Ok(Ok(past))) => Some((past, true)),
-            Ok(Ok(Err(why))) => {
+        match self.ask_lender(extension, ask, deadline).await {
+            Ok(past) => Some((past, true)),
+            Err(why) => {
                 tracing::debug!(%extension, %entity_id, why, "no history from before Irori");
                 None
             }
-            Ok(Err(_)) | Err(_) => {
-                tracing::debug!(%extension, %entity_id, "no history from before Irori in time");
-                None
-            }
         }
+    }
+
+    /// Asks an extension for history from before Irori, and why it has none to give when it
+    /// doesn't answer by `deadline`.
+    async fn ask_lender(
+        &self,
+        extension: &ExtensionId,
+        ask: irori_protocol::PastAsk,
+        deadline: tokio::time::Instant,
+    ) -> Result<irori_protocol::Past, String> {
+        let sender = read(&self.0.action_links)
+            .get(extension)
+            .cloned()
+            .ok_or("the extension is not running")?;
+        let (incoming, result) = irori_protocol::host::incoming_history(ask);
+        tokio::time::timeout_at(deadline, sender.send(incoming))
+            .await
+            .map_err(|_| "the extension took too long to answer")?
+            .map_err(|_| "the extension is not running")?;
+        tokio::time::timeout_at(deadline, result)
+            .await
+            .map_err(|_| "the extension took too long to answer")?
+            .map_err(|_| "the extension did not answer")?
     }
 
     async fn ask(

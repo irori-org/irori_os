@@ -34,6 +34,7 @@ mod apps;
 mod assistant;
 mod auth;
 mod backups;
+mod bridged_history;
 pub(crate) mod dashboards;
 mod handover;
 mod live;
@@ -278,6 +279,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/entities/{id}/talk", get(live::talk))
         .route("/api/extensions/{id}/secrets", put(give_secret))
         .route("/api/extensions/{id}/layout", post(accept_layout))
+        .route(
+            "/api/extensions/{id}/history",
+            get(bridged_history::list).post(bridged_history::import),
+        )
         .route(
             "/api/extensions/{id}/settings",
             post(set_extension_settings),
@@ -774,26 +779,32 @@ async fn entity_summary(
         );
         own.sort_by_key(|point| point.start);
     }
-    let own = own.into_iter().map(|point| SummaryPointView {
-        start: point.start,
-        value: point.value,
-        min: point.min,
-        max: point.max,
-    });
     let mut points = Vec::new();
     let mut borrowed = None;
     if state.0.core.lends_history(&entity_id)
         && let Some(past) = state.0.core.past_hours(&entity_id, since).await
     {
-        points.extend(past.hours.into_iter().map(|hour| SummaryPointView {
-            start: hour.start,
-            value: hour.value,
-            min: hour.min,
-            max: hour.max,
-        }));
-        borrowed = Some(past.borrowed);
+        // An import may have kept some of these while they were being read: each hour once.
+        let first = own.first().map(|point| point.start);
+        points.extend(
+            past.hours
+                .into_iter()
+                .filter(|hour| first.is_none_or(|first| hour.start < first))
+                .map(|hour| SummaryPointView {
+                    start: hour.start,
+                    value: hour.value,
+                    min: hour.min,
+                    max: hour.max,
+                }),
+        );
+        borrowed = (!points.is_empty()).then_some(past.borrowed);
     }
-    points.extend(own);
+    points.extend(own.into_iter().map(|point| SummaryPointView {
+        start: point.start,
+        value: point.value,
+        min: point.min,
+        max: point.max,
+    }));
     Json(SummaryView {
         entity: entity_id,
         points,
@@ -3322,13 +3333,23 @@ fn keep_lent(state: &AppState, lent: Vec<Lent>) {
             }
         }
         let began = irori_core::HistorySource::began(history, &entity_id, true);
-        history.keep_hours(
-            &entity_id,
-            hours
-                .into_iter()
-                .filter(|hour| began.is_none_or(|began| hour.start < began))
-                .collect(),
-        );
+        let Some(class) = state
+            .0
+            .core
+            .entity(&entity_id)
+            .as_ref()
+            .and_then(crate::history::class_of)
+        else {
+            // Only a sensor that measures or counts has hours.
+            continue;
+        };
+        let hours = hours
+            .into_iter()
+            .filter(|hour| began.is_none_or(|began| hour.start < began))
+            .collect();
+        if let Err(why) = history.keep_hours(&entity_id, class, hours) {
+            tracing::warn!(%entity_id, why, "a bridge's hourly summaries were not kept");
+        }
     }
 }
 
@@ -8338,6 +8359,460 @@ mod tests {
             "the plug's own is offered again"
         );
 
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// How many days of statistics [`Statistics`] kept: more than a page is ever lent.
+    const STATISTICS_DAYS: i64 = 400;
+    /// Whether [`Statistics`]' flaky meter fails when asked for more than its last 90 days.
+    static FLAKY: AtomicBool = AtomicBool::new(true);
+
+    fn meter(id: &str, class: irori_types::StateClass) -> irori_types::EntityDescription {
+        irori_types::EntityDescription {
+            room_of: None,
+            table: None,
+            description: None,
+            unique_id: id.parse().expect("an id"),
+            name: Some(id.parse().expect("a name")),
+            device_unique_id: Some("meter".parse().expect("an id")),
+            suggested_object_id: None,
+            capabilities: irori_types::Capabilities::Sensor(irori_types::SensorCapabilities {
+                value_type: irori_types::SensorValueType::Number,
+                device_class: None,
+                unit: Some("kWh".into()),
+                state_class: Some(class),
+                options: Vec::new(),
+            }),
+            entity_category: None,
+        }
+    }
+
+    async fn describe_meters(
+        ctx: &irori_protocol::ProtocolContext,
+        ids: &[(&str, irori_types::StateClass)],
+    ) -> Result<(), irori_protocol::ProtocolError> {
+        ctx.describe_device(irori_types::DeviceDescription {
+            unique_id: "meter".parse()?,
+            name: "Meter".parse()?,
+            manufacturer: None,
+            model: None,
+            sw_version: None,
+            hw_version: None,
+            serial_number: None,
+            suggested_area: None,
+            via_device_unique_id: None,
+            connections: Vec::new(),
+        })
+        .await?;
+        for (id, class) in ids {
+            ctx.describe_entity(meter(id, *class)).await?;
+        }
+        Ok(())
+    }
+
+    /// A bridge that kept hourly statistics of its meters.
+    struct Statistics;
+    impl irori_protocol::Protocol for Statistics {
+        type Config = RoomsSettings;
+        const MANIFEST: &'static str = r#"
+            [extension]
+            id = "statistics"
+            name = "Statistics"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["sensor"]
+            history = true
+        "#;
+        async fn run(
+            _: RoomsSettings,
+            mut ctx: irori_protocol::ProtocolContext,
+        ) -> Result<(), irori_protocol::ProtocolError> {
+            use irori_types::StateClass::{Measurement, TotalIncreasing};
+            describe_meters(
+                &ctx,
+                &[
+                    ("energy", TotalIncreasing),
+                    ("flaky", TotalIncreasing),
+                    ("power", Measurement),
+                ],
+            )
+            .await?;
+            let hour = jiff::SignedDuration::from_hours(1);
+            let started = jiff::Timestamp::now();
+            let first = started - hour * (24 * STATISTICS_DAYS as i32);
+            while let Some(incoming) = ctx.next().await {
+                let irori_protocol::Incoming::History(asked) = incoming else {
+                    continue;
+                };
+                let since = asked.since.as_jiff();
+                let long_ago = started - hour * (24 * 100);
+                if asked.unique_id.as_str() == "flaky"
+                    && since < long_ago
+                    && FLAKY.load(Ordering::SeqCst)
+                {
+                    asked.reply(Err("Home Assistant took too long".into()));
+                    continue;
+                }
+                let mut hours = Vec::new();
+                let mut at = jiff::Timestamp::from_second(
+                    (since.max(first).as_second() + 3599).div_euclid(3600) * 3600,
+                )
+                .expect("a time");
+                while at < asked.until.as_jiff() {
+                    hours.push(irori_protocol::PastHour {
+                        start: Timestamp::from_jiff(at),
+                        value: 0.5,
+                        min: None,
+                        max: None,
+                    });
+                    at += hour;
+                }
+                asked.reply(Ok(irori_protocol::Past {
+                    changes: Vec::new(),
+                    hours,
+                }));
+            }
+            Ok(())
+        }
+    }
+
+    /// The same meter, reached without the bridge.
+    struct NativeMeter;
+    impl irori_protocol::Protocol for NativeMeter {
+        type Config = RoomsSettings;
+        const MANIFEST: &'static str = r#"
+            [extension]
+            id = "native"
+            name = "Native"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["sensor"]
+        "#;
+        async fn run(
+            _: RoomsSettings,
+            mut ctx: irori_protocol::ProtocolContext,
+        ) -> Result<(), irori_protocol::ProtocolError> {
+            describe_meters(
+                &ctx,
+                &[("energy", irori_types::StateClass::TotalIncreasing)],
+            )
+            .await?;
+            while ctx.next().await.is_some() {}
+            Ok(())
+        }
+    }
+
+    /// The bridge and the native extension, with their meters in the home, over a server whose
+    /// history the core reads.
+    async fn metered() -> anyhow::Result<(Core, irori_core::ExtensionHost, Server)> {
+        let core = core();
+        let host = irori_core::ExtensionHost::start(
+            &core,
+            vec![
+                irori_protocol::builtin::<Statistics>().map_err(anyhow::Error::msg)?,
+                irori_protocol::builtin::<NativeMeter>().map_err(anyhow::Error::msg)?,
+            ],
+            irori_core::Timing::default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        for _ in 0..500 {
+            if core.held_devices().len() + core.devices().len() == 2 && core.entities().len() == 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let server = Server::new(core.clone())?;
+        core.use_history(Arc::new(server.history.clone()));
+        Ok((core, host, server))
+    }
+
+    /// The entity `protocol` calls `unique_id`.
+    fn known_as(core: &Core, protocol: &str, unique_id: &str) -> EntityId {
+        core.entities()
+            .into_iter()
+            .find(|entity| {
+                entity.protocol.as_str() == protocol && entity.unique_id.as_str() == unique_id
+            })
+            .map(|entity| entity.id)
+            .expect("the entity is in the home")
+    }
+
+    /// The start of the hour `ago` hours ago.
+    fn hour_ago(ago: i64) -> Timestamp {
+        let hour = jiff::Timestamp::now().as_second().div_euclid(3600) - ago;
+        Timestamp::from_jiff(jiff::Timestamp::from_second(hour * 3600).expect("a time"))
+    }
+
+    fn one_hour(start: Timestamp, value: f64) -> Vec<irori_recorder::SummaryPoint> {
+        vec![irori_recorder::SummaryPoint {
+            start,
+            value,
+            min: None,
+            max: None,
+        }]
+    }
+
+    /// The last year's hours of an entity as a page is given them: their starts and values, and
+    /// whether any were borrowed. Every hour is there once, in order.
+    async fn hours_shown(
+        server: &Server,
+        entity: &EntityId,
+    ) -> anyhow::Result<(Vec<(Timestamp, f64)>, bool)> {
+        let body = server
+            .read(&format!(
+                "/api/history/{entity}/summary?since={}",
+                hour_ago(365 * 24)
+            ))
+            .await?;
+        let points: Vec<(Timestamp, f64)> = body["points"]
+            .as_array()
+            .expect("points")
+            .iter()
+            .map(|point| {
+                (
+                    point["start"]
+                        .as_str()
+                        .expect("a start")
+                        .parse()
+                        .expect("a time"),
+                    point["value"].as_f64().expect("a value"),
+                )
+            })
+            .collect();
+        assert!(
+            points.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "each hour once, in order"
+        );
+        Ok((points, body.get("borrowed").is_some()))
+    }
+
+    /// An owner chooses a sensor, and Irori keeps every hour the bridge had of it, further back
+    /// than it lends for a chart: what Irori recorded itself stays, no hour is shown twice, and
+    /// what isn't chosen is still only borrowed (issue #157).
+    #[tokio::test]
+    async fn a_bridges_statistics_are_kept_for_the_sensors_chosen() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let energy = known_as(&core, "statistics", "energy");
+        let own = hour_ago(5);
+        server
+            .history
+            .keep_hours(
+                &energy,
+                irori_types::StateClass::TotalIncreasing,
+                one_hour(own, 9.0),
+            )
+            .map_err(anyhow::Error::msg)?;
+
+        let path = "/api/extensions/statistics/history";
+        let listed = server.read(path).await?;
+        let entities = listed["entities"].as_array().expect("a list");
+        assert_eq!(entities.len(), 3, "not the native one: {listed}");
+        let row = entities
+            .iter()
+            .find(|row| row["entity_id"] == energy.as_str())
+            .expect("the meter");
+        assert_eq!(row["since"], own.to_string(), "{listed}");
+        assert_eq!(row["unit"], "kWh");
+
+        // Read before, so that what was borrowed and where it began are remembered.
+        let (before, borrowed) = hours_shown(&server, &energy).await?;
+        assert!(borrowed);
+
+        let body = serde_json::json!({ "entity_id": energy });
+        let (status, answer) = server.json("POST", path, body.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let hours = answer["hours"].as_i64().expect("a count");
+        let most = STATISTICS_DAYS * 24 - 5;
+        assert!((most - 2..=most).contains(&hours), "{answer}");
+
+        let (after, borrowed) = hours_shown(&server, &energy).await?;
+        assert!(!borrowed, "all Irori's own now");
+        assert_eq!(after, before, "the chart reads the same");
+        assert_eq!(after.last(), Some(&(own, 9.0)), "Irori's own hour stays");
+        // Kept as a counter's: what a restart finds is the change, not an average.
+        let sums: i64 = rusqlite::Connection::open(server.dir.path().join("irori.db"))?.query_row(
+            "SELECT COUNT(*) FROM statistics WHERE entity_id = ?1 AND sum IS NOT NULL AND mean IS NULL",
+            [energy.as_str()],
+            |row| row.get(0),
+        )?;
+        assert_eq!(sums, hours + 1);
+
+        // Nothing is earlier than that, and the others weren't touched.
+        let (_, again) = server.json("POST", path, body).await?;
+        assert_eq!(again["hours"], 0, "{again}");
+        let power = known_as(&core, "statistics", "power");
+        assert!(hours_shown(&server, &power).await?.1, "still borrowed");
+
+        // Only what comes through that extension, and only sensors it knows.
+        let native = known_as(&core, "native", "energy");
+        for entity in [native.as_str(), "sensor.nowhere"] {
+            let (status, _) = server
+                .json("POST", path, serde_json::json!({ "entity_id": entity }))
+                .await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{entity}");
+        }
+        assert_eq!(
+            server.read("/api/extensions/native/history").await?["entities"],
+            serde_json::json!([])
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// A bridge that stops answering partway is said to have, with what was kept; the hours kept
+    /// are the newest, with no hole, so importing again goes on from there.
+    #[tokio::test]
+    async fn an_import_that_fails_partway_goes_on_from_there() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let flaky = known_as(&core, "statistics", "flaky");
+        let path = "/api/extensions/statistics/history";
+        let body = serde_json::json!({ "entity_id": flaky });
+        let (status, answer) = server.json("POST", path, body.clone()).await?;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+        let why = answer["error"].as_str().unwrap_or("");
+        assert!(
+            why.contains("took too long") && why.contains("hours were imported"),
+            "{why}"
+        );
+        // The newest 90 days are Irori's; the bridge still fails when asked for what is before.
+        let (shown, borrowed) = hours_shown(&server, &flaky).await?;
+        assert!(!borrowed);
+        assert!(
+            (90 * 24 - 1..=90 * 24 + 1).contains(&shown.len()),
+            "{}",
+            shown.len()
+        );
+
+        FLAKY.store(false, Ordering::SeqCst);
+        let (status, answer) = server.json("POST", path, body).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let kept = server
+            .history
+            .summaries(&flaky, hour_ago((STATISTICS_DAYS + 5) * 24));
+        let most = usize::try_from(STATISTICS_DAYS * 24).expect("a count");
+        // A read gives back the newest 9,000.
+        assert!(kept.len() >= most.min(9_000) - 2, "{}", kept.len());
+        assert!(
+            kept.windows(2).all(|pair| {
+                pair[1]
+                    .start
+                    .as_jiff()
+                    .duration_since(pair[0].start.as_jiff())
+                    == jiff::SignedDuration::from_hours(1)
+            }),
+            "no hole"
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// Hours older than Irori keeps them would be deleted again, so they aren't imported.
+    #[tokio::test]
+    async fn an_import_goes_no_further_back_than_hours_are_kept() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let (status, _) = server
+            .json(
+                "PUT",
+                "/api/recorder",
+                serde_json::json!({ "retain_days": 10, "summary_days": 30 }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        let path = "/api/extensions/statistics/history";
+        assert_eq!(server.read(path).await?["kept_days"], 30);
+        let power = known_as(&core, "statistics", "power");
+        let (_, answer) = server
+            .json("POST", path, serde_json::json!({ "entity_id": power }))
+            .await?;
+        let hours = answer["hours"].as_i64().expect("a count");
+        assert!((30 * 24 - 1..=30 * 24 + 1).contains(&hours), "{answer}");
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// A device handed over to Irori's own extension imports what the bridge kept of it, into
+    /// the record that is shown for that time, and it is still there when the bridge has gone.
+    #[tokio::test]
+    async fn a_handed_over_sensors_statistics_outlive_the_bridge() -> anyhow::Result<()> {
+        use irori_types::StateClass::TotalIncreasing;
+        let (core, host, server) = metered().await?;
+        let (bridged, native) = (
+            known_as(&core, "statistics", "energy"),
+            known_as(&core, "native", "energy"),
+        );
+        // They ran side by side: the bridged one from 40 hours ago, the native one from 30, and
+        // the native one took over 10 hours ago.
+        let keep = |entity: &EntityId, ago: i64, value: f64| {
+            server
+                .history
+                .keep_hours(entity, TotalIncreasing, one_hour(hour_ago(ago), value))
+                .map_err(anyhow::Error::msg)
+        };
+        for ago in [40, 30, 11] {
+            keep(&bridged, ago, 1.0)?;
+        }
+        for ago in [30, 11, 5] {
+            keep(&native, ago, 2.0)?;
+        }
+        let device_of = |entity: &EntityId| {
+            core.entity(entity)
+                .and_then(|entity| entity.device_id)
+                .expect("a device")
+        };
+        let (from, to) = (device_of(&bridged), device_of(&native));
+        let handover = irori_types::Handover {
+            to,
+            entities: [(bridged.clone(), native.clone())].into(),
+            at: hour_ago(10),
+            since: None,
+            unique_ids: [(bridged.clone(), "energy".parse()?)].into(),
+        };
+        let written = handover.clone();
+        server
+            .config
+            .edit(&core, move |settings| {
+                settings.devices.remove(&from);
+                settings.handovers.insert(from, written);
+                Ok(())
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+
+        let (before, borrowed) = hours_shown(&server, &native).await?;
+        assert!(borrowed);
+        let own =
+            [(40, 1.0), (30, 1.0), (11, 1.0), (5, 2.0)].map(|(ago, value)| (hour_ago(ago), value));
+        assert!(before.ends_with(&own), "{:?}", &before[before.len() - 6..]);
+
+        let path = "/api/extensions/statistics/history";
+        let (status, answer) = server
+            .json("POST", path, serde_json::json!({ "entity_id": native }))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert!(answer["hours"].as_i64() > Some(9_000), "{answer}");
+        assert_eq!(
+            hours_shown(&server, &native).await?,
+            (before.clone(), false)
+        );
+
+        // The bridge goes, and leaves what it recorded to the one that took over.
+        server.history.keep_handed_over(&handover);
+        server
+            .config
+            .edit(&core, |settings| {
+                settings.handovers.clear();
+                Ok(())
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        assert_eq!(hours_shown(&server, &native).await?, (before, false));
         host.shutdown().await;
         Ok(())
     }
@@ -15171,6 +15646,8 @@ mod tests {
         ("PUT", "/api/floorplan", Run),
         ("POST", "/api/devices/add", Run),
         ("POST", "/api/extensions/{id}/layout", Run),
+        ("GET", "/api/extensions/{id}/history", Run),
+        ("POST", "/api/extensions/{id}/history", Run),
         ("PATCH", "/api/devices/{id}", Run),
         ("DELETE", "/api/devices/{id}", Run),
         ("GET", "/api/devices/{id}/handover", Run),

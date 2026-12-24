@@ -1,7 +1,8 @@
 //! History from before Irori recorded an entity, read from the system its protocol bridges
 //! (`docs/specs/protocols.md` §5.7).
 //!
-//! Nothing here is written to Irori's history. A stretch is asked for when a page or an engine
+//! Nothing here is written to Irori's history, unless the owner asks for an entity's hours to be
+//! kept ([`crate::Core::hours_between`]). A stretch is asked for when a page or an engine
 //! wants it, for one entity, and only ever before Irori's own record of that entity begins, so
 //! the two never cover the same moment. Answers are kept in memory for a few minutes, so a
 //! drawer opened twice doesn't ask twice. Only a protocol whose manifest says `history` is ever
@@ -11,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use irori_protocol::history::MAX_PAST_CHANGES;
+use irori_protocol::history::{MAX_PAST_CHANGES, MAX_PAST_HOURS};
 use irori_protocol::{Past, PastHour};
 use irori_types::{EntityId, EntityState, Timestamp};
 use serde::Serialize;
@@ -99,6 +100,29 @@ pub fn join(borrowed: Vec<EntityState>, own: Vec<EntityState>) -> (Vec<EntitySta
     let extra = joined.len().saturating_sub(MAX_PAST_CHANGES);
     joined.drain(..extra);
     (joined, extra > 0)
+}
+
+/// The hours of an answer that can be shown or kept: within the stretch, with real numbers, one
+/// for each hour, oldest first, and no more than an answer may hold.
+pub(crate) fn checked_hours(
+    hours: Vec<PastHour>,
+    since: Timestamp,
+    until: Timestamp,
+) -> Vec<PastHour> {
+    let mut hours: Vec<PastHour> = hours
+        .into_iter()
+        .filter(|hour| hour.start >= since && hour.start < until)
+        .filter(|hour| {
+            hour.value.is_finite()
+                && hour.min.is_none_or(f64::is_finite)
+                && hour.max.is_none_or(f64::is_finite)
+        })
+        .collect();
+    hours.sort_by_key(|hour| hour.start);
+    hours.dedup_by_key(|hour| hour.start);
+    let extra = hours.len().saturating_sub(MAX_PAST_HOURS);
+    hours.drain(..extra);
+    hours
 }
 
 #[derive(Debug)]
@@ -221,7 +245,19 @@ impl PastCache {
         );
     }
 
-    /// The entity has left the home.
+    /// Which entity stands for which has changed, and with it where records begin.
+    pub(crate) fn clear(&self) {
+        self.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.began
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    /// The entity has left the home, or its record now begins earlier than it did.
     pub(crate) fn forget(&self, entity_id: &EntityId) {
         for hourly in [false, true] {
             let key = (entity_id.clone(), hourly);

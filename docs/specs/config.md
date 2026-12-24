@@ -1006,6 +1006,8 @@ took over keeps everything it had, and so does its history:
   summaries both, in place of what those recorded meanwhile.
 - What the bridge lends of them is read before it goes, as far back as Irori ever asks (a week of
   changes, a year of hourly summaries), and kept as Irori's own from before its record begins.
+  Hourly summaries the owner imported before ([api.md](api.md)) go back further, and are part of
+  what the first point keeps.
 
 So their charts look as they did before the uninstall. Nothing can be handed back after that.
 
