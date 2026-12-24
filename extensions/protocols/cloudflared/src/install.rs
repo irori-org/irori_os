@@ -13,8 +13,11 @@ use tokio::process::Command;
 
 /// The release this extension runs.
 ///
-/// To raise it: take the version, and each build's SHA-256, from the release's page
-/// (<https://github.com/cloudflare/cloudflared/releases>), and raise the extension's version.
+/// To raise it: take the version from the release's page
+/// (<https://github.com/cloudflare/cloudflared/releases>), and for each build the SHA-256 digest
+/// that GitHub shows beside the file, or `sha256sum` of the download. Not the checksums in the
+/// release notes: for macOS they are of the program inside the archive, not of the `.tgz` checked
+/// here. Then raise the extension's version.
 pub const VERSION: &str = "2026.12.2";
 
 /// Where a download is kept until it is known to be good.

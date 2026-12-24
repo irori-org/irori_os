@@ -29,9 +29,12 @@ Its manifest declares `expose`, so the core runs it only while an owner of the h
 
 ## Raising `cloudflared`
 
-Change `VERSION` and the four checksums in `src/install.rs` (the release page lists a SHA-256 for
-each file), raise the version in `irori-extension.toml` and `extensions/official.toml`, and check
-that `/ready` and `/config` still answer as `src/tunnel.rs` reads them.
+1. Change `VERSION` and the four checksums in `src/install.rs`. Use the SHA-256 digest that GitHub
+   shows beside each file of the release, or run `sha256sum` on the downloaded file. Don't use the
+   checksums in the text of the release notes: for the two macOS files they are of the program
+   inside the archive, not of the `.tgz` that is downloaded and checked.
+2. Raise the version in `irori-extension.toml` and `extensions/official.toml`.
+3. Check that `/ready` and `/config` still answer as `src/tunnel.rs` reads them.
 
 ## Tests
 
