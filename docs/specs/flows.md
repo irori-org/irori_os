@@ -492,7 +492,7 @@ says what it is about, and a test fails for one that does not. The assistant cal
 
 | Method | Params | Answer |
 |---|---|---|
-| `flows.list` | — | Each flow: id, name, enabled, armed, problems count, last run, near-miss count, `callable` (what it takes, for a `run` step to offer), and for an owner whose each is (`owner`). In a home with Home Assistant (as `home_assistant.automations` says), `home_assistant: true`, so the page offers its automations and lists flows by who runs them; a home without it is answered as before |
+| `flows.list` | — | Each flow: id, name, enabled, armed, problems count, last run, near-miss count, `callable` (what it takes, for a `run` step to offer), and for an owner whose each is (`owner`). In a home with Home Assistant (as `home_assistant.automations` says), `home_assistant: true`, so the page offers its automations and lists flows by who runs them; a home without it is answered as before. There an owner also gets `also_controlled_by` on a flow that acts on a device some of Home Assistant's automations act on: their names (below) |
 | `flows.get` | `id` | Definition, version, problems |
 | `flows.validate` | `flow` | Problems |
 | `flow.source` | `id` | The saved flow for the assistant to read and rewrite: the definition without `layout`, `groups` or `enabled`. Missing flow is an error. The core never opens the file |
@@ -541,6 +541,21 @@ asked back. A removal that can't switch every twin back on is refused, and the o
 for flows still on are switched off again; the owner can uninstall it anyway, and the ones named
 stay off in Home Assistant. A stored list that can't be read is left as it is: nothing is
 switched off, and the extension is removed only if the owner uninstalls it anyway.
+
+**A flow and a Home Assistant automation on the same device** (issue #224). Both run, so one can
+undo what the other does. For an owner, `flows.get`, `flows.validate`, `flows.save` and
+`versions.restore` add a warning to `problems` on each `call` step whose device an automation that
+is on in Home Assistant also acts on, naming it; `flows.list` names them in `also_controlled_by`,
+apart from the problems count. It never stops a flow, isn't in what `flows.propose` or `flow.brief`
+says, and switches nothing off. The match is by device, or by entity for one with no device; a
+device reached by one of Irori's own extensions is matched through its copy (`copies`,
+[automations.md](automations.md) §B2). A flow's own twin isn't counted, a flow brought over that is
+off gets none, and a flow that runs another is warned about in that other flow. What the
+automations act on is asked of the Home Assistant extension (`automations.acting`, only reads) once
+it is first seen, and then when the page asks about flows and the last answer is over a minute old;
+a home without that extension is never asked. A regular user isn't told, as the names say what is
+in the rest of the home. Not seen: a target worked out by a template, and what a script the
+automation runs does.
 
 **Bringing a Home Assistant automation over** (issue #198). All or nothing: half an automation
 would run differently from the whole one Home Assistant keeps running. What translates:

@@ -21,6 +21,31 @@ fn status(summary: &FlowSummary) -> impl IntoView + use<> {
     view! { <span class=class><span class="dot"></span>{text}</span> }
 }
 
+/// The warning on a flow that acts on a device some of Home Assistant's automations act on too
+/// (issue #224), naming them.
+fn also_controlled(names: &[String]) -> Option<String> {
+    const NAMED: usize = 3;
+    let quoted: Vec<String> = names
+        .iter()
+        .take(NAMED)
+        .map(|name| format!("“{name}”"))
+        .collect();
+    let more = names.len().saturating_sub(NAMED);
+    let who = match (quoted.as_slice(), more) {
+        ([], _) => return None,
+        ([one], 0) => format!("The Home Assistant automation {one} also controls"),
+        ([rest @ .., last], 0) => format!(
+            "The Home Assistant automations {} and {last} also control",
+            rest.join(", ")
+        ),
+        (all, more) => format!(
+            "The Home Assistant automations {} and {more} more also control",
+            all.join(", ")
+        ),
+    };
+    Some(format!("{who} a device that this flow controls."))
+}
+
 /// Notes under flows, by flow id: what turning one on or off said.
 type Said = RwSignal<BTreeMap<String, Result<String, String>>>;
 
@@ -393,6 +418,7 @@ fn FlowCard(flow: FlowSummary, shared: Shared) -> impl IntoView {
         })
         .unwrap_or_else(|| "has not run yet".into());
     let misses = flow.near_misses;
+    let also = also_controlled(&flow.also_controlled_by);
     let problems = flow.problems;
     let reason = match &flow.armed {
         Armed::Unarmed { reason } => Some(reason.clone()),
@@ -449,6 +475,7 @@ fn FlowCard(flow: FlowSummary, shared: Shared) -> impl IntoView {
                     if flow.triggers == 1 { "" } else { "s" }, flow.nodes)}
                 {reason.map(|r| view! { <div style="color: var(--error)">{r}</div> })}
             </div>
+            {also.map(|said| view! { <div class="problem warning" role="note">{said}</div> })}
             {move || (confirming.get().as_deref() == Some(warned.as_str())).then(|| {
                 let id = warned.clone();
                 let automation = twin.clone().unwrap_or_default();

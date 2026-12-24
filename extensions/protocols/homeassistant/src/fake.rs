@@ -107,7 +107,7 @@ impl World {
     }
 
     /// An automation: its state (`on` or `off`), and its setup under `id` when it has one (one
-    /// written in YAML without an `id` has none to read).
+    /// written in YAML without an `id` has none to read over REST, only over the WebSocket).
     pub fn automation(
         &mut self,
         entity_id: &str,
@@ -119,8 +119,9 @@ impl World {
         let mut attributes = json!({ "friendly_name": name, "mode": "single" });
         if let Some(id) = id {
             attributes["id"] = json!(id);
-            self.automation_setups.insert(id.to_owned(), setup);
         }
+        self.automation_setups
+            .insert(id.unwrap_or(entity_id).to_owned(), setup);
         self.states.insert(
             entity_id.to_owned(),
             (
@@ -694,6 +695,20 @@ fn answer_to(shared: &Shared, connection: u64, asked: &Value) -> Vec<Value> {
         "config/area_registry/list" => vec![registry(&world.areas)],
         "config/device_registry/list" => vec![registry(&world.devices)],
         "config/entity_registry/list" => vec![registry(&world.entities)],
+        "automation/config" => {
+            // As Home Assistant has it in memory: one without an `id` is kept here under its
+            // `entity_id`.
+            let entity_id = asked["entity_id"].as_str().unwrap_or("");
+            let Some((_, attributes)) = world.states.get(entity_id) else {
+                return vec![error(id, "not_found", "Entity not found")];
+            };
+            let key = attributes
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or(entity_id);
+            let setup = world.automation_setups.get(key);
+            vec![result(id, json!({ "config": setup }))]
+        }
         "get_states" => vec![result(
             id,
             Value::Array(

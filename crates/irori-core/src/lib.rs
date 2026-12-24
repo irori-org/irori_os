@@ -812,6 +812,12 @@ impl Core {
         read(&self.0.home).held_bringing(protocol, entities)
     }
 
+    /// Every entity of a device that is a second way to another one, by what its protocol calls
+    /// it, with the device it is the same hardware as (`Home::copies`).
+    pub fn copies(&self) -> Vec<(ProtocolId, UniqueId, DeviceId)> {
+        read(&self.0.home).copies()
+    }
+
     pub fn entity_key(&self, id: &EntityId) -> Option<SettingsKey> {
         read(&self.0.home).entity_key(id)
     }

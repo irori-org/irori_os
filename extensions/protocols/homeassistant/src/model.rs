@@ -109,6 +109,9 @@ pub struct HaArea {
     pub name: String,
     #[serde(default)]
     pub floor_id: Option<String>,
+    /// The labels put on it in Home Assistant: an action may name one.
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -143,6 +146,9 @@ pub struct HaDevice {
     /// `service` for an online service Home Assistant lists as a device (the weather, a calendar).
     #[serde(default)]
     pub entry_type: Option<String>,
+    /// The labels put on it in Home Assistant: an action may name one.
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 /// The integrations whose devices are Home Assistant itself rather than anything in the home:
@@ -182,6 +188,9 @@ pub struct HaEntity {
     pub original_name: Option<String>,
     #[serde(default)]
     pub has_entity_name: bool,
+    /// The labels put on it in Home Assistant: an action may name one.
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 /// Everything read from Home Assistant in one go.

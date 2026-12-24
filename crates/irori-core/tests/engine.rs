@@ -397,6 +397,8 @@ async fn an_engine_built_before_entity_formats_is_sent_what_it_can_read() {
     let new = registry_of(&engines[1]).expect("answered");
     assert!(old.contains("light.lamp_lamp"), "{old}");
     assert!(!old.contains("entity_category"), "{old}");
+    // Nothing here is a second way to another device, so the answer is what it always was.
+    assert!(!new.contains("copies"), "{new}");
     assert!(new.contains(r#""entity_category":"diagnostic""#), "{new}");
 
     host.shutdown().await;
@@ -764,6 +766,170 @@ async fn an_engine_reads_a_bridged_entitys_history_from_before_irori() {
         .collect();
     // Off, from the bridge, before Irori's own: on.
     assert_eq!(ons, [false, true], "{line}");
+
+    host.shutdown().await;
+}
+
+/// One plug, as the extension that reaches it itself describes it, or as Home Assistant does.
+async fn describe_plug(
+    ctx: &ProtocolContext,
+    device: &str,
+    entity: &str,
+) -> Result<(), ProtocolError> {
+    ctx.describe_device(DeviceDescription {
+        unique_id: uid(device),
+        name: Name::try_from("Plug")?,
+        manufacturer: None,
+        model: None,
+        sw_version: None,
+        hw_version: None,
+        serial_number: None,
+        suggested_area: None,
+        via_device_unique_id: None,
+        connections: vec![
+            irori_protocol::types::Connection::new(
+                irori_protocol::types::ConnectionKind::Mac,
+                "aabbccddeeff",
+            )
+            .expect("valid"),
+        ],
+    })
+    .await?;
+    ctx.describe_entity(EntityDescription {
+        room_of: None,
+        table: None,
+        description: None,
+        unique_id: uid(entity),
+        name: None,
+        device_unique_id: Some(uid(device)),
+        suggested_object_id: None,
+        capabilities: Capabilities::Light(LightCapabilities {
+            brightness: false,
+            color_temp_kelvin: None,
+            rgb: false,
+        }),
+        entity_category: None,
+    })
+    .await?;
+    Ok(())
+}
+
+struct NativePlug;
+impl Protocol for NativePlug {
+    type Config = NoSettings;
+    const MANIFEST: &'static str = r#"
+        [extension]
+        id = "esphome"
+        name = "ESPHome"
+        version = "0.1.0"
+        irori = ">=0.0.0"
+
+        [[contributes.protocol]]
+        iot_class = "local_push"
+        entity_kinds = ["light"]
+    "#;
+    async fn run(_: NoSettings, mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
+        describe_plug(&ctx, "plug", "plug-light").await?;
+        while ctx.next_call().await.is_some() {}
+        Ok(())
+    }
+}
+
+struct BridgedPlug;
+impl Protocol for BridgedPlug {
+    type Config = NoSettings;
+    const MANIFEST: &'static str = r#"
+        [extension]
+        id = "homeassistant"
+        name = "Home Assistant"
+        version = "0.1.0"
+        irori = ">=0.0.0"
+
+        [[contributes.protocol]]
+        iot_class = "local_push"
+        entity_kinds = ["light"]
+    "#;
+    async fn run(_: NoSettings, mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
+        describe_plug(&ctx, "ha-plug", "ha-light").await?;
+        while ctx.next_call().await.is_some() {}
+        Ok(())
+    }
+}
+
+/// Where Home Assistant has a device Irori reaches itself, an engine is told which entity of
+/// Home Assistant's is that device, though the copy is not in the home (issue #224).
+#[tokio::test]
+async fn an_engine_is_told_which_entities_are_copies() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let core = Core::new(Arc::new(SystemClock));
+    core.apply_settings(irori_protocol::types::Settings {
+        ask_before_adding: true,
+        ..Default::default()
+    });
+    let packages_dir = tempfile::tempdir().expect("temp dir");
+    let package = packages_dir.path().join("engine");
+    std::fs::create_dir_all(package.join("bin")).expect("made the package dir");
+    std::fs::write(
+        package.join("irori-extension.toml"),
+        r#"
+            [extension]
+            id = "engine"
+            name = "Engine"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.automation]]
+            run = { command = "bin/engine" }
+
+            [permissions]
+            api = ["registry:read"]
+        "#,
+    )
+    .expect("wrote the manifest");
+    let program = package.join("bin/engine");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\nread hello\nsleep 1\necho '{\"type\":\"get_registry\",\"id\":1}'\n\
+         read answer; echo \"registry: $answer\" >&2\nwhile read line; do :; done\n",
+    )
+    .expect("wrote the program");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .expect("made it executable");
+    let engine = ExtensionId::try_from("engine").expect("valid");
+
+    let host = ExtensionHost::start_with_packages(
+        &core,
+        vec![
+            builtin::<NativePlug>().expect("valid"),
+            builtin::<BridgedPlug>().expect("valid"),
+        ],
+        Timing::default(),
+        packages_dir.path().to_path_buf(),
+    )
+    .expect("starts");
+    let answered = || {
+        core.log(&engine).iter().find_map(|line| {
+            line.split_once("registry: ")
+                .map(|(_, json)| json.to_owned())
+        })
+    };
+    eventually("the registry is answered", || answered().is_some()).await;
+    let answer: serde_json::Value =
+        serde_json::from_str(&answered().expect("answered")).expect("an answer");
+    // Read as an engine reads it.
+    let registry: irori_protocol::engine::Registry =
+        serde_json::from_value(answer["value"].clone()).expect("a registry");
+    let [copy] = registry.copies.as_slice() else {
+        panic!("{:?}", registry.copies);
+    };
+    assert_eq!(copy.protocol.as_str(), "homeassistant");
+    assert_eq!(copy.unique_id, uid("ha-light"));
+    assert!(
+        copy.device_id.as_str().starts_with("esphome"),
+        "{}",
+        copy.device_id
+    );
 
     host.shutdown().await;
 }

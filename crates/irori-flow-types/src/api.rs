@@ -85,6 +85,10 @@ pub struct FlowSummary {
     /// editor offers these to a `run` step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callable: Option<crate::Callable>,
+    /// The names of Home Assistant's automations, switched on there, that act on a device this
+    /// flow acts on too. Said to an owner only, and only in a home with Home Assistant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_controlled_by: Vec<String>,
 }
 
 /// A run in a list: enough to pick it.

@@ -4,7 +4,7 @@
 //! **This extension never changes Home Assistant's setup** (rule 5 of milestone 11). Everything it
 //! sends is an [`Outgoing`], a closed list: signing in, the reads, subscribing and unsubscribing,
 //! asking for a camera's stream to watch (`camera/stream`, which reads and changes nothing),
-//! reading one entity's recorded history or hourly statistics (`history/history_during_period`,
+//! reading one automation's setup (`automation/config`), reading one entity's recorded history or hourly statistics (`history/history_during_period`,
 //! `recorder/statistics_during_period`: reads, never the recorder's writes), and
 //! `call_service`, which [`crate`] sends only in answer to a command someone gave in Irori, or as
 //! [`Outgoing::TwinSwitch`]. There is no way to send a registry, area or automation write, and
@@ -43,6 +43,7 @@ pub const ALLOWED: &[&str] = &[
     "subscribe_events",
     "unsubscribe_events",
     "camera/stream",
+    "automation/config",
     "history/history_during_period",
     "recorder/statistics_during_period",
     "call_service",
@@ -99,6 +100,11 @@ pub enum Outgoing {
     CameraStream {
         entity_id: String,
     },
+    /// One automation's setup as Home Assistant holds it in memory: a blueprint's inputs filled
+    /// in, and `null` for one it could not set up. A read.
+    AutomationConfig {
+        entity_id: String,
+    },
     /// One entity's recorded changes from `start_time` to `end_time` (RFC 3339), compressed.
     /// With `minimal`, attributes come on the first row only: for a kind whose value is all in
     /// its state.
@@ -145,6 +151,7 @@ impl Outgoing {
             Self::SubscribeEvents { .. } => "subscribe_events",
             Self::Unsubscribe { .. } => "unsubscribe_events",
             Self::CameraStream { .. } => "camera/stream",
+            Self::AutomationConfig { .. } => "automation/config",
             Self::HistoryDuringPeriod { .. } => "history/history_during_period",
             Self::StatisticsDuringPeriod { .. } => "recorder/statistics_during_period",
             Self::CallService { .. } | Self::TwinSwitch { .. } => "call_service",
@@ -172,6 +179,7 @@ impl Outgoing {
                 body["entity_id"] = json!(entity_id);
                 body["format"] = json!("hls");
             }
+            Self::AutomationConfig { entity_id } => body["entity_id"] = json!(entity_id),
             Self::HistoryDuringPeriod {
                 entity_id,
                 start_time,
@@ -648,6 +656,9 @@ mod tests {
             Outgoing::CameraStream {
                 entity_id: "camera.front".into(),
             },
+            Outgoing::AutomationConfig {
+                entity_id: "automation.hall".into(),
+            },
             Outgoing::HistoryDuringPeriod {
                 entity_id: "sensor.power".into(),
                 start_time: "2026-11-20T00:00:00Z".into(),
@@ -690,6 +701,7 @@ mod tests {
                 | Outgoing::SubscribeEvents { .. }
                 | Outgoing::Unsubscribe { .. }
                 | Outgoing::CameraStream { .. }
+                | Outgoing::AutomationConfig { .. }
                 | Outgoing::HistoryDuringPeriod { .. }
                 | Outgoing::StatisticsDuringPeriod { .. }
                 | Outgoing::CallService { .. } => {}
@@ -711,12 +723,16 @@ mod tests {
             let subscribes = kind.starts_with("subscribe_") || kind.starts_with("unsubscribe_");
             // Where to watch a camera: an address to read, nothing changed.
             let watches = *kind == "camera/stream";
+            // One automation's setup, read from memory. Saving one is a REST `POST`, which
+            // nothing here can send.
+            let setup = *kind == "automation/config";
             // Named one by one: the recorder's other commands write.
             let history = HISTORY_READS.contains(kind);
             assert!(
                 reads
                     || subscribes
                     || watches
+                    || setup
                     || history
                     || *kind == "auth"
                     || *kind == "call_service",

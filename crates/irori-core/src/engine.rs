@@ -201,12 +201,28 @@ impl EngineLink {
                     // What `home.toml` says (rules.md K13). The flags are what older engines
                     // read; `place` is what one needs to actually tell the time.
                     let home = core.place();
-                    json!({
+                    let mut registry = json!({
                         "entities": entities,
                         "timezone": home.time_zone.is_some(),
                         "location": home.location.is_some(),
                         "place": irori_protocol::engine::Place::of(&home),
-                    })
+                    });
+                    // Said only where two extensions reach one device.
+                    let copies: Vec<_> = core
+                        .copies()
+                        .into_iter()
+                        .map(|(protocol, unique_id, device_id)| {
+                            irori_protocol::engine::EntityCopy {
+                                protocol,
+                                unique_id,
+                                device_id,
+                            }
+                        })
+                        .collect();
+                    if !copies.is_empty() {
+                        registry["copies"] = json!(copies);
+                    }
+                    registry
                 });
                 self.answer(id, result);
             }

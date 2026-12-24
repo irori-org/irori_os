@@ -1163,6 +1163,90 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
     assert!(fake.calls().is_empty());
 }
 
+/// Issue #224: what each automation that is on acts on, with every target resolved to what came
+/// over: read, and nothing written.
+#[tokio::test]
+async fn what_automations_act_on_is_read_and_nothing_written() {
+    let mut home = home();
+    let on = |target: serde_json::Value| {
+        json!({
+            "triggers": [{ "trigger": "state", "entity_id": "sensor.kitchen_temperature" }],
+            "actions": [{ "action": "light.turn_on", "target": target }],
+        })
+    };
+    home.automation(
+        "automation.by_name",
+        "By name",
+        true,
+        Some("1"),
+        on(json!({ "entity_id": "light.kitchen" })),
+    )
+    // Written in YAML without an `id`: Home Assistant still says what it does.
+    .automation(
+        "automation.by_room",
+        "By room",
+        true,
+        None,
+        on(json!({ "area_id": "kitchen" })),
+    )
+    .automation(
+        "automation.by_device",
+        "By device",
+        true,
+        Some("3"),
+        on(json!({ "device_id": "bulb" })),
+    )
+    .automation(
+        "automation.off",
+        "Off",
+        false,
+        Some("4"),
+        on(json!({ "entity_id": "light.kitchen" })),
+    )
+    .automation(
+        "automation.elsewhere",
+        "Elsewhere",
+        true,
+        Some("5"),
+        on(json!({ "area_id": "bedroom" })),
+    )
+    .automation(
+        "automation.broken",
+        "Broken",
+        true,
+        Some("6"),
+        serde_json::Value::Null,
+    );
+    let fake = FakeHa::start(home).await.expect("a fake");
+    let world = world(&fake).await;
+    world.running().await;
+
+    let acting = world
+        .asked("automations", "automations.acting", json!({}))
+        .await
+        .expect("an answer");
+    assert_eq!(
+        acting,
+        json!({ "automations": [
+            { "entity_id": "automation.by_device", "name": "By device", "acts_on": ["e-light"] },
+            { "entity_id": "automation.by_name", "name": "By name", "acts_on": ["e-light"] },
+            { "entity_id": "automation.by_room", "name": "By room", "acts_on": ["e-light"] },
+        ] })
+    );
+    let stranger = world
+        .asked("someone", "automations.acting", json!({}))
+        .await
+        .expect_err("refused");
+    assert!(stranger.contains("cannot ask"), "{stranger}");
+    world.stop().await;
+
+    for kind in fake.received_types() {
+        assert!(ALLOWED.contains(&kind.as_str()), "{kind} was sent");
+    }
+    assert!(fake.calls().is_empty());
+    assert!(fake.http_requests().is_empty());
+}
+
 impl Running {
     /// The core saying the extension is about to be removed.
     async fn removing(&self) -> Result<(), String> {
