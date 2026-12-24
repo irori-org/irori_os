@@ -1778,6 +1778,11 @@ fn a_script_that_cant_come_over_keeps_the_automation_from_coming_over() {
                 "target": { "entity_id": "script.quick", "label_id": "evening" } }]),
             "`script.turn_on` on a whole label",
         ),
+        (
+            json!([{ "action": "script.turn_on",
+                "target": { "entity_id": "script.blink" }, "data": { "level": 5 } }]),
+            "`script.turn_on` with `level` directly in its data",
+        ),
         (json!([{ "action": "script.blueprint" }]), "blueprint"),
         (
             json!([{ "action": "script.nothing" }]),
@@ -1951,6 +1956,21 @@ fn conditions_and_variables_count_towards_the_most_steps() {
     assert_eq!(run.steps.len(), 256);
     let said = bring(with(3)).expect_err("refused").join("; ");
     assert!(said.contains("up to 257 steps"), "{said}");
+
+    // Each branch of a `parallel` that arrives where they meet is a step too.
+    let with = |count: usize| {
+        let branches: Vec<Value> = (0..10).map(|_| light("light.turn_on")).collect();
+        on_motion(json!([
+            { "parallel": branches },
+            { "repeat": { "count": count, "sequence": [light("light.toggle")] } },
+            light("light.turn_off"),
+        ]))
+    };
+    let (run, sent) = dry(&bring(with(77)).expect("a flow"), &[]);
+    assert_eq!(sent.last().map(String::as_str), Some("light.turn_off"));
+    assert_eq!(run.steps.len(), 254);
+    let said = bring(with(78)).expect_err("refused").join("; ");
+    assert!(said.contains("up to 257 steps"), "{said}");
 }
 
 /// A script given the name another one had is not taken for it: its key says which it is.
@@ -1989,4 +2009,68 @@ fn a_script_that_takes_time_says_it_can_run_twice_at_once() {
     );
     assert!(notes(json!({ "mode": "parallel", "sequence": slow })).is_empty());
     assert!(notes(json!({ "sequence": [light("light.toggle")] })).is_empty());
+}
+
+/// `continue_on_error` is kept on what calls a device, and refused where it would be lost.
+#[test]
+fn continue_on_error_is_kept_or_refused() {
+    let steps = json!([light("light.turn_on")]);
+    let holds = json!([{ "condition": "template", "value_template": "{{ true }}" }]);
+    for (what, mut action) in [
+        (
+            "repeat",
+            json!({ "repeat": { "count": 2, "sequence": steps } }),
+        ),
+        ("if", json!({ "if": holds, "then": steps })),
+        (
+            "choose",
+            json!({ "choose": [{ "conditions": holds, "sequence": steps }] }),
+        ),
+        ("parallel", json!({ "parallel": steps })),
+        ("sequence", json!({ "sequence": steps })),
+    ] {
+        action["continue_on_error"] = json!(false);
+        bring(on_motion(json!([action]))).expect("a flow");
+        action["continue_on_error"] = json!(true);
+        let said = bring(on_motion(json!([action]))).expect_err("refused");
+        assert!(
+            said.len() == 1 && said[0].contains(&format!("a `{what}` with `continue_on_error`")),
+            "{said:?}"
+        );
+    }
+    let device = json!({ "device_id": "d", "domain": "light", "type": "turn_on",
+        "entity_id": "light.hall_ceiling", "continue_on_error": true });
+    let flow = bring(on_motion(json!([device, light("light.toggle")]))).expect("a flow");
+    assert!(
+        graph(&flow)
+            .1
+            .as_array()
+            .expect("wires")
+            .contains(&json!(["do_1:error", "do_2"]))
+    );
+}
+
+/// Several scripts started at once, none waited for: the steps after go on straight away.
+#[test]
+fn scripts_can_be_started_side_by_side() {
+    let start =
+        |script: &str| json!({ "action": "script.turn_on", "target": { "entity_id": script } });
+    let slow = json!({ "sequence": [{ "delay": 5 }, light("light.turn_on")] });
+    let scripts = json!({ "one": slow, "two": slow });
+    let run = |branches: Value| {
+        let setup = on_motion(json!([{ "parallel": branches }, light("light.toggle")]));
+        let flows = import(&automation(), &setup, &scripts, &[])
+            .0
+            .expect("flows");
+        dry(&flows[2], &flows[..2])
+    };
+    let (record, sent) = run(json!([start("script.one"), start("script.two")]));
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    let toggled = record.steps.iter().find(|step| step.call.is_some());
+    assert_eq!(toggled.expect("a call").at, record.started_at);
+    // Beside a branch that takes time, only that one is waited for.
+    let (record, sent) = run(json!([start("script.one"), start("script.two"), { "delay": 2 }]));
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    let toggled = record.steps.iter().find(|step| step.call.is_some());
+    assert!(toggled.expect("a call").at > record.started_at);
 }

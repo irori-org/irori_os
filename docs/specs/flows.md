@@ -564,7 +564,8 @@ would run differently from the whole one Home Assistant keeps running. What tran
   never holds there, so it doesn't here either), not one window over the night.
 - **Actions**, in order: a service call on named entities (`homeassistant.turn_on` and the like take
   the entity's own kind), each entity its own call, with its settings checked as a flow's are;
-  `continue_on_error` wires a call's `error` port on too; device actions `turn_on`, `turn_off` and
+  `continue_on_error` wires a call's `error` port on too, and is refused on a step that holds other
+  steps (`choose`, `if`, `parallel`, `sequence`, `repeat`); device actions `turn_on`, `turn_off` and
   `toggle`; `scene`; `delay`; a `condition` step; `stop`. `choose` becomes a `switch` (each option a
   case, its conditions all of them; `default` after `else`, or `else` straight on without one), `if`
   a `gate` (`then` after `yes`, `else` after `no`, or `no` straight on), and the paths meet again at
@@ -611,7 +612,8 @@ would run differently from the whole one Home Assistant keeps running. What tran
   where Home Assistant's automation has ended; a note says so. Its values are fixed ones or numbers
   from a template. A script renamed in Home Assistant is found by its key, and only by it. Refused: scripts that run
   each other in a ring; a script made from a blueprint; `script.turn_off`, `script.toggle` and
-  `response_variable`; a value that is not one of the script's fields; a script in `restart` or
+  `response_variable`; a value that is not one of the script's fields, or is given to
+  `script.turn_on` outside `variables`; a script in `restart` or
   `queued` mode whose steps take time, as each call here is a run of its own; and `script.turn_on`
   of a script that takes time where the caller would wait for it too (inside a script), or of one
   that takes time or calls a device where the caller would stop it (before a `stop`, or in `restart`

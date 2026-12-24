@@ -445,6 +445,10 @@ impl Build<'_, '_> {
             if self.on_a_group(action, service) {
                 return tails;
             }
+            let extra = data
+                .keys()
+                .find(|key| !["variables", "entity_id"].contains(&key.as_str()))
+                .cloned();
             data = match data.remove("variables") {
                 None | Some(Value::Null) => Map::new(),
                 Some(Value::Object(variables)) => variables,
@@ -453,6 +457,13 @@ impl Build<'_, '_> {
                     return tails;
                 }
             };
+            if let Some(extra) = extra {
+                self.miss(format!(
+                    "`{service}` with `{extra}` directly in its data: Home Assistant takes a \
+                     script's values only under `variables`"
+                ));
+                return tails;
+            }
         }
         let Some(listed) = &self.scripts.listed else {
             for named in run_by(action, &[]).into_iter().filter_map(Result::err) {

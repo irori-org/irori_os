@@ -1692,6 +1692,9 @@ impl Build<'_, '_> {
             ends.extend(end);
         }
         self.parallel -= 1;
+        // Branches that only start scripts end where they began: that is one path, not several.
+        let mut seen = BTreeSet::new();
+        ends.retain(|end| seen.insert(end.clone()));
         if alone || ends.len() < 2 {
             return ends;
         }
@@ -1705,6 +1708,8 @@ impl Build<'_, '_> {
             json!({ "type": "join", "mode": "all", "timeout": "7d" }),
         );
         self.wire(&ends, &join);
+        // Each path that arrives at it is a step of the run; `add` counted one.
+        self.cost += ends.len() - 1;
         vec![join]
     }
 
@@ -1805,6 +1810,18 @@ impl Build<'_, '_> {
         if let Some(service) = service.filter(|service| service.starts_with("script.")) {
             return self.script(action, service, tails);
         }
+        let keeps_going = action.get("continue_on_error") == Some(&Value::Bool(true));
+        // An error inside ends the run here, where Home Assistant goes on after the whole step.
+        if keeps_going
+            && let Some(what) = ["choose", "if", "parallel", "sequence", "repeat"]
+                .into_iter()
+                .find(|what| action.get(what).is_some())
+        {
+            self.miss(format!(
+                "a `{what}` with `continue_on_error`, which this import does not support yet: set it \
+                 on the actions inside instead"
+            ));
+        }
         // Steps that hold other steps: each part is read on its own.
         if action.get("choose").is_some() {
             return self.choose(action, tails);
@@ -1842,7 +1859,8 @@ impl Build<'_, '_> {
             return self.call(action, service, tails);
         }
         if let Some(scene) = action.get("scene").and_then(Value::as_str) {
-            let call = json!({ "action": "scene.turn_on", "target": { "entity_id": scene } });
+            let call =
+                json!({ "target": { "entity_id": scene }, "continue_on_error": keeps_going });
             return self.call(&call, "scene.turn_on", tails);
         }
         if action.get("device_id").is_some() && action.get("domain").is_some() {
@@ -1867,7 +1885,7 @@ impl Build<'_, '_> {
                 ));
                 return tails;
             }
-            let call = json!({ "target": { "entity_id": ha } });
+            let call = json!({ "target": { "entity_id": ha }, "continue_on_error": keeps_going });
             return self.call(&call, &format!("homeassistant.{event}"), tails);
         }
         if let Some(wait) = action.get("delay") {
