@@ -75,6 +75,8 @@ its own icon:
 - **Android (Chrome):** the ⋮ menu, then **Add to Home screen**, then **Install**.
 - **iPhone (Safari):** the Share button, then **Add to Home Screen**.
 
+The icon opens the Devices list.
+
 An iPhone opens it full screen. Android opens it full screen only over https with a certificate
 the phone trusts. The one Irori makes itself with `--tls` is not trusted by a phone, so there
 Android saves a shortcut that opens in the browser.

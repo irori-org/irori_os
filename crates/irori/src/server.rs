@@ -4319,7 +4319,7 @@ mod tests {
         assert_eq!(content_type.as_deref(), Some("application/manifest+json"));
         let manifest: serde_json::Value = serde_json::from_slice(&body)?;
         assert_eq!(manifest["display"], "standalone");
-        assert_eq!(manifest["start_url"], "/");
+        assert_eq!(manifest["start_url"], "/devices");
         let mut icons = vec![("/apple-touch-icon.png".to_owned(), "180x180".to_owned())];
         for icon in manifest["icons"].as_array().context("no icons")? {
             let said = |key: &str| icon[key].as_str().map(str::to_owned).context("not said");

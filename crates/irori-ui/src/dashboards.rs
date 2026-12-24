@@ -587,7 +587,7 @@ const EXAMPLES: &[&str] = &[
 ];
 
 /// Whether adding this page to a phone's home screen adds Irori. The web app manifest always opens
-/// Irori's first page, so a dashboard shown full screen does without it: its shortcut then opens
+/// the Devices list, so a dashboard shown full screen does without it: its shortcut then opens
 /// the dashboard.
 fn offer_manifest(offered: bool) {
     if let Some(link) = document().get_element_by_id("manifest") {

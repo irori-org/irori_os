@@ -21,8 +21,8 @@
   <script src="/camera_talk.js" defer></script>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <!-- Added to a phone's home screen, Irori opens full screen like an app. Android reads the
-       manifest; an iPhone also reads the icon and the `web-app` lines. The manifest opens Irori's
-       first page, so a full-screen dashboard hides it (dashboards.rs) and opens itself instead. -->
+       manifest; an iPhone also reads the icon and the `web-app` lines. The manifest opens the
+       Devices list, so a full-screen dashboard hides it (dashboards.rs) and opens itself instead. -->
   <link data-trunk rel="copy-file" href="../irori/assets/manifest.webmanifest">
   <link data-trunk rel="copy-file" href="../irori/assets/icon-192.png">
   <link data-trunk rel="copy-file" href="../irori/assets/icon-512.png">
@@ -4421,7 +4421,9 @@
       textarea, .plan-code pre { font-size: 16px !important; }
       input:not([type="range"], [type="checkbox"], [type="radio"], [type="color"]) {
           min-height: 2.75rem; }
-      h1 input { font-size: inherit !important; }
+      h1 input:not([type="range"]) { font-size: inherit !important; }
+      /* While a name is typed, what can be done to the page goes under it. */
+      .page-head:has(h1 .editing) { flex-wrap: wrap; }
 
       /* A device's row: its name with its room under it, what it is doing, and its switch. The
          whole row leads to the device's page. */

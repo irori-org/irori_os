@@ -3,7 +3,7 @@
   "name": "Irori",
   "short_name": "Irori",
   "description": "Your home, run at home.",
-  "start_url": "/",
+  "start_url": "/devices",
   "scope": "/",
   "display": "standalone",
   "background_color": "#faf7f4",
