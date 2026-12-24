@@ -4427,7 +4427,9 @@
       .chat-page, .studio.centered .studio-chat .chat { height: calc(100dvh - 10rem); }
 
       input[type="range"] { height: 2.75rem; }
-      .chip-device { min-height: 2.75rem; }
+      .chip-device { padding-block: 0; }
+      .chip-device .row-link { display: inline-flex; align-items: center;
+                               min-width: 2.75rem; min-height: 2.75rem; }
       .modal-close { flex: none; }
 
       /* Editing a plan: every button of the bar fits in it, Save included, without the title;
