@@ -33,6 +33,8 @@ pub struct World {
     /// Automations' setups, by their `id`, as `GET /api/config/automation/config/<id>` gives
     /// them.
     pub automation_setups: BTreeMap<String, Value>,
+    /// Automations whose setup is asked for over the WebSocket and never given, by `entity_id`.
+    pub silent_automations: BTreeSet<String>,
     /// Service calls refused with this message, as Home Assistant refuses one it can't carry
     /// out: none when `None`.
     pub refuse_calls: Option<String>,
@@ -699,6 +701,9 @@ fn answer_to(shared: &Shared, connection: u64, asked: &Value) -> Vec<Value> {
             // As Home Assistant has it in memory: one without an `id` is kept here under its
             // `entity_id`.
             let entity_id = asked["entity_id"].as_str().unwrap_or("");
+            if world.silent_automations.contains(entity_id) {
+                return Vec::new();
+            }
             let Some((_, attributes)) = world.states.get(entity_id) else {
                 return vec![error(id, "not_found", "Entity not found")];
             };

@@ -4,9 +4,9 @@
 //! **This extension never changes Home Assistant's setup** (rule 5 of milestone 11). Everything it
 //! sends is an [`Outgoing`], a closed list: signing in, the reads, subscribing and unsubscribing,
 //! asking for a camera's stream to watch (`camera/stream`, which reads and changes nothing),
-//! reading one automation's setup (`automation/config`), reading one entity's recorded history or hourly statistics (`history/history_during_period`,
-//! `recorder/statistics_during_period`: reads, never the recorder's writes), and
-//! `call_service`, which [`crate`] sends only in answer to a command someone gave in Irori, or as
+//! reading one automation's setup (`automation/config`), reading one entity's recorded history or
+//! hourly statistics (`history/history_during_period`, `recorder/statistics_during_period`: reads,
+//! never the recorder's writes), and `call_service`, which [`crate`] sends only in answer to a command someone gave in Irori, or as
 //! [`Outgoing::TwinSwitch`]. There is no way to send a registry, area or automation write, and
 //! [`Client::request`] checks every message's type against [`ALLOWED`] once more before it leaves.
 //!

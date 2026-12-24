@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use irori_flow_types::api::{Problem, Severity};
+use irori_flow_types::api::{Problem, Severity, automations_named};
 use irori_flow_types::{Flow, Node};
 use irori_protocol::engine::EntityCopy;
 use irori_types::{DeviceId, EntityId, ExtensionId};
@@ -288,10 +288,21 @@ impl<'a> Index<'a> {
                     .iter()
                     .map(|conflict| conflict.automation.name.as_str())
                     .collect();
-                let what = match through {
-                    Some(other) if other == entity => format!("`{entity}`"),
-                    Some(other) => format!("`{other}`, on the same device as `{entity}`"),
-                    None => format!("the device of `{entity}`"),
+                // Two parts of one device may have nothing to do with each other: two outlets of
+                // a power strip.
+                let (what, so) = match through {
+                    Some(other) if other == entity => (
+                        format!("`{entity}`"),
+                        "Irori and Home Assistant can send it conflicting commands.",
+                    ),
+                    Some(other) => (
+                        format!("`{other}`, on the same device as `{entity}`"),
+                        "Their commands can conflict if both control the same part of the device.",
+                    ),
+                    None => (
+                        format!("the device of `{entity}`"),
+                        "Their commands can conflict if both control the same part of the device.",
+                    ),
                 };
                 Problem {
                     severity: Severity::Warning,
@@ -299,9 +310,8 @@ impl<'a> Index<'a> {
                     wire: None,
                     field: None,
                     message: format!(
-                        "{} also {} {what}. Irori and Home Assistant can send it conflicting \
-                         commands.",
-                        named(&names),
+                        "{} also {} {what}. {so}",
+                        automations_named(&names, NAMED),
                         if names.len() == 1 {
                             "controls"
                         } else {
@@ -323,38 +333,4 @@ struct Conflict<'a> {
     /// The entity it acts on: the step's own, or another one of the device's. `None` when Irori
     /// reaches the device another way than through Home Assistant.
     through: Option<&'a EntityId>,
-}
-
-/// `The Home Assistant automation “A”`, or `The Home Assistant automations “A”, “B” and 3 more`.
-fn named(names: &[&str]) -> String {
-    let quoted: Vec<String> = names
-        .iter()
-        .take(NAMED)
-        .map(|name| format!("“{name}”"))
-        .collect();
-    let more = names.len().saturating_sub(NAMED);
-    let list = match (quoted.as_slice(), more) {
-        ([one], 0) => return format!("The Home Assistant automation {one}"),
-        ([rest @ .., last], 0) => format!("{} and {last}", rest.join(", ")),
-        (all, more) => format!("{} and {more} more", all.join(", ")),
-    };
-    format!("The Home Assistant automations {list}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_automation_is_named_up_to_a_few() {
-        assert_eq!(named(&["A"]), "The Home Assistant automation “A”");
-        assert_eq!(
-            named(&["A", "B", "C"]),
-            "The Home Assistant automations “A”, “B” and “C”"
-        );
-        assert_eq!(
-            named(&["A", "B", "C", "D", "E", "F", "G"]),
-            "The Home Assistant automations “A”, “B”, “C”, “D”, “E” and 2 more"
-        );
-    }
 }

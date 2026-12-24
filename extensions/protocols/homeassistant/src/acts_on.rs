@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Map, Value};
 
-use crate::model::{Bridged, Registry, domain};
+use crate::model::{Bridged, HaState, Registry, domain};
 
 /// The keys an action names what it acts on by, besides `entity_id`.
 const PLACES: [&str; 4] = ["device_id", "area_id", "floor_id", "label_id"];
@@ -49,7 +49,7 @@ struct Placed {
 }
 
 /// Which entities a target reaches, from Home Assistant's registries.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Reach {
     entities: BTreeMap<String, Placed>,
     /// Each entity's `entity_id` by its registry entry's own id, which device actions name.
@@ -110,18 +110,6 @@ impl Reach {
         for entity_id in registry.states.keys() {
             entities.entry(entity_id.clone()).or_default();
         }
-        let members = registry
-            .states
-            .iter()
-            .filter_map(|(entity_id, state)| {
-                let listed = state.attributes.get("entity_id")?.as_array()?;
-                let listed: Vec<String> = listed
-                    .iter()
-                    .filter_map(|member| member.as_str().map(str::to_owned))
-                    .collect();
-                (!listed.is_empty()).then(|| (entity_id.clone(), listed))
-            })
-            .collect();
         Self {
             entities,
             by_registry_id,
@@ -130,7 +118,7 @@ impl Reach {
                 .iter()
                 .filter_map(|area| Some((area.area_id.clone(), area.floor_id.clone()?)))
                 .collect(),
-            members,
+            members: members(&registry.states),
             brought: brought
                 .iter()
                 .map(|b| {
@@ -140,6 +128,15 @@ impl Reach {
                     )
                 })
                 .collect(),
+        }
+    }
+
+    /// The same, with the groups and scenes as `states` has them now. Editing a group or a scene
+    /// changes its state and none of the registries, so nothing else says its members changed.
+    pub fn with_states(&self, states: &HashMap<String, HaState>) -> Self {
+        Self {
+            members: members(states),
+            ..self.clone()
         }
     }
 
@@ -195,6 +192,23 @@ impl Reach {
             }
         }
     }
+}
+
+/// What each group and scene acts on: the entities its state lists.
+fn members(states: &HashMap<String, HaState>) -> HashMap<String, Vec<String>> {
+    states
+        .iter()
+        .filter_map(|(entity_id, state)| {
+            let listed: Vec<String> = state
+                .attributes
+                .get("entity_id")?
+                .as_array()?
+                .iter()
+                .filter_map(|member| member.as_str().map(str::to_owned))
+                .collect();
+            (!listed.is_empty()).then(|| (entity_id.clone(), listed))
+        })
+        .collect()
 }
 
 fn of_kind(service_domain: &str, entity_id: &str) -> bool {

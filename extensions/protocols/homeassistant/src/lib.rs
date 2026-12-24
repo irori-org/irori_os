@@ -732,6 +732,10 @@ struct Session<'a> {
 /// How long reading what every automation acts on may take: inside the core's 20 s for an answer.
 const ACTING_WITHIN: Duration = Duration::from_secs(15);
 
+/// How long one automation's setup may take. It is read from memory, and one that never comes must
+/// not take the others with it when [`ACTING_WITHIN`] runs out.
+const ACTING_EACH_WITHIN: Duration = Duration::from_secs(3);
+
 /// How many automations' setups are asked for at once.
 const ACTING_AT_ONCE: usize = 8;
 
@@ -748,6 +752,7 @@ async fn acting(client: &Client, reach: &acts_on::Reach) -> Result<Value, String
         .filter(|automation| automation["on"] == true)
         .cloned()
         .collect();
+    let reach = &reach.with_states(&model::states(&states));
     drop(states);
     let read: Vec<Option<Value>> = futures_util::stream::iter(on)
         .map(|automation| async move {
@@ -756,9 +761,9 @@ async fn acting(client: &Client, reach: &acts_on::Reach) -> Result<Value, String
                 entity_id: entity_id.clone(),
             };
             let setup = client
-                .request(asked, client::READ_TIMEOUT)
+                .request(asked, ACTING_EACH_WITHIN)
                 .await
-                // One removed just now, or a Home Assistant that can't say: the others still count.
+                // One removed just now, or that Home Assistant can't say: the others still count.
                 .inspect_err(|why| tracing::debug!(%entity_id, %why, "no setup for an automation"))
                 .ok()?;
             let acts_on = reach.acted_on(&setup["config"]);

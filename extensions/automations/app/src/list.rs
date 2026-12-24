@@ -24,26 +24,17 @@ fn status(summary: &FlowSummary) -> impl IntoView + use<> {
 /// The warning on a flow that acts on a device some of Home Assistant's automations act on too
 /// (issue #224), naming them.
 fn also_controlled(names: &[String]) -> Option<String> {
+    /// How many are named on a card; the editor names more.
     const NAMED: usize = 3;
-    let quoted: Vec<String> = names
-        .iter()
-        .take(NAMED)
-        .map(|name| format!("“{name}”"))
-        .collect();
-    let more = names.len().saturating_sub(NAMED);
-    let who = match (quoted.as_slice(), more) {
-        ([], _) => return None,
-        ([one], 0) => format!("The Home Assistant automation {one} also controls"),
-        ([rest @ .., last], 0) => format!(
-            "The Home Assistant automations {} and {last} also control",
-            rest.join(", ")
-        ),
-        (all, more) => format!(
-            "The Home Assistant automations {} and {more} more also control",
-            all.join(", ")
-        ),
+    let verb = match names.len() {
+        0 => return None,
+        1 => "controls",
+        _ => "control",
     };
-    Some(format!("{who} a device that this flow controls."))
+    let who = irori_flow_types::api::automations_named(names, NAMED);
+    Some(format!(
+        "{who} also {verb} a device that this flow controls."
+    ))
 }
 
 /// Notes under flows, by flow id: what turning one on or off said.

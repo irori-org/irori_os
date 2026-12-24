@@ -646,15 +646,15 @@ async fn warns() {
         said(&mut page, None, mine("new", "light.lamp_ring")).await,
         [
             "The Home Assistant automation “Lights at night” also controls `light.lamp`, on the \
-          same device as `light.lamp_ring`. Irori and Home Assistant can send it conflicting \
-          commands."
+          same device as `light.lamp_ring`. Their commands can conflict if both control the same \
+          part of the device."
         ]
     );
     assert_eq!(
         said(&mut page, None, mine("new", "light.porch")).await,
         [
             "The Home Assistant automation “Porch at dusk” also controls the device of \
-          `light.porch`. Irori and Home Assistant can send it conflicting commands."
+          `light.porch`. Their commands can conflict if both control the same part of the device."
         ]
     );
     assert!(

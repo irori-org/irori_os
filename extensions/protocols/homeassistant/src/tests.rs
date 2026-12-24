@@ -1247,6 +1247,58 @@ async fn what_automations_act_on_is_read_and_nothing_written() {
     assert!(fake.http_requests().is_empty());
 }
 
+/// A group edited in Home Assistant changes its state and no registry: what it holds now counts.
+/// And an automation whose setup never comes leaves the others' answers alone.
+#[tokio::test]
+async fn an_edited_group_counts_and_a_setup_that_never_comes_does_not_stop_the_others() {
+    let mut home = home();
+    for (id, name) in [("automation.group", "Group"), ("automation.stuck", "Stuck")] {
+        home.automation(
+            id,
+            name,
+            true,
+            None,
+            json!({ "actions": [
+                { "action": "homeassistant.turn_on", "target": { "entity_id": "group.evening" } }
+            ] }),
+        );
+    }
+    let holds = |member: &str| json!({ "entity_id": [member] });
+    home.states.insert(
+        "group.evening".to_owned(),
+        (
+            "on".to_owned(),
+            holds("light.not_brought_over")
+                .as_object()
+                .cloned()
+                .expect("an object"),
+        ),
+    );
+    let fake = FakeHa::start(home).await.expect("a fake");
+    let world = world(&fake).await;
+    world.running().await;
+    let acting = || world.asked("automations", "automations.acting", json!({}));
+    assert_eq!(acting().await, Ok(json!({ "automations": [] })));
+
+    fake.set_state("group.evening", "on", holds("light.kitchen"));
+    fake.with_world(|world| {
+        world
+            .silent_automations
+            .insert("automation.stuck".to_owned())
+    });
+    assert_eq!(
+        acting().await,
+        Ok(json!({ "automations": [
+            { "entity_id": "automation.group", "name": "Group", "acts_on": ["e-light"] },
+        ] }))
+    );
+
+    fake.set_state("group.evening", "on", holds("light.not_brought_over"));
+    fake.with_world(|world| world.silent_automations.clear());
+    assert_eq!(acting().await, Ok(json!({ "automations": [] })));
+    world.stop().await;
+}
+
 impl Running {
     /// The core saying the extension is about to be removed.
     async fn removing(&self) -> Result<(), String> {
