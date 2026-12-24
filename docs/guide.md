@@ -79,6 +79,9 @@ and it lists what it has found and what each device would bring, with **Add** on
 floorplan spot, history) and puts it back in that list. Uninstalling an extension removes its
 devices the same way.
 
+**From outside the home.** The Cloudflare Tunnel extension opens Irori from the internet, once an
+owner has a password: [remote-access.md](remote-access.md) has the steps.
+
 **ESPHome.** Once the ESPHome extension is installed there is nothing to configure: it listens
 for ESPHome devices announcing themselves on the network and connects to each one. A device with
 encryption (`api: encryption: key:` in its YAML) is listed with a field for its key; paste it and

@@ -31,7 +31,7 @@ Cloudflare divides the visitors between the two machines.
 
 ## 2. Install the extension
 
-1. In Irori, open **Settings > Extensions** and install **Cloudflare Tunnel**.
+1. In Irori, open the **Extensions** page and install **Cloudflare Tunnel**.
 2. Paste the command, or only the token, in **Tunnel token**, and save.
 
 The first start downloads `cloudflared` from Cloudflare's releases on GitHub and compares it with a
@@ -58,7 +58,7 @@ Use the port inside the container.
 
 ## 4. Check it
 
-If something is wrong, the extension's card in **Settings > Extensions** says what to change.
+If something is wrong, the extension's entry on the **Extensions** page says what to change.
 The extension also finds a device, **Cloudflare Tunnel**. Add it from **+ Add device** to see
 two entities:
 
