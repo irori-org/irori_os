@@ -67,6 +67,21 @@ curl -s -H "x-irori-setup-code: $(cat data/setup.code)" http://127.0.0.1:8480/ap
 curl -s -H "Authorization: Bearer irori_…" http://127.0.0.1:8480/api/states
 ```
 
+## On a phone
+
+Open Irori's address in the phone's browser. To keep it on the home screen, where it opens with
+its own icon:
+
+- **Android (Chrome):** the ⋮ menu, then **Add to Home screen**, then **Install**.
+- **iPhone (Safari):** the Share button, then **Add to Home Screen**.
+
+An iPhone opens it full screen. Android opens it full screen only over https with a certificate
+the phone trusts. The one Irori makes itself with `--tls` is not trusted by a phone, so there
+Android saves a shortcut that opens in the browser.
+
+A dashboard's own full-screen page (`?kiosk`) can be added too: the shortcut opens that
+dashboard.
+
 ## Devices, rooms and extensions
 
 The web page has Floorplan, Devices, Extensions and Settings pages, plus the assistant once a

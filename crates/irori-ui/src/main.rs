@@ -39,6 +39,7 @@ mod machine;
 mod map;
 mod modal;
 mod network_map;
+mod phone;
 mod place;
 mod places;
 mod programs;

@@ -105,7 +105,7 @@ pub fn FlowForm() -> impl IntoView {
     view! {
         <h2>"This flow"</h2>
         <p class="muted" style="font-size:.85rem">
-            "Click a node on the canvas to edit it, or add a node from the left. Connect a node's port to another node to set the next step."
+            "Select a node on the canvas to edit it, or add a node from the list of steps. Connect a node's port to another node to set the next step."
         </p>
         <label>"Description"</label>
         <input type="text"

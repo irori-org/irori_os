@@ -586,6 +586,15 @@ const EXAMPLES: &[&str] = &[
     "A bedside screen, dark and quiet: the time, the bedroom lights and the alarm",
 ];
 
+/// Whether adding this page to a phone's home screen adds Irori. The web app manifest always opens
+/// Irori's first page, so a dashboard shown full screen does without it: its shortcut then opens
+/// the dashboard.
+fn offer_manifest(offered: bool) {
+    if let Some(link) = document().get_element_by_id("manifest") {
+        let _ = link.set_attribute("rel", if offered { "manifest" } else { "" });
+    }
+}
+
 /// `/d/<id>`: one dashboard. `?kiosk` shows it with nothing around it; `?theme=dark` or
 /// `?theme=light` overrides its theme on this screen; `?chat` opens its chat beside it.
 ///
@@ -616,11 +625,13 @@ pub fn DashboardPage() -> impl IntoView {
                 root.class_list().remove_1("kiosk")
             };
         }
+        offer_manifest(!kiosk.get());
     });
     on_cleanup(|| {
         if let Some(root) = document().document_element() {
             let _ = root.class_list().remove_1("kiosk");
         }
+        offer_manifest(true);
     });
     let list = expect_context::<BoardList>();
     let chats = StoredValue::new(expect_context::<crate::assistant::Chats>());

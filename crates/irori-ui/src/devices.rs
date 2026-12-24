@@ -17,6 +17,7 @@ use crate::api::Home;
 pub(crate) mod builder;
 mod controls;
 pub(crate) use controls::moment::when;
+mod glance;
 mod grouping;
 mod tables;
 mod updates;

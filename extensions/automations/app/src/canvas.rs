@@ -631,7 +631,7 @@ pub fn Canvas() -> impl IntoView {
                     <div class="hint live-strip" data-n=n.to_string()><span class="live-dot"></span>{words}</div>
                 }.into_any(),
                 _ => view! {
-                    <div class="hint">"Click a node to open it. Drag from a port on its right side to another node to connect them."</div>
+                    <div class="hint">"Select a node to open it. Drag from a port on its right side to another node to connect them."</div>
                 }.into_any(),
             }}
             <div class="zoom">

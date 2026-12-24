@@ -551,6 +551,9 @@
       .palette h3 { display: none; }
       .palette button { width: auto; white-space: nowrap; }
       .panel { border-left: 0; border-top: 1px solid var(--line); max-height: 45vh; }
+      /* The columns are rows here, so there is nothing to fold to the side. */
+      .edge-toggle { display: none; }
+      .body.left-closed .palette, .body.right-closed .panel { visibility: visible; overflow: auto; }
     }
 
     /* ---- A time of day and the sun (clock_forms.rs) ------------------------------------- */
@@ -808,6 +811,48 @@
     .json-copy.failed { color: var(--error); border-color: var(--error);
                         animation: copy-shake var(--dur-expressive) var(--ease-out); }
     @keyframes copy-shake { 20%, 60% { translate: -3px 0; } 40%, 80% { translate: 3px 0; } }
+
+    /* ---- A phone ------------------------------------------------------------------------- */
+
+    /* Last, so it needs no more weight than what it changes. Everything a finger presses is
+       2.75rem (44px), and a field's text is 16px: an iPhone zooms the page into anything
+       smaller. */
+    @media (max-width: 720px) {
+      .list { padding: 1.25rem 1rem 3rem; }
+      .list > .row { flex-wrap: wrap; }
+      .btn, .btn.small, .tabs button, .modes button, .palette button, .value-chip button,
+      .join-toggle, .combo-option, .json-actions .btn.small, .check { min-height: 2.75rem; }
+      .scrubber { height: 2.75rem; }
+      .btn.small, .value-chip button { min-width: 2.75rem; }
+      .link { padding: .7rem 0; }
+      .json-head .x { width: 2.75rem; height: 2.75rem; }
+      input[type=text], input[type=number], input[type=datetime-local], select, textarea,
+      .json-box pre { font-size: 16px; }
+      /* A switch keeps its looks; what can be pressed reaches past it. */
+      .switch::after { content: ""; position: absolute; inset: -.7rem -.35rem; }
+
+      .editor { height: 100dvh; }
+      /* The name and the switch in one row, what can be done in the next. */
+      .bar { flex-wrap: wrap; padding: .4rem .75rem; gap: .4rem .6rem; }
+      .bar .title { flex: 1 1 6rem; }
+      .bar .grow { flex: 0 0 100%; }
+      .bar > .btn:not(.small) { flex: 1 1 auto; justify-content: center; padding-inline: .5rem; }
+      .hand-over-float { left: 1rem; }
+
+      .palette { grid-row: 1; }
+      .canvas { grid-row: 2; }
+      .panel { grid-row: 3; }
+      /* Reading runs is what a phone is for: the steps to add show only while editing, and
+         every other tab gets their room. */
+      .body:not(:has(.tabs button:first-child.on)) .palette { display: none; }
+      .body:not(:has(.tabs button:first-child.on)) .panel { max-height: 60vh; }
+      /* The canvas has no room for the hint, and the Edit tab says the same. */
+      .hint:not(.live-strip) { display: none; }
+      .live-strip { bottom: 4.1rem; }
+      .banner { left: .75rem; right: .75rem; translate: none; justify-content: space-between;
+                border-radius: 1rem; }
+      .banner .btn { flex: none; }
+    }
   </style>
 </head>
 <body></body>

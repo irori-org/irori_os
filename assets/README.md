@@ -52,6 +52,24 @@ The web UI embeds a copy of `favicon-a.svg` as `crates/irori/assets/favicon.svg`
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 ```
 
+## Home screen icons
+
+A phone that adds Irori to its home screen reads `crates/irori/assets/manifest.webmanifest` and
+these images, all drawn from `irori-avatar-a.svg`. Its background is opaque and the mark stands
+clear of the edges, so a phone can cut the icon to its own shape.
+
+| File in `crates/irori/assets/` | Size | Read by |
+| --- | --- | --- |
+| `icon-192.png` | 192×192 | the manifest (Android, desktop browsers) |
+| `icon-512.png` | 512×512 | the manifest (Android's splash screen) |
+| `apple-touch-icon.png` | 180×180 | iPhone and iPad |
+
+To make them again on a Mac, for each size:
+
+```sh
+sips -s format png -z 512 512 assets/irori-avatar-a.svg --out crates/irori/assets/icon-512.png
+```
+
 ## Notes
 
 - Lockups and banners use `<text>`; install IBM Plex or convert text to outlines if you need byte-identical rendering everywhere. The marks themselves are pure geometry and render identically anywhere.

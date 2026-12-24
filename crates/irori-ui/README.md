@@ -110,6 +110,12 @@ file, and the app decides what to show.
   Settings; it can only *ask* for one to be removed, and the question is put in the chat for
   the person to answer. A model on this
   machine is not given tools, so it answers and does not draw.
+- Fits a phone (up to 720 px wide). What only looks different there is in the last
+  `@media (max-width: 720px)` block of `index.html`: buttons are at least 2.75rem (44 px), a
+  field's text is 16 px so an iPhone doesn't zoom into it, and a device's controls come before
+  its information. What is drawn differently asks `src/phone.rs`: a row in the device list ends
+  with what the device is doing and, for a light, a plug, a fan or a humidifier, its switch
+  (`src/devices/glance.rs`). Check a change to a page at 375 px as well.
 - Lists the extensions behind it all, with their status and any reports they lost.
 - Shows what Irori and its extensions have said, in one window that keeps itself up to date:
   the log button on an extension's card for that extension's own output, in a window, and the

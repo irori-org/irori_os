@@ -551,7 +551,7 @@ fn page(
 
         // One card for the device itself: what it is and where it is. The area is the one thing
         // here that is a person's to decide, and it's changed on its own row.
-        <section class="card">
+        <section class="card device-info">
             <h2>"Device information"</h2>
             <dl>
                 // One id, the same one as in this page's address and in the config files. It's
@@ -1784,7 +1784,7 @@ fn table(entity: &Entity, states: Vec<EntityState>) -> AnyView {
 
 /// What a change meant, in the same words as its row uses (`devices/controls`). The table's cells are
 /// plain text, so the reading is a string rather than the row's spans.
-fn reading_of(entity: &Entity, state: &EntityState) -> String {
+pub(crate) fn reading_of(entity: &Entity, state: &EntityState) -> String {
     let value = state.state.as_ref();
     match (&entity.capabilities, value) {
         (Capabilities::Sensor(capabilities), Some(State::Sensor(sensor))) => match &sensor.value {

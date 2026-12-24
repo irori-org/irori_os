@@ -36,7 +36,8 @@ mod snapping;
 mod source;
 pub(crate) mod zoom;
 
-use look::{Look, look_for};
+use look::Look;
+pub(crate) use look::look_for;
 use many::Group;
 use snapping::{Hosts, Placed, hosts, on_grid, place, room_angles, twin};
 
@@ -99,9 +100,6 @@ const ANGLE_ARC: f64 = 55.0;
 /// fits; at the high end a centimetre is a pixel and a half.
 const MIN_SCALE: f64 = 0.06;
 const MAX_SCALE: f64 = 1.5;
-
-/// The screens laid out for a phone: the same width as the page's own rules (`index.html`).
-const PHONE: &str = "(max-width: 720px)";
 
 /// How much of the canvas the chrome around it takes up, in screen pixels, when a plan is being
 /// framed into what's left.
@@ -532,14 +530,7 @@ pub fn Floorplan() -> impl IntoView {
     });
 
     let foot = NodeRef::<Div>::new();
-    let phone = RwSignal::new(crate::app_frame::media(PHONE));
-    let resized = window_event_listener(ev::resize, move |_| {
-        let now = crate::app_frame::media(PHONE);
-        if phone.get_untracked() != now {
-            phone.set(now);
-        }
-    });
-    on_cleanup(move || resized.remove());
+    let phone = crate::phone::narrow();
 
     // Where the canvas is in the window, so a pointer position can be turned into a place on the
     // plan. Read at the moment of the event rather than kept: the sidebar folds, and a canvas
