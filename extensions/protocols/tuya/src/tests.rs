@@ -107,6 +107,7 @@ async fn world(settings: Settings, port: u16, memory: Option<Value>) -> World {
                 }
                 host::Op::SuggestLayout(_)
                 | host::Op::SetActionOpen(_, _)
+                | host::Op::Ask(..)
                 | host::Op::SetAvailableActions(_)
                 | host::Op::SetNetworks(_) => {}
             }
