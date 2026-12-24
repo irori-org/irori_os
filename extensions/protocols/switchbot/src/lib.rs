@@ -313,6 +313,8 @@ struct World {
     ears: BTreeMap<String, BTreeMap<Via, Ear>>,
     /// The ESPHome Bluetooth proxies, as ESPHome last said.
     proxies: Vec<ble::Proxy>,
+    /// Whether the settings let ESPHome Bluetooth proxies be used.
+    use_proxies: bool,
     /// Something on the map changed since it was last drawn.
     map_dirty: bool,
     /// Devices heard nearby that the account doesn't list, each logged once.
@@ -369,6 +371,7 @@ pub(crate) async fn drive(
         reported: None,
         readings_dirty: false,
         ledger_dirty: false,
+        use_proxies: settings.bluetooth_proxies,
         radio: if radio.is_some() && settings.bluetooth {
             RadioState::Listening
         } else {
@@ -466,6 +469,31 @@ pub(crate) async fn drive(
     }
     world.save().await;
     Ok(())
+}
+
+/// Why no device can be reached, and what to do about it, with no account, no radio of this
+/// machine's and no proxy online. `known` is whether ESPHome has named proxies, all offline.
+fn no_source(radio: &RadioState, use_proxies: bool, known: bool) -> String {
+    if use_proxies && known {
+        const OFFLINE: &str = "The ESPHome Bluetooth proxies are offline. Check their power and Wi-Fi, and that the ESPHome extension is running.";
+        return match radio {
+            RadioState::Failed(why) => format!("Bluetooth is not working ({why}). {OFFLINE}"),
+            _ => OFFLINE.into(),
+        };
+    }
+    let proxies = if use_proxies {
+        "list a Bluetooth proxy in the ESPHome extension's settings (requires the ESPHome extension)"
+    } else {
+        "turn on \"Use ESPHome Bluetooth proxies\" and list a Bluetooth proxy in the ESPHome extension's settings (requires the ESPHome extension)"
+    };
+    match radio {
+        RadioState::Failed(why) => format!(
+            "Bluetooth is not working ({why}). To reach your devices another way, enter the SwitchBot token and secret key to use SwitchBot's cloud, or {proxies}."
+        ),
+        _ => format!(
+            "No device source is configured. Enter the SwitchBot token and secret key to use SwitchBot's cloud, enable Bluetooth, or {proxies}."
+        ),
+    }
 }
 
 impl World {
@@ -1343,11 +1371,10 @@ impl World {
             Some(Trouble::NoAccount) => match &self.radio {
                 RadioState::Listening => Health::Running,
                 _ if self.proxied() => Health::Running,
-                RadioState::Off => Health::Degraded(
-                    "No device source is configured. Enter the SwitchBot token and secret key, enable Bluetooth, or list an ESPHome Bluetooth proxy in the ESPHome extension's settings.".into(),
-                ),
-                RadioState::Failed(why) => Health::Degraded(format!(
-                    "Bluetooth is not working ({why}). To reach your devices another way, enter the SwitchBot token and secret key in this extension's settings, or list an ESPHome Bluetooth proxy in the ESPHome extension's settings."
+                radio => Health::Degraded(no_source(
+                    radio,
+                    self.use_proxies,
+                    !self.proxies.is_empty(),
                 )),
             },
             Some(Trouble::Refused) => Health::Degraded(
