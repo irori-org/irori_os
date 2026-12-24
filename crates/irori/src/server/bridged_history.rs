@@ -202,6 +202,8 @@ async fn bring_over(
     let core = &state.0.core;
     let now = core.now();
     let oldest = back(now, days);
+    // Read again, not remembered: hours deleted since would leave a gap that no later import fills.
+    core.history_changed(entity_id);
     let mut until = core
         .own_began(entity_id, true)
         .map_or(now, |at| at.min(now));
@@ -259,7 +261,7 @@ fn keep(
     let mut added = 0;
     for (record, hours) in records {
         let kept = history.keep_hours(&record, class, hours);
-        core.history_arrived(entity_id);
+        core.history_changed(entity_id);
         added += kept.map_err(|why| format!("the history could not be written: {why}"))?;
     }
     Ok(added)

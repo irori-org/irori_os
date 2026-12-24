@@ -1979,9 +1979,12 @@ impl Core {
             .map_or_else(|| entity_id.clone(), |(earlier, _)| earlier)
     }
 
-    /// Hours from before Irori were just written to this entity's record, so it begins earlier
-    /// than was remembered. Without this they'd be borrowed as well, and shown twice.
-    pub fn history_arrived(&self, entity_id: &EntityId) {
+    /// Where this entity's record begins may not be what was remembered, so it is read again
+    /// when next asked. Hours from before Irori were just written to it: without this they'd be
+    /// borrowed as well, and shown twice. Or what a bridge has is about to be kept for good, up
+    /// to where the record begins: retention may have deleted its oldest hours since, and the
+    /// gap would stay.
+    pub fn history_changed(&self, entity_id: &EntityId) {
         self.0.past.forget(entity_id);
     }
 

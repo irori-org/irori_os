@@ -3295,6 +3295,9 @@ async fn lent_before_leaving(state: &AppState, protocol: &irori_types::ProtocolI
     };
     let mut lent = Vec::new();
     for entity_id in core.standing_for_devices_of(protocol) {
+        // Read again where its record begins: this is the last chance to fill what retention
+        // deleted since that was remembered.
+        core.history_changed(&entity_id);
         let deadline = tokio::time::Instant::now() + irori_core::PAST_TIMEOUT;
         let changes = core
             .past_changes(&entity_id, back(irori_core::PAST_CHANGES_DAYS), deadline)
@@ -8887,6 +8890,119 @@ mod tests {
             .await?;
         let hours = answer["hours"].as_i64().expect("a count");
         assert!((30 * 24 - 1..=30 * 24 + 1).contains(&hours), "{answer}");
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// Gives an entity 40 days of hours of its own, has the core remember where they begin, and
+    /// then shortens how long hours are kept to 30 days and lifts the limit again. Where its
+    /// hours begin after that.
+    async fn cut_to_thirty_days(server: &Server, entity: &EntityId) -> anyhow::Result<Timestamp> {
+        let hours = (1..=40 * 24)
+            .rev()
+            .flat_map(|ago| one_hour(hour_ago(ago), 1.0))
+            .collect();
+        server
+            .history
+            .keep_hours(entity, irori_types::StateClass::TotalIncreasing, hours)
+            .map_err(anyhow::Error::msg)?;
+        // Opening the list is what remembers it.
+        server.read("/api/extensions/statistics/history").await?;
+        let remembered = server.core.own_began(entity, true).expect("a beginning");
+        for summary_days in [Some(30), None] {
+            let (status, answer) = server
+                .json(
+                    "PUT",
+                    "/api/recorder",
+                    serde_json::json!({ "retain_days": 10, "summary_days": summary_days }),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+        let began = irori_core::HistorySource::began(&server.history, entity, true)
+            .expect("hours were kept");
+        assert!(began > remembered, "the oldest hours were deleted");
+        Ok(began)
+    }
+
+    /// Hours that retention deleted after the page was opened are imported too: an import that
+    /// began where the record used to begin would leave them out for good.
+    #[tokio::test]
+    async fn an_import_fills_what_a_shorter_limit_deleted() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let energy = known_as(&core, "statistics", "energy");
+        cut_to_thirty_days(&server, &energy).await?;
+        let (status, answer) = server
+            .json(
+                "POST",
+                "/api/extensions/statistics/history",
+                serde_json::json!({ "entity_id": energy }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let (hours, _) = hours_shown(&server, &energy).await?;
+        let gaps: Vec<_> = hours
+            .windows(2)
+            .filter(|pair| pair[1].0.as_second() - pair[0].0.as_second() != 3600)
+            .collect();
+        assert!(gaps.is_empty(), "{gaps:?}");
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// So does uninstalling the bridge: what it lends is read up to where the record begins now.
+    #[tokio::test]
+    async fn a_leaving_bridge_fills_what_a_shorter_limit_deleted() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let (bridged, native) = (
+            known_as(&core, "statistics", "energy"),
+            known_as(&core, "native", "energy"),
+        );
+        let device_of = |entity: &EntityId| {
+            core.entity(entity)
+                .and_then(|entity| entity.device_id)
+                .expect("a device")
+        };
+        let from = device_of(&bridged);
+        let handover = irori_types::Handover {
+            to: device_of(&native),
+            entities: [(bridged.clone(), native.clone())].into(),
+            at: hour_ago(50 * 24),
+            since: None,
+            unique_ids: [(bridged, "energy".parse()?)].into(),
+        };
+        server
+            .config
+            .edit(&core, move |settings| {
+                settings.devices.remove(&from);
+                settings.handovers.insert(from, handover);
+                Ok(())
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let began = cut_to_thirty_days(&server, &native).await?;
+        let state = AppState::new(
+            crate::db::open(server.dir.path())?,
+            core.clone(),
+            server.config.clone(),
+            host.clone(),
+            server.history.clone(),
+            server.audit.clone(),
+            Arc::clone(&server.log),
+            server.restart.clone(),
+            server.restarting.clone(),
+        );
+        let lent = lent_before_leaving(&state, &"statistics".parse()?).await;
+        let [lent] = lent.as_slice() else {
+            anyhow::bail!("one entity stands for the bridge's");
+        };
+        assert_eq!(lent.entity_id, native);
+        let last = lent.hours.last().expect("hours were lent").start;
+        assert_eq!(
+            began.as_second() - last.as_second(),
+            3600,
+            "no hour is left out"
+        );
         host.shutdown().await;
         Ok(())
     }
