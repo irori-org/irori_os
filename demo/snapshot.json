@@ -9897,8 +9897,8 @@
    },
    "helpers": {
     "name": "Helpers",
-    "description": "Values Irori keeps itself rather than a device reporting them, for flows to use and people to set: toggles, numbers, counters, choices, texts, buttons, dates and times, timers, schedules, values worked out from other entities, and room thermostats.",
-    "version": "0.5.0",
+    "description": "Values Irori keeps itself rather than a device reporting them, for flows to use and people to set: toggles, numbers, counters, choices, texts, buttons, dates and times, timers, schedules, lists, values worked out from other entities, and room thermostats.",
+    "version": "0.6.0",
     "entity_kinds": [
      "switch",
      "number",
@@ -9911,6 +9911,7 @@
      "datetime",
      "timer",
      "schedule",
+     "todo",
      "light",
      "fan",
      "cover",
@@ -10389,6 +10390,19 @@
        "required": [
         "name",
         "source"
+       ],
+       "type": "object"
+      },
+      "List": {
+       "additionalProperties": false,
+       "description": "`[lists.<id>]`.",
+       "properties": {
+        "name": {
+         "$ref": "#/$defs/Name"
+        }
+       },
+       "required": [
+        "name"
        ],
        "type": "object"
       },
@@ -11179,6 +11193,16 @@
        "patternProperties": {
         "^[a-z0-9]+(_[a-z0-9]+)*$": {
          "$ref": "#/$defs/IntegralSettings"
+        }
+       },
+       "type": "object"
+      },
+      "lists": {
+       "additionalProperties": false,
+       "description": "Things to buy or to do, ticked off as they are: `todo.<id>`.",
+       "patternProperties": {
+        "^[a-z0-9]+(_[a-z0-9]+)*$": {
+         "$ref": "#/$defs/List"
         }
        },
        "type": "object"

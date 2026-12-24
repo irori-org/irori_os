@@ -47,6 +47,7 @@ mod button;
 mod computed;
 mod counter;
 mod guide;
+mod list;
 mod maths;
 mod moment;
 mod number;
@@ -77,6 +78,7 @@ pub use computed::{
 };
 pub use counter::Counter;
 pub use guide::{GUIDE, Guide, guide};
+pub use list::List;
 pub use moment::{Date, Datetime, Time};
 pub use number::Number;
 pub use preview::{Preview, Said};
@@ -128,6 +130,9 @@ pub struct Settings {
     /// On during the times a week sets out: `schedule.<id>`.
     #[serde(default)]
     pub schedules: BTreeMap<ObjectId, Schedule>,
+    /// Things to buy or to do, ticked off as they are: `todo.<id>`.
+    #[serde(default)]
+    pub lists: BTreeMap<ObjectId, List>,
     /// Several entities of one kind as one: `<kind>.<id>`.
     #[serde(default)]
     pub groups: BTreeMap<ObjectId, Group>,
@@ -248,6 +253,11 @@ pub const KINDS: &[HelperKind] = &[
         prefixes: &["schedule"],
     },
     HelperKind {
+        table: "lists",
+        word: "list",
+        prefixes: &["list"],
+    },
+    HelperKind {
         table: "groups",
         word: "group",
         prefixes: &["group"],
@@ -358,6 +368,7 @@ impl HelperKind {
             "datetimes" => moment::datetime(id, &read(settings)?),
             "timers" => timer::made(id, &read(settings)?),
             "schedules" => schedule::made(id, &read(settings)?),
+            "lists" => list::made(id, &read(settings)?),
             "groups" => computed_made(id, computed::Spec::Group(read(settings)?)),
             "combined" => computed_made(id, computed::Spec::Combined(read(settings)?)),
             "switch_as" => computed_made(id, computed::Spec::SwitchAs(read(settings)?)),
@@ -413,6 +424,8 @@ pub(crate) enum Role {
     },
     /// On during its week's times; nothing can be asked of it.
     Schedule(schedule::Week),
+    /// Keeps items someone adds, ticks off and removes.
+    List,
     /// Worked out from other entities. A group passes what it's asked on to its members.
     Computed(Box<computed::Spec>),
     /// Steers radiator valves and a heater from the room's own sensor: it acts on its own.
@@ -624,6 +637,9 @@ fn all(settings: &Settings) -> Result<Vec<Made>, ProtocolError> {
     for (id, week) in &settings.schedules {
         made.extend(schedule::made(id, week)?);
     }
+    for (id, list) in &settings.lists {
+        made.extend(list::made(id, list)?);
+    }
     for (id, thermostat) in &settings.room_thermostats {
         made.extend(thermostat_made(id, thermostat.clone())?);
     }
@@ -802,6 +818,8 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
             .map(|zone| zone.as_str()),
     );
     let mut schedules: BTreeMap<UniqueId, ScheduleState> = BTreeMap::new();
+    // Each list's items.
+    let mut lists: BTreeMap<UniqueId, list::Kept> = BTreeMap::new();
     // The helpers worked out from other entities: what each keeps, the home's states as they
     // last were, and which ones have been described with their source's unit.
     let home = ctx.home();
@@ -905,6 +923,18 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
             let state = schedule::state(week, &zone, now());
             ctx.report_state(report(unique.clone(), State::Schedule(state), None));
             schedules.insert(unique.clone(), state);
+            continue;
+        }
+        if let Role::List = &helper.role {
+            let kept: list::Kept = match ctx.load(&value_key(unique.as_str())).await? {
+                Some(value) => serde_json::from_value(value).unwrap_or_else(|error| {
+                    tracing::warn!(helper = %unique, %error, "its items cannot be read, so it starts empty");
+                    list::Kept::default()
+                }),
+                None => list::Kept::default(),
+            };
+            ctx.report_state(report(unique.clone(), State::Todo(kept.state()), None));
+            lists.insert(unique.clone(), kept);
             continue;
         }
         let Role::Value { initial } = &helper.role else {
@@ -1170,6 +1200,27 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                 if let Some(said) = said {
                     ctx.report_state(happened(fires, said, caused_by));
                 }
+            }
+            Role::List => {
+                let kept = lists.entry(unique.clone()).or_default();
+                let next = match kept.apply(service) {
+                    Ok(next) => next,
+                    Err(why) => {
+                        incoming.reply(Err(ServiceError::failed(format!("`{unique}` {why}"))));
+                        continue;
+                    }
+                };
+                // Kept first, as a value is.
+                let value = serde_json::to_value(&next).unwrap_or(serde_json::Value::Null);
+                if let Err(e) = ctx.store(&value_key(unique.as_str()), value).await {
+                    incoming.reply(Err(ServiceError::failed(format!(
+                        "could not keep the list: {e}"
+                    ))));
+                    continue;
+                }
+                *kept = next;
+                incoming.reply(Ok(()));
+                ctx.report_state(report(unique, State::Todo(kept.state()), caused_by));
             }
             Role::Happens => {
                 incoming.reply(Err(ServiceError::failed(

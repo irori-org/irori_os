@@ -569,6 +569,8 @@ pub enum HelperKind {
     Timer,
     /// On during a week's times, given with `--set mon='[["07:00","09:00"]]'`: `schedule.<id>`.
     Schedule,
+    /// Things to buy or to do, ticked off as they are: `todo.<id>`.
+    List,
     /// Several entities as one: `--set kind=light --set members='["light.a","light.b"]'`.
     Group,
     /// Several sensors' readings as one: `--set sources='["sensor.a","sensor.b"]' --set of=mean`.
@@ -614,6 +616,7 @@ impl HelperKind {
             Self::Datetime => "datetimes",
             Self::Timer => "timers",
             Self::Schedule => "schedules",
+            Self::List => "lists",
             Self::Group => "groups",
             Self::Combined => "combined",
             Self::SwitchAs => "switch_as",

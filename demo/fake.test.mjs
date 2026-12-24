@@ -482,7 +482,16 @@ test("helpers are checked, previewed and made by Irori's own rules, and work", a
   await api(window, "POST", "/api/helpers/counters", { name: "Rings" });
   assert.equal((await tell("number.rings", "increment")).value, 1);
 
-  assert.equal((await api(window, "GET", "/api/helpers")).body.length, 6);
+  await api(window, "POST", "/api/helpers/lists", { name: "Shopping" });
+  await command({ entity_id: "todo.shopping", command: "add_item", data: { item: "Milk" } });
+  await command({ entity_id: "todo.shopping", command: "add_item", data: { item: "Bread" } });
+  await command({ entity_id: "todo.shopping", command: "update_item", data: { item: "milk", status: "completed" } });
+  const list = await valueOf("todo.shopping");
+  assert.deepEqual([list.open, list.items.map(({ text, done }) => [text, done])], [1, [["Milk", true], ["Bread", false]]]);
+  await command({ entity_id: "todo.shopping", command: "remove_completed_items" });
+  assert.deepEqual((await valueOf("todo.shopping")).items.map(({ text }) => text), ["Bread"]);
+
+  assert.equal((await api(window, "GET", "/api/helpers")).body.length, 7);
   assert.equal((await api(window, "PATCH", "/api/entities/timer.eggs", { name: "Tea" })).status, 204);
   assert.equal((await api(window, "DELETE", "/api/helpers/timers/eggs")).status, 204);
   const { entities } = (await api(window, "GET", "/api/home")).body;

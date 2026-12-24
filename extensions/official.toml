@@ -195,11 +195,23 @@ bin = "irori-ext-forecast-solar"
 network = ["api.forecast.solar"]
 
 [[extension]]
+id = "ical"
+name = "Calendars (iCalendar)"
+category = "protocol"
+description = "Reads calendars from iCalendar (ICS) links: the secret iCal address of a Google calendar, or a published iCloud, Outlook or Nextcloud calendar. Shows the current and the next event. Read-only. Each link is stored as a secret and sent only to the server it names."
+version = "0.1.0"
+source = "extensions/protocols/ical"
+crate = "irori-protocol-ical"
+bin = "irori-ext-ical"
+# Its manifest's `permissions.network`: the card says it uses the internet.
+network = ["calendar.google.com", "*.icloud.com", "outlook.office365.com", "outlook.live.com"]
+
+[[extension]]
 id = "automations"
 name = "Automations"
 category = "automation"
 description = "Build automations as flows on a canvas, test them before use, and see why a flow did not run."
-version = "0.13.0"
+version = "0.14.0"
 source = "extensions/automations"
 crate = "irori-engine-automations"
 bin = "irori-ext-automations"

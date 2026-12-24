@@ -768,7 +768,12 @@ mod tests {
         .unwrap();
         let calendar: State = serde_json::from_value(serde_json::json!({
             "kind": "calendar", "on": true,
-            "event": { "summary": "Bins out", "start": "2026-11-19", "end": "2026-11-20" }
+            "event": { "summary": "Bins out", "start": "2026-11-19", "end": "2026-11-20" },
+            "next": {
+                "summary": "Dentist",
+                "start": "2026-11-20", "start_time": "09:00:00",
+                "end": "2026-11-20", "end_time": "09:30:00"
+            }
         }))
         .unwrap();
         let todo: State =
@@ -788,6 +793,12 @@ mod tests {
             ("num('weather.home', 'temperature') < 10", true),
             ("on('calendar.home')", true),
             ("text('calendar.home', 'event') == 'Bins out'", true),
+            ("text('calendar.home', 'start') == '2026-11-19'", true),
+            ("text('calendar.home', 'next_event') == 'Dentist'", true),
+            (
+                "text('calendar.home', 'next_start') == '2026-11-20 09:00'",
+                true,
+            ),
             ("num('todo.shopping') > 2", true),
         ] {
             assert_eq!(eval.boolean(source, &home).result, Ok(expected), "{source}");
