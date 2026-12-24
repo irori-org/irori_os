@@ -9,7 +9,7 @@ use std::convert::Infallible;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::response::sse::{Event, Sse};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt as _;
 use serde::Deserialize;
@@ -114,7 +114,7 @@ pub async fn turns(
         Err(error) => {
             let (tx, rx) = mpsc::channel(1);
             let _ = tx.try_send(ChatEvent::Error(error));
-            return events(rx);
+            return events(rx, super::live::PING_EVERY);
         }
     };
     let following = pending.follow();
@@ -144,7 +144,7 @@ pub async fn turns(
             })
             .await;
     });
-    events(following)
+    events(following, super::live::PING_EVERY)
 }
 
 /// The answer `scope` is in the middle of, from its first word, for a page that wasn't there
@@ -158,11 +158,11 @@ pub async fn follow(
         .ok()
         .and_then(|key| state.0.turns.pending(&key));
     match pending {
-        Some(pending) => events(pending.follow()),
+        Some(pending) => events(pending.follow(), super::live::PING_EVERY),
         None => {
             let (tx, rx) = mpsc::channel(1);
             let _ = tx.try_send(ChatEvent::Done);
-            events(rx)
+            events(rx, super::live::PING_EVERY)
         }
     }
 }
@@ -191,7 +191,7 @@ pub async fn pull(State(state): State<AppState>, Json(body): Json<Pull>) -> impl
     tokio::spawn(async move {
         assistant::pull(&config, &data, &body.tag, tx).await;
     });
-    events(rx)
+    events(rx, super::live::PING_EVERY)
 }
 
 pub async fn install(State(state): State<AppState>) -> impl IntoResponse {
@@ -200,7 +200,7 @@ pub async fn install(State(state): State<AppState>) -> impl IntoResponse {
     tokio::spawn(async move {
         assistant::install(&data, tx).await;
     });
-    events(rx)
+    events(rx, super::live::PING_EVERY)
 }
 
 /// Looks at Claude Code again, sign-in included, and says how it stands. Asked by the Settings
@@ -237,7 +237,7 @@ pub async fn claude_install(State(state): State<AppState>) -> impl IntoResponse 
             }
         }
     });
-    events(rx)
+    events(rx, super::live::PING_EVERY)
 }
 
 /// Deletes one downloaded model. A body, not a path: a tag has colons and slashes in it.
@@ -348,6 +348,7 @@ struct Stored<'a> {
 
 fn events(
     rx: mpsc::Receiver<ChatEvent>,
+    ping_every: std::time::Duration,
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>> + Send> {
     Sse::new(ReceiverStream::new(rx).map(|event| {
         let data = match event {
@@ -364,6 +365,9 @@ fn events(
         };
         Ok(Event::default().data(data.to_string()))
     }))
+    // A small machine can read a question for minutes and say nothing, and Cloudflare, which
+    // somebody outside the home comes through, closes an answer that is quiet for that long.
+    .keep_alive(KeepAlive::new().interval(ping_every))
 }
 
 fn turn(state: &AppState) -> Turn<'_> {
@@ -381,4 +385,24 @@ fn turn(state: &AppState) -> Turn<'_> {
 
 fn data_dir(state: &AppState) -> &std::path::Path {
     state.0.db.path.parent().unwrap_or(&state.0.db.path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model that says nothing for minutes doesn't leave the connection silent, or what is in
+    /// between closes it, and the turn is given up on.
+    #[tokio::test]
+    async fn an_answer_that_is_slow_to_start_keeps_its_connection() {
+        let (_tx, rx) = mpsc::channel(1);
+        let mut body = events(rx, std::time::Duration::from_millis(20))
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(60), body.next()).await;
+        let sent = sent.expect("in time").expect("open").expect("sent");
+        // A comment: the page reads only the lines that start with `data:`.
+        assert!(sent.starts_with(b":"), "{sent:?}");
+    }
 }

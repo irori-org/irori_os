@@ -3089,7 +3089,8 @@ pub(crate) async fn place_official(
 #[derive(Debug, Deserialize)]
 struct InstallUrl {
     url: String,
-    /// Same acknowledgement as an official install. A tarball's manifest isn't known until it
+    /// Same acknowledgement as an official install, and for one that makes Irori reachable from
+    /// the internet as well. A tarball's manifest isn't known until it
     /// has been downloaded, so this is checked after that, against the manifest itself.
     #[serde(default)]
     approve_full_access: bool,
@@ -3099,7 +3100,8 @@ fn full_access_refusal(id: &ExtensionId) -> String {
     format!("`{id}` has full access to this machine. Install it only by approving that.")
 }
 
-/// Reads the staged package's manifest and refuses full access unless `approved`. Answers with
+/// Reads the staged package's manifest and refuses full access, and making Irori reachable from
+/// the internet, unless `approved`. Answers with
 /// the id the manifest gives itself.
 ///
 /// A package that can't be read is refused too: installing it would start whatever the manifest
@@ -3125,11 +3127,23 @@ pub(crate) fn unapproved_full_access(
             ),
         ));
     }
-    if manifest.permissions.full_access() && !approved {
+    let id = &manifest.extension.id;
+    let permissions = &manifest.permissions;
+    if !approved && permissions.expose {
+        let also = if permissions.full_access() {
+            "has full access to this machine and "
+        } else {
+            ""
+        };
         Err((
             StatusCode::CONFLICT,
-            full_access_refusal(&manifest.extension.id),
+            format!(
+                "`{id}` {also}makes Irori reachable from the internet. Install it only by \
+                 approving that."
+            ),
         ))
+    } else if !approved && permissions.full_access() {
+        Err((StatusCode::CONFLICT, full_access_refusal(id)))
     } else {
         Ok(manifest.extension.id)
     }
@@ -5374,6 +5388,21 @@ mod tests {
             unapproved_full_access(dir.path(), None, false).is_ok(),
             "lan alone is not full access"
         );
+
+        let path = dir.path().join("irori-extension.toml");
+        let lan = std::fs::read_to_string(&path).expect("the manifest");
+        for (asks, also) in [("", false), ("host_shell = true", true)] {
+            std::fs::write(&path, format!("{lan}\nexpose = true\n{asks}")).expect("rewritten");
+            let refused = unapproved_full_access(dir.path(), None, false)
+                .expect_err("opening Irori to the internet is asked about");
+            assert!(
+                refused.1.contains("reachable from the internet"),
+                "{}",
+                refused.1
+            );
+            assert_eq!(refused.1.contains("full access"), also, "{}", refused.1);
+            assert!(unapproved_full_access(dir.path(), None, true).is_ok());
+        }
     }
 
     // --- Rooms and names ------------------------------------------------------------------

@@ -73,9 +73,31 @@ pub fn program(dir: &Path) -> PathBuf {
     dir.join(format!("cloudflared-{VERSION}"))
 }
 
-/// Whether [`program`] is there. It gets its name only once it was checked.
-pub fn installed(dir: &Path) -> bool {
-    program(dir).is_file()
+/// The checksum of [`program`], written once it was in place.
+fn checksum(dir: &Path) -> PathBuf {
+    dir.join(format!("cloudflared-{VERSION}.sha256"))
+}
+
+/// Whether [`program`] is there, and still what was put there. One that a power cut left empty or
+/// cut short, or with no checksum, isn't: it is downloaded again.
+pub async fn installed(dir: &Path) -> bool {
+    let (program, checksum) = (program(dir), checksum(dir));
+    let (Ok(program), Ok(checksum)) = (
+        tokio::fs::read(program).await,
+        tokio::fs::read_to_string(checksum).await,
+    ) else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || sha256_of(&program) == checksum.trim())
+        .await
+        .unwrap_or(false)
+}
+
+fn sha256_of(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Downloads, checks and puts in place the program in `dir`. Dropping the future stops the
@@ -120,10 +142,7 @@ async fn put_in_place(dir: &Path, downloaded: &Path, sha256: &str) -> Result<(),
     let bytes = tokio::fs::read(downloaded)
         .await
         .map_err(|e| format!("could not read {}: {e}", downloaded.display()))?;
-    let actual = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let actual = sha256_of(&bytes);
     if actual != sha256 {
         return Err(format!(
             "the downloaded cloudflared {VERSION} is not the expected file and was deleted: its \
@@ -155,7 +174,17 @@ async fn put_in_place(dir: &Path, downloaded: &Path, sha256: &str) -> Result<(),
             .await
             .map_err(|e| format!("could not make cloudflared executable: {e}"))?;
     }
-    tokio::fs::rename(&ready, program(dir))
+    // On the disk before it has its name, and the checksum last: whatever a power cut leaves,
+    // `installed` can tell.
+    let kept = tokio::fs::read(&ready)
+        .await
+        .map_err(|e| format!("could not read {}: {e}", ready.display()))?;
+    let place = async {
+        tokio::fs::File::open(&ready).await?.sync_all().await?;
+        tokio::fs::rename(&ready, program(dir)).await?;
+        tokio::fs::write(checksum(dir), sha256_of(&kept)).await
+    };
+    place
         .await
         .map_err(|e| format!("could not move cloudflared into place: {e}"))
 }
@@ -163,7 +192,7 @@ async fn put_in_place(dir: &Path, downloaded: &Path, sha256: &str) -> Result<(),
 /// Deletes the versions before this one: an update of the extension carries over what the old
 /// one downloaded.
 async fn clear_others(dir: &Path) {
-    let keep = program(dir);
+    let keep = [program(dir), checksum(dir)];
     let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
         return;
     };
@@ -173,7 +202,7 @@ async fn clear_others(dir: &Path) {
             .to_str()
             .and_then(|name| name.strip_prefix("cloudflared-"))
             .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()));
-        if ours && entry.path() != keep {
+        if ours && !keep.contains(&entry.path()) {
             let _ = tokio::fs::remove_file(entry.path()).await;
         }
     }
@@ -221,7 +250,7 @@ mod tests {
             .await
             .expect_err("refused");
         assert!(error.contains("not the expected file"), "{error}");
-        assert!(!installed(dir.path()));
+        assert!(!installed(dir.path()).await);
     }
 
     #[cfg(unix)]
@@ -239,7 +268,7 @@ mod tests {
             .await
             .expect("in place");
         clear_others(dir.path()).await;
-        assert!(installed(dir.path()));
+        assert!(installed(dir.path()).await);
         let mode = std::fs::metadata(program(dir.path()))
             .expect("there")
             .permissions()
@@ -247,5 +276,13 @@ mod tests {
         assert_eq!(mode & 0o111, 0o111);
         assert!(!dir.path().join("cloudflared-2025.1.0").exists());
         assert!(dir.path().join("cloudflared-notes").exists(), "not ours");
+
+        // Cut short, or never given its checksum: downloaded again, not run.
+        std::fs::write(program(dir.path()), "hel").expect("written");
+        assert!(!installed(dir.path()).await);
+        std::fs::write(program(dir.path()), "hello").expect("written");
+        assert!(installed(dir.path()).await);
+        std::fs::remove_file(checksum(dir.path())).expect("removed");
+        assert!(!installed(dir.path()).await);
     }
 }

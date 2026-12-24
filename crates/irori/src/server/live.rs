@@ -24,7 +24,7 @@ use super::{AppState, refused};
 /// How often a socket is asked if it is still there. Cloudflare, which a page outside the home
 /// comes through, closes one that says nothing for 100 seconds, and a quiet home has nothing to
 /// say for longer than that.
-const PING_EVERY: Duration = Duration::from_secs(30);
+pub(super) const PING_EVERY: Duration = Duration::from_secs(30);
 /// How long an extension may say nothing, pongs included, before the link is given up.
 const QUIET_FOR: Duration = Duration::from_secs(40);
 

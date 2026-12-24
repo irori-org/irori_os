@@ -34,8 +34,8 @@ pub struct Client {
 /// as nobody, so made-up names can't fill the count.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Trier {
-    user: Option<UserId>,
-    from: Option<IpAddr>,
+    pub user: Option<UserId>,
+    pub from: Option<IpAddr>,
     /// Counted apart from the home's own network, so a crowd outside can't use up the room to
     /// count in and leave the people at home waiting.
     pub outside: bool,

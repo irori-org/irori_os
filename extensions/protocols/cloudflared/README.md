@@ -8,7 +8,8 @@ work. This extension:
 
 - **Downloads it once**: one release, named in `src/install.rs` with the SHA-256 of each build. A
   file that doesn't match is deleted before anything in it is unpacked or run. It is kept in the
-  extension's own package directory, so it isn't part of a backup. `cloudflared` doesn't update
+  extension's own package directory, so it isn't part of a backup. A copy that was damaged, by a
+  power cut for example, is noticed at the next start and downloaded again. `cloudflared` doesn't update
   itself: a newer one comes with a new version of this extension.
 - **Runs it while the extension runs.** The token goes in its environment, never on the command
   line or in the log. It gets its own settings file, so it doesn't read one that belongs to

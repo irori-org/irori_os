@@ -211,6 +211,7 @@ async fn install_url(client: &Client, url: &str, flag: bool, json: bool) -> Resu
     // given ahead of time is told what it approves, as the catalog install is.
     if flag {
         eprintln!("If this package asks for it, it {FULL_ACCESS}");
+        eprintln!("If this package asks for it, it makes Irori reachable from the internet.");
     }
     let body = json!({ "url": url, "approve_full_access": flag });
     match client
@@ -223,10 +224,20 @@ async fn install_url(client: &Client, url: &str, flag: bool, json: bool) -> Resu
     {
         Ok(()) => output::done(json, "installed the package"),
         Err(error)
-            if error.status == Some(409) && error.message.contains("full access") && !flag =>
+            if error.status == Some(409)
+                && error.message.contains("by approving that")
+                && !flag =>
         {
-            let name = "This package";
-            if !approve(client, name, true, false, json).await? {
+            // Irori's own words: they say which of the two the package asks for, or both.
+            let interactive = !json && std::io::IsTerminal::is_terminal(&std::io::stdin());
+            if !interactive {
+                return Err(format!(
+                    "{} Re-run with --approve-full-access.",
+                    error.message
+                ));
+            }
+            eprintln!("{}", error.message);
+            if !prompt::confirm("Install anyway?", false, false)? {
                 return output::done(json, "did not install it");
             }
             let body = json!({ "url": url, "approve_full_access": true });

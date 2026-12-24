@@ -50,7 +50,7 @@ impl Protocol for CloudflareTunnel {
         // The package's own directory, which the core starts every extension in.
         let dir = std::env::current_dir()?;
         describe(&ctx).await?;
-        if !install::installed(&dir) {
+        if !install::installed(&dir).await {
             ctx.set_health(Health::Degraded(
                 "Downloading cloudflared from Cloudflare (about 40 MB, one time)".into(),
             ))

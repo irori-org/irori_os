@@ -48,9 +48,18 @@ const TRIES: u32 = 5;
 /// who mistyped five times is back in before they've found the config directory.
 const LOCKOUT: Duration = Duration::from_secs(30);
 
+/// How many tries at one person's password from the internet, from all addresses together, before
+/// everybody outside waits. An address there can be one of many, or made up by a visitor who comes
+/// through some other proxy on this machine. Far more than a person mistypes.
+const TRIES_OUTSIDE: u32 = 50;
+
+/// How many passwords are hashed at once. Each takes about 19 MB, and a small machine has to keep
+/// running the home while strangers try to sign in.
+const HASHES_AT_ONCE: usize = 2;
+
 /// The most people trying passwords that are kept count of at once, at home and outside each.
-/// Far more than a home has people or devices; past it, new ones wait until old ones are
-/// forgotten.
+/// Far more than a home has people or devices. Past it, a new one at home waits until old ones are
+/// forgotten, and a new one outside takes the place of the oldest.
 const MAX_TRIERS: usize = 1024;
 
 /// How long somebody who has stopped trying is remembered.
@@ -355,6 +364,15 @@ struct Attempts {
     last: Instant,
 }
 
+/// Who has been trying passwords.
+#[derive(Debug, Default)]
+struct Tries {
+    by_trier: HashMap<Trier, Attempts>,
+    /// Tries from the internet at each person's password, from every address together. A name
+    /// nobody has counts as one person, so this grows no larger than the home.
+    from_outside: HashMap<Option<UserId>, Attempts>,
+}
+
 /// Sessions and sign-in attempts.
 ///
 /// Sessions are kept in the database as well as in memory, so the Restart button doesn't sign
@@ -366,7 +384,7 @@ pub struct Auth {
     sessions: Mutex<HashMap<String, Session>>,
     /// Access tokens. The secret itself is never here (`server/tokens.rs`).
     pub(super) tokens: super::tokens::TokenStore,
-    attempts: Mutex<HashMap<Trier, Attempts>>,
+    tries: Mutex<Tries>,
 }
 
 pub(super) fn now_seconds() -> u64 {
@@ -396,7 +414,7 @@ impl Auth {
             db: db.path.clone(),
             sessions: Mutex::default(),
             tokens: super::tokens::TokenStore::open(db),
-            attempts: Mutex::default(),
+            tries: Mutex::default(),
         };
         match auth.load() {
             Ok(sessions) => {
@@ -538,46 +556,116 @@ impl Auth {
     /// they have to wait. Counted first so that many tries sent at once are each counted: a
     /// check made before the slow work and a count made after it would let them all through.
     pub fn try_now(&self, who: &Trier) -> Result<(), Duration> {
-        let mut attempts = self.attempts.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(tries) = attempts.get_mut(who) {
-            if tries.failed >= TRIES {
-                match LOCKOUT.checked_sub(tries.last.elapsed()) {
-                    Some(wait) => return Err(wait),
-                    // A wait that has been sat out starts the count again.
-                    None => tries.failed = 0,
-                }
-            }
-            tries.failed += 1;
-            tries.last = Instant::now();
-            return Ok(());
-        }
-        let full = |attempts: &HashMap<Trier, Attempts>| {
-            let alike = attempts.keys().filter(|other| other.outside == who.outside);
-            alike.count() >= MAX_TRIERS
-        };
-        if full(&attempts) {
-            // Whoever has been quiet for long enough is forgotten to make room.
-            attempts.retain(|_, tries| tries.last.elapsed() < FORGET_AFTER);
-            if full(&attempts) {
-                return Err(LOCKOUT);
-            }
-        }
-        attempts.insert(
-            who.clone(),
-            Attempts {
-                failed: 1,
-                last: Instant::now(),
-            },
-        );
-        Ok(())
+        self.tries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .count(who)
     }
 
     /// The password was right: what was counted against `who` is forgotten.
     pub fn got_in(&self, who: &Trier) {
-        self.attempts
+        self.tries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(who);
+            .got_in(who);
+    }
+}
+
+impl Attempts {
+    fn first() -> Self {
+        Self {
+            failed: 1,
+            last: Instant::now(),
+        }
+    }
+
+    /// How long until the next try, once `most` have failed.
+    fn wait(&self, most: u32) -> Option<Duration> {
+        (self.failed >= most)
+            .then(|| LOCKOUT.checked_sub(self.last.elapsed()))
+            .flatten()
+    }
+
+    fn again(&mut self, most: u32) {
+        // A wait that has been sat out starts the count again, and so does a long quiet: mistakes
+        // made weeks apart don't add up.
+        if self.failed >= most || self.last.elapsed() >= FORGET_AFTER {
+            self.failed = 0;
+        }
+        self.failed += 1;
+        self.last = Instant::now();
+    }
+}
+
+impl Tries {
+    fn count(&mut self, who: &Trier) -> Result<(), Duration> {
+        let person = who.outside.then(|| who.user.clone());
+        let waits = [
+            self.by_trier.get(who).and_then(|tries| tries.wait(TRIES)),
+            person
+                .as_ref()
+                .and_then(|person| self.from_outside.get(person))
+                .and_then(|tries| tries.wait(TRIES_OUTSIDE)),
+        ];
+        if let Some(wait) = waits.into_iter().flatten().max() {
+            return Err(wait);
+        }
+        if !self.by_trier.contains_key(who) {
+            self.make_room(who.outside)?;
+        }
+        self.by_trier
+            .entry(who.clone())
+            .and_modify(|tries| tries.again(TRIES))
+            .or_insert_with(Attempts::first);
+        if let Some(person) = person {
+            self.from_outside
+                .entry(person)
+                .and_modify(|tries| tries.again(TRIES_OUTSIDE))
+                .or_insert_with(Attempts::first);
+        }
+        Ok(())
+    }
+
+    /// Room to count one more in, at home or outside.
+    fn make_room(&mut self, outside: bool) -> Result<(), Duration> {
+        let full = |tries: &HashMap<Trier, Attempts>| {
+            tries.keys().filter(|who| who.outside == outside).count() >= MAX_TRIERS
+        };
+        if !full(&self.by_trier) {
+            return Ok(());
+        }
+        // Whoever has been quiet for long enough is forgotten.
+        self.by_trier
+            .retain(|_, tries| tries.last.elapsed() < FORGET_AFTER);
+        if !full(&self.by_trier) {
+            return Ok(());
+        }
+        if !outside {
+            return Err(LOCKOUT);
+        }
+        // On the internet a crowd costs little, and must not keep somebody new from signing in.
+        // The oldest who isn't waiting gives up their place; what they tried still counts for the
+        // person they tried it on.
+        let oldest = self
+            .by_trier
+            .iter()
+            .filter(|(who, _)| who.outside)
+            .min_by_key(|(_, tries)| (tries.wait(TRIES).is_some(), tries.last))
+            .map(|(who, _)| who.clone());
+        if let Some(oldest) = oldest {
+            self.by_trier.remove(&oldest);
+        }
+        Ok(())
+    }
+
+    fn got_in(&mut self, who: &Trier) {
+        self.by_trier.remove(who);
+        // Only the try that was right: the others may be somebody else's.
+        if who.outside
+            && let Some(tries) = self.from_outside.get_mut(&who.user)
+        {
+            tries.failed = tries.failed.saturating_sub(1);
+        }
     }
 }
 
@@ -951,7 +1039,7 @@ pub(super) fn too_many(wait: Duration) -> Response {
 /// no hash to check against the work is done all the same, so how long the answer takes says
 /// nothing about whether there was one.
 pub(super) async fn right_for(password: String, hash: Option<String>) -> bool {
-    tokio::task::spawn_blocking(move || match hash {
+    a_few_at_once(move || match hash {
         Some(hash) => right_password(&password, &hash),
         None => {
             let _ = hash_password(&password);
@@ -960,6 +1048,21 @@ pub(super) async fn right_for(password: String, hash: Option<String>) -> bool {
     })
     .await
     .unwrap_or(false)
+}
+
+/// Does the slow work of a password off the async runtime, [`HASHES_AT_ONCE`] at most. The place
+/// is held until the work is over, even when whoever asked has gone.
+async fn a_few_at_once<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    static PLACES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(HASHES_AT_ONCE);
+    let place = PLACES.acquire().await.map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let _place = place;
+        work()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Checks the password somebody already has, before they change it: counted like a sign-in,
@@ -1203,9 +1306,8 @@ pub async fn password_hash(password: Option<String>) -> Result<Option<String>, S
         return Ok(None);
     };
     irori_types::check_password(&password).map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || hash_password(&password))
-        .await
-        .map_err(|e| e.to_string())?
+    a_few_at_once(move || hash_password(&password))
+        .await?
         .map(Some)
 }
 
@@ -1325,6 +1427,98 @@ mod tests {
         for (method, path, expected) in cases {
             assert_eq!(needs(&method, path), expected, "{method} {path}");
         }
+    }
+
+    fn outside(from: [u8; 4]) -> Trier {
+        let client = Client {
+            ip: Some(from.into()),
+            outside: true,
+        };
+        client.trier(Some(UserId::try_from("nico").expect("an id")))
+    }
+
+    fn at_home(from: [u8; 4]) -> Trier {
+        Trier {
+            outside: false,
+            ..outside(from)
+        }
+    }
+
+    /// A new address for every try doesn't get past the count, and people at home don't wait.
+    #[test]
+    fn tries_from_many_addresses_outside_count_together() {
+        let mut tries = Tries::default();
+        for n in 0..TRIES_OUTSIDE {
+            assert!(tries.count(&outside([203, 0, 113, n as u8])).is_ok(), "{n}");
+        }
+        assert!(tries.count(&outside([198, 51, 100, 1])).is_err());
+        assert!(tries.count(&at_home([192, 168, 1, 7])).is_ok());
+
+        // Signing in takes back its own try, and no more than that.
+        let mut tries = Tries::default();
+        for n in 0..3 * TRIES_OUTSIDE {
+            let who = outside([203, 0, 113, n as u8]);
+            assert!(tries.count(&who).is_ok(), "{n}");
+            tries.got_in(&who);
+        }
+    }
+
+    #[test]
+    fn a_long_quiet_starts_the_count_again() {
+        let Some(long_ago) = Instant::now().checked_sub(FORGET_AFTER) else {
+            return; // This machine started too recently to have a "long ago".
+        };
+        let mut tries = Attempts {
+            failed: TRIES - 1,
+            last: long_ago,
+        };
+        tries.again(TRIES);
+        assert_eq!(tries.failed, 1);
+    }
+
+    #[test]
+    fn a_crowd_outside_does_not_keep_a_new_visitor_out() {
+        let place = |n: usize| [10, 0, (n / 256) as u8, (n % 256) as u8];
+        let crowd = |make: fn([u8; 4]) -> Trier| {
+            let mut tries = Tries::default();
+            for n in 0..MAX_TRIERS {
+                let who = Trier {
+                    user: None,
+                    ..make(place(n))
+                };
+                tries.by_trier.insert(who, Attempts::first());
+            }
+            tries
+        };
+        let mut tries = crowd(outside);
+        // The first is waiting: their place isn't given away, or they would start afresh.
+        let waiting = Trier {
+            user: None,
+            ..outside(place(0))
+        };
+        if let Some(first) = tries.by_trier.get_mut(&waiting) {
+            first.failed = TRIES;
+        }
+        assert!(tries.count(&outside([203, 0, 113, 9])).is_ok());
+        assert_eq!(tries.by_trier.len(), MAX_TRIERS);
+        assert!(tries.count(&waiting).is_err());
+
+        assert!(crowd(at_home).count(&at_home([192, 168, 1, 7])).is_err());
+    }
+
+    #[tokio::test]
+    async fn only_a_few_passwords_are_hashed_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NOW: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        let work = || {
+            MOST.fetch_max(NOW.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(5));
+            NOW.fetch_sub(1, Ordering::SeqCst);
+        };
+        let all = futures_util::future::join_all((0..20).map(|_| a_few_at_once(work))).await;
+        assert!(all.iter().all(Result::is_ok));
+        assert!(MOST.load(Ordering::SeqCst) <= HASHES_AT_ONCE);
     }
 
     #[test]

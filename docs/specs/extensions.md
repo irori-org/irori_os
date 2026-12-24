@@ -271,6 +271,7 @@ core stops the program and everything it started, as if the extension were turne
 believes the visitor's address in Cloudflare's headers, from a request that comes from this machine
 ([config.md](config.md) §3.5). Irori 1.10.0 is the first that knows `expose`, so a manifest that has it
 says `irori = ">=1.10.0"`. A built-in extension cannot have it: there is no program to hold back.
+A package from a URL that has it is installed only after an approval, as one with full access is.
 
 **Enforcement.** API scopes are enforced on every engine request over the wire
 ([automations.md](automations.md) §B2) and by the shell's bridge for app pages (§B4). `lan`, `bluetooth`,
