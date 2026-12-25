@@ -20,7 +20,7 @@ pub mod settings;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -125,6 +125,9 @@ struct Timing {
     hold: Duration,
     /// The event service may be away this long before a person is told.
     events_away: Duration,
+    /// Before a camera that couldn't be read is read again. Doubles each time: reading it may
+    /// wake it.
+    read_again: Duration,
     /// Unix seconds.
     now: fn() -> u64,
 }
@@ -135,6 +138,7 @@ impl Default for Timing {
             sign_in_gap: Duration::from_secs(15 * 60),
             hold: Duration::from_secs(30),
             events_away: Duration::from_secs(120),
+            read_again: Duration::from_secs(5 * 60),
             now: || {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -147,6 +151,8 @@ impl Default for Timing {
 /// An event older than this happened before Irori could hear of it: while the extension or the
 /// internet connection was down. It turns nothing on.
 const STALE_EVENT: Duration = Duration::from_secs(120);
+/// The longest wait before a camera that couldn't be read is read again.
+const READ_AGAIN_MOST: Duration = Duration::from_secs(6 * 60 * 60);
 /// How often the streams are looked at.
 const WATCHING: Duration = Duration::from_millis(250);
 /// The script's own limit on a stream, beyond the extension's.
@@ -210,6 +216,13 @@ struct World {
     next_list: Option<Instant>,
     list_trouble: Option<String>,
     devices: BTreeMap<String, Known>,
+    /// The serial numbers described to Irori, in this run or an earlier one, and still in the
+    /// account.
+    known: BTreeSet<String>,
+    /// Those in the account that couldn't be read, when to try again, and how long after that.
+    unread: BTreeSet<String>,
+    next_read: Option<Instant>,
+    read_wait: Duration,
     events_away_since: Option<Instant>,
     watches: BTreeMap<String, Watch>,
     modes: BTreeMap<u32, ModeCall>,
@@ -261,6 +274,10 @@ async fn drive(
         next_list: None,
         list_trouble: None,
         devices: BTreeMap::new(),
+        known: BTreeSet::new(),
+        unread: BTreeSet::new(),
+        next_read: None,
+        read_wait: timing.read_again,
         events_away_since: None,
         watches: BTreeMap::new(),
         modes: BTreeMap::new(),
@@ -307,6 +324,15 @@ impl World {
             Session::SignedIn => {
                 if let Some(why) = &self.list_trouble {
                     why.clone()
+                } else if !self.unread.is_empty() {
+                    let (count, s) = match self.unread.len() {
+                        1 => (1, ""),
+                        count => (count, "s"),
+                    };
+                    format!(
+                        "{count} camera{s} did not answer. Irori tries again later. Check the \
+                         camera's battery and network"
+                    )
                 } else if self
                     .events_away_since
                     .is_some_and(|since| since.elapsed() >= self.timing.events_away)
@@ -356,6 +382,7 @@ impl World {
             .for_each(|mode| at(mode.since + CONFIRMING));
         self.next_sign_in.into_iter().for_each(&mut at);
         self.next_list.into_iter().for_each(&mut at);
+        self.next_read.into_iter().for_each(&mut at);
         if let Session::Trying(since) = self.session {
             at(since + SIGNING_IN);
         }
@@ -390,6 +417,15 @@ impl World {
         if self.next_list.is_some_and(|at| at <= now) {
             self.next_list = None;
             self.request(Request::List);
+        }
+        if self.next_read.is_some_and(|at| at <= now) {
+            self.next_read = None;
+            // Signed out, the next sign-in lists everything again.
+            if self.session == Session::SignedIn {
+                self.request(Request::Read {
+                    serials: self.unread.iter().cloned().collect(),
+                });
+            }
         }
         if self.next_sign_in.is_some_and(|at| at <= now) {
             self.next_sign_in = None;
@@ -558,14 +594,15 @@ impl World {
                 let wait = Duration::from_millis(retry_after_ms.clamp(0.0, 86_400_000.0) as u64);
                 self.signed_out(wait, contended).await;
             }
-            Message::Devices { devices } => self.listed(devices).await,
+            Message::Devices { devices, unread } => self.listed(devices, unread).await,
+            Message::Unread { serials } => self.not_read(serials),
             Message::DevicesFailed { detail } => {
                 self.list_trouble = Some(format!("Could not read the camera list: {detail}"));
                 self.next_list = Some(Instant::now() + self.listing.failed());
             }
             Message::Device { device } => self.add(device).await,
             Message::Removed { sn } => self.remove(&sn).await,
-            Message::Property { sn, name, value } => self.property(&sn, &name, value),
+            Message::Property { sn, name, value } => self.property(&sn, &name, value).await,
             Message::Event { sn, name, age_ms } => self.event(&sn, &name, age_ms),
             Message::Availability { sn, available } => {
                 let availability = if available {
@@ -630,10 +667,15 @@ impl World {
 
     // --- Devices -----------------------------------------------------------------------------
 
-    async fn listed(&mut self, devices: Vec<Listed>) {
+    async fn listed(&mut self, devices: Vec<Listed>, unread: Vec<String>) {
         self.listing.succeeded();
         self.next_list = None;
         self.list_trouble = None;
+        let in_account: BTreeSet<String> = devices
+            .iter()
+            .map(|listed| listed.sn.clone())
+            .chain(unread.iter().cloned())
+            .collect();
         let (mut usable, other): (Vec<Listed>, Vec<Listed>) =
             devices.into_iter().partition(model::usable);
         let unmodeled = other
@@ -652,7 +694,10 @@ impl World {
             })
             .collect();
         self.ctx.set_unmodeled(unmodeled).await;
-        if usable.is_empty() {
+        self.unread.clear();
+        self.read_wait = self.timing.read_again;
+        self.not_read(unread);
+        if usable.is_empty() && self.unread.is_empty() {
             // Not taken as "every camera was removed": the wrong country looks the same.
             self.list_trouble = Some(
                 "The Eufy account has no cameras. Check the country in the settings, and that the \
@@ -669,11 +714,12 @@ impl World {
             .flatten()
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default();
-        for gone in before
-            .iter()
-            .filter(|sn| !usable.iter().any(|listed| listed.sn == **sn))
-        {
-            self.remove(gone).await;
+        self.known.extend(before);
+        // Only what the account doesn't list any more. One that didn't answer, or that the
+        // library knows too little about today, stays.
+        let gone: Vec<String> = self.known.difference(&in_account).cloned().collect();
+        for sn in gone {
+            self.remove(&sn).await;
         }
         // A HomeBase before the cameras that name it.
         usable.sort_by_key(model::is_camera);
@@ -682,7 +728,21 @@ impl World {
         }
     }
 
+    /// These are in the account but didn't answer: they are tried again, less and less often.
+    fn not_read(&mut self, serials: Vec<String>) {
+        if serials.is_empty() {
+            return;
+        }
+        self.unread.extend(serials);
+        self.next_read = Some(Instant::now() + self.read_wait);
+        self.read_wait = (self.read_wait * 2).min(READ_AGAIN_MOST);
+    }
+
     async fn add(&mut self, listed: Listed) {
+        self.unread.remove(&listed.sn);
+        if self.unread.is_empty() {
+            self.next_read = None;
+        }
         if !model::usable(&listed) {
             return;
         }
@@ -710,6 +770,7 @@ impl World {
             }
         }
         self.devices.insert(sn.clone(), Known { listed, off_at });
+        self.known.insert(sn.clone());
         self.set_available(&sn, Availability::Available).await;
         self.save_known().await;
     }
@@ -719,6 +780,8 @@ impl World {
             self.close_stream(sn, watch, Some("The camera left the Eufy account"));
         }
         self.devices.remove(sn);
+        self.known.remove(sn);
+        self.unread.remove(sn);
         if let Ok(id) = UniqueId::try_from(sn)
             && let Err(e) = self.ctx.remove_device(id).await
         {
@@ -728,8 +791,7 @@ impl World {
     }
 
     async fn save_known(&self) {
-        let known: Vec<&String> = self.devices.keys().collect();
-        if let Err(e) = self.ctx.store(KNOWN, serde_json::json!(known)).await {
+        if let Err(e) = self.ctx.store(KNOWN, serde_json::json!(self.known)).await {
             tracing::warn!("could not store the list of cameras: {e}");
         }
     }
@@ -762,17 +824,30 @@ impl World {
         });
     }
 
-    fn property(&mut self, sn: &str, name: &str, value: serde_json::Value) {
+    async fn property(&mut self, sn: &str, name: &str, value: serde_json::Value) {
         let Some(known) = self.devices.get_mut(sn) else {
             return;
         };
-        let described = name == "armingMode" || known.listed.properties.contains_key(name);
-        if let Some((key, state)) = model::reading(name, &value)
-            && described
-        {
-            known.listed.properties.insert(name.to_owned(), value);
-            self.report(sn, key, state, None);
+        let Some((key, state)) = model::reading(name, &value) else {
+            return;
+        };
+        let first = known
+            .listed
+            .properties
+            .insert(name.to_owned(), value)
+            .is_none();
+        let Some((_, entity)) = model::entities(&known.listed)
+            .into_iter()
+            .find(|(of, _)| *of == key)
+        else {
+            return;
+        };
+        // A camera may give a reading for the first time long after it was listed.
+        if first && let Err(e) = self.ctx.describe_entity(entity).await {
+            tracing::warn!(key, "Irori did not take an entity: {e}");
+            return;
         }
+        self.report(sn, key, state, None);
     }
 
     fn event(&mut self, sn: &str, name: &str, age_ms: Option<f64>) {

@@ -56,6 +56,10 @@ ignored.
 - A camera that is asleep can take more than 10 seconds to start. The page stops waiting after 15
   seconds, but the camera continues to start: select Try again.
 
+A camera that does not answer when Irori lists the account stays in the home. Irori reads it again
+after 5 minutes, then less and less often, up to once every 6 hours. A camera is removed only when
+the account no longer has it.
+
 ## Guard mode
 
 Each camera has its own guard mode, and changing it changes only that camera. In the Eufy app, the

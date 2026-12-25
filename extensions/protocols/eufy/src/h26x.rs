@@ -75,6 +75,17 @@ impl Codec {
     }
 }
 
+/// Whether a decoder can start at an access unit. Read from the units themselves: over some
+/// connections the library passes on what a packet's header claims, and a browser refuses an
+/// ordinary frame that is called a keyframe.
+pub fn is_keyframe(codec: Codec, data: &[u8]) -> bool {
+    units(data).into_iter().any(|unit| match codec {
+        Codec::H264 => codec.kind(unit) == 5,
+        // IDR, clean random access and broken link pictures.
+        Codec::H265 => (16..=21).contains(&codec.kind(unit)),
+    })
+}
+
 /// An access unit as MP4 holds it: each unit after its length.
 pub fn sample(codec: Codec, data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + 16);
@@ -361,6 +372,25 @@ mod tests {
         assert_eq!(units(&data), [&[9u8, 16][..], &[0x65, 1, 0, 2], &[0x41, 7]]);
         assert!(units(&[1, 2, 3]).is_empty());
         assert!(units(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_keyframe_is_known_by_its_units() {
+        for (codec, clip, delimiter) in [(Codec::H264, H264, 9), (Codec::H265, H265, 35)] {
+            let mut starts: Vec<usize> = (0..clip.len() - 3)
+                .filter(|at| {
+                    clip[*at..at + 3] == [0, 0, 1] && codec.kind(&clip[at + 3..]) == delimiter
+                })
+                .collect();
+            starts.push(clip.len());
+            let keys: Vec<usize> = starts
+                .windows(2)
+                .enumerate()
+                .filter(|(_, unit)| is_keyframe(codec, &clip[unit[0]..unit[1]]))
+                .map(|(index, _)| index)
+                .collect();
+            assert_eq!(keys, [0, 15, 30]);
+        }
     }
 
     #[test]

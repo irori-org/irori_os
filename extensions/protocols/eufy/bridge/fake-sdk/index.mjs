@@ -263,6 +263,8 @@ export class EufyMega extends EventEmitter {
   }
 
   async getDevice(sn) {
+    record("getDevice", sn);
+    if (behaviour.unreadable === sn) throw named("TimeoutError", `${sn} did not answer`);
     return new FakeDevice(HOUSE.find((entry) => entry.record.sn === sn));
   }
 

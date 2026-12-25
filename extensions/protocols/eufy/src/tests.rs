@@ -33,6 +33,7 @@ const FAST: Timing = Timing {
     sign_in_gap: Duration::from_secs(900),
     hold: Duration::from_millis(150),
     events_away: Duration::from_millis(100),
+    read_again: Duration::from_millis(50),
     now: || 1_798_200_000,
 };
 const LIMIT: Duration = Duration::from_secs(60);
@@ -685,6 +686,73 @@ async fn a_camera_that_left_the_account_is_removed_and_an_empty_account_removes_
         removed.iter().map(UniqueId::as_str).collect::<Vec<_>>(),
         [GARDEN]
     );
+}
+
+#[tokio::test]
+async fn a_camera_that_does_not_answer_stays_and_is_read_again_alone() {
+    let stored = BTreeMap::from([("devices".to_owned(), json!([PORCH, GARDEN, WALL]))]);
+    let (world, mut script) = world_with(LIMIT, stored);
+    script.sign_in().await;
+    // One can't be read, and the library knows nothing about what another can do.
+    let mut unknown = porch();
+    unknown["sn"] = json!(GARDEN);
+    unknown["capabilities"] = json!([]);
+    script
+        .say(json!({ "type": "devices", "devices": [unknown], "unread": [PORCH] }))
+        .await;
+    world.degraded("1 camera did not answer").await;
+    for _ in 0..2 {
+        assert_eq!(
+            script.next().await,
+            Request::Read {
+                serials: vec![PORCH.into()]
+            }
+        );
+        script
+            .say(json!({ "type": "unread", "serials": [PORCH] }))
+            .await;
+    }
+    {
+        let log = world.log.lock().expect("log");
+        let removed: Vec<&str> = log.removed.iter().map(UniqueId::as_str).collect();
+        assert_eq!(removed, [WALL], "only the one that left the account");
+    }
+    assert!(matches!(script.next().await, Request::Read { .. }));
+    script
+        .say(json!({ "type": "device", "device": porch() }))
+        .await;
+    world.running().await;
+    script.nothing().await;
+    let log = world.log.lock().expect("log");
+    assert_eq!(log.stored["devices"], json!([PORCH, GARDEN]));
+}
+
+#[tokio::test]
+async fn a_reading_that_comes_late_gets_its_entity() {
+    let (mut world, script) = signed_in(LIMIT).await;
+    let signal = format!("{PORCH}:wifi_signal");
+    let described = |world: &World| {
+        let log = world.log.lock().expect("log");
+        log.entities
+            .iter()
+            .filter(|id| id.as_str() == signal)
+            .count()
+    };
+    assert_eq!(described(&world), 0);
+    for value in [-61, -60] {
+        script
+            .say(json!({ "type": "property", "sn": PORCH, "name": "wifiRssi", "value": value }))
+            .await;
+        world
+            .state(PORCH, "wifi_signal", |state| {
+                *state
+                    == State::Sensor(irori_types::SensorState {
+                        value: irori_types::SensorValue::Number(value.into()),
+                    })
+            })
+            .await;
+    }
+    assert_eq!(described(&world), 1);
 }
 
 #[tokio::test]

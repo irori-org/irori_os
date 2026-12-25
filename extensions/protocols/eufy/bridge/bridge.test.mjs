@@ -98,7 +98,11 @@ async function bridge(t, email = "cam@example.com") {
       return readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     },
     async order(...what) {
-      const port = readFileSync(join(sdk, "control-port"), "utf8");
+      const file = join(sdk, "control-port");
+      while (!existsSync(file) || !readFileSync(file, "utf8")) {
+        await new Promise((done) => setTimeout(done, 10));
+      }
+      const port = readFileSync(file, "utf8");
       await (await fetch(`http://127.0.0.1:${port}`, { method: "POST", body: JSON.stringify(what) })).text();
     },
   };
@@ -144,6 +148,22 @@ test("a sign-in lists the cameras once and reports the event service", async (t)
   assert.ok(devices[0].events.includes("personDetected"));
   assert.deepEqual(await script.hear("events"), { type: "events", connected: true });
   assert.equal(calls(script, "getDevices").length, 1);
+});
+
+test("a camera that cannot be read is named, not left out, and can be read alone later", async (t) => {
+  const script = await bridge(t);
+  await script.order("behave", { unreadable: PORCH });
+  script.say({ type: "login" });
+  const { devices, unread } = await script.hear("devices");
+  assert.deepEqual(devices.map((device) => device.name), ["Garden", "Side door"]);
+  assert.deepEqual(unread, [PORCH]);
+  script.say({ type: "read", serials: [PORCH] });
+  assert.deepEqual(await script.hear("unread"), { type: "unread", serials: [PORCH] });
+  await script.order("behave", { unreadable: null });
+  script.say({ type: "read", serials: [PORCH] });
+  assert.equal((await script.hear("device")).device.name, "Porch");
+  // The others were read once.
+  assert.equal(calls(script, "getDevice").length, 5);
 });
 
 test("a verification code, a wrong one first", async (t) => {

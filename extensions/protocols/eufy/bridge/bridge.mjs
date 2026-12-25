@@ -51,6 +51,8 @@ let secrets = [];
 let closing = false;
 /** Device objects by serial. The SDK holds them weakly, so they are held here. */
 const devices = new Map();
+/** The account's records by serial, as last listed. */
+const records = new Map();
 /** Live streams by the extension's stream id. */
 const streams = new Map();
 /** The push message being delivered, to know when its event happened. */
@@ -203,6 +205,7 @@ function listen() {
   eufy.on("deviceAdded", (record) => void add(record));
   eufy.on("deviceRemoved", (record) => {
     devices.delete(record.sn);
+    records.delete(record.sn);
     send({ type: "removed", sn: record.sn });
   });
   eufy.on("pushConnect", () => send({ type: "events", connected: true }));
@@ -223,19 +226,39 @@ function listen() {
 async function list() {
   try {
     const found = [];
-    for (const record of await eufy.getDevices()) {
+    // In the account, but not readable now. The extension must not take these for removed.
+    const unread = [];
+    const listed = await eufy.getDevices();
+    records.clear();
+    for (const record of listed) records.set(record.sn, record);
+    for (const record of listed) {
       const device = await describe(record);
       if (device) found.push(device);
+      // Irori shows only cameras, so another kind of device is not worth another try.
+      else if (record.category === "eufy_security") unread.push(record.sn);
     }
-    send({ type: "devices", devices: found });
+    send({ type: "devices", devices: found, unread });
   } catch (error) {
     send({ type: "devices_failed", detail: clean(error?.message ?? error) });
   }
 }
 
+/** Reads some devices again, without the others: reading one can wake it. */
+async function read(serials) {
+  const unread = [];
+  for (const sn of serials) {
+    const record = records.get(sn);
+    if (!record) continue;
+    const device = await describe(record);
+    if (device) send({ type: "device", device });
+    else unread.push(sn);
+  }
+  if (unread.length > 0) send({ type: "unread", serials: unread });
+}
+
 async function add(record) {
-  const device = await describe(record);
-  if (device) send({ type: "device", device });
+  records.set(record.sn, record);
+  await read([record.sn]);
 }
 
 async function describe(record) {
@@ -367,6 +390,8 @@ function handle(message) {
       return void signIn(() => eufy.submitVerifyCode(message.code));
     case "list":
       return void list();
+    case "read":
+      return void read(message.serials);
     case "set_mode":
       return void setMode(message);
     case "picture":

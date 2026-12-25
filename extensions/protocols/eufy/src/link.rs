@@ -14,7 +14,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::h26x::Codec;
+use crate::h26x::{self, Codec};
 use irori_protocol::live::MAX_FRAGMENT;
 
 /// How long the script has to connect. Loading the library takes a few seconds on a Raspberry Pi.
@@ -49,6 +49,10 @@ pub enum Request {
         code: String,
     },
     List,
+    /// Reads these again: they were in the account, but did not answer.
+    Read {
+        serials: Vec<String>,
+    },
     SetMode {
         id: u32,
         sn: String,
@@ -90,6 +94,13 @@ pub enum Message {
     /// The account's devices, all of them.
     Devices {
         devices: Vec<Listed>,
+        /// The serial numbers of those that are in the account but could not be read.
+        #[serde(default)]
+        unread: Vec<String>,
+    },
+    /// These still can't be read.
+    Unread {
+        serials: Vec<String>,
     },
     DevicesFailed {
         detail: String,
@@ -384,14 +395,16 @@ const VIDEO_HEAD: usize = 17;
 fn video(mut body: Vec<u8>) -> Option<Message> {
     let head: [u8; VIDEO_HEAD] = body.get(..VIDEO_HEAD)?.try_into().ok()?;
     body.drain(..VIDEO_HEAD);
+    let codec = match head[4] >> 1 & 3 {
+        0 => Some(Codec::H264),
+        1 => Some(Codec::H265),
+        _ => None,
+    };
     Some(Message::Video(Video {
         stream: u32::from_be_bytes([head[0], head[1], head[2], head[3]]),
-        key: head[4] & 1 == 1,
-        codec: match head[4] >> 1 & 3 {
-            0 => Some(Codec::H264),
-            1 => Some(Codec::H265),
-            _ => None,
-        },
+        // The library's own word counts only for a codec that isn't read here.
+        key: codec.map_or(head[4] & 1 == 1, |codec| h26x::is_keyframe(codec, &body)),
+        codec,
         width: u16::from_be_bytes([head[5], head[6]]),
         height: u16::from_be_bytes([head[7], head[8]]),
         at_ms: f64::from_be_bytes([
