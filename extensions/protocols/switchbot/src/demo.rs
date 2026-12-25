@@ -82,6 +82,8 @@ async fn demo_devices() {
         connect_only: Duration::from_secs(1),
         answer: Duration::from_secs(1),
         follow: Duration::from_secs(1),
+        yields: Duration::from_secs(1),
+        stays: Duration::from_secs(3600),
         redraw: Duration::from_secs(3600),
         now: || 1_792_843_200,
     };

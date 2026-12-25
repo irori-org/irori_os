@@ -38,6 +38,8 @@ const FAST: Timing = Timing {
     connect_only: Duration::from_millis(300),
     answer: Duration::from_millis(300),
     follow: Duration::from_millis(20),
+    yields: Duration::from_millis(100),
+    stays: Duration::from_secs(3600),
     redraw: Duration::from_millis(50),
     now: noon,
 };
@@ -1392,13 +1394,22 @@ async fn near_the_lock(
     trouble: Trouble,
     key: bool,
 ) -> (World, FakeLock, mpsc::Sender<crate::ble::Radio>) {
+    near_the_lock_at(fake, trouble, key, FAST).await
+}
+
+async fn near_the_lock_at(
+    fake: Option<&Fake>,
+    trouble: Trouble,
+    key: bool,
+    timing: Timing,
+) -> (World, FakeLock, mpsc::Sender<crate::ble::Radio>) {
     let lock = FakeLock::default();
     lock.0.lock().expect("the lock").trouble = trouble;
     let (radio, heard) = mpsc::channel(8);
     let mut world = world_reaching(
         fake,
         BTreeMap::new(),
-        FAST,
+        timing,
         Some(heard),
         Some(lock.clone()),
         |settings| {
@@ -1534,6 +1545,29 @@ async fn a_command_through_the_cloud_waits_for_the_one_over_bluetooth() {
         .collect();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0], "lock");
+    world.shutdown().await;
+}
+
+/// SwitchBot doesn't answer a command only it can carry out: a lock nearby is still commanded.
+#[tokio::test]
+async fn a_cloud_that_does_not_answer_keeps_no_lock_waiting() {
+    let fake = home().await;
+    // Longer than the lock's command waits for its turn, so the turn is free before the recheck.
+    let timing = Timing {
+        recheck: Duration::from_secs(1),
+        ..FAST
+    };
+    let (world, lock, _radio) = near_the_lock_at(Some(&fake), Trouble::None, true, timing).await;
+    fake.with(|state| state.command_delay = Duration::from_secs(4));
+    let main = format!("{LOCK}:main");
+    let (opened, locked) = tokio::join!(
+        world.ask(&main, Service::LockOpen(LockCode::default())),
+        world.ask(&main, Service::LockLock(LockCode::default())),
+    );
+    let why = opened.expect_err("no answer");
+    assert!(why.message.contains("did not answer in time"), "{why:?}");
+    locked.expect("the lock took it");
+    assert_eq!(lock.0.lock().expect("the lock").commands.len(), 1);
     world.shutdown().await;
 }
 
@@ -2131,6 +2165,32 @@ async fn a_late_event_does_not_undo_what_bluetooth_heard() {
             .iter()
             .all(|r| { r.unique_id.as_str() != contact || on(r) != Some(true) })
     );
+    // The two disagreed, so the cloud was asked: once when the sensor was found, and now.
+    assert_eq!(reads_of(&fake, DOOR), 2);
+
+    // Its adverts since then were missed: what happened after the last one is believed at once.
+    world
+        .send_event(&secret, door_event(true, noon() * 1_000))
+        .await
+        .expect("taken");
+    world.state(&contact, |r| on(r) == Some(true)).await;
+    world.shutdown().await;
+}
+
+/// The core gave a removal up after the address was deleted, so the extension stays: it registers
+/// its address again.
+#[tokio::test]
+async fn events_come_back_when_the_extension_was_not_removed_after_all() {
+    let fake = home().await;
+    let timing = Timing {
+        stays: Duration::from_millis(200),
+        ..FAST
+    };
+    let world = opened(&fake, BTreeMap::new(), timing).await;
+    let secret = registered(&world, &fake).await;
+    world.remove().await.expect("deleted");
+    fake.with(|state| assert!(state.webhooks.is_empty()));
+    assert_eq!(registered(&world, &fake).await, secret);
     world.shutdown().await;
 }
 

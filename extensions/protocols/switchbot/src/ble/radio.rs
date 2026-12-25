@@ -18,7 +18,7 @@ use futures_util::{Stream, StreamExt as _};
 use tokio::sync::{OwnedMutexGuard, mpsc};
 use tokio::time::Instant;
 
-use super::link::{Boxed, Connector, Link, Place, Places};
+use super::link::{Air, Boxed, Connector, Link, Place, Places};
 use super::{Advert, Radio};
 
 /// Where a SwitchBot device takes commands, and where it answers them.
@@ -29,13 +29,17 @@ const ANSWERS: &str = "cba20003-224d-11e6-9fb8-0002a5d5c51b";
 /// a try nobody waits for any more.
 const LONGEST_TRY: Duration = Duration::from_secs(12);
 
+/// How long a try at connecting may keep another device waiting for the adapter. One in range
+/// usually connects sooner.
+const FAIR_TRY: Duration = Duration::from_secs(3);
+
 /// The adapter that is scanning, and the SwitchBot devices it heard: what a connection needs. By
 /// MAC address, because macOS knows a device only by an id of its own. Cheap to clone.
 #[derive(Clone, Default)]
 pub struct HostRadio {
     heard: Arc<Mutex<Heard>>,
     /// One connection is made at a time: an adapter does no better with two.
-    connecting: Arc<tokio::sync::Mutex<()>>,
+    air: Air,
     places: Places,
 }
 
@@ -61,19 +65,20 @@ impl Connector for HostRadio {
     fn connect(&self, mac: &str) -> Boxed<'static, Result<Box<dyn Link>, String>> {
         let found =
             self.change(|heard| Some((heard.adapter.clone()?, heard.devices.get(mac).cloned()?)));
-        let turn = Arc::clone(&self.connecting);
+        let air = self.air.clone();
         let place = self.places.take(mac);
         Box::pin(async move {
             let (adapter, id) =
                 found.ok_or("this machine's Bluetooth adapter has not received it")?;
             let place = place.await;
-            let turn = turn.lock_owned().await;
+            let turn = air.take().await;
             // On a task of its own, so a try the caller gives up on still ends with the device
             // let go of: the link is dropped here when nobody takes it.
-            let (done, link) = tokio::sync::oneshot::channel();
+            let (mut done, link) = tokio::sync::oneshot::channel();
             tokio::spawn(async move {
                 let _turn = turn;
-                let opened = HostLink::open(&adapter, &id, place, || done.is_closed()).await;
+                let opened =
+                    HostLink::open(&adapter, &id, place, air.over(done.closed(), FAIR_TRY)).await;
                 let _ = done.send(opened);
             });
             let link = link
@@ -93,20 +98,26 @@ struct HostLink {
 }
 
 impl HostLink {
-    /// Connects to the device `id`, until `given_up` says nobody waits for it any more.
+    /// Connects to the device `id`, unless `over` comes first.
     async fn open(
         adapter: &Adapter,
         id: &PeripheralId,
         place: OwnedMutexGuard<()>,
-        given_up: impl Fn() -> bool,
+        over: impl Future<Output = ()>,
     ) -> Result<Self, String> {
         let until = Instant::now() + LONGEST_TRY;
         let mut failed = 0;
-        while !given_up() && Instant::now() < until {
+        let mut over = std::pin::pin!(over);
+        while Instant::now() < until {
             // macOS forgets a device it disconnected from until its next advert.
             if let Ok(device) = adapter.peripheral(id).await {
-                match tokio::time::timeout_at(until, Self::set_up(&device)).await {
-                    Ok(Ok((commands, answers))) => {
+                let opened = tokio::select! {
+                    biased;
+                    opened = tokio::time::timeout_at(until, Self::set_up(&device)) => opened.ok(),
+                    () = &mut over => None,
+                };
+                match opened {
+                    Some(Ok((commands, answers))) => {
                         let closing = device.clone();
                         return Ok(Self {
                             device,
@@ -115,7 +126,7 @@ impl HostLink {
                             _place: Place::new(place, async move { disconnect(&closing).await }),
                         });
                     }
-                    Ok(Err(error)) => {
+                    Some(Err(error)) => {
                         tracing::debug!("a Bluetooth connection failed: {error}");
                         disconnect(&device).await;
                         // The first try at a device often fails on a busy radio, at once.
@@ -124,13 +135,16 @@ impl HostLink {
                             return Err("the Bluetooth connection failed".into());
                         }
                     }
-                    Err(_) => {
+                    None => {
                         disconnect(&device).await;
                         return Err("it did not respond".into());
                     }
                 }
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_millis(250)) => {}
+                () = &mut over => break,
+            }
         }
         Err("this machine's Bluetooth adapter no longer receives it".into())
     }

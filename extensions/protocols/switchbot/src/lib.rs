@@ -135,6 +135,12 @@ pub(crate) struct Timing {
     pub answer: Duration,
     /// The time between two questions about a lock's bolt while it turns.
     pub follow: Duration,
+    /// How long a command through the cloud goes unanswered before it makes way for one that can
+    /// go over Bluetooth to the same device.
+    pub yields: Duration,
+    /// How long after a removal was prepared an extension that is still running takes itself to
+    /// be staying: the core gave the removal up.
+    pub stays: Duration,
     /// How often the quiet are forgotten and the network map is redrawn if it changed.
     pub redraw: Duration,
     /// The time, in seconds since 1970. Tests fix it, so a test run near midnight UTC paces
@@ -157,6 +163,8 @@ impl Timing {
         connect_only: Duration::from_secs(7),
         answer: Duration::from_millis(2_500),
         follow: Duration::from_secs(1),
+        yields: Duration::from_secs(3),
+        stays: Duration::from_secs(60),
         redraw: Duration::from_secs(10),
         now: unix_now,
     };
@@ -186,6 +194,10 @@ const FORGET_UNHEARD_AFTER: u64 = 86_400;
 /// How long after a call came in SwitchBot's cloud may still be asked to carry it out. The core
 /// gives a call ten seconds.
 const LAST_START: Duration = Duration::from_millis(7_500);
+
+/// How long after a call came in it stops keeping others to the same device waiting: by then the
+/// core is about to answer for it.
+const LAST_ANSWER: Duration = Duration::from_millis(9_500);
 
 /// How long the webhook may stay quiet and still be taken to work.
 const EVENTS_GO_QUIET: Duration = Duration::from_secs(24 * 3600);
@@ -362,7 +374,7 @@ enum Done {
     Spent(u64),
     Recheck {
         id: String,
-        caused_by: ContextId,
+        caused_by: Option<ContextId>,
     },
 }
 
@@ -520,6 +532,10 @@ pub(crate) async fn drive(
             }
             _ = tokio::time::sleep_until(next_webhook.unwrap_or_else(far_future)), if next_webhook.is_some() => {
                 next_webhook = Some(Instant::now() + timing.relist);
+                // A removal that was prepared and never came: the extension stays.
+                if !world.webhook_busy {
+                    world.leaving = false;
+                }
                 world.ask_webhook();
             }
             _ = tokio::time::sleep_until(list_at), if next_list.is_some() => {
@@ -565,6 +581,8 @@ pub(crate) async fn drive(
                     // The extension stays when its address does.
                     world.leaving = !matches!(settled.standing, webhook::Standing::Not(_));
                     world.webhook.settled(&world.ctx, settled).await;
+                    // The core may have stopped waiting for this answer and kept the extension.
+                    next_webhook = Some(Instant::now() + timing.stays);
                 }
                 Done::Webhook(webhook::Next::Done(settled)) => {
                     if settled.again {
@@ -581,15 +599,10 @@ pub(crate) async fn drive(
                         known.commanded = Some((caused_by.clone(), Instant::now()));
                     }
                     world.worked().await;
-                    let done = world.done.clone();
-                    let wait = timing.recheck;
-                    tokio::spawn(async move {
-                        tokio::time::sleep(wait).await;
-                        let _ = done.send(Done::Recheck { id, caused_by }).await;
-                    });
+                    world.recheck(id, Some(caused_by));
                 }
                 Done::Recheck { id, caused_by } => {
-                    world.read(&id, Some(caused_by)).await;
+                    world.read(&id, caused_by).await;
                 }
                 Done::Failed(error) => world.failed(error).await,
                 Done::Spent(calls) => {
@@ -1160,13 +1173,14 @@ impl World {
         if event.at.is_none() || event.at >= known.event_at {
             known.event_at = event.at.or(known.event_at);
             let mut reading = Reading::from_status(known.family, &event.context);
-            // What the device itself says right now is newer than an event, which can be seconds
-            // late: an "open" that arrives after the door closed must not open it again.
-            if !known.distrusted && self.heard_within(&event.id, self.timing.reach) {
-                reading.bolt = None;
-                reading.door_open = None;
-                reading.contact_open = None;
-                reading.leak = None;
+            // An event can be seconds late: an "open" that arrives after the device itself said
+            // it is closed must not open it again. The two clocks may differ, so when they
+            // disagree the cloud is asked, a moment later.
+            if !known.distrusted && self.heard_since(&event, &known) {
+                if contradicts(&reading, &known.reading) {
+                    self.recheck(event.id.clone(), known.commanded_lately());
+                }
+                unguard(&mut reading);
             }
             known.reading.merge(reading);
             self.readings_dirty = true;
@@ -1176,6 +1190,29 @@ impl World {
         }
         self.devices.insert(event.id.clone(), known);
         self.set_available(&event.id, true).await;
+    }
+
+    /// Whether the device said how it is, over Bluetooth, after what `event` tells of. For an
+    /// event with no time, whether it did just now.
+    fn heard_since(&self, event: &webhook::Event, known: &Known) -> bool {
+        let Some(at) = event.at else {
+            return self.heard_within(&event.id, self.timing.reach);
+        };
+        let age = self.now().saturating_mul(1_000).saturating_sub(at);
+        let happened = Instant::now().checked_sub(Duration::from_millis(age));
+        known
+            .advert_at
+            .is_some_and(|heard| happened.is_none_or(|happened| heard >= happened))
+    }
+
+    /// Reads a device from the cloud in a moment, when SwitchBot has heard of its change too.
+    fn recheck(&self, id: String, caused_by: Option<ContextId>) {
+        let done = self.done.clone();
+        let wait = self.timing.recheck;
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let _ = done.send(Done::Recheck { id, caused_by }).await;
+        });
     }
 
     /// Whether SwitchBot's events reach Irori, going by the last one: then a contact sensor says
@@ -1656,10 +1693,7 @@ impl World {
             call.reply(Err(ServiceError::unavailable(why)));
             return;
         }
-        let queue = match direct {
-            None => self.nearby.queue(id, known.family),
-            Some(_) => None,
-        };
+        let turns = self.nearby.queue(id, known.family);
         let cloud = self.cloud.clone();
         let done = self.done.clone();
         let id = id.to_owned();
@@ -1669,10 +1703,12 @@ impl World {
         tokio::spawn(async move {
             let mut why_not_direct = None;
             // Held to the end, so two commands to one device are carried out in order.
-            let mut _turn = None;
-            if let Some(queue) = queue {
-                match queue.take(started + LAST_START).await {
-                    Ok(turn) => _turn = Some(turn),
+            let mut turn_held = None;
+            if direct.is_none()
+                && let Some(turns) = &turns
+            {
+                match turns.take(started + LAST_START).await {
+                    Ok(turn) => turn_held = Some(turn),
                     Err(error) => {
                         call.reply(Err(error));
                         return;
@@ -1699,7 +1735,7 @@ impl World {
                     nearby::Outcome::TryCloud(why, turn) => {
                         tracing::info!("SwitchBot over Bluetooth: {why}; using the cloud instead");
                         why_not_direct = Some(why);
-                        _turn = Some(turn);
+                        turn_held = Some(turn);
                     }
                 }
             }
@@ -1721,7 +1757,7 @@ impl World {
             }
             for command in &commands {
                 let _ = done.send(Done::Spent(1)).await;
-                let mut sent = cloud.command(&id, command).await;
+                let mut sent = in_turn(cloud.command(&id, command), &turns, started, timing).await;
                 // 190 is SwitchBot's "something went wrong on our side": worth one more try.
                 if matches!(sent, Err(CloudError::Refused { code: 190, .. }))
                     && started.elapsed() < LAST_START
@@ -1729,7 +1765,7 @@ impl World {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     // The retry is a call too, counted against the day's allowance.
                     let _ = done.send(Done::Spent(1)).await;
-                    sent = cloud.command(&id, command).await;
+                    sent = in_turn(cloud.command(&id, command), &turns, started, timing).await;
                 }
                 if let Err(error) = sent {
                     let mut reply = refusal(&error);
@@ -1737,8 +1773,19 @@ impl World {
                         reply.message = format!("Bluetooth: {why}. Cloud: {}", reply.message);
                     }
                     call.reply(Err(reply));
-                    if matches!(error, CloudError::Unauthorized | CloudError::TooMany(_)) {
-                        let _ = done.send(Done::Failed(error)).await;
+                    match error {
+                        CloudError::Unauthorized | CloudError::TooMany(_) => {
+                            let _ = done.send(Done::Failed(error)).await;
+                        }
+                        // It may have been carried out all the same.
+                        CloudError::Unanswered => {
+                            // The next command needn't wait for this.
+                            drop(turn_held);
+                            tokio::time::sleep(timing.recheck).await;
+                            let caused_by = Some(caused_by);
+                            let _ = done.send(Done::Recheck { id, caused_by }).await;
+                        }
+                        _ => {}
                     }
                     return;
                 }
@@ -1871,6 +1918,30 @@ impl World {
         {
             self.readings_dirty = false;
         }
+    }
+}
+
+/// Waits for SwitchBot's answer to a command that keeps others to the same device waiting
+/// (`turns`): until the core answers for it, or, once it has had `timing.yields`, until another
+/// command could go over Bluetooth instead. With no internet, the device can still be reached.
+async fn in_turn(
+    sent: impl Future<Output = Result<(), CloudError>>,
+    turns: &Option<Arc<nearby::Turns>>,
+    started: Instant,
+    timing: Timing,
+) -> Result<(), CloudError> {
+    let Some(turns) = turns else {
+        return sent.await;
+    };
+    let wanted = async {
+        tokio::time::sleep(timing.yields).await;
+        turns.wanted_nearby().await;
+    };
+    tokio::select! {
+        biased;
+        sent = sent => sent,
+        () = wanted => Err(CloudError::Unanswered),
+        () = tokio::time::sleep_until(started + LAST_ANSWER) => Err(CloudError::Unanswered),
     }
 }
 

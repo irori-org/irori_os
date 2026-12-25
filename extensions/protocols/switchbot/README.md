@@ -123,8 +123,8 @@ SwitchBot cannot sign in.
   arrived in the last 24 hours. Other devices are still read as before.
 - **SwitchBot does not sign its events.** The address Irori registers ends with a 64-character
   secret, and Irori answers anything else as if there were nothing there.
-- **A device heard over Bluetooth in the last minute** is believed over an event about its lock, door
-  or leak, because an event can arrive late.
+- **An event can arrive late.** When the device said how its lock, door or leak is over Bluetooth after
+  the event happened, Irori believes the device. If the two disagree, it also asks the cloud.
 - **Turned off or removed**, the extension deletes its own address from the account, and no other.
 - Asking SwitchBot about the webhook takes about 4 calls a day.
 

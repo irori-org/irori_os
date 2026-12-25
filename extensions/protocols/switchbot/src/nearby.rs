@@ -26,6 +26,8 @@ const FOLLOW_FOR: Duration = Duration::from_secs(12);
 pub struct Turns {
     now: Arc<tokio::sync::Mutex<()>>,
     waiting: AtomicUsize,
+    /// How many of those waiting can go over Bluetooth.
+    nearby: AtomicUsize,
 }
 
 impl Turns {
@@ -39,6 +41,13 @@ impl Turns {
                 "The device is still carrying out an earlier command. Try again.",
             )
         })
+    }
+
+    /// Waits until a command that can go over Bluetooth is waiting for its turn.
+    pub async fn wanted_nearby(&self) {
+        while self.nearby.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 }
 
@@ -181,7 +190,10 @@ impl Direct {
             } else {
                 timing.connect_only
             };
-        let turn = match self.turns.take(send_by).await {
+        self.turns.nearby.fetch_add(1, Ordering::SeqCst);
+        let turn = self.turns.take(send_by).await;
+        self.turns.nearby.fetch_sub(1, Ordering::SeqCst);
+        let turn = match turn {
             Ok(turn) => turn,
             Err(error) => return Outcome::Failed(error),
         };

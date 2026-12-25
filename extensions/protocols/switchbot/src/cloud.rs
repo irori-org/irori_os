@@ -36,6 +36,8 @@ pub enum CloudError {
     Refused { code: i64, message: String },
     /// Couldn't reach SwitchBot, or it answered with an HTTP error.
     Unreachable(String),
+    /// Irori stopped waiting for the answer. SwitchBot may have done it.
+    Unanswered,
 }
 
 impl CloudError {
@@ -54,6 +56,10 @@ impl CloudError {
                 format!("SwitchBot rejected the request: {message} (code {code})")
             }
             CloudError::Unreachable(why) => format!("could not reach SwitchBot: {why}"),
+            CloudError::Unanswered => {
+                "SwitchBot did not answer in time. Check the device's state before you try again"
+                    .into()
+            }
         }
     }
 }

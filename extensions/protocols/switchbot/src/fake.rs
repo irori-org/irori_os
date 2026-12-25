@@ -62,6 +62,8 @@ pub struct State {
     pub commands: BTreeMap<String, Answer>,
     /// How long a status answer takes, so a test can be sure of what happens first.
     pub status_delay: std::time::Duration,
+    /// How long the answer to a command takes.
+    pub command_delay: std::time::Duration,
     /// The addresses the account sends its events to.
     pub webhooks: Vec<String>,
     /// What a question about them answers, when not the list.
@@ -116,6 +118,8 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
             let answer = answer(&mut state, &request);
             let delay = if request.path.ends_with("/status") {
                 state.status_delay
+            } else if request.path.ends_with("/commands") {
+                state.command_delay
             } else if request.path.contains("/webhook/") {
                 state.webhook_delay
             } else {
