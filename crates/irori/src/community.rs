@@ -149,17 +149,25 @@ impl Listed {
 
 /// Every listed extension, in the file's order.
 pub fn listed() -> Vec<Listed> {
-    let (entries, problems) = match std::env::var_os(LIST_FILE) {
+    read().0
+}
+
+fn read() -> (Vec<Listed>, Vec<String>) {
+    match std::env::var_os(LIST_FILE) {
         Some(path) => match std::fs::read_to_string(&path) {
             Ok(text) => parse(&text),
-            Err(e) => (Vec::new(), vec![format!("{}: {e}", path.display())]),
+            Err(e) => (Vec::new(), vec![e.to_string()]),
         },
         None => parse(LIST),
-    };
-    for problem in problems {
-        tracing::debug!("the list of extensions from other authors: {problem}");
     }
-    entries
+}
+
+/// Logs what is wrong with the list, once at start: whoever tries an entry has to be told why it
+/// is not shown.
+pub fn report() {
+    for problem in read().1 {
+        tracing::warn!("the list of extensions from other authors: {problem}");
+    }
 }
 
 pub fn listed_by_id(id: &ExtensionId) -> Option<Listed> {

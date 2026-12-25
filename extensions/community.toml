@@ -2,7 +2,7 @@
 # by a pull request that a maintainer reviews: CONTRIBUTING.md says what is checked, and
 # docs/specs/extensions.md §3.1 describes each field.
 #
-# The list is empty until permissions are enforced and packages are signed (ROADMAP C26).
+# The list does not accept entries yet (CONTRIBUTING.md).
 #
 # [[extension]]
 # id = "example"

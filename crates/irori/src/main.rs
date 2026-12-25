@@ -294,6 +294,7 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
             // extensions are trusted to limit what a regular user can do with their page: the
             // packages put there by an official install, not whatever has the same id.
             let installed = packages::packages_dir(&data);
+            community::report();
             core.trust_with_people_if(move |id| packages::is_official_install(&installed, id));
             core.use_config_dir(config.clone());
             core.use_local_url(cli_origin(address, tls));

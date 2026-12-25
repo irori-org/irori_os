@@ -581,7 +581,7 @@ fn card(
                     {(!entry.official).then(|| {
                         let whose = match &entry.author {
                             Some(author) => format!("by {author}"),
-                            None => "installed from an address".to_owned(),
+                            None => "not on the reviewed list".to_owned(),
                         };
                         view! { <span class="muted small ext-author">{whose}</span> }
                     })}
@@ -968,7 +968,7 @@ fn unplaced_unmodeled(id: &str) -> Option<String> {
 }
 
 /// What being on the list means, and what it does not.
-const REVIEW_NOTE: &str = "Irori's maintainers review the entry on the list, not the code. The \
+const REVIEW_NOTE: &str = "Irori's maintainers review the list's entries, not the code. The \
      access an extension declares is shown but not fully enforced, so install only extensions \
      whose author you trust.";
 
@@ -1007,12 +1007,13 @@ fn outdated(entry: &CatalogEntry) -> bool {
     if entry.official {
         return *installed != entry.version;
     }
-    let release = |version: &str| {
+    // A pre-release comes before its release. Two pre-releases of one release are not compared.
+    let place = |version: &str| {
         irori_types::Version::try_from(version.to_owned())
             .ok()
-            .map(|version| version.release())
+            .map(|version| (version.release(), version.pre_release().is_none()))
     };
-    entry.unavailable.is_none() && release(&entry.version) > release(installed)
+    entry.unavailable.is_none() && place(&entry.version) > place(installed)
 }
 
 /// The version to show for an extension: the one running, and the newer one when the catalog
@@ -1052,6 +1053,8 @@ mod tests {
         assert!(outdated(&entry(false, "0.3.0", "0.2.0")));
         assert!(!outdated(&entry(false, "0.2.0", "0.2.0")));
         assert!(!outdated(&entry(false, "0.2.0", "0.10.0")));
+        assert!(outdated(&entry(false, "0.3.0", "0.3.0-beta.1")));
+        assert!(!outdated(&entry(false, "0.3.0-beta.1", "0.3.0")));
         assert_eq!(version_words(&entry(false, "0.2.0", "0.10.0")), "0.10.0");
         // The package of an official one comes with this Irori, whichever way it differs.
         assert!(outdated(&entry(true, "0.2.0", "0.3.0")));

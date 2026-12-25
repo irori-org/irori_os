@@ -95,8 +95,8 @@ entry is added by a pull request and reviewed (CONTRIBUTING.md says what is chec
 page shows the list in a section of its own, "From other authors", and each card names the author.
 The list is built into the binary, so an entry reaches a home with the next release of Irori.
 
-**The list is empty until permissions are enforced and packages are signed (ROADMAP C26).** While
-it is empty, and no extension from another author is installed, the section is not shown.
+**The list is empty.** Whether it opens before permissions are enforced and packages are signed
+(ROADMAP C26) is not decided yet (#245). While it is empty, and no extension from another author is installed, the section is not shown.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
@@ -129,7 +129,8 @@ An extension installed from an address, or whose entry has been removed from the
 page in the same section for as long as it is installed, so it can be set up and uninstalled there.
 
 To try an entry before proposing it, start Irori with `IRORI_COMMUNITY_LIST=<file>`: it reads that
-file instead of the list it was built with.
+file instead of the list it was built with, and logs a warning at start for each entry that can't
+be used.
 
 ## 4. Example
 
