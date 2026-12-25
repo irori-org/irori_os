@@ -1,4 +1,5 @@
-//! The Extensions page: every official extension, install and uninstall.
+//! The Extensions page: every official extension and those installed by address, install and
+//! uninstall.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -314,6 +315,7 @@ pub fn Extensions() -> impl IntoView {
                             {entry.state.clone().map(|state| format!(" · {}", state.replace('_', " ")))}
                         </p>
                         <p>{entry.description.clone()}</p>
+                        {origin(&entry)}
                         {entry.full_access.then(|| view! {
                             <p class="ext-access">
                                 "Full access to this machine: it can download and run other "
@@ -428,6 +430,7 @@ pub fn Extensions() -> impl IntoView {
                         ". It can download and run other programs, the same as a terminal. "
                         {format!("{verb} it only if that is what you want.")}
                     </p>
+                    {origin(&entry)}
                     <div class="ext-actions">
                         <button
                             type="button"
@@ -536,6 +539,11 @@ fn card(
                     </span>
                 })}
                 {waiting_for.map(|why| view! { <span class="muted small">{why}</span> })}
+                {(!entry.official).then(|| view! {
+                    <span class="chip quiet" title="Installed by address, not from the official list">
+                        "not official"
+                    </span>
+                })}
                 {full_access.then(|| view! { <span class="chip quiet ext-full">"full access"</span> })}
                 {(!entry.network.is_empty()).then(|| view! {
                     <span class="chip quiet" title=format!("Connects to {}", entry.network.join(", "))>
@@ -663,6 +671,33 @@ fn card(
     }
 }
 
+/// Who wrote an extension, its licence and where its source is. A line the author left out says
+/// "not given" and stays: that it's missing is worth knowing.
+fn origin(entry: &CatalogEntry) -> impl IntoView + use<> {
+    let given = |value: &Option<String>| match value {
+        Some(value) => view! { <span>{value.clone()}</span> }.into_any(),
+        None => view! { <span class="muted">"not given"</span> }.into_any(),
+    };
+    // The core takes only an https address. Checked again, because this becomes a link.
+    let source = match entry.source.clone() {
+        Some(source) if source.starts_with("https://") => view! {
+            <a href=source.clone() target="_blank" rel="noopener noreferrer">{source.clone()}</a>
+        }
+        .into_any(),
+        other => given(&other),
+    };
+    view! {
+        <dl class="facts ext-origin">
+            <dt>"Author"</dt>
+            <dd>{given(&entry.author)}</dd>
+            <dt>"Licence"</dt>
+            <dd>{given(&entry.license)}</dd>
+            <dt>"Source"</dt>
+            <dd>{source}</dd>
+        </dl>
+    }
+}
+
 /// Where the browser keeps which troubles have been cleared.
 const CLEARED_KEY: &str = "irori.extensions.cleared";
 
@@ -702,6 +737,7 @@ fn category_label(category: &str) -> String {
         "protocol" => "Protocol".into(),
         "demo" => "Demo".into(),
         "automation" => "Automation".into(),
+        "app" => "App".into(),
         other => other.into(),
     }
 }

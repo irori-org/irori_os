@@ -114,6 +114,38 @@ pub struct HeldDevice {
     pub provides: BTreeMap<String, usize>,
 }
 
+/// Who wrote an extension, under what licence, and where its source is. `None`: not given.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Origin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// What the package at an address says about itself (`POST /api/extensions/inspect`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InspectedPackage {
+    pub id: ExtensionId,
+    pub name: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(flatten)]
+    pub origin: Origin,
+    #[serde(default)]
+    pub full_access: bool,
+    /// Whether it makes Irori reachable from the internet.
+    #[serde(default)]
+    pub expose: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network: Vec<String>,
+    /// Given back with the install, so another package isn't installed in its place.
+    pub sha256: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogEntry {
     pub id: ExtensionId,
@@ -122,6 +154,9 @@ pub struct CatalogEntry {
     pub description: String,
     pub version: String,
     pub official: bool,
+    /// Who wrote it, under what licence, and where its source is: its author's own words.
+    #[serde(flatten)]
+    pub origin: Origin,
     #[serde(default)]
     pub full_access: bool,
     pub installed: bool,

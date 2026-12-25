@@ -35,6 +35,7 @@ mod assistant;
 mod auth;
 mod backups;
 mod bridged_history;
+mod by_address;
 mod client;
 pub(crate) mod dashboards;
 mod handover;
@@ -303,7 +304,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/catalog", get(catalog))
         .route("/api/extensions/{id}/install", post(install_official))
-        .route("/api/extensions/install", post(install_url))
+        .route("/api/extensions/install", post(by_address::install))
+        .route("/api/extensions/inspect", post(by_address::inspect))
         .route("/api/extensions/{id}", axum::routing::delete(uninstall))
         .route("/api/helpers", get(list_helpers))
         .route("/api/helpers/{table}", post(add_helper))
@@ -2807,7 +2809,86 @@ async fn give_secret(
     }
 }
 
-/// Official catalog plus whether each one is installed in this instance.
+/// What the page lists of one extension that doesn't depend on whether it's running.
+struct Listed {
+    id: ExtensionId,
+    name: String,
+    category: String,
+    description: String,
+    version: String,
+    official: bool,
+    full_access: bool,
+    network: Vec<String>,
+    origin: crate::packages::Origin,
+}
+
+/// Every official extension, then the ones installed by their address.
+fn listed(
+    packages: &std::path::Path,
+    running: &std::collections::BTreeMap<ExtensionId, ExtensionOverview>,
+) -> Vec<Listed> {
+    let official = crate::packages::official();
+    let origin = crate::packages::official_origin();
+    let by_address: Vec<Listed> = running
+        .keys()
+        .filter(|id| !official.iter().any(|item| &item.id == *id))
+        // One built into Irori has no package, and isn't listed.
+        .filter_map(|id| crate::packages::manifest_by_address(packages, id))
+        .map(|manifest| {
+            let info = &manifest.extension;
+            Listed {
+                id: info.id.clone(),
+                name: info.name.to_string(),
+                category: if manifest.is_engine() {
+                    "automation"
+                } else if manifest.protocol_id().is_some() {
+                    "protocol"
+                } else {
+                    "app"
+                }
+                .into(),
+                description: info
+                    .description
+                    .as_ref()
+                    .map_or_else(String::new, ToString::to_string),
+                version: info.version.to_string(),
+                official: false,
+                full_access: manifest.permissions.full_access(),
+                network: manifest
+                    .permissions
+                    .network
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                origin: info.into(),
+            }
+        })
+        .collect();
+    official
+        .into_iter()
+        .map(|item| Listed {
+            // A package installed by its address can call itself by an official id. It speaks
+            // for itself: the catalog's author didn't write it.
+            origin: running
+                .contains_key(&item.id)
+                .then(|| crate::packages::manifest_by_address(packages, &item.id))
+                .flatten()
+                .map_or_else(|| origin.clone(), |manifest| (&manifest.extension).into()),
+            id: item.id,
+            name: item.name.to_string(),
+            category: item.category,
+            description: item.description,
+            version: item.version.to_string(),
+            official: true,
+            full_access: item.full_access,
+            network: item.network,
+        })
+        .chain(by_address)
+        .collect()
+}
+
+/// Official catalog plus whether each one is installed in this instance, and what was installed
+/// by its address.
 async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
     let running = state.0.core.extensions();
     let work = state.0.host.work();
@@ -2823,7 +2904,7 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
     }
     let secrets = state.0.config.secrets_set().await;
     Json(
-        crate::packages::official()
+        listed(state.0.host.packages_dir(), &running)
             .into_iter()
             .map(|item| {
                 let overview = running.get(&item.id);
@@ -2861,11 +2942,12 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
                     .unwrap_or_default();
                 CatalogEntry {
                     id: item.id,
-                    name: item.name.to_string(),
+                    name: item.name,
                     category: item.category,
                     description: item.description,
-                    version: item.version.to_string(),
-                    official: true,
+                    version: item.version,
+                    official: item.official,
+                    origin: item.origin,
                     full_access: item.full_access,
                     network: item.network,
                     installed: overview.is_some(),
@@ -2922,7 +3004,10 @@ struct CatalogEntry {
     category: String,
     description: String,
     version: String,
+    /// Whether it's in the catalog. One that isn't was installed by its address.
     official: bool,
+    #[serde(flatten)]
+    origin: crate::packages::Origin,
     /// `host_shell`, or a `host_fs` path outside Irori's own folders. The page says "full
     /// access to this machine" and install is refused until that is approved.
     full_access: bool,
@@ -3106,16 +3191,6 @@ pub(crate) async fn place_official(
     })
 }
 
-#[derive(Debug, Deserialize)]
-struct InstallUrl {
-    url: String,
-    /// Same acknowledgement as an official install, and for one that makes Irori reachable from
-    /// the internet as well. A tarball's manifest isn't known until it
-    /// has been downloaded, so this is checked after that, against the manifest itself.
-    #[serde(default)]
-    approve_full_access: bool,
-}
-
 fn full_access_refusal(id: &ExtensionId) -> String {
     format!("`{id}` has full access to this machine. Install it only by approving that.")
 }
@@ -3131,11 +3206,8 @@ pub(crate) fn unapproved_full_access(
     expected: Option<&ExtensionId>,
     approved: bool,
 ) -> Result<ExtensionId, (StatusCode, String)> {
-    let path = dir.join("irori-extension.toml");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("{}: {e}", path.display())))?;
     let manifest =
-        irori_protocol::parse_manifest(&text).map_err(|why| (StatusCode::BAD_REQUEST, why))?;
+        crate::packages::read_manifest(dir).map_err(|why| (StatusCode::BAD_REQUEST, why))?;
     if let Some(expected) = expected
         && &manifest.extension.id != expected
     {
@@ -3167,57 +3239,6 @@ pub(crate) fn unapproved_full_access(
     } else {
         Ok(manifest.extension.id)
     }
-}
-
-async fn install_url(State(state): State<AppState>, Json(body): Json<InstallUrl>) -> Response {
-    let url = body.url.trim();
-    if url.is_empty() {
-        return refused(StatusCode::BAD_REQUEST, "url is empty".into());
-    }
-    // `curl` understands every scheme it was built with, so one gate here keeps the endpoint
-    // from acting as a proxy for file:/ftp:/gopher: or anything else a hostile URL could reach.
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return refused(
-            StatusCode::BAD_REQUEST,
-            "only http:// and https:// URLs are allowed".into(),
-        );
-    }
-    let host = state.0.host.clone();
-    let url = url.to_owned();
-    // In a task of its own, so a page that closes mid-download doesn't leave the download
-    // behind. Its id isn't known until the package is in, so it's claimed only from then on.
-    tokio::spawn(async move {
-        let dest = match host.new_stage() {
-            Ok(dest) => dest,
-            Err(why) => return refused(StatusCode::INTERNAL_SERVER_ERROR, why),
-        };
-        let placed = async {
-            tokio::task::spawn_blocking({
-                let dest = dest.clone();
-                move || crate::packages::install_url(&url, &dest)
-            })
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()))
-            .map_err(|why| refused(StatusCode::BAD_GATEWAY, why))?;
-            let id = unapproved_full_access(&dest, None, body.approve_full_access)
-                .map_err(|(status, why)| refused(status, why))?;
-            let _claim = host
-                .claim(&id, irori_core::PackageWork::Installing)
-                .map_err(|underway| refused_underway(&underway))?;
-            host.install_package(dest.clone())
-                .map_err(|why| refused(StatusCode::BAD_REQUEST, why))
-        }
-        .await;
-        match placed {
-            Ok(_) => StatusCode::NO_CONTENT.into_response(),
-            Err(refusal) => {
-                let _ = std::fs::remove_dir_all(&dest);
-                refusal
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 /// Uninstalls an extension, and removes every device it brought in with it: installing it again
@@ -5299,6 +5320,11 @@ mod tests {
             "not installed, and still has its icon: {catalog}"
         );
         assert_eq!(mqtt["full_access"], false, "{catalog}");
+        assert_eq!(mqtt["license"], "Apache-2.0", "{catalog}");
+        assert!(
+            mqtt["author"].is_string() && mqtt["source"].is_string(),
+            "said before it is installed: {catalog}"
+        );
         let zigbee = entries
             .iter()
             .find(|e| e["id"] == "zigbee")
@@ -5478,6 +5504,164 @@ mod tests {
             assert_eq!(refused.1.contains("full access"), also, "{}", refused.1);
             assert!(unapproved_full_access(dir.path(), None, true).is_ok());
         }
+    }
+
+    // --- Installing by address --------------------------------------------------------------
+
+    const LAMP_PACKAGE: &str = r#"
+        [extension]
+        id = "lamp"
+        name = "Lamp"
+        version = "0.2.0"
+        irori = ">=0.0.0"
+        author = "Sam Example"
+        license = "MIT OR Apache-2.0"
+
+        [[contributes.app]]
+        label = "Lamp"
+        entry = "app/index.html"
+    "#;
+
+    /// Packs `manifest` as an extension package at `to`.
+    fn pack(manifest: &str, to: &std::path::Path) -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("irori-extension.toml"), manifest)?;
+        std::fs::create_dir(dir.path().join("app"))?;
+        std::fs::write(dir.path().join("app/index.html"), "<p>Lamp</p>")?;
+        let packed = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(to)
+            .arg("-C")
+            .arg(dir.path())
+            .args(["irori-extension.toml", "app"])
+            .status()?;
+        anyhow::ensure!(packed.success(), "tar failed");
+        Ok(())
+    }
+
+    /// Serves `file` on this machine, read again for each request.
+    async fn serve(file: std::path::PathBuf) -> anyhow::Result<String> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/lamp.tar.gz", listener.local_addr()?);
+        let app = axum::Router::new().route(
+            "/lamp.tar.gz",
+            axum::routing::get(move || async move { std::fs::read(file).unwrap_or_default() }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        Ok(url)
+    }
+
+    /// What a person is shown is the manifest's own words, a field its author left out stays
+    /// out, and nothing is installed by looking. The install that follows is of that package or
+    /// of none, and the extension is then in the catalog, as one that isn't official.
+    #[tokio::test]
+    async fn a_package_is_shown_before_it_is_installed_and_is_the_one_installed()
+    -> anyhow::Result<()> {
+        let files = tempfile::tempdir()?;
+        let package = files.path().join("lamp.tar.gz");
+        pack(LAMP_PACKAGE, &package)?;
+        let url = serve(package.clone()).await?;
+        let server = Server::new(core())?;
+        let home = tempfile::tempdir()?;
+        let host = irori_core::ExtensionHost::start_with_packages(
+            &server.core,
+            Vec::new(),
+            irori_core::Timing::default(),
+            home.path().to_owned(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let app = server.app_with(host.clone())?;
+        let ask = |method: &str, path: &str, body: serde_json::Value| {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()));
+            let app = app.clone();
+            async move {
+                let res = app.oneshot(request?).await?;
+                let status = res.status();
+                let bytes = res.into_body().collect().await?.to_bytes();
+                anyhow::Ok((
+                    status,
+                    serde_json::from_slice::<serde_json::Value>(&bytes)
+                        .unwrap_or(serde_json::Value::Null),
+                ))
+            }
+        };
+
+        let (status, shown) = ask(
+            "POST",
+            "/api/extensions/inspect",
+            serde_json::json!({ "url": url }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{shown}");
+        assert_eq!(shown["id"], "lamp");
+        assert_eq!(shown["author"], "Sam Example");
+        assert_eq!(shown["license"], "MIT OR Apache-2.0");
+        assert!(shown.get("source").is_none(), "{shown}");
+        assert_eq!(shown["full_access"], false);
+        let listed = |catalog: &serde_json::Value| {
+            catalog
+                .as_array()
+                .and_then(|all| all.iter().find(|entry| entry["id"] == "lamp").cloned())
+        };
+        let (_, catalog) = ask("GET", "/api/catalog", serde_json::json!({})).await?;
+        assert_eq!(listed(&catalog), None, "looking installs nothing");
+
+        // Somebody replaces the package between the look and the yes.
+        let install = serde_json::json!({ "url": url, "sha256": shown["sha256"] });
+        pack(
+            &LAMP_PACKAGE.replace("Sam Example", "Somebody Else"),
+            &package,
+        )?;
+        let (status, refusal) = ask("POST", "/api/extensions/install", install.clone()).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+        assert!(
+            refusal["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("has changed")),
+            "{refusal}"
+        );
+
+        let (_, shown) = ask(
+            "POST",
+            "/api/extensions/inspect",
+            serde_json::json!({ "url": url }),
+        )
+        .await?;
+        let (status, refusal) = ask(
+            "POST",
+            "/api/extensions/install",
+            serde_json::json!({ "url": url, "sha256": shown["sha256"] }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{refusal}");
+        let (_, catalog) = ask("GET", "/api/catalog", serde_json::json!({})).await?;
+        let lamp = listed(&catalog).expect("an installed extension is listed");
+        assert_eq!(lamp["official"], false, "{lamp}");
+        assert_eq!(lamp["installed"], true, "{lamp}");
+        assert_eq!(lamp["author"], "Somebody Else", "{lamp}");
+        assert!(lamp.get("source").is_none(), "{lamp}");
+        host.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_a_web_address_is_looked_at() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        for url in ["", "file:///etc/passwd"] {
+            let (status, why) = server
+                .json(
+                    "POST",
+                    "/api/extensions/inspect",
+                    serde_json::json!({ "url": url }),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{url}: {why}");
+        }
+        Ok(())
     }
 
     // --- Rooms and names ------------------------------------------------------------------
@@ -16310,6 +16494,7 @@ mod tests {
         ("GET", "/api/catalog", Whole),
         ("POST", "/api/extensions/{id}/install", Run),
         ("POST", "/api/extensions/install", Run),
+        ("POST", "/api/extensions/inspect", Run),
         ("DELETE", "/api/extensions/{id}", Run),
         ("GET", "/api/helpers", Run),
         ("POST", "/api/helpers/{table}", Run),

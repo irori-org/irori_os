@@ -463,6 +463,17 @@
       "description": "The `[extension]` table.",
       "type": "object",
       "properties": {
+        "author": {
+          "description": "Who wrote it, in the author's own words: a person, a group or a company. Shown as given,\nnot checked, like `license` and `source`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "config_schema": {
           "description": "JSON Schema for the extension's settings, relative to the package root. External\nextensions only: a built-in extension's schema comes from its Rust config type.",
           "anyOf": [
@@ -513,8 +524,30 @@
           "description": "Which versions of Irori it works with, e.g. `>=0.1.0, <0.2.0`.",
           "$ref": "#/$defs/CoreRequirement"
         },
+        "license": {
+          "description": "The licence it is under, as an SPDX expression, e.g. `Apache-2.0`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LicenseExpression"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "name": {
           "$ref": "#/$defs/Name"
+        },
+        "source": {
+          "description": "The address of the repository its source code is in.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceUrl"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "version": {
           "$ref": "#/$defs/Version"
@@ -558,6 +591,12 @@
           "const": "cloud_polling"
         }
       ]
+    },
+    "LicenseExpression": {
+      "description": "A licence as an SPDX expression, e.g. `Apache-2.0` or `MIT OR Apache-2.0`. A licence that is not on SPDX's list is `LicenseRef-<name>`. At most 255 characters.",
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^\\(*(DocumentRef-[A-Za-z0-9.-]+:LicenseRef-[A-Za-z0-9.-]+|[A-Za-z0-9][A-Za-z0-9.-]*\\+?)( WITH [A-Za-z0-9][A-Za-z0-9.-]*)?\\)*( (AND|OR) \\(*(DocumentRef-[A-Za-z0-9.-]+:LicenseRef-[A-Za-z0-9.-]+|[A-Za-z0-9][A-Za-z0-9.-]*\\+?)( WITH [A-Za-z0-9][A-Za-z0-9.-]*)?\\)*)*$"
     },
     "Name": {
       "description": "A human-readable name. 1-100 characters, no leading or trailing whitespace.",
@@ -799,6 +838,12 @@
       "type": "string",
       "maxLength": 255,
       "pattern": "^/dev(/[A-Za-z0-9_][A-Za-z0-9._-]*)+$"
+    },
+    "SourceUrl": {
+      "description": "The https address of a source code repository, e.g. `https://github.com/someone/irori-lamp`. At most 255 characters.",
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~:/?#@!$&'()*+,;=%-]*)?$"
     },
     "Version": {
       "description": "Semantic version MAJOR.MINOR.PATCH with an optional -pre-release, e.g. 1.4.0 or 0.3.0-beta.1. No build metadata. At most 64 characters.",

@@ -12,8 +12,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use irori_types::{ExtensionId, Name, Version};
+use irori_types::{ExtensionId, LicenseExpression, Name, SourceUrl, Version};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 const CATALOG: &str = include_str!("../../../extensions/official.toml");
 const GITHUB_REPO: &str = "nicosandller/irori_os";
@@ -50,13 +51,47 @@ pub struct Official {
 
 #[derive(Debug, Deserialize)]
 struct CatalogFile {
+    #[serde(flatten)]
+    origin: Origin,
     extension: Vec<Official>,
+}
+
+/// Who wrote an extension, under what licence, and where its source is: what its author says
+/// about it, not checked (`docs/specs/extensions.md` §5). `None` is shown as "not given".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Name>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<LicenseExpression>,
+    /// `repository` in the catalog file, where `source` is an extension's folder in this repo.
+    #[serde(default, alias = "repository", skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceUrl>,
+}
+
+impl From<&irori_types::ExtensionInfo> for Origin {
+    fn from(info: &irori_types::ExtensionInfo) -> Self {
+        Self {
+            author: info.author.clone(),
+            license: info.license.clone(),
+            source: info.source.clone(),
+        }
+    }
+}
+
+fn catalog_file() -> CatalogFile {
+    toml::from_str(CATALOG).expect("extensions/official.toml is valid")
+}
+
+/// What every official extension says about itself. Kept in step with the manifests by
+/// `the_catalog_has_the_origin_each_manifest_declares`.
+pub fn official_origin() -> Origin {
+    catalog_file().origin
 }
 
 /// Every official extension, in catalog order.
 pub fn official() -> Vec<Official> {
-    let file: CatalogFile = toml::from_str(CATALOG).expect("extensions/official.toml is valid");
-    file.extension
+    catalog_file().extension
 }
 
 pub fn official_by_id(id: &ExtensionId) -> Option<Official> {
@@ -114,6 +149,25 @@ pub fn is_official_install(packages: &Path, id: &ExtensionId) -> bool {
         .get_or_init(|| official().into_iter().map(|item| item.id).collect())
         .contains(id)
         && packages.join(id.as_str()).join(OFFICIAL_MARK).is_file()
+}
+
+/// The manifest of the package installed as `id`, when it's one that didn't come from the
+/// catalog: installed by its address, whatever it calls itself.
+pub fn manifest_by_address(
+    packages: &Path,
+    id: &ExtensionId,
+) -> Option<irori_types::ExtensionManifest> {
+    if is_official_install(packages, id) {
+        return None;
+    }
+    read_manifest(&packages.join(id.as_str())).ok()
+}
+
+/// The manifest of the package in `dir`.
+pub fn read_manifest(dir: &Path) -> Result<irori_types::ExtensionManifest, String> {
+    let path = dir.join("irori-extension.toml");
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    irori_protocol::parse_manifest(&text)
 }
 
 /// Install an official extension into `dest` (`packages_dir/<id>`), and mark it the catalog's.
@@ -201,7 +255,10 @@ fn command_runs(cmd: &str) -> bool {
 /// The archive comes from an untrusted source, so tar is used only to read: every member name
 /// is checked to stay inside `dest`, and each regular file's bytes are written by us, so a
 /// `..` member or a symlink inside the archive can never land outside `dest`.
-pub fn install_url(url: &str, dest: &Path) -> Result<(), String> {
+///
+/// Answers with the archive's SHA-256, in hex: how an install can tell that what it fetched is
+/// the package a person was shown.
+pub fn install_url(url: &str, dest: &Path) -> Result<String, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("only http:// and https:// URLs are allowed".into());
     }
@@ -225,9 +282,33 @@ pub fn install_url(url: &str, dest: &Path) -> Result<(), String> {
             url,
         ],
     )?;
+    let digest = sha256(&archive).map_err(|e| format!("could not read the download: {e}"))?;
     install_archive(&archive, dest)?;
     let _ = fs::remove_file(&archive);
-    Ok(())
+    Ok(digest)
+}
+
+fn sha256(path: &Path) -> std::io::Result<String> {
+    use std::fmt::Write as _;
+    use std::io::Read as _;
+
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        }))
 }
 
 /// Reads every member of `archive` and writes each regular file under `dest`, refusing names
@@ -436,7 +517,7 @@ fn page_dir(source: &Path) -> Result<Option<irori_types::PackagePath>, String> {
 /// out.
 fn download_github(item: &Official, dest: &Path, hint: &str) -> Result<(), String> {
     let url = release_asset_url_for(item);
-    install_url(&url, dest).map_err(|e| {
+    install_url(&url, dest).map(|_| ()).map_err(|e| {
         format!(
             "could not download {url}: {e}. {hint}; \
              a Pi image should ship packages under /usr/share/irori/extensions."
@@ -616,6 +697,20 @@ mod tests {
                 .map(ToString::to_string)
                 .collect();
             assert_eq!(item.network, network, "{}'s internet hosts", item.id);
+        }
+    }
+
+    /// The page shows the catalog's words for an extension that isn't installed, and a package
+    /// carries its own: they are the same three.
+    #[test]
+    fn the_catalog_has_the_origin_each_manifest_declares() {
+        let origin = official_origin();
+        assert!(
+            origin.author.is_some() && origin.license.is_some() && origin.source.is_some(),
+            "{origin:?}"
+        );
+        for (item, manifest) in manifests() {
+            assert_eq!(Origin::from(&manifest.extension), origin, "{}", item.id);
         }
     }
 

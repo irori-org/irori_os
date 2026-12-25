@@ -1,6 +1,6 @@
 //! Extensions, including the uninstall menu, and the built-in toggles.
 
-use irori_client::{CatalogEntry, Client, Home};
+use irori_client::{CatalogEntry, Client, Home, InspectedPackage, Origin};
 use serde_json::{Map, Value, json};
 
 use super::args::{ExtensionsCmd, HelperKind, HelperSettings, HelpersCmd, Remote, ToggleCmd};
@@ -37,7 +37,10 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
                 .map_err(err)?;
             let entry = find(&catalog, &id)?;
             output::show(link.json, entry, || {
-                print_catalog(std::slice::from_ref(entry))
+                print_catalog(std::slice::from_ref(entry));
+                for line in origin_lines(&entry.origin) {
+                    println!("{line}");
+                }
             })
         }
         ExtensionsCmd::Install {
@@ -80,7 +83,7 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
         ExtensionsCmd::InstallUrl {
             url,
             approve_full_access,
-        } => install_url(&link.client, &url, approve_full_access, link.json).await,
+        } => install_url(&link.client, &url, approve_full_access, link.yes, link.json).await,
         ExtensionsCmd::Uninstall { id } => uninstall(&link.client, id, link.json, link.yes).await,
         ExtensionsCmd::Settings { id, file } => {
             let text = std::fs::read_to_string(&file)
@@ -254,6 +257,41 @@ fn print_catalog(catalog: &[CatalogEntry]) {
     }
 }
 
+/// Who wrote it, its licence and where its source is, a line each. What the author left out is
+/// said to be missing, not left out in turn.
+fn origin_lines(origin: &Origin) -> [String; 3] {
+    let given = |value: &Option<String>| value.clone().unwrap_or_else(|| "not given".to_owned());
+    [
+        format!("Author: {}", given(&origin.author)),
+        format!("Licence: {}", given(&origin.license)),
+        format!("Source: {}", given(&origin.source)),
+    ]
+}
+
+/// What a person reads before installing a package by its address.
+fn package_lines(package: &InspectedPackage) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{} {} (`{}`)",
+        package.name, package.version, package.id
+    )];
+    lines.extend(package.description.clone());
+    lines.extend(origin_lines(&package.origin));
+    lines.push(
+        "The author, licence and source are the package's own words. Irori does not check them."
+            .into(),
+    );
+    if !package.network.is_empty() {
+        lines.push(format!("Connects to: {}", package.network.join(", ")));
+    }
+    if package.full_access {
+        lines.push(format!("It {FULL_ACCESS}"));
+    }
+    if package.expose {
+        lines.push("It makes Irori reachable from the internet.".to_owned());
+    }
+    lines
+}
+
 /// `Ok(true)` sends the install. `Ok(false)` means ask on a terminal. A non-interactive
 /// full-access install without the flag is an error, `--json` included.
 pub fn full_access_gate(full_access: bool, flag: bool, interactive: bool) -> Result<bool, String> {
@@ -285,53 +323,60 @@ async fn approve(
     }
 }
 
-async fn install_url(client: &Client, url: &str, flag: bool, json: bool) -> Result<(), String> {
-    // What the package asks for isn't known until Irori has downloaded it, so an approval
-    // given ahead of time is told what it approves, as the catalog install is.
-    if flag {
-        eprintln!("If this package asks for it, it {FULL_ACCESS}");
-        eprintln!("If this package asks for it, it makes Irori reachable from the internet.");
+/// Shows what the package says about itself, asks, and installs that package.
+///
+/// One that has full access, or makes Irori reachable from the internet, needs a yes to that:
+/// on a terminal, or as the flag. For any other, a script isn't asked, as before.
+async fn install_url(
+    client: &Client,
+    url: &str,
+    flag: bool,
+    yes: bool,
+    json: bool,
+) -> Result<(), String> {
+    let package: InspectedPackage = client
+        .post_slow("/api/extensions/inspect", &json!({ "url": url }))
+        .await
+        .map_err(|error| match error.status {
+            // An Irori from before 1.10.0 has no such route.
+            Some(404 | 405) => "that Irori is older than this command: update it to 1.10.0 \
+                 or later, or run the `irori` that came with it"
+                .to_owned(),
+            _ => err(error),
+        })?;
+    for line in package_lines(&package) {
+        eprintln!("{line}");
     }
-    let body = json!({ "url": url, "approve_full_access": flag });
-    match client
+    let interactive = !json && std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let asks_for_more = package.full_access || package.expose;
+    let install = if flag || (!asks_for_more && (yes || !interactive)) {
+        true
+    } else if interactive {
+        prompt::confirm("Install it?", false, false)?
+    } else {
+        return Err(format!(
+            "`{}` was not installed: what it asks for needs approval. \
+             Re-run with --approve-full-access.",
+            package.id
+        ));
+    };
+    if !install {
+        return output::done(json, "did not install it");
+    }
+    let body = json!({
+        "url": url,
+        "approve_full_access": asks_for_more,
+        "sha256": package.sha256,
+    });
+    client
         .empty_slow(
             reqwest::Method::POST,
             "/api/extensions/install",
             Some(&body),
         )
         .await
-    {
-        Ok(()) => output::done(json, "installed the package"),
-        Err(error)
-            if error.status == Some(409)
-                && error.message.contains("by approving that")
-                && !flag =>
-        {
-            // Irori's own words: they say which of the two the package asks for, or both.
-            let interactive = !json && std::io::IsTerminal::is_terminal(&std::io::stdin());
-            if !interactive {
-                return Err(format!(
-                    "{} Re-run with --approve-full-access.",
-                    error.message
-                ));
-            }
-            eprintln!("{}", error.message);
-            if !prompt::confirm("Install anyway?", false, false)? {
-                return output::done(json, "did not install it");
-            }
-            let body = json!({ "url": url, "approve_full_access": true });
-            client
-                .empty_slow(
-                    reqwest::Method::POST,
-                    "/api/extensions/install",
-                    Some(&body),
-                )
-                .await
-                .map_err(err)?;
-            output::done(json, "installed the package")
-        }
-        Err(error) => Err(err(error)),
-    }
+        .map_err(err)?;
+    output::done(json, &format!("installed {}", package.id))
 }
 
 async fn uninstall(
@@ -625,6 +670,25 @@ pub async fn helpers(remote: &Remote, cmd: HelpersCmd) -> Result<(), String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_package_by_address_says_what_its_author_left_out() {
+        let mut package: InspectedPackage = serde_json::from_value(json!({
+            "id": "lamp", "name": "Lamp", "version": "0.2.0", "author": "Sam Example",
+            "full_access": false, "expose": false, "sha256": "00",
+        }))
+        .unwrap();
+        let said = package_lines(&package).join("\n");
+        assert!(said.contains("Author: Sam Example"), "{said}");
+        assert!(said.contains("Licence: not given"), "{said}");
+        assert!(said.contains("Source: not given"), "{said}");
+        assert!(!said.contains("full access"), "{said}");
+        package.full_access = true;
+        package.expose = true;
+        let said = package_lines(&package).join("\n");
+        assert!(said.contains("full access to this machine"), "{said}");
+        assert!(said.contains("reachable from the internet"), "{said}");
+    }
 
     #[test]
     fn json_without_the_flag_refuses_full_access() {

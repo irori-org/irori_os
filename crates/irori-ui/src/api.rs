@@ -1154,7 +1154,16 @@ pub struct CatalogEntry {
     pub category: String,
     pub description: String,
     pub version: String,
+    /// Whether it's in the catalog. One that isn't was installed by its address.
     pub official: bool,
+    /// Who wrote it, its licence (an SPDX expression) and the https address of its source: its
+    /// author's own words. The core checks their form and leaves out what isn't given.
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
     /// The extension can do anything on the machine. The card says so, and Install asks
     /// before it proceeds.
     #[serde(default)]
