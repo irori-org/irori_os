@@ -128,6 +128,8 @@ async fn world_keeping(settings: Settings, store: Store) -> Running {
                 host::Op::SuggestLayout(layout) => log.layout = Some(layout),
                 host::Op::SetNetworks(_)
                 | host::Op::SetActionOpen(_, _)
+                | host::Op::Ask(..)
+                | host::Op::Place(..)
                 | host::Op::SetAvailableActions(_) => {}
                 host::Op::Load(key, reply) => {
                     let _ = reply.send(Ok(store.lock().expect("store").get(&key).cloned()));
@@ -229,7 +231,7 @@ impl Running {
         let ended = tokio::time::timeout(Duration::from_secs(5), self.drive)
             .await
             .expect("stopped in time")
-            .expect("didn't panic");
+            .expect("did not panic");
         assert!(ended.is_ok(), "{ended:?}");
     }
 }
@@ -641,13 +643,13 @@ async fn a_refused_token_says_so_and_commands_meanwhile_are_unavailable() {
     let world = world_with(settings).await;
     world
         .until("health saying so", |log| match log.health.last() {
-            Some(Health::Degraded(why)) if why.contains("refused the access token") => Some(()),
+            Some(Health::Degraded(why)) if why.contains("rejected the access token") => Some(()),
             _ => None,
         })
         .await;
     let answer = world.ask("e-light", Service::LightTurnOff, 5).await;
     assert!(
-        matches!(answer, Err(ref e) if e.message.contains("isn't connected")),
+        matches!(answer, Err(ref e) if e.message.contains("is not connected")),
         "{answer:?}"
     );
     assert!(fake.calls().is_empty());
@@ -932,6 +934,207 @@ async fn a_picture_comes_over_the_same_checked_connection() {
 }
 
 impl Running {
+    /// Asks for an entity's history from before Irori, as the core does.
+    async fn past(
+        &self,
+        entity: &str,
+        hours: i64,
+        hourly: bool,
+    ) -> Result<irori_protocol::Past, String> {
+        let until = irori_types::Timestamp::from_jiff(jiff::Timestamp::now());
+        let since = irori_types::Timestamp::from_jiff(
+            until.as_jiff() - jiff::SignedDuration::from_hours(hours),
+        );
+        self.past_between(entity, since, until, hourly).await
+    }
+
+    async fn past_between(
+        &self,
+        entity: &str,
+        since: irori_types::Timestamp,
+        until: irori_types::Timestamp,
+        hourly: bool,
+    ) -> Result<irori_protocol::Past, String> {
+        let (incoming, answer) = host::incoming_history(irori_protocol::PastAsk {
+            unique_id: UniqueId::try_from(entity).expect("an id"),
+            since,
+            until,
+            hourly,
+        });
+        self._actions.send(incoming).await.expect("running");
+        tokio::time::timeout(Duration::from_secs(5), answer)
+            .await
+            .expect("an answer in time")
+            .expect("an answer")
+    }
+}
+
+#[tokio::test]
+async fn history_from_before_irori_is_read_only_when_asked() {
+    let fake = FakeHa::start(home()).await.expect("a fake");
+    let mut world = world(&fake).await;
+    world.running().await;
+    world.report("e-temp", |_| true).await;
+    // Connecting asks for no history: nothing is read until a page or a backtest wants it.
+    let types = fake.received_types();
+    assert!(
+        !types
+            .iter()
+            .any(|t| t.starts_with("history/") || t.starts_with("recorder/")),
+        "{types:?}"
+    );
+
+    let day = world.past("e-temp", 24, false).await.expect("a day");
+    assert!(day.changes.len() > 80, "a reading every quarter hour");
+    assert!(day.changes.windows(2).all(|pair| pair[0].at < pair[1].at));
+    assert!(matches!(day.changes[0].state, Some(State::Sensor(_))));
+
+    let light = world.past("e-light", 24, false).await.expect("a day");
+    assert!(
+        (7..=9).contains(&light.changes.len()),
+        "{}",
+        light.changes.len()
+    );
+
+    let week = world.past("e-temp", 24 * 7, true).await.expect("a week");
+    assert!(
+        (166..=168).contains(&week.hours.len()),
+        "{}",
+        week.hours.len()
+    );
+    assert!(week.hours.iter().all(|hour| hour.min.is_some()));
+    // A light has no statistics: none asked for.
+    let none = world
+        .past("e-light", 24 * 7, true)
+        .await
+        .expect("an answer");
+    assert!(none.hours.is_empty());
+    assert!(world.past("nobody", 24, false).await.is_err());
+
+    world.stop().await;
+    let asked: Vec<serde_json::Value> = fake
+        .received()
+        .into_iter()
+        .filter(|message| message["type"] != "auth")
+        .collect();
+    let reads: Vec<&serde_json::Value> = asked
+        .iter()
+        .filter(|m| {
+            let kind = m["type"].as_str().unwrap_or("");
+            kind.starts_with("history/") || kind.starts_with("recorder/")
+        })
+        .collect();
+    assert_eq!(reads.len(), 3, "{reads:?}");
+    // One entity per question, for the stretch asked.
+    for read in &reads {
+        let ids = read
+            .get("entity_ids")
+            .or_else(|| read.get("statistic_ids"))
+            .and_then(|ids| ids.as_array())
+            .expect("ids");
+        assert_eq!(ids.len(), 1);
+        assert!(read["end_time"].is_string());
+    }
+    // A sensor's value is all in its state; a light's brightness is in its attributes, so every
+    // row's are asked for.
+    let minimal = |entity: &str| {
+        reads
+            .iter()
+            .find(|read| read["entity_ids"][0] == entity)
+            .map(|read| read["minimal_response"].clone())
+    };
+    assert_eq!(
+        minimal("sensor.kitchen_temperature"),
+        Some(serde_json::json!(true))
+    );
+    assert_eq!(minimal("light.kitchen"), Some(serde_json::json!(false)));
+    for message in &asked {
+        let kind = message["type"].as_str().unwrap_or("");
+        assert!(ALLOWED.contains(&kind), "{kind}");
+    }
+}
+
+/// An import reads back a stretch at a time until there is no more: a counter's hours are how
+/// much it counted, and before Home Assistant kept statistics there is an empty answer, not an
+/// error, which is how the end is known (issue #157).
+#[tokio::test]
+async fn a_counters_statistics_are_read_back_to_where_they_begin() {
+    let mut home = home();
+    home.entity(
+        "e-energy",
+        "sensor.grid_import",
+        Some("bulb"),
+        "4821.3",
+        json!({ "device_class": "energy", "unit_of_measurement": "kWh", "state_class": "total_increasing" }),
+    );
+    let day = 86_400.0;
+    let now = jiff::Timestamp::now().as_second() as f64;
+    home.statistics_since = Some(now - 100.0 * day);
+    let fake = FakeHa::start(home).await.expect("a fake");
+    let mut world = world(&fake).await;
+    world.running().await;
+    world.report("e-energy", |_| true).await;
+
+    let whole = world
+        .past("e-energy", 24 * 180, true)
+        .await
+        .expect("an answer");
+    assert!(
+        (24 * 100 - 2..=24 * 100).contains(&whole.hours.len()),
+        "{}",
+        whole.hours.len()
+    );
+    // The hour's change, not the meter's reading, and a counter has no least or greatest.
+    assert!(whole.hours.iter().all(|hour| hour.value < 1_000.0));
+    assert!(whole.hours.iter().all(|hour| hour.min.is_none()));
+
+    let ago = |days: f64| {
+        irori_types::Timestamp::from_jiff(
+            jiff::Timestamp::from_second((now - days * day) as i64).expect("a time"),
+        )
+    };
+    let earlier = world
+        .past_between("e-energy", ago(300.0), ago(200.0), true)
+        .await
+        .expect("an answer, and not an error");
+    assert!(earlier.hours.is_empty());
+    world.stop().await;
+}
+
+/// A device somebody renamed in Home Assistant comes over with the name they gave it, and with
+/// its room.
+#[tokio::test]
+async fn a_renamed_device_comes_with_its_new_name_and_its_room() {
+    let mut home = home();
+    home.devices[1]["name_by_user"] = json!("Worktop light");
+    let fake = FakeHa::start(home).await.expect("a fake");
+    let mut world = world(&fake).await;
+    world.running().await;
+    world.report("e-light", |_| true).await;
+    let device = world
+        .log
+        .lock()
+        .expect("log")
+        .devices
+        .iter()
+        .find(|device| device.unique_id.as_str() == "bulb")
+        .cloned()
+        .expect("the light");
+    assert_eq!(device.name.as_str(), "Worktop light");
+    assert_eq!(
+        device.suggested_area.as_ref().map(|area| area.as_str()),
+        Some("Kitchen")
+    );
+    world.stop().await;
+}
+
+#[test]
+fn the_manifest_reads_and_says_it_lends_history() {
+    let builtin = irori_protocol::builtin::<crate::HomeAssistant>().expect("a valid manifest");
+    assert!(builtin.manifest.contributes.protocol[0].history);
+}
+
+impl Running {
     /// The Automations extension asking this one something, as the core passes it on.
     async fn asked(
         &self,
@@ -965,7 +1168,13 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
         Some("1700000000001"),
         setup.clone(),
     )
-    .automation("automation.from_yaml", "From YAML", false, None, json!({}));
+    .automation("automation.from_yaml", "From YAML", false, None, json!({}))
+    .script(
+        "script.say_it",
+        "announce",
+        "Say it",
+        json!({ "alias": "Say it", "sequence": [] }),
+    );
     let fake = FakeHa::start(home).await.expect("a fake");
     let world = world(&fake).await;
     world.running().await;
@@ -991,6 +1200,15 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
         ])
     );
     assert_eq!(listed["entities"]["light.kitchen"], "e-light");
+    assert_eq!(
+        listed["scripts"],
+        json!([{ "entity_id": "script.say_it", "name": "Say it", "on": false, "id": "announce" }])
+    );
+    let script = world
+        .asked("automations", "script.setup", json!({ "id": "announce" }))
+        .await
+        .expect("a script's setup");
+    assert_eq!(script, json!({ "alias": "Say it", "sequence": [] }));
 
     let read = world
         .asked(
@@ -1015,12 +1233,12 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
         )
         .await
         .expect_err("refused");
-    assert!(odd.contains("isn't an automation id"), "{odd}");
+    assert!(odd.contains("is not an automation id"), "{odd}");
     let stranger = world
         .asked("someone", "automations.list", json!({}))
         .await
         .expect_err("refused");
-    assert!(stranger.contains("can't ask"), "{stranger}");
+    assert!(stranger.contains("cannot ask"), "{stranger}");
     let other = world
         .asked(
             "automations",
@@ -1029,12 +1247,13 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
         )
         .await
         .expect_err("refused");
-    assert!(other.contains("doesn't answer"), "{other}");
+    assert!(other.contains("does not answer"), "{other}");
     world.stop().await;
 
     assert_eq!(
         fake.http_requests(),
         vec![
+            "GET /api/config/script/config/announce HTTP/1.1".to_owned(),
             "GET /api/config/automation/config/1700000000001 HTTP/1.1".to_owned(),
             "GET /api/config/automation/config/404 HTTP/1.1".to_owned(),
         ]
@@ -1043,6 +1262,189 @@ async fn automations_and_their_setups_are_read_and_nothing_written() {
         assert!(ALLOWED.contains(&kind.as_str()), "{kind} was sent");
     }
     assert!(fake.calls().is_empty());
+}
+
+/// Issue #224: what each automation that is on acts on, with every target resolved to what came
+/// over: read, and nothing written.
+#[tokio::test]
+async fn what_automations_act_on_is_read_and_nothing_written() {
+    let mut home = home();
+    let on = |target: serde_json::Value| {
+        json!({
+            "triggers": [{ "trigger": "state", "entity_id": "sensor.kitchen_temperature" }],
+            "actions": [{ "action": "light.turn_on", "target": target }],
+        })
+    };
+    home.automation(
+        "automation.by_name",
+        "By name",
+        true,
+        Some("1"),
+        on(json!({ "entity_id": "light.kitchen" })),
+    )
+    // Written in YAML without an `id`: Home Assistant still says what it does.
+    .automation(
+        "automation.by_room",
+        "By room",
+        true,
+        None,
+        on(json!({ "area_id": "kitchen" })),
+    )
+    .automation(
+        "automation.by_device",
+        "By device",
+        true,
+        Some("3"),
+        on(json!({ "device_id": "bulb" })),
+    )
+    .automation(
+        "automation.off",
+        "Off",
+        false,
+        Some("4"),
+        on(json!({ "entity_id": "light.kitchen" })),
+    )
+    .automation(
+        "automation.elsewhere",
+        "Elsewhere",
+        true,
+        Some("5"),
+        on(json!({ "area_id": "bedroom" })),
+    )
+    .automation(
+        "automation.broken",
+        "Broken",
+        true,
+        Some("6"),
+        serde_json::Value::Null,
+    );
+    let fake = FakeHa::start(home).await.expect("a fake");
+    let world = world(&fake).await;
+    world.running().await;
+
+    let acting = world
+        .asked("automations", "automations.acting", json!({}))
+        .await
+        .expect("an answer");
+    assert_eq!(
+        acting,
+        json!({ "automations": [
+            { "entity_id": "automation.by_device", "name": "By device", "acts_on": ["e-light"] },
+            { "entity_id": "automation.by_name", "name": "By name", "acts_on": ["e-light"] },
+            { "entity_id": "automation.by_room", "name": "By room", "acts_on": ["e-light"] },
+        ] })
+    );
+    let stranger = world
+        .asked("someone", "automations.acting", json!({}))
+        .await
+        .expect_err("refused");
+    assert!(stranger.contains("cannot ask"), "{stranger}");
+    world.stop().await;
+
+    for kind in fake.received_types() {
+        assert!(ALLOWED.contains(&kind.as_str()), "{kind} was sent");
+    }
+    assert!(fake.calls().is_empty());
+    assert!(fake.http_requests().is_empty());
+}
+
+/// An automation saved before Home Assistant 2026.8 may name a device by the id it had before it
+/// was split. A Home Assistant that doesn't know the question is read as before.
+#[tokio::test]
+async fn an_automation_naming_a_device_from_before_the_split_is_read() {
+    for (splits, expected) in [
+        (
+            json!({ "before": { "split_ids": ["bulb"], "primary_id": null } }),
+            json!({ "automations": [
+                { "entity_id": "automation.old", "name": "Old", "acts_on": ["e-light"] },
+            ] }),
+        ),
+        (serde_json::Value::Null, json!({ "automations": [] })),
+    ] {
+        let mut home = home();
+        home.device_splits = splits;
+        home.automation(
+            "automation.old",
+            "Old",
+            true,
+            None,
+            json!({ "actions": [
+                { "action": "light.turn_on", "target": { "device_id": "before" } }
+            ] }),
+        );
+        let fake = FakeHa::start(home).await.expect("a fake");
+        let world = world(&fake).await;
+        world.running().await;
+        assert_eq!(
+            world
+                .asked("automations", "automations.acting", json!({}))
+                .await,
+            Ok(expected)
+        );
+        world.stop().await;
+    }
+}
+
+/// A group edited in Home Assistant changes its state and no registry: what it holds now counts.
+/// And an automation whose setup never comes leaves the others' answers alone.
+#[tokio::test]
+async fn an_edited_group_counts_and_a_setup_that_never_comes_does_not_stop_the_others() {
+    let mut home = home();
+    for (id, name) in [("automation.group", "Group"), ("automation.stuck", "Stuck")] {
+        home.automation(
+            id,
+            name,
+            true,
+            None,
+            json!({ "actions": [
+                { "action": "homeassistant.turn_on", "target": { "entity_id": "group.evening" } }
+            ] }),
+        );
+    }
+    let holds = |member: &str| json!({ "entity_id": [member] });
+    home.states.insert(
+        "group.evening".to_owned(),
+        (
+            "on".to_owned(),
+            holds("light.not_brought_over")
+                .as_object()
+                .cloned()
+                .expect("an object"),
+        ),
+    );
+    let fake = FakeHa::start(home).await.expect("a fake");
+    let world = world(&fake).await;
+    world.running().await;
+    let acting = || world.asked("automations", "automations.acting", json!({}));
+    assert_eq!(acting().await, Ok(json!({ "automations": [] })));
+
+    fake.set_state("group.evening", "on", holds("light.kitchen"));
+    fake.with_world(|world| {
+        world
+            .silent_automations
+            .insert("automation.stuck".to_owned())
+    });
+    assert_eq!(
+        acting().await,
+        Ok(json!({ "automations": [
+            { "entity_id": "automation.group", "name": "Group", "acts_on": ["e-light"] },
+        ], "unread": ["automation.stuck"] }))
+    );
+
+    fake.set_state("group.evening", "on", holds("light.not_brought_over"));
+    fake.with_world(|world| {
+        world.silent_automations.clear();
+        world
+            .failing_automations
+            .insert("automation.stuck".to_owned());
+    });
+    assert_eq!(
+        acting().await,
+        Ok(json!({ "automations": [], "unread": ["automation.stuck"] }))
+    );
+    fake.with_world(|world| world.failing_automations.clear());
+    assert_eq!(acting().await, Ok(json!({ "automations": [] })));
+    world.stop().await;
 }
 
 impl Running {
@@ -1155,14 +1557,14 @@ async fn a_twin_is_switched_off_and_given_back_and_nothing_else() {
         .await
         .expect_err("not an automation");
     assert!(
-        light.contains("isn't a Home Assistant automation"),
+        light.contains("is not a Home Assistant automation"),
         "{light}"
     );
     let stranger = world
         .asked("someone", "twin.give_back", hall.clone())
         .await
         .expect_err("refused");
-    assert!(stranger.contains("can't ask"), "{stranger}");
+    assert!(stranger.contains("cannot ask"), "{stranger}");
 
     let on = world
         .asked("automations", "twin.give_back", hall)
@@ -1209,7 +1611,7 @@ async fn a_refused_or_read_only_hand_over_leaves_it_on() {
         )
         .await
         .expect_err("refused");
-    assert!(why.contains("didn't switch it off"), "{why}");
+    assert!(why.contains("did not switch it off"), "{why}");
     assert_eq!(store.lock().expect("store")["twins"], json!([]));
     world.stop().await;
 
@@ -1415,9 +1817,9 @@ fn the_bridge_asks_for_the_local_network_and_nothing_else() {
 #[test]
 fn with_no_address_an_unreachable_home_assistant_is_looked_for_on_this_machine() {
     let here: Settings = serde_json::from_value(json!({ "token": TOKEN })).expect("settings");
-    let said = crate::unreachable(&here, "couldn't reach Home Assistant: refused".into());
+    let said = crate::unreachable(&here, "could not reach Home Assistant: refused".into());
     assert!(
-        said.contains("couldn't reach the Home Assistant on this machine (http://127.0.0.1:8123)"),
+        said.contains("could not reach the Home Assistant on this machine (http://127.0.0.1:8123)"),
         "{said}"
     );
     assert!(said.contains("enter its address"), "{said}");

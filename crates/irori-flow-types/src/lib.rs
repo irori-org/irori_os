@@ -27,6 +27,16 @@ pub const MAX_NODES: usize = 128;
 pub const MAX_WIRES: usize = 512;
 /// Most cases in a switch.
 pub const MAX_CASES: usize = 16;
+/// Most inputs a callable flow declares.
+pub const MAX_INPUTS: usize = 16;
+/// How deep flows may call one another: a run started by a trigger may call a flow, which may
+/// call another, and so on, at most this many flows below it (`docs/specs/flows.md` §9).
+pub const MAX_CALL_DEPTH: usize = 5;
+/// The variable every called run has: which round of a repeat it is, from 1 (1 without a
+/// repeat). No input or `set` may take its name.
+pub const ROUND: &str = "round";
+/// Most rounds a repeating `run` step runs: its `times`, or its `at_most`.
+pub const MAX_ROUNDS: u32 = 100;
 
 /// A node's name inside its flow, e.g. `motion`. Stable: traces point at it.
 pub type NodeId = ObjectId;
@@ -62,13 +72,176 @@ pub struct Flow {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<NodeId, Name>,
     /// The Home Assistant automation this flow was brought over from: its twin, which goes on
-    /// running in Home Assistant until the owner says otherwise. Absent for a flow made in
-    /// Irori. Not part of the version.
+    /// running in Home Assistant until the owner says otherwise. Or the script, which only runs
+    /// when something runs it, there as here. Absent for a flow made in Irori. Not part of the
+    /// version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_assistant: Option<HomeAssistantTwin>,
+    /// Other flows may run this one from a `run` step, giving it these inputs. It then has one
+    /// `called` trigger, where such a run starts. Part of the version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callable: Option<Callable>,
 }
 
-/// Which Home Assistant automation a flow was brought over from.
+/// What a flow that other flows may run takes from them (`docs/specs/flows.md` §2.1).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Callable {
+    /// By name: each read in the called flow with `var('name')`, as a `set` value is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(extend("maxProperties" = 16))]
+    pub inputs: BTreeMap<ObjectId, Input>,
+}
+
+/// What kind of value an input is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InputKind {
+    Text,
+    Number,
+    Bool,
+}
+
+impl InputKind {
+    /// Whether `value` is one of these.
+    pub fn fits(self, value: &serde_json::Value) -> bool {
+        match self {
+            Self::Text => value.is_string(),
+            Self::Number => value.as_f64().is_some_and(f64::is_finite),
+            Self::Bool => value.is_boolean(),
+        }
+    }
+
+    /// In words: "text", "a number", "true or false".
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Number => "a number",
+            Self::Bool => "true or false",
+        }
+    }
+}
+
+/// One input: its kind alone (`"text"`), which every caller has to give, or its kind with a
+/// value used when a caller leaves it out (`{ "type": "number", "default": 3 }`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Input {
+    Kind(InputKind),
+    Full(InputSpec),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InputSpec {
+    #[serde(rename = "type")]
+    pub kind: InputKind,
+    /// Used when a caller leaves the input out. Without it, every caller has to give it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<serde_json::Value>,
+}
+
+impl Input {
+    pub fn kind(&self) -> InputKind {
+        match self {
+            Self::Kind(kind) => *kind,
+            Self::Full(spec) => spec.kind,
+        }
+    }
+
+    pub fn default(&self) -> Option<&serde_json::Value> {
+        match self {
+            Self::Kind(_) => None,
+            Self::Full(spec) => spec.default.as_ref(),
+        }
+    }
+}
+
+impl Callable {
+    fn validate(&self) -> Result<(), InvariantError> {
+        if self.inputs.len() > MAX_INPUTS {
+            return Err(inv(format!("a flow takes at most {MAX_INPUTS} inputs")));
+        }
+        for (name, input) in &self.inputs {
+            if name.as_str() == ROUND {
+                return Err(inv(format!(
+                    "inputs/{ROUND}: `{ROUND}` is the number of the round a called run is, and can't be an input"
+                )));
+            }
+            if let Some(default) = input.default()
+                && !input.kind().fits(default)
+            {
+                return Err(inv(format!(
+                    "inputs/{name}: its default has to be {}",
+                    input.kind().words()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The inputs a run starts with: each `given` one, checked against its kind, and the
+    /// default of each left out. Why not, if one is missing, unknown or of the wrong kind.
+    pub fn fill(
+        &self,
+        given: BTreeMap<String, serde_json::Value>,
+    ) -> Result<BTreeMap<String, serde_json::Value>, String> {
+        if let Some(unknown) = given
+            .keys()
+            .find(|name| !self.inputs.keys().any(|input| input.as_str() == *name))
+        {
+            return Err(format!("there is no input called {unknown}"));
+        }
+        let mut filled = BTreeMap::new();
+        for (name, input) in &self.inputs {
+            let value = match given.get(name.as_str()) {
+                Some(value) => value.clone(),
+                None => input
+                    .default()
+                    .cloned()
+                    .ok_or_else(|| format!("the input {name} has no value"))?,
+            };
+            if !input.kind().fits(&value) {
+                return Err(format!(
+                    "the input {name} has to be {}, not {value}",
+                    input.kind().words()
+                ));
+            }
+            filled.insert(name.as_str().to_owned(), value);
+        }
+        Ok(filled)
+    }
+}
+
+/// An input a `run` step gives: written down (text, a number, or true/false), or worked out
+/// from an expression when the step runs (`{ "expr": "var('room')" }`).
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Given {
+    Worked(Worked),
+    Fixed(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for Given {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("expr").is_some() {
+            return serde_json::from_value(value)
+                .map(Self::Worked)
+                .map_err(serde::de::Error::custom);
+        }
+        match value {
+            serde_json::Value::String(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Bool(_) => Ok(Self::Fixed(value)),
+            other => Err(serde::de::Error::custom(format!(
+                "an input is text, a number, true/false or {{\"expr\": …}}, not {other}"
+            ))),
+        }
+    }
+}
+
+/// Which Home Assistant automation or script a flow was brought over from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HomeAssistantTwin {
@@ -78,6 +251,23 @@ pub struct HomeAssistantTwin {
     /// The id Home Assistant keeps its setup under (its `id`), e.g. `1700000000001`.
     #[schemars(length(min = 1, max = 128))]
     pub id: String,
+}
+
+impl HomeAssistantTwin {
+    /// Whether it is an automation, which runs by itself in Home Assistant: turning its flow on
+    /// switches it off there. A script doesn't, so there is nothing to hand over.
+    pub fn is_automation(&self) -> bool {
+        self.entity_id.starts_with("automation.")
+    }
+}
+
+impl Flow {
+    /// The Home Assistant automation this flow takes over from when it is turned on.
+    pub fn automation_twin(&self) -> Option<&HomeAssistantTwin> {
+        self.home_assistant
+            .as_ref()
+            .filter(|twin| twin.is_automation())
+    }
 }
 
 fn yes() -> bool {
@@ -118,6 +308,8 @@ struct RawFlow {
     groups: BTreeMap<NodeId, Name>,
     #[serde(default)]
     home_assistant: Option<HomeAssistantTwin>,
+    #[serde(default)]
+    callable: Option<Callable>,
 }
 
 impl<'de> Deserialize<'de> for Flow {
@@ -135,6 +327,7 @@ impl<'de> Deserialize<'de> for Flow {
             layout: raw.layout,
             groups: raw.groups,
             home_assistant: raw.home_assistant,
+            callable: raw.callable,
         };
         flow.validate().map_err(serde::de::Error::custom)?;
         Ok(flow)
@@ -159,6 +352,11 @@ impl Flow {
             return Err(inv(format!("a flow has at most {MAX_WIRES} wires")));
         }
         self.mode.validate()?;
+        if let Some(callable) = &self.callable {
+            callable
+                .validate()
+                .map_err(|e| inv(format!("callable/{e}")))?;
+        }
         for (id, node) in &self.nodes {
             node.validate()
                 .map_err(|e| inv(format!("nodes/{id}: {e}")))?;
@@ -208,6 +406,27 @@ impl Flow {
         self.wires
             .iter()
             .filter(move |wire| &wire.from.node == node && &wire.from.port == port)
+    }
+
+    /// The `called` trigger, where a run started from another flow begins.
+    pub fn called_trigger(&self) -> Option<&NodeId> {
+        self.nodes.iter().find_map(|(id, node)| {
+            matches!(
+                node,
+                Node::Trigger {
+                    trigger: Trigger::Called {}
+                }
+            )
+            .then_some(id)
+        })
+    }
+
+    /// The flows its `run` steps call, by node.
+    pub fn runs(&self) -> impl Iterator<Item = (&NodeId, &RuleId)> + '_ {
+        self.nodes.iter().filter_map(|(id, node)| match node {
+            Node::Run { flow, .. } => Some((id, flow)),
+            _ => None,
+        })
     }
 
     /// The wires arriving at `node`.
@@ -290,6 +509,84 @@ pub enum Node {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<StopReason>,
     },
+    /// Runs another flow, one marked callable, and waits for it: `out` when it ends, or
+    /// `error` if it ended in an error or couldn't run.
+    Run {
+        flow: RuleId,
+        /// The called flow's inputs, by name. One left out takes its default.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[schemars(extend("maxProperties" = 16))]
+        inputs: BTreeMap<ObjectId, Given>,
+        /// Runs the flow again, round after round: a number of times, or until a condition
+        /// holds. Without it, the flow runs once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repeat: Option<Repeat>,
+    },
+}
+
+/// How a `run` step repeats. Each round starts when the one before ends without an error; a
+/// round that ends in an error ends the repeat by `error`. In the step's inputs and `until`,
+/// `var('round')` is the round: the one starting, or the one that just ended.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Repeat {
+    /// This many rounds, 1–100.
+    Times {
+        #[schemars(range(min = 1, max = 100))]
+        times: u32,
+    },
+    /// Until `until` holds, checked in this flow after each round; an error if it still doesn't
+    /// after `at_most` rounds (1–100).
+    Until {
+        until: Condition,
+        #[schemars(range(min = 1, max = 100))]
+        at_most: u32,
+    },
+}
+
+impl Repeat {
+    /// The most rounds it can run.
+    pub fn most(&self) -> u32 {
+        match self {
+            Self::Times { times } => *times,
+            Self::Until { at_most, .. } => *at_most,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Repeat {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            times: Option<u32>,
+            until: Option<Condition>,
+            at_most: Option<u32>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw {
+            Raw {
+                times: Some(times),
+                until: None,
+                at_most: None,
+            } => Ok(Self::Times { times }),
+            Raw {
+                times: None,
+                until: Some(until),
+                at_most: Some(at_most),
+            } => Ok(Self::Until { until, at_most }),
+            Raw {
+                times: None,
+                until: Some(_),
+                at_most: None,
+            } => Err(serde::de::Error::custom(
+                "a repeat with `until` needs `at_most`: the most rounds to run",
+            )),
+            _ => Err(serde::de::Error::custom(
+                "a repeat is {\"times\": n} or {\"until\": …, \"at_most\": n}",
+            )),
+        }
+    }
 }
 
 /// A call's settings, by the service's own field names: each either written down, or (for a
@@ -302,11 +599,13 @@ pub enum Node {
 #[serde(transparent)]
 pub struct FlowCallData(pub BTreeMap<String, Amount>);
 
-/// One setting of a call: fixed, or worked out when the call runs.
+/// One setting of a call: fixed, worked out when the call runs, or a code named here and read
+/// from `secrets.toml` when the call runs.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Amount {
     Worked(Worked),
+    Secret(Secret),
     Fixed(serde_json::Value),
 }
 
@@ -314,14 +613,35 @@ impl<'de> Deserialize<'de> for Amount {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
         // An object with `expr` is an expression and nothing else: one with more in it is a
-        // mistake to say so about, not a setting's own value to pass along.
+        // mistake to say so about, not a setting's own value to pass along. The same for
+        // `secret`.
         if value.get("expr").is_some() {
             return serde_json::from_value(value)
                 .map(Self::Worked)
                 .map_err(serde::de::Error::custom);
         }
+        if value.get("secret").is_some() {
+            return serde_json::from_value(value)
+                .map(Self::Secret)
+                .map_err(serde::de::Error::custom);
+        }
         Ok(Self::Fixed(value))
     }
+}
+
+/// The only setting that can come from a secret: a lock's or an alarm panel's code.
+pub const CODE: &str = "code";
+
+/// What a secret stands in for when nothing is sent: in a dry run, and when a flow is checked.
+/// Digits, so a panel that takes a code of digits takes it.
+pub const STAND_IN_CODE: &str = "0000";
+
+/// A code named here and kept in `secrets.toml`, under `[automations.codes]`, so it never sits
+/// in the flow's file, its versions or its traces (`docs/specs/flows.md` §2.2.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Secret {
+    pub secret: ObjectId,
 }
 
 /// An expression giving a number, e.g. `var('level')` or `round(num('sensor.lux') / 10)`.
@@ -342,9 +662,33 @@ impl FlowCallData {
             .iter()
             .filter_map(|(field, amount)| match amount {
                 Amount::Worked(w) => Some((field.as_str(), &w.expr)),
-                Amount::Fixed(_) => None,
+                Amount::Secret(_) | Amount::Fixed(_) => None,
             })
             .collect()
+    }
+
+    /// The settings read from `secrets.toml`, by field name, with the name of each secret.
+    pub fn secrets(&self) -> Vec<(&str, &ObjectId)> {
+        self.0
+            .iter()
+            .filter_map(|(field, amount)| match amount {
+                Amount::Secret(s) => Some((field.as_str(), &s.secret)),
+                Amount::Worked(_) | Amount::Fixed(_) => None,
+            })
+            .collect()
+    }
+
+    /// The settings as sent, with each one that came from a secret shown by the secret's name
+    /// instead: what a trace keeps.
+    pub fn shown(&self, sent: &CallData) -> CallData {
+        let mut shown = sent.clone();
+        for (field, name) in self.secrets() {
+            shown.0.insert(
+                field.to_owned(),
+                serde_json::json!({ "secret": name.as_str() }),
+            );
+        }
+        shown
     }
 
     /// The settings as the service sees them, with every worked-out number standing in as one
@@ -364,6 +708,7 @@ impl FlowCallData {
                         let value = match amount {
                             Amount::Fixed(value) => value.clone(),
                             Amount::Worked(_) => stand_in(service.number_field(field), along),
+                            Amount::Secret(_) => serde_json::Value::from(STAND_IN_CODE),
                         };
                         (field.clone(), value)
                     })
@@ -373,21 +718,40 @@ impl FlowCallData {
     }
 
     /// The settings with every expression worked out by `eval`, rounded and brought into each
-    /// field's range, and a note for each worked-out one ("brightness_pct 57.5 → 58").
+    /// field's range, and a note for each worked-out one ("brightness_pct 57.5 → 58"). A
+    /// setting from a secret fails: see [`Self::resolve_with`].
     pub fn resolve(
         &self,
         service: RuleService,
+        eval: impl FnMut(&ExprString) -> Result<f64, String>,
+    ) -> Result<(CallData, Vec<String>), String> {
+        self.resolve_with(service, eval, |name| {
+            Err(format!("no code called {} can be read here", name.as_str()))
+        })
+    }
+
+    /// As [`Self::resolve`], and each secret read by `secret`, with a note for each one read
+    /// ("code from secret front_door"). A note never holds what a secret is.
+    pub fn resolve_with(
+        &self,
+        service: RuleService,
         mut eval: impl FnMut(&ExprString) -> Result<f64, String>,
+        mut secret: impl FnMut(&ObjectId) -> Result<String, String>,
     ) -> Result<(CallData, Vec<String>), String> {
         let mut notes = Vec::new();
         let mut data = serde_json::Map::new();
         for (field, amount) in &self.0 {
             let value = match amount {
                 Amount::Fixed(value) => value.clone(),
+                Amount::Secret(s) => {
+                    let code = secret(&s.secret).map_err(|e| format!("{field}: {e}"))?;
+                    notes.push(format!("{field} from secret {}", s.secret.as_str()));
+                    serde_json::Value::from(code)
+                }
                 Amount::Worked(w) => {
                     let value = eval(&w.expr).map_err(|e| format!("{field}: {e}"))?;
                     if !value.is_finite() {
-                        return Err(format!("{field}: `{}` isn't a number", w.expr.as_str()));
+                        return Err(format!("{field}: `{}` is not a number", w.expr.as_str()));
                     }
                     let kept = bring_in(value, service.number_field(field));
                     notes.push(if kept == value {
@@ -477,14 +841,31 @@ impl Node {
                     // worked out.
                     if service.number_field(field).is_none() {
                         return Err(inv(format!(
-                            "{field} can't be worked out: {service} has no number called that"
+                            "{field} cannot be worked out: {service} has no number called that"
                         )));
+                    }
+                }
+                for (field, _) in data.iter().flat_map(FlowCallData::secrets) {
+                    if field != CODE {
+                        return Err(inv(format!(
+                            "{field} can't come from a secret: only a code can"
+                        )));
+                    }
+                    if !service.takes_code() {
+                        return Err(inv(format!("{service} takes no code")));
                     }
                 }
                 match data {
                     // The same answer wherever a worked-out number stands in, as far as the
-                    // service alone can tell; the middle is as good as any.
-                    Some(data) => service.validate_data(Some(&data.shapes(*service)[1])),
+                    // service alone can tell; the middle is as good as any. A code from a
+                    // secret is left out: only a code written down is refused here.
+                    Some(data) => {
+                        let mut shape = data.shapes(*service)[1].clone();
+                        for (field, _) in data.secrets() {
+                            shape.0.remove(field);
+                        }
+                        service.validate_data((!shape.0.is_empty()).then_some(&shape))
+                    }
                     None => service.validate_data(None),
                 }
             }
@@ -504,6 +885,31 @@ impl Node {
                 Ok(())
             }
             Self::Stop { reason } => reason.as_ref().map_or(Ok(()), StopReason::validate),
+            Self::Run { inputs, repeat, .. } => {
+                if let Some(repeat) = repeat {
+                    if !(1..=MAX_ROUNDS).contains(&repeat.most()) {
+                        return Err(inv(format!(
+                            "a repeat runs 1 to {MAX_ROUNDS} rounds, not {}",
+                            repeat.most()
+                        )));
+                    }
+                    if let Repeat::Until { until, .. } = repeat {
+                        until.validate(0)?;
+                    }
+                }
+                if inputs.len() > MAX_INPUTS {
+                    return Err(inv(format!("a run gives at most {MAX_INPUTS} inputs")));
+                }
+                for (name, given) in inputs {
+                    if let Given::Worked(worked) = given {
+                        worked
+                            .expr
+                            .validate()
+                            .map_err(|e| inv(format!("inputs/{name}: {e}")))?;
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
@@ -517,7 +923,7 @@ impl Node {
                 .map(Port::Case)
                 .chain([Port::Else])
                 .collect(),
-            Self::Call { .. } => vec![Port::Out, Port::Error],
+            Self::Call { .. } | Self::Run { .. } => vec![Port::Out, Port::Error],
             Self::Wait { .. } => vec![Port::Matched, Port::Timeout],
             Self::Join { mode, .. } => match mode {
                 JoinMode::All => vec![Port::Out, Port::Timeout],
@@ -549,6 +955,7 @@ impl Node {
             Self::Wait { .. } => "wait",
             Self::Join { .. } => "join",
             Self::Stop { .. } => "stop",
+            Self::Run { .. } => "run",
         }
     }
 }
@@ -598,7 +1005,7 @@ impl FromStr for Port {
                 .and_then(|n| n.parse::<u8>().ok())
             {
                 Some(n) if n >= 1 => Self::Case(n),
-                _ => return Err(inv(format!("`{text}` isn't a port"))),
+                _ => return Err(inv(format!("`{text}` is not a port"))),
             },
         })
     }
@@ -716,6 +1123,109 @@ mod tests {
     use super::*;
 
     const HALLWAY: &str = include_str!("../../../fixtures/types/flow/valid/hallway.json");
+
+    /// A flow with one call: `service` on `entity`, with `data`.
+    fn calling(service: &str, entity: &str, data: serde_json::Value) -> Result<Flow, String> {
+        serde_json::from_value(serde_json::json!({
+            "id": "calls", "name": "Calls",
+            "nodes": {
+                "go": { "type": "trigger", "trigger": { "type": "startup" } },
+                "call": { "type": "call", "service": service, "entity": entity, "data": data }
+            },
+            "wires": [["go", "call"]]
+        }))
+        .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_code_is_named_from_secrets_and_written_back_as_its_name() {
+        let data = serde_json::json!({ "code": { "secret": "front_door" } });
+        let flow = calling("lock.unlock", "lock.front_door", data.clone()).expect("a flow");
+        let Some(Node::Call {
+            data: Some(settings),
+            ..
+        }) = flow.nodes.get(&"call".parse().unwrap())
+        else {
+            panic!("a call");
+        };
+        assert_eq!(settings.secrets().len(), 1);
+        let written = serde_json::to_value(&flow).unwrap();
+        assert_eq!(written["nodes"]["call"]["data"], data);
+        // An alarm panel takes one the same way.
+        calling(
+            "alarm_control_panel.alarm_disarm",
+            "alarm_control_panel.house",
+            serde_json::json!({ "code": { "secret": "alarm" } }),
+        )
+        .expect("a flow");
+    }
+
+    #[test]
+    fn only_a_lock_or_alarm_code_comes_from_a_secret_and_a_code_written_down_is_refused() {
+        let refused = [
+            (
+                "light.turn_on",
+                "light.hall",
+                serde_json::json!({ "brightness_pct": { "secret": "x" } }),
+            ),
+            (
+                "light.turn_on",
+                "light.hall",
+                serde_json::json!({ "code": { "secret": "x" } }),
+            ),
+            (
+                "lock.unlock",
+                "lock.front_door",
+                serde_json::json!({ "other": { "secret": "x" } }),
+            ),
+            (
+                "lock.unlock",
+                "lock.front_door",
+                serde_json::json!({ "code": { "secret": "x", "also": 1 } }),
+            ),
+            (
+                "lock.unlock",
+                "lock.front_door",
+                serde_json::json!({ "code": { "secret": "Not A Name" } }),
+            ),
+            (
+                "lock.unlock",
+                "lock.front_door",
+                serde_json::json!({ "code": "1234" }),
+            ),
+        ];
+        for (service, entity, data) in refused {
+            let error = calling(service, entity, data.clone()).expect_err("refused");
+            assert!(!error.contains("1234"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_secret_is_read_when_the_call_runs_and_shown_by_its_name() {
+        let mut data = FlowCallData::default();
+        data.0.insert(
+            CODE.to_owned(),
+            Amount::Secret(Secret {
+                secret: "front_door".parse().unwrap(),
+            }),
+        );
+        let lock = RuleService::Named(irori_types::ServiceName::LockUnlock);
+        let (sent, notes) = data
+            .resolve_with(lock, |_| Ok(0.0), |_| Ok("4321".to_owned()))
+            .unwrap();
+        assert_eq!(sent.0["code"], "4321");
+        assert_eq!(notes, ["code from secret front_door"]);
+        assert_eq!(
+            serde_json::to_value(data.shown(&sent)).unwrap(),
+            serde_json::json!({ "code": { "secret": "front_door" } })
+        );
+        let missing = data
+            .resolve_with(lock, |_| Ok(0.0), |_| Err("not there".into()))
+            .expect_err("no code");
+        assert!(missing.contains("not there"), "{missing}");
+        // What can't read secrets refuses a call that needs one.
+        assert!(data.resolve(lock, |_| Ok(0.0)).is_err());
+    }
 
     #[test]
     fn the_version_ignores_layout_enabled_and_order() {

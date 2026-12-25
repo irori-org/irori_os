@@ -71,7 +71,7 @@ pub const GUIDE: &[Guide] = &[
     },
     Guide {
         table: "timers",
-        what: "Counts down and says when it's done: timer.<id> (idle, active, paused), and event.<id> saying started, paused, cancelled, finished.",
+        what: "Counts down and says when it is done: timer.<id> (idle, active, paused), and event.<id> saying started, paused, cancelled, finished.",
         settings: "duration (seconds; 0 means each start says how long), restore (default true: finishes at startup if it ran out while Irori was down)",
         example: r#"{"name": "Lights stay on", "duration": 600}"#,
     },
@@ -80,6 +80,12 @@ pub const GUIDE: &[Guide] = &[
         what: "On during the times set for each day of the week, on the home's clock: schedule.<id>.",
         settings: "mon, tue, wed, thu, fri, sat, sun: each a list of [from, until] times, like [[\"06:30\", \"08:30\"]]; 24:00 ends one at midnight",
         example: r#"{"name": "Heating hours", "mon": [["06:30", "08:30"], ["17:00", "22:00"]], "sat": [["08:00", "23:00"]]}"#,
+    },
+    Guide {
+        table: "lists",
+        what: "Things to buy or to do: todo.<id>. People and flows add items (todo.add_item), tick them off (todo.update_item) and remove them (todo.remove_item, todo.remove_completed_items). Its value is how many items are left.",
+        settings: "none",
+        example: r#"{"name": "Shopping"}"#,
     },
     Guide {
         table: "groups",
@@ -95,7 +101,7 @@ pub const GUIDE: &[Guide] = &[
     },
     Guide {
         table: "switch_as",
-        what: "A switch shown as what it powers: a lamp's smart plug as a light, a fan's as a fan: <as>.<id>. On is on, open, sounding or locked; what it's told, the switch is.",
+        what: "A switch shown as what it powers: a lamp's smart plug as a light, a fan's as a fan: <as>.<id>. On is on, open, sounding or locked; what it is told, the switch is.",
         settings: "switch (a switch's entity id), as (light, fan, cover, valve, lock or siren), invert (true makes off the on, open or locked one; default false)",
         example: r#"{"name": "Reading lamp", "switch": "switch.lamp_plug", "as": "light"}"#,
     },
@@ -113,8 +119,8 @@ pub const GUIDE: &[Guide] = &[
     },
     Guide {
         table: "meters",
-        what: "How much a counting reading (an energy total, a water meter) went up since the hour, day, week, month or year began: sensor.<id>.",
-        settings: "source (a total that only goes up), every (hour, day, week, month or year)",
+        what: "How much a counting reading (an energy total, a water meter) went up since the quarter hour, hour, day, week, month, quarter or year began: sensor.<id>.",
+        settings: "source (a total that only goes up), every (quarter_hour, hour, day, week, month, quarter or year)",
         example: r#"{"name": "Energy today", "source": "sensor.house_energy", "every": "day"}"#,
     },
     Guide {
@@ -131,8 +137,8 @@ pub const GUIDE: &[Guide] = &[
     },
     Guide {
         table: "statistics",
-        what: "A reading's average, least or most over the last `over` seconds: sensor.<id>.",
-        settings: "source, field (optional), of (mean, min or max), over (seconds)",
+        what: "A reading's average, least, most, middle or change over the last `over` seconds: sensor.<id>.",
+        settings: "source, field (optional), of (mean, min, max, median or change: the last reading less the first), over (seconds)",
         example: r#"{"name": "Average outside temperature", "source": "sensor.outside_temperature", "of": "mean", "over": 3600}"#,
     },
     Guide {
@@ -140,6 +146,18 @@ pub const GUIDE: &[Guide] = &[
         what: "How long (hours), how often (count) or how much of the time (%) something was a value, since midnight or over `over` seconds: sensor.<id>.",
         settings: "source (any entity), is (true, false, or a text like \"heat\"), measure (time, count or ratio), over (seconds, optional)",
         example: r#"{"name": "Heating hours today", "source": "climate.hall", "is": "heat", "measure": "time"}"#,
+    },
+    Guide {
+        table: "mould_risk",
+        what: "How damp the coldest spot of an outside wall is, in %, from the room's temperature and humidity and the temperature outside: sensor.<id>. From about 70 % mould can grow; at 100 % water condenses. Home Assistant's mould indicator.",
+        settings: "indoor_temperature, indoor_humidity, outdoor_temperature (entity ids of sensors or numbers, temperatures in °C), calibration_factor (1 or more: the room's difference from outside divided by the coldest spot's, measured once on a cold day)",
+        example: r#"{"name": "Bedroom wall mould risk", "indoor_temperature": "sensor.bedroom_temperature", "indoor_humidity": "sensor.bedroom_humidity", "outdoor_temperature": "sensor.outside_temperature", "calibration_factor": 2.0}"#,
+    },
+    Guide {
+        table: "room_thermostats",
+        what: "One thermostat for a room's radiator valves, steered by a sensor in the room: climate.<id>, off or heat, with one target. Each valve's target is moved by how much warmer it reads than the room; the valves turn off while a window is open; a heater switch is on while a valve asks for heat, and rooms can share one. A valve is in one room thermostat only. Writes to a valve are limited to save its battery. Without the room's reading the valves get the plain target. Home Assistant's Better Thermostat.",
+        settings: "valves (climate entity ids), room_temperature (a sensor in °C), windows (optional binary_sensor ids, on while open), heater (optional switch id), min_interval (optional, seconds between target changes sent to one valve; default 600), window_delay (optional, seconds a window must stay open before the heating goes off; default 30)",
+        example: r#"{"name": "Living room heating", "valves": ["climate.living_room_valve"], "room_temperature": "sensor.living_room_temperature", "windows": ["binary_sensor.living_room_window"], "heater": "switch.boiler"}"#,
     },
 ];
 
@@ -168,7 +186,7 @@ mod tests {
             let said = GUIDE
                 .iter()
                 .find(|guide| guide.table == kind.table)
-                .unwrap_or_else(|| panic!("{} isn't in the guide", kind.table));
+                .unwrap_or_else(|| panic!("{} is not in the guide", kind.table));
             let example: serde_json::Value = serde_json::from_str(said.example).expect("JSON");
             let id = irori_protocol::types::ObjectId::try_from("example").expect("an id");
             kind.check(&id, &example)

@@ -13,6 +13,7 @@ mod id;
 mod api;
 mod audit;
 mod context;
+pub mod dashboard;
 mod extension;
 mod floorplan;
 pub mod format;
@@ -50,10 +51,10 @@ pub use floorplan::{
 };
 pub use home::{HomeSettings, Location, TimeZoneName};
 pub use id::{
-    AreaId, AttributeKey, ContextId, Description, DeviceId, EntityId, ExtensionId, FloorId,
-    IdError, Name, ObjectId, ProtocolId, RuleId, SLUG_MAX_LEN, TokenId, UniqueId, UserId,
+    AreaId, AttributeKey, ContextId, DashboardId, Description, DeviceId, EntityId, ExtensionId,
+    FloorId, IdError, Name, ObjectId, ProtocolId, RuleId, SLUG_MAX_LEN, TokenId, UniqueId, UserId,
 };
-pub use kind::EntityKind;
+pub use kind::{EntityGroup, EntityKind};
 pub use kinds::alarm_control_panel::{
     AlarmCapabilities, AlarmState, AlarmStatus, ArmMode, CodeFormat,
 };
@@ -109,7 +110,10 @@ pub use kinds::switch::{SwitchCapabilities, SwitchClass, SwitchState};
 pub use kinds::text::{TextCapabilities, TextMode, TextSetValue, TextState};
 pub use kinds::timer;
 pub use kinds::timer::{TimerCapabilities, TimerChange, TimerStart, TimerState, TimerStatus};
-pub use kinds::todo::{ITEM_MOST as TODO_ITEM_MOST, TodoAddItem, TodoCapabilities, TodoState};
+pub use kinds::todo::{
+    ITEM_MOST as TODO_ITEM_MOST, ITEMS_MOST as TODO_ITEMS_MOST, TodoAddItem, TodoCapabilities,
+    TodoItem, TodoRemoveItem, TodoState, TodoStatus, TodoUpdateItem,
+};
 pub use kinds::update::{UpdateCapabilities, UpdateClass, UpdateState};
 pub use kinds::vacuum::{VacuumActivity, VacuumCapabilities, VacuumFanSpeed, VacuumState};
 pub use kinds::valve::{ValveCapabilities, ValveClass, ValveState};
@@ -131,12 +135,12 @@ pub use protocol::{
     SecretRequest, Service, ServiceCall, ServiceName, StateReport, Unmodeled, UsernameRequest,
     Waiting, WaitingCopy, WaitingLink, normalized_address,
 };
-pub use registry::{Area, Capabilities, Device, Entity, EntityCategory, Floor};
+pub use registry::{Area, Capabilities, Device, Entity, EntityCategory, Floor, TableCell};
 pub use schema::{SchemaDoc, schemas};
 pub use service_fields::{FieldShape, ServiceField};
 pub use settings::{
-    DeviceSettings, EntitySettings, ExtensionSettings, Placement, SecretError, Settings,
-    SettingsKey,
+    DeviceSettings, EntitySettings, ExtensionSettings, GONE_KEPT_DAYS, GoneDevice, Handover,
+    Placement, SecretError, Settings, SettingsKey,
 };
 pub use state::{Attributes, Availability, EntityState, State};
 pub use time::{Timestamp, TimestampError};

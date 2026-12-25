@@ -59,8 +59,33 @@ pub fn in_anchor(at: [f64; 2]) -> [f64; 2] {
     [at[0], at[1] + HEAD_H / 2.0]
 }
 
-/// A wire's curve, from `a` to `b`.
+/// A wire's curve, from `a` to `b`. One going back to a step further left (round a circle)
+/// loops down under both nodes rather than cutting through them.
 pub fn curve(a: [f64; 2], b: [f64; 2]) -> String {
+    if b[0] < a[0] - 20.0 {
+        // `b` is the head of its node: go below that node's usual height as well as `a`.
+        let low = a[1].max(b[1] + 120.0) + 40.0;
+        let r = 40.0;
+        return format!(
+            "M {} {} C {} {}, {} {}, {} {} L {} {} C {} {}, {} {}, {} {}",
+            a[0],
+            a[1],
+            a[0] + r * 1.5,
+            a[1],
+            a[0] + r * 1.5,
+            low,
+            a[0],
+            low,
+            b[0],
+            low,
+            b[0] - r * 1.5,
+            low,
+            b[0] - r * 1.5,
+            b[1],
+            b[0],
+            b[1]
+        );
+    }
     let pull = ((b[0] - a[0]).abs() / 2.0).max(60.0);
     format!(
         "M {} {} C {} {}, {} {}, {} {}",
@@ -77,6 +102,7 @@ pub fn curve(a: [f64; 2], b: [f64; 2]) -> String {
 
 /// Every node's position: its own, or one worked out from how far it is from a trigger.
 pub fn positions(flow: &Flow) -> BTreeMap<NodeId, [f64; 2]> {
+    let back = back_wires(flow);
     let mut depth: BTreeMap<NodeId, usize> = BTreeMap::new();
     let mut queue: VecDeque<NodeId> = flow
         .nodes
@@ -94,7 +120,13 @@ pub fn positions(flow: &Flow) -> BTreeMap<NodeId, [f64; 2]> {
             break;
         }
         let here = depth.get(&id).copied().unwrap_or(0);
-        for wire in flow.wires.iter().filter(|wire| wire.from.node == id) {
+        // A wire going back round a circle doesn't push its step further right.
+        for (_, wire) in flow
+            .wires
+            .iter()
+            .enumerate()
+            .filter(|(i, wire)| wire.from.node == id && !back.contains(i))
+        {
             let next = here + 1;
             if depth.get(&wire.to).is_none_or(|d| *d < next) && next < 64 {
                 depth.insert(wire.to.clone(), next);
@@ -118,6 +150,46 @@ pub fn positions(flow: &Flow) -> BTreeMap<NodeId, [f64; 2]> {
         .collect()
 }
 
+/// The wires that go back round a circle, by index: walking from the triggers, each wire that
+/// leads to a step still on the way there.
+pub fn back_wires(flow: &Flow) -> BTreeSet<usize> {
+    fn walk<'a>(
+        flow: &'a Flow,
+        id: &'a NodeId,
+        on_path: &mut BTreeSet<&'a NodeId>,
+        done: &mut BTreeSet<&'a NodeId>,
+        back: &mut BTreeSet<usize>,
+    ) {
+        on_path.insert(id);
+        for (i, wire) in flow.wires.iter().enumerate() {
+            if &wire.from.node != id {
+                continue;
+            }
+            if on_path.contains(&wire.to) {
+                back.insert(i);
+            } else if !done.contains(&wire.to) && flow.nodes.contains_key(&wire.to) {
+                walk(flow, &wire.to, on_path, done, back);
+            }
+        }
+        on_path.remove(id);
+        done.insert(id);
+    }
+    let mut back = BTreeSet::new();
+    let mut done = BTreeSet::new();
+    let starts = flow
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.is_trigger())
+        .chain(flow.nodes.iter().filter(|(_, node)| !node.is_trigger()))
+        .map(|(id, _)| id);
+    for id in starts {
+        if !done.contains(id) {
+            walk(flow, id, &mut BTreeSet::new(), &mut done, &mut back);
+        }
+    }
+    back
+}
+
 /// The draft a suggestion becomes, and the flow Discard puts back.
 ///
 /// The first suggestion keeps `current`. A later one replaces the draft and leaves that first
@@ -132,7 +204,7 @@ pub fn family(node: &Node) -> &'static str {
     match node {
         Node::Trigger { .. } => "var(--k-trigger)",
         Node::Gate { .. } | Node::Switch { .. } | Node::Set { .. } => "var(--k-logic)",
-        Node::Call { .. } => "var(--k-act)",
+        Node::Call { .. } | Node::Run { .. } => "var(--k-act)",
         Node::Delay { .. } | Node::Wait { .. } => "var(--k-time)",
         Node::Join { .. } | Node::Stop { .. } => "var(--k-flow)",
     }
@@ -145,6 +217,7 @@ pub fn label(node: &Node) -> &'static str {
         Node::Gate { .. } => "Condition",
         Node::Switch { .. } => "Case switch",
         Node::Call { .. } => "Do",
+        Node::Run { .. } => "Run a flow",
         Node::Set { .. } => "Calculate",
         Node::Delay { .. } => "Delay",
         Node::Wait { .. } => "Wait until",
@@ -158,6 +231,8 @@ pub fn port_label(node: &Node, port: Port) -> String {
     match (node, port) {
         (Node::Call { .. }, Port::Out) => "done".into(),
         (Node::Call { .. }, Port::Error) => "failed".into(),
+        (Node::Run { .. }, Port::Out) => "done".into(),
+        (Node::Run { .. }, Port::Error) => "failed".into(),
         (Node::Join { .. }, Port::Timeout) => "gave up".into(),
         (Node::Wait { .. }, Port::Timeout) => "gave up".into(),
         (Node::Switch { .. }, Port::Case(n)) => format!("case {n}"),
@@ -391,17 +466,18 @@ pub fn sentence(node: &Node, home: &Home) -> String {
                 text
             }
             Trigger::Startup {} => "Irori starts up".into(),
+            Trigger::Called {} => "another flow runs this".into(),
             Trigger::Time { at, cron, weekday } => match (at, cron) {
                 (Some(at), _) => {
                     let days = weekday.as_ref().map(|days| days_written(days));
                     format!(
-                        "it's {}",
+                        "it is {}",
                         crate::clock_forms::time_words(at.as_str(), &days.unwrap_or_default())
                             .trim_start_matches("at ")
                     )
                 }
                 (None, Some(cron)) => crate::clock_forms::cron_words(cron.as_str())
-                    .map(|words| format!("it's {}", words.trim_start_matches("at ")))
+                    .map(|words| format!("it is {}", words.trim_start_matches("at ")))
                     .unwrap_or_else(|_| format!("the schedule {}", cron.as_str())),
                 (None, None) => "a time comes".into(),
             },
@@ -417,7 +493,7 @@ pub fn sentence(node: &Node, home: &Home) -> String {
                         crate::clock_forms::sun_word(&sun_written(*event))
                     ),
                     _ => format!(
-                        "it's {}",
+                        "it is {}",
                         crate::clock_forms::sun_words(&sun_written(*event), minutes.unwrap_or(0))
                             .trim_start_matches("at ")
                     ),
@@ -456,14 +532,15 @@ pub fn sentence(node: &Node, home: &Home) -> String {
                         let level = b.as_u64().unwrap_or(255) * 100 / 255;
                         text.push_str(&format!(" at {level}%"));
                     }
-                    (None, None) => {}
+                    // Only a code comes from a secret, and a light takes none.
+                    (Some(Amount::Secret(_)), _) | (None, Some(Amount::Secret(_)) | None) => {}
                 }
                 match settings.get("color_temp_kelvin") {
                     Some(Amount::Fixed(k)) => text.push_str(&format!(", {k} K")),
                     Some(Amount::Worked(w)) => {
                         text.push_str(&format!(", {} K", worked_words(w.expr.as_str())));
                     }
-                    None => {}
+                    Some(Amount::Secret(_)) | None => {}
                 }
                 if let Some(rgb) = light_rgb(settings) {
                     text.push_str(&format!(", in {}", irori_ui_kit::color::hex_from_rgb(rgb)));
@@ -478,6 +555,7 @@ pub fn sentence(node: &Node, home: &Home) -> String {
                     Amount::Fixed(serde_json::Value::String(word)) => word.replace('_', " "),
                     Amount::Fixed(value) => value.to_string(),
                     Amount::Worked(w) => worked_words(w.expr.as_str()),
+                    Amount::Secret(s) => format!("from secret {}", s.secret),
                 };
                 text.push_str(&format!(", {} {value}", field.replace('_', " ")));
             }
@@ -528,6 +606,11 @@ pub fn sentence(node: &Node, home: &Home) -> String {
             .as_ref()
             .map(|r| r.as_str().to_owned())
             .unwrap_or_else(|| "end the whole run".into()),
+        Node::Run {
+            flow,
+            inputs,
+            repeat,
+        } => crate::calls::sentence(flow, inputs, repeat.as_ref(), home),
     }
 }
 
@@ -535,7 +618,7 @@ pub fn sentence(node: &Node, home: &Home) -> String {
 pub fn light_rgb(settings: &irori_flow_types::FlowCallData) -> Option<[u8; 3]> {
     match settings.get("rgb")? {
         Amount::Fixed(value) => serde_json::from_value(value.clone()).ok(),
-        Amount::Worked(_) => None,
+        Amount::Worked(_) | Amount::Secret(_) => None,
     }
 }
 
@@ -558,7 +641,7 @@ pub fn call_swatch(node: &Node) -> Option<String> {
             .as_u64()
             .and_then(|kelvin| u16::try_from(kelvin).ok())
             .map(irori_ui_kit::color::kelvin_rgb),
-        Amount::Worked(_) => None,
+        Amount::Worked(_) | Amount::Secret(_) => None,
     })?;
     Some(irori_ui_kit::color::hex_from_rgb(rgb))
 }
@@ -840,7 +923,7 @@ fn first_number_sensor(home: &Home) -> String {
 pub const TEMPLATES: &[Template] = &[
     Template {
         group: "Triggers",
-        label: "When something changes",
+        label: "On a change",
         base: "when",
         make: |home| {
             serde_json::json!({ "type": "trigger", "trigger": {
@@ -919,6 +1002,12 @@ pub const TEMPLATES: &[Template] = &[
             };
             serde_json::json!({ "type": "call", "service": service, "entity": entity })
         },
+    },
+    Template {
+        group: "Do",
+        label: "Run another flow",
+        base: "run",
+        make: |_| serde_json::json!({ "type": "run", "flow": "choose_a_flow" }),
     },
     Template {
         group: "Do",
@@ -1200,6 +1289,38 @@ mod tests {
     }
 
     #[test]
+    fn steps_round_a_circle_are_laid_out_left_to_right_once() {
+        // start → on → off → more, and more's `yes` goes back to on.
+        let f = flow(
+            &[
+                ("start", "trigger"),
+                ("on", "act"),
+                ("off", "act"),
+                ("more", "gate"),
+                ("done", "act"),
+            ],
+            &[
+                ["start", "on"],
+                ["on", "off"],
+                ["off", "more"],
+                ["more:yes", "on"],
+                ["more:no", "done"],
+            ],
+        );
+        assert_eq!(back_wires(&f), BTreeSet::from([3]));
+        let at = positions(&f);
+        let column =
+            |id: &str| ((at[&id.parse::<NodeId>().expect("valid")][0] - 40.0) / 280.0) as usize;
+        assert_eq!(
+            ["start", "on", "off", "more", "done"].map(column),
+            [0, 1, 2, 3, 4]
+        );
+        // Going back loops under the nodes rather than through them.
+        assert!(curve([900.0, 100.0], [300.0, 60.0]).contains(" L "));
+        assert!(!curve([300.0, 100.0], [900.0, 60.0]).contains(" L "));
+    }
+
+    #[test]
     fn a_trigger_that_forks_three_ways_is_one_branch_of_three_parts() {
         // The shape of the TV flow: playing forks into three checks, each with its action; the
         // room emptying is a straight line; four triggers meet at one check.
@@ -1242,7 +1363,7 @@ mod tests {
         assert_eq!(
             keys,
             ["area_cleared", "idle", "playing"],
-            "a lone node isn't a branch"
+            "a lone node is not a branch"
         );
         let playing = &found[2];
         let parts: Vec<Vec<&str>> = playing

@@ -146,7 +146,7 @@ fn RunList() -> impl IntoView {
                 .map(|miss| view! {
                     <div class="problem warning" role="note">
                         {format!(
-                            "{}: Irori fell behind and this flow may have missed its trigger, so a run may be missing here. The near-miss below says what it was watching.",
+                            "{}: Irori was overloaded and this flow may have missed its trigger, so a run may be missing here. The near-miss below shows the entity it was watching.",
                             time::when(&miss.at)
                         )}
                     </div>
@@ -171,7 +171,7 @@ fn RunList() -> impl IntoView {
             }).collect_view().into_any(),
         }}
         <h2 style="margin-top:1rem">"Near-misses"</h2>
-        <p class="muted" style="font-size:.8rem">"Times it nearly ran: refused because a run was going, a hold that reset, a sensor that dropped off, Irori falling behind."</p>
+        <p class="muted" style="font-size:.8rem">"Near-misses: a run refused because another run was active, a hold that reset, a sensor that became unavailable, or Irori overload."</p>
         {move || {
             let misses = misses.get();
             if misses.is_empty() {
@@ -244,6 +244,7 @@ fn Trace(record: RunRecord, upto: usize) -> impl IntoView {
                     <div class="row"><strong class="mono">{format!("{} ", step.seq)}</strong>
                         <span class="grow">{line}</span><span class="when">{at}</span></div>
                     {(!note.is_empty()).then(|| view! { <div class="muted">{note}</div> })}
+                    {(!step.called.is_empty()).then(|| crate::calls::called_runs(step.called.clone()))}
                 </div>
             }
         }).collect_view()}
@@ -311,6 +312,8 @@ struct TestSettings {
     mode: TestMode,
     trigger: Option<NodeId>,
     pretend: Vec<Pretend>,
+    /// For a test from the `called` trigger: each input as typed.
+    inputs: BTreeMap<String, String>,
 }
 
 const MODES: [(TestMode, &str, &str); 3] = [
@@ -399,12 +402,20 @@ pub fn Test() -> impl IntoView {
         } else {
             BTreeMap::new()
         };
+        let inputs = match crate::calls::test_inputs(&flow, &trigger, &kept.inputs) {
+            Ok(inputs) => inputs,
+            Err(why) => {
+                result.set(Some(why));
+                return;
+            }
+        };
         let request = TestRequest {
             flow: dry.then(|| flow.clone()),
             id: flow.id.clone(),
             trigger,
             dry,
             overrides: pretend,
+            inputs,
         };
         busy.set(true);
         spawn_local(async move {
@@ -460,12 +471,49 @@ pub fn Test() -> impl IntoView {
         }
     };
 
+    // The callable flow's inputs, when the test starts from its `called` trigger.
+    let input_fields = move || {
+        let chosen = settings.with(|s| s.trigger.clone());
+        let fields = ed.draft.with(|d| {
+            let flow = d.as_ref()?;
+            let trigger = chosen
+                .filter(|t| flow.nodes.contains_key(t))
+                .or_else(|| triggers().into_iter().next().map(|(id, _)| id))?;
+            let called = matches!(
+                flow.nodes.get(&trigger),
+                Some(irori_flow_types::Node::Trigger {
+                    trigger: irori_flow_types::Trigger::Called {}
+                })
+            );
+            let callable = flow.callable.as_ref().filter(|_| called)?;
+            Some(
+                callable
+                    .inputs
+                    .iter()
+                    .map(|(name, input)| {
+                        (name.to_string(), input.kind(), input.default().is_some())
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })?;
+        (!fields.is_empty()).then(|| {
+            view! {
+                <crate::calls::TestInputs inputs=fields
+                    typed_in=Signal::derive(move || settings.with(|s| s.inputs.clone()))
+                    set=move |name: String, text: String| settings.update(|s| {
+                        s.inputs.insert(name, text);
+                    }) />
+            }
+        })
+    };
+
     let body = move || {
         match mode() {
         TestMode::Dry => view! {
             <div class="mode-body">
-            <p class="muted mode-note">"Runs your draft with nothing switched, and waits skip ahead. Pretend values first to try a situation."</p>
+            <p class="muted mode-note">"Runs the draft without controlling devices, and skips waits. Set simulated values first to test a situation."</p>
             {picker}
+            {input_fields}
             <PretendList settings=settings />
             <div class="row" style="margin-top:.9rem">
                 <button class="btn primary" disabled=move || busy.get() on:click=move |_| run()>"Dry run"</button>
@@ -475,8 +523,9 @@ pub fn Test() -> impl IntoView {
         .into_any(),
         TestMode::Trigger => view! {
             <div class="mode-body">
-            <p class="muted mode-note">"Fires the saved flow now, for real, as if its trigger had happened: devices switch."</p>
+            <p class="muted mode-note">"Runs the saved flow now as if its trigger occurred. Devices are controlled."</p>
             {picker}
+            {input_fields}
             {move || ed.dirty().then(|| view! { <p class="problem warning">"Save your changes first: this runs the saved flow."</p> })}
             <div class="row" style="margin-top:.9rem">
                 <button class="btn primary" disabled=move || busy.get() || ed.dirty() on:click=move |_| run()>"Trigger now"</button>
@@ -486,7 +535,7 @@ pub fn Test() -> impl IntoView {
         .into_any(),
         TestMode::Backtest => view! {
             <div class="mode-body">
-            <p class="muted mode-note">"What this version would have done over the last day of history, next to what the saved flow actually did."</p>
+            <p class="muted mode-note">"What this version would have done over the last 24 hours of history, compared with what the saved flow did."</p>
             <button class="btn primary" disabled=move || busy.get() || ed.is_new.get() on:click=move |_| run_backtest()>"Backtest the last 24 hours"</button>
             {move || backtest.get().map(|answer| match answer {
                 Err(why) => view! { <div class="problem">{why}</div> }.into_any(),
@@ -690,9 +739,9 @@ pub fn Why() -> impl IntoView {
     }
 
     view! {
-        <h2>"Why didn't it fire?"</h2>
+        <h2>"Why did it not run?"</h2>
         <p class="muted" style="font-size:.85rem">
-            "Pick when it should have. Here's everything this flow watches changing then, the times it nearly ran, and the runs."
+            "Select the time when it should have run. This shows the changes to the entities it watches at that time, its near-misses and its runs."
         </p>
         <label>"From"</label>
         <input type="datetime-local" prop:value=move || from.get() on:change=move |e| from.set(event_target_value(&e)) />
@@ -709,7 +758,7 @@ pub fn Why() -> impl IntoView {
                 rows.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
                 if rows.is_empty() {
                     return view! {
-                        <p class="muted">"Nothing it watches changed then, and it didn't run or nearly run. If it should have, its trigger never saw the change it waits for."</p>
+                        <p class="muted">"None of its entities changed at that time, and there were no runs or near-misses. Its trigger did not receive the change it waits for."</p>
                     }.into_any();
                 }
                 rows.into_iter().take(200).map(|(at, row)| match row {
@@ -761,7 +810,7 @@ pub fn Versions() -> impl IntoView {
     let current = move || ed.saved.get().map(|f| f.version()).unwrap_or_default();
     view! {
         <h2>"Versions"</h2>
-        <p class="muted" style="font-size:.85rem">"Every saved definition is kept. Moving nodes around isn't a new version."</p>
+        <p class="muted" style="font-size:.85rem">"Every saved definition is kept. Moving nodes around is not a new version."</p>
         {move || match versions.get() {
             None => view! { <p class="muted">"Save it first."</p> }.into_any(),
             Some(Err(why)) => view! { <div class="problem">{why}</div> }.into_any(),

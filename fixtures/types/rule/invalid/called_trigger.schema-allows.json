@@ -1,0 +1,14 @@
+{
+  "id": "lamp_when_called",
+  "name": "Lamp when called",
+  "triggers": [
+    { "type": "called" }
+  ],
+  "actions": [
+    {
+      "type": "call",
+      "service": "light.turn_on",
+      "target": { "entity": "light.demo_lamp" }
+    }
+  ]
+}

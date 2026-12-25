@@ -34,12 +34,20 @@ mod apps;
 mod assistant;
 mod auth;
 mod backups;
+mod bridged_history;
+mod client;
+pub(crate) mod dashboards;
+mod handover;
 mod live;
 mod people;
 mod setup_code;
+mod terminal;
 
 /// The setup code's file in the data directory, which a backup leaves out.
 pub const SETUP_CODE_FILE: &str = setup_code::FILE;
+
+/// The guide for whoever writes a dashboard, served at `/irori/v1/guide.md`.
+pub const DASHBOARD_GUIDE: &str = dashboards::GUIDE;
 mod tokens;
 mod trail;
 
@@ -76,6 +84,9 @@ struct Inner {
     /// once the server has stopped and re-execs itself instead of just stopping.
     restart: Arc<tokio::sync::Notify>,
     restarting: Arc<AtomicBool>,
+    /// The server is stopping, for whatever reason, and waits for the requests it has: a long
+    /// one ends at the next place it can.
+    stopping: Arc<AtomicBool>,
     /// When a restart was last *accepted* this boot, for `RESTART_COOLDOWN`. Fresh (`None`) in
     /// every new process, which is the point: the window resets with the boot, so the cap is one
     /// restart per cooldown per boot rather than a permanent lockout.
@@ -86,12 +97,16 @@ struct Inner {
     setup_code: setup_code::SetupCode,
     /// Live sockets and extension sockets, so a sign-out or a revocation can close them.
     sockets: live::Sockets,
+    /// The keys in dashboards' addresses, and the lock their writes take.
+    dashboards: dashboards::Boards,
     /// The questions the assistant is in the middle of answering, by conversation.
     #[cfg(feature = "assist")]
     turns: crate::assistant::Turns,
     /// Whether a model is ready, as anybody who is not an owner is told.
     #[cfg(feature = "assist")]
     readiness: crate::assistant::Readiness,
+    /// Tickets for the terminal, and how many are open.
+    terminals: terminal::Terminals,
 }
 
 impl AppState {
@@ -113,6 +128,7 @@ impl AppState {
             auth: auth::Auth::open(&db),
             setup_code: setup_code::SetupCode::new(db.path.parent().unwrap_or(&db.path)),
             sockets: live::Sockets::default(),
+            dashboards: dashboards::Boards::default(),
             db,
             build: BuildInfo::current(),
             core,
@@ -123,16 +139,23 @@ impl AppState {
             log,
             restart,
             restarting,
+            stopping: Arc::new(AtomicBool::new(false)),
             last_restart: Mutex::new(None),
             #[cfg(feature = "assist")]
             turns: crate::assistant::Turns::default(),
             #[cfg(feature = "assist")]
             readiness: crate::assistant::Readiness::default(),
+            terminals: terminal::Terminals::default(),
         }))
     }
 }
 
 impl AppState {
+    /// To be set once the server has been told to stop.
+    pub fn stopping(&self) -> Arc<AtomicBool> {
+        self.0.stopping.clone()
+    }
+
     /// Before anything is served: a home with no owner makes its setup code now and says it
     /// where the person starting Irori will see it, and a home with one drops a stale code.
     /// `new_home`: the data folder had no database before this start.
@@ -160,6 +183,10 @@ fn boot_id() -> String {
 }
 
 /// Says whether this server is serving over https, so its cookies are marked for https only.
+pub fn allow_terminal(access: irori_config::TerminalAccess) {
+    terminal::allow(access);
+}
+
 pub fn serve_cookies_over_tls(tls: bool) {
     auth::over_tls(tls);
 }
@@ -189,6 +216,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/home", get(home))
         .route("/api/command", post(command))
         .route("/api/ws", get(live::feed))
+        .route("/api/terminal", post(terminal::ticket))
+        .route("/api/terminal/ws", get(terminal::socket))
         .route("/api/extension", get(live::extension))
         .route("/api/tokens", get(tokens::list).post(tokens::create))
         .route("/api/tokens/{id}", axum::routing::delete(tokens::revoke))
@@ -250,12 +279,20 @@ pub fn router(state: AppState) -> Router {
             "/api/devices/{id}",
             patch(edit_device).delete(remove_device),
         )
+        .route(
+            "/api/devices/{id}/handover",
+            get(handover::plan).post(handover::hand_over),
+        )
         .route("/api/entities/{id}", patch(edit_entity))
         .route("/api/entities/{id}/picture", get(camera_picture))
         .route("/api/entities/{id}/live", get(live::camera))
         .route("/api/entities/{id}/talk", get(live::talk))
         .route("/api/extensions/{id}/secrets", put(give_secret))
         .route("/api/extensions/{id}/layout", post(accept_layout))
+        .route(
+            "/api/extensions/{id}/history",
+            get(bridged_history::list).post(bridged_history::import),
+        )
         .route(
             "/api/extensions/{id}/settings",
             post(set_extension_settings),
@@ -302,6 +339,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/assistant/pull", post(assistant::pull))
         .route("/api/assistant/forget", post(assistant::forget))
         .route("/api/assistant/install", post(assistant::install))
+        .route("/api/assistant/claude/check", post(assistant::claude_check))
+        .route(
+            "/api/assistant/claude/install",
+            post(assistant::claude_install),
+        )
         .route("/api/assistant/uninstall", post(assistant::uninstall))
         .route("/api/assistant/log", get(assistant::model_log))
         .route("/api/assistant/load", post(assistant::load))
@@ -312,6 +354,7 @@ pub fn router(state: AppState) -> Router {
         );
     router
         .merge(backups::routes())
+        .merge(dashboards::routes())
         .fallback(get(ui::serve))
         // Over everything, the page included: one place decides who may ask for what.
         .layer(axum::middleware::from_fn_with_state(
@@ -336,6 +379,10 @@ struct HomeView {
     /// Devices a person keeps out of the home, so they can be let back in.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     held: Vec<irori_core::HeldDevice>,
+    /// Devices their own extension said were gone, kept with their names, rooms and history
+    /// until they come back or are forgotten (`docs/specs/config.md` §3.2).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    gone: Vec<GoneView>,
     /// The home as it's drawn. Left out entirely while nobody has drawn one, which is most
     /// homes: the Floorplan page then knows to offer a blank canvas rather than an empty plan.
     #[serde(skip_serializing_if = "Floorplan::is_empty")]
@@ -343,6 +390,36 @@ struct HomeView {
     /// Updates waiting their turn to install, behind another on the same protocol.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     installs: Vec<irori_core::QueuedInstall>,
+}
+
+/// A device kept as gone, as the Devices page lists it.
+#[derive(Debug, Serialize)]
+struct GoneView {
+    id: DeviceId,
+    name: irori_types::Name,
+    protocol: irori_types::ProtocolId,
+    /// When its extension said it was gone.
+    removed: irori_types::Timestamp,
+    /// When it's forgotten unless it comes back first.
+    expires: irori_types::Timestamp,
+    /// How many entities it had.
+    entities: usize,
+}
+
+impl GoneView {
+    fn all(core: &Core) -> Vec<GoneView> {
+        core.gone_devices()
+            .into_iter()
+            .map(|(id, gone)| GoneView {
+                id,
+                expires: gone.expires(),
+                name: gone.name,
+                protocol: gone.protocol,
+                removed: gone.removed,
+                entities: gone.entities.len(),
+            })
+            .collect()
+    }
 }
 
 impl HomeView {
@@ -369,6 +446,12 @@ impl HomeView {
             // Devices kept out of the home are the owner's to let back in.
             held: if whole {
                 core.held_devices()
+            } else {
+                Vec::new()
+            },
+            // Like held devices, the owner's to deal with.
+            gone: if whole {
+                GoneView::all(core)
             } else {
                 Vec::new()
             },
@@ -466,7 +549,7 @@ async fn restart(State(state): State<AppState>, request: axum::extract::Request)
         if last.is_some_and(|at| at.elapsed() < RESTART_COOLDOWN) {
             return refused(
                 StatusCode::TOO_MANY_REQUESTS,
-                "a restart was just asked for; Irori is still getting back up".to_owned(),
+                "a restart was requested; Irori is still starting".to_owned(),
             );
         }
         *last = Some(Instant::now());
@@ -501,6 +584,11 @@ struct HistoryView {
     /// doesn't start at the start of the day. Absent when nothing was left out.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     truncated: bool,
+    /// The changes before `until` came from the system the entity's protocol bridges, read
+    /// for this answer and not stored: Irori wasn't recording the entity yet
+    /// (`docs/specs/protocols.md` §5.7). Absent when every change is Irori's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    borrowed: Option<irori_core::Borrowed>,
     /// Where the day has holes because Irori fell behind: changes that happened then may be
     /// missing (issue #97). Kept since this start. Absent when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -520,10 +608,50 @@ async fn entity_history(
     if state.0.core.seen(&reach).state(&entity_id).is_none() {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no entity `{entity_id}`"),
+            format!("there is no entity `{entity_id}`"),
         );
     }
-    let irori_recorder::Changes { states, truncated } = state.0.history.last_day(&entity_id);
+    let irori_recorder::Changes {
+        mut states,
+        truncated,
+    } = state.0.history.last_day(&entity_id);
+    // While another device stood for this one (before a handover, or between two), what it
+    // recorded is this one's history, and what this one recorded meanwhile isn't.
+    for (earlier, handover) in state.0.core.took_over_from(&entity_id) {
+        states.retain(|change| !handover.spans(change.last_updated));
+        states.extend(
+            state
+                .0
+                .history
+                .last_day(&earlier)
+                .states
+                .into_iter()
+                .filter(|change| handover.spans(change.last_updated))
+                .map(|mut change| {
+                    change.entity_id = entity_id.clone();
+                    change
+                }),
+        );
+        states.sort_by_key(|change| change.last_updated);
+    }
+    // Before Irori recorded a bridged entity, from the system it bridges. Nothing is asked for
+    // an entity whose protocol can't lend history, nor when Irori's own were cut.
+    let (states, truncated, borrowed) = if state.0.core.lends_history(&entity_id) {
+        let joined = state
+            .0
+            .core
+            .with_past_changes(
+                &entity_id,
+                crate::history::day_ago(),
+                states,
+                truncated,
+                tokio::time::Instant::now() + irori_core::PAST_TIMEOUT,
+            )
+            .await;
+        (joined.states, joined.cut, joined.borrowed)
+    } else {
+        (states, truncated, None)
+    };
     // The calls the changes answered, found in the activity log. At most as many as there are
     // changes in a day worth drawing.
     let calls: Vec<ContextId> = states
@@ -557,6 +685,7 @@ async fn entity_history(
         states,
         by,
         truncated,
+        borrowed,
     })
     .into_response()
 }
@@ -593,10 +722,10 @@ async fn set_recorder(State(state): State<AppState>, Json(body): Json<RecorderBo
         Ok(()) => Json(body).into_response(),
         Err(EditError::Refused(why)) => refused(StatusCode::UNPROCESSABLE_ENTITY, why.to_string()),
         Err(EditError::Io(error)) => {
-            tracing::error!(%error, "couldn't write the config directory");
+            tracing::error!(%error, "could not write the config directory");
             refused(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("couldn't write the config directory: {error}"),
+                format!("could not write the config directory: {error}"),
             )
         }
     }
@@ -606,6 +735,10 @@ async fn set_recorder(State(state): State<AppState>, Json(body): Json<RecorderBo
 struct SummaryView {
     entity: EntityId,
     points: Vec<SummaryPointView>,
+    /// The points before `until` came from the system the entity's protocol bridges, as
+    /// [`HistoryView::borrowed`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    borrowed: Option<irori_core::Borrowed>,
 }
 
 #[derive(Debug, Serialize)]
@@ -629,7 +762,7 @@ async fn entity_summary(
     if state.0.core.seen(&reach).state(&entity_id).is_none() {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no entity `{entity_id}`"),
+            format!("there is no entity `{entity_id}`"),
         );
     }
     let Some(since_text) = query_value(query.as_deref(), "since") else {
@@ -642,21 +775,50 @@ async fn entity_summary(
         Ok(since) => since,
         Err(error) => return refused(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()),
     };
-    let points = state
-        .0
-        .history
-        .summaries(&entity_id, since)
-        .into_iter()
-        .map(|point| SummaryPointView {
-            start: point.start,
-            value: point.value,
-            min: point.min,
-            max: point.max,
-        })
-        .collect();
+    let mut own = state.0.history.summaries(&entity_id, since);
+    // As for the history itself: the other device's, while it stood for this one.
+    for (earlier, handover) in state.0.core.took_over_from(&entity_id) {
+        own.retain(|point| !handover.spans(point.start));
+        own.extend(
+            state
+                .0
+                .history
+                .summaries(&earlier, since)
+                .into_iter()
+                .filter(|point| handover.spans(point.start)),
+        );
+        own.sort_by_key(|point| point.start);
+    }
+    let mut points = Vec::new();
+    let mut borrowed = None;
+    if state.0.core.lends_history(&entity_id)
+        && let Some(past) = state.0.core.past_hours(&entity_id, since).await
+    {
+        // An import may have kept some of these while they were being read: each hour once.
+        let first = own.first().map(|point| point.start);
+        points.extend(
+            past.hours
+                .into_iter()
+                .filter(|hour| first.is_none_or(|first| hour.start < first))
+                .map(|hour| SummaryPointView {
+                    start: hour.start,
+                    value: hour.value,
+                    min: hour.min,
+                    max: hour.max,
+                }),
+        );
+        borrowed = (!points.is_empty()).then_some(past.borrowed);
+    }
+    points.extend(own.into_iter().map(|point| SummaryPointView {
+        start: point.start,
+        value: point.value,
+        min: point.min,
+        max: point.max,
+    }));
     Json(SummaryView {
         entity: entity_id,
         points,
+        borrowed,
     })
     .into_response()
 }
@@ -725,7 +887,7 @@ struct AreaEdit {
 fn floor_exists(settings: &irori_types::Settings, floor: Option<&FloorId>) -> Result<(), Refused> {
     match floor {
         Some(floor) if settings.floor(floor).is_none() => {
-            Err(Refused(format!("there's no floor `{floor}`")))
+            Err(Refused(format!("there is no floor `{floor}`")))
         }
         _ => Ok(()),
     }
@@ -771,7 +933,7 @@ async fn edit_area(
                 .areas
                 .iter_mut()
                 .find(|area| area.id == id)
-                .ok_or_else(|| Refused(format!("there's no room `{id}`")))?;
+                .ok_or_else(|| Refused(format!("there is no room `{id}`")))?;
             if let Some(name) = &request.name {
                 area.name = name.clone();
             }
@@ -796,7 +958,7 @@ async fn remove_area(
 ) -> Response {
     // whole-home: removing a room is an owner's
     if !state.0.core.areas().iter().any(|area| area.id == id) {
-        return refused(StatusCode::BAD_REQUEST, format!("there's no room `{id}`"));
+        return refused(StatusCode::BAD_REQUEST, format!("there is no room `{id}`"));
     }
     // Everybody who had the room loses it first. A room made again under the same name gets the
     // same id, so a list left behind would give the old access back to whoever it names; and if
@@ -839,7 +1001,7 @@ async fn remove_area(
             let before = settings.areas.len();
             settings.areas.retain(|area| area.id != id);
             if settings.areas.len() == before {
-                return Err(Refused(format!("there's no room `{id}`")));
+                return Err(Refused(format!("there is no room `{id}`")));
             }
             Ok(())
         })
@@ -1016,7 +1178,7 @@ async fn edit_floor(
                 .floors
                 .iter_mut()
                 .find(|floor| floor.id == id)
-                .ok_or_else(|| Refused(format!("there's no floor `{id}`")))?;
+                .ok_or_else(|| Refused(format!("there is no floor `{id}`")))?;
             if let Some(name) = &request.name {
                 floor.name = name.clone();
             }
@@ -1042,7 +1204,7 @@ async fn remove_floor(State(state): State<AppState>, Path(id): Path<FloorId>) ->
             let before = settings.floors.len();
             settings.floors.retain(|floor| floor.id != id);
             if settings.floors.len() == before {
-                return Err(Refused(format!("there's no floor `{id}`")));
+                return Err(Refused(format!("there is no floor `{id}`")));
             }
             Ok(())
         })
@@ -1084,8 +1246,8 @@ impl WhereTo {
             WhereTo::In(area) => Ok(Placement::In(area.clone())),
             WhereTo::Nowhere(false) => Ok(Placement::Nowhere),
             WhereTo::Nowhere(true) => Err(Refused(
-                "`area: true` doesn't say which room; send a room's id, `false` for no room, or \
-                 null to leave it to the device"
+                "`area: true` does not specify a room; send a room ID, `false` for no room, or \
+                 null to use the area reported by the device"
                     .to_owned(),
             )),
         }
@@ -1117,7 +1279,7 @@ async fn edit_device(
     let known = core.devices().iter().any(|device| device.id == id)
         || core.held_devices().iter().any(|device| device.id == id);
     if !known {
-        return refused(StatusCode::NOT_FOUND, format!("there's no device `{id}`"));
+        return refused(StatusCode::NOT_FOUND, format!("there is no device `{id}`"));
     }
     let edited = state
         .0
@@ -1132,7 +1294,7 @@ async fn edit_device(
             if let Some(Placement::In(area)) = &area
                 && settings.area(area).is_none()
             {
-                return Err(Refused(format!("there's no room `{area}`")));
+                return Err(Refused(format!("there is no room `{area}`")));
             }
             let device = settings.devices.entry(id.clone()).or_default();
             if let Some(name) = request.name.clone() {
@@ -1261,7 +1423,7 @@ async fn add_found_devices(
         } else {
             refused(
                 StatusCode::NOT_FOUND,
-                format!("there's no extension `{protocol}`"),
+                format!("there is no extension `{protocol}`"),
             )
         };
     }
@@ -1301,7 +1463,7 @@ async fn accept_layout(
     let Some(proposed) = core.missing_layout(&id) else {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no extension `{id}`"),
+            format!("there is no extension `{id}`"),
         );
     };
     let proposed = proposed.only_shown(&shown);
@@ -1388,6 +1550,9 @@ const LATE_UNPAIR_CHECKS: u32 = 120;
 /// the unpair is refused nothing else is touched, and the answer says `unpair_failed` so the
 /// page can offer `?force=true`. Forced, a device in the home leaves it whatever its network
 /// says, so removing never becomes impossible.
+///
+/// A device its extension said was gone (`gone` in `/api/home`) is forgotten for good: its
+/// rows and its history go now rather than when its time is up.
 async fn remove_device(
     State(state): State<AppState>,
     Path(id): Path<DeviceId>,
@@ -1399,9 +1564,21 @@ async fn remove_device(
     // whole-home: removing a device is an owner's
     let in_home = core.devices().iter().any(|device| device.id == id);
     let found = core.held_devices().iter().any(|device| device.id == id);
+    // Kept as gone: removing it is forgetting it, names, history and all.
+    if !in_home && !found && core.gone_devices().contains_key(&id) {
+        return match state.0.config.forget_gone(core, &id).await {
+            Ok(true) => StatusCode::NO_CONTENT.into_response(),
+            // Back in the home meanwhile: nothing was forgotten, and Remove is how it goes now.
+            Ok(false) => refused(
+                StatusCode::CONFLICT,
+                format!("device `{id}` is in the home again and was not deleted"),
+            ),
+            Err(e) => edit_failed(e),
+        };
+    }
     let unpairs = core.unpairs(&id);
     if !in_home && !(found && unpairs) {
-        return refused(StatusCode::NOT_FOUND, format!("there's no device `{id}`"));
+        return refused(StatusCode::NOT_FOUND, format!("there is no device `{id}`"));
     }
     if !unpairs {
         return match state.0.config.forget_device(core, &id).await {
@@ -1437,7 +1614,7 @@ async fn remove_device(
                         && !core.held_devices().iter().any(|device| device.id == id);
                     if gone {
                         if let Err(e) = state.0.config.forget_unpaired(core, &id, owned).await {
-                            tracing::warn!(device = %id, error = ?e, "couldn't forget a device unpaired late");
+                            tracing::warn!(device = %id, error = ?e, "could not forget a device unpaired late");
                         }
                         return;
                     }
@@ -1462,8 +1639,8 @@ async fn remove_device(
         return if still {
             refused(
                 StatusCode::CONFLICT,
-                "It isn't a device that pairs, so there's nothing to unpair. It stays listed \
-                 here until it's added."
+                "This device does not pair, so it cannot be unpaired. It stays in this list until \
+                 it is added."
                     .to_owned(),
             )
         } else {
@@ -1490,7 +1667,7 @@ async fn edit_entity(
 ) -> Response {
     let core = &state.0.core;
     let Some(key) = core.entity_key(&id) else {
-        return refused(StatusCode::NOT_FOUND, format!("there's no entity `{id}`"));
+        return refused(StatusCode::NOT_FOUND, format!("there is no entity `{id}`"));
     };
     // A helper's name lives where the helper is defined. Writing it to entities.toml as well
     // would give it two names, one in each file (ROADMAP D36).
@@ -1502,7 +1679,7 @@ async fn edit_entity(
         if !main {
             return refused(
                 StatusCode::BAD_REQUEST,
-                format!("it's named after its {}; rename that", kind.word),
+                format!("it is named after its {}; rename that", kind.word),
             );
         }
         let Some(Some(name)) = request.name.clone() else {
@@ -1520,7 +1697,7 @@ async fn edit_entity(
                     .get_mut(kind.table)
                     .and_then(|table| table.get_mut(&helper))
                     .and_then(serde_json::Value::as_object_mut)
-                    .ok_or_else(|| Refused(format!("there's no {} `{helper}`", kind.word)))?;
+                    .ok_or_else(|| Refused(format!("there is no {} `{helper}`", kind.word)))?;
                 entry.insert("name".into(), serde_json::json!(name.as_str()));
                 Ok(())
             })
@@ -1635,7 +1812,7 @@ async fn add_helper(
                 .as_object_mut()
                 .ok_or_else(|| {
                     Refused(format!(
-                        "`{}` in extensions/helpers.toml isn't a table",
+                        "`{}` in extensions/helpers.toml is not a table",
                         kind.table
                     ))
                 })?;
@@ -1715,13 +1892,16 @@ async fn preview_helper(
         .to_owned();
     settings.insert("name".into(), serde_json::json!(name));
     let Ok(parsed) = name.parse::<Name>() else {
-        return refused(StatusCode::BAD_REQUEST, format!("`{name}` can't be a name"));
+        return refused(
+            StatusCode::BAD_REQUEST,
+            format!("`{name}` cannot be a name"),
+        );
     };
     let id = irori_core::new_area_id(&parsed, &[]).to_string();
     let Ok(object_id) = irori_types::ObjectId::try_from(id.as_str()) else {
         return refused(
             StatusCode::BAD_REQUEST,
-            format!("`{name}` can't be made into an id"),
+            format!("`{name}` cannot be made into an id"),
         );
     };
     let core = &state.0.core;
@@ -1842,7 +2022,7 @@ async fn check_helper(
     else {
         return refused(
             StatusCode::BAD_REQUEST,
-            format!("`{}` in extensions/helpers.toml isn't a table", kind.table),
+            format!("`{}` in extensions/helpers.toml is not a table", kind.table),
         );
     };
     // The id Create would give it, and the plain one it would have liked, to say why not.
@@ -1894,7 +2074,7 @@ async fn edit_helper(
                 .get_mut(kind.table)
                 .and_then(|table| table.get_mut(&id))
                 .and_then(serde_json::Value::as_object_mut)
-                .ok_or_else(|| Refused(format!("there's no {} `{id}`", kind.word)))?;
+                .ok_or_else(|| Refused(format!("there is no {} `{id}`", kind.word)))?;
             for (key, value) in &changes {
                 if value.is_null() {
                     entry.remove(key);
@@ -1932,7 +2112,7 @@ async fn remove_helper(
                 .and_then(serde_json::Value::as_object_mut)
                 .and_then(|helpers| helpers.remove(&id));
             gone.map(|_| ())
-                .ok_or_else(|| Refused(format!("there's no {} `{id}`", kind.word)))
+                .ok_or_else(|| Refused(format!("there is no {} `{id}`", kind.word)))
         })
         .await;
     match removed {
@@ -1987,11 +2167,11 @@ async fn camera_picture(
     ) {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("`{id}` isn't a camera or an image"),
+            format!("`{id}` is not a camera or an image"),
         );
     }
     if state.0.core.seen(&reach).state(&id).is_none() {
-        return refused(StatusCode::NOT_FOUND, format!("there's no `{id}`"));
+        return refused(StatusCode::NOT_FOUND, format!("there is no `{id}`"));
     }
     match state.0.core.camera_picture(&id).await {
         Ok(picture) => (
@@ -2012,11 +2192,11 @@ async fn camera_picture(
             .into_response(),
         Err(irori_core::CallActionError::Timeout) => refused(
             StatusCode::GATEWAY_TIMEOUT,
-            format!("`{id}` didn't send a picture in time"),
+            format!("`{id}` did not send an image in time"),
         ),
         Err(irori_core::CallActionError::NotRunning(extension)) => refused(
             StatusCode::SERVICE_UNAVAILABLE,
-            format!("`{extension}` isn't running, so `{id}` can't send a picture"),
+            format!("`{extension}` is not running, so `{id}` cannot send an image"),
         ),
         Err(irori_core::CallActionError::Failed(why)) => {
             refused(StatusCode::BAD_GATEWAY, format!("`{id}`: {why}"))
@@ -2107,7 +2287,7 @@ async fn set_extension_settings(
     let Some(overview) = core.extensions().remove(&id) else {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no extension `{id}`"),
+            format!("there is no extension `{id}`"),
         );
     };
     match save_extension_settings(&state, &id, &overview, given).await {
@@ -2152,7 +2332,7 @@ async fn save_extension_settings(
         let Some(field_schema) = properties.get(&key) else {
             return Err(Box::new(refused(
                 StatusCode::BAD_REQUEST,
-                format!("`{key}` isn't one of `{id}`'s settings"),
+                format!("`{key}` is not one of `{id}`'s settings"),
             )));
         };
         if is_write_only(field_schema, schema) {
@@ -2294,7 +2474,7 @@ async fn trigger_extension_action(
     let Some(overview) = core.extensions().remove(&id) else {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no extension `{id}`"),
+            format!("there is no extension `{id}`"),
         );
     };
     let declared = overview
@@ -2312,7 +2492,7 @@ async fn trigger_extension_action(
     if !overview.available_actions.contains(&action_id) {
         return refused(
             StatusCode::CONFLICT,
-            format!("`{action_id}` isn't available on `{id}` right now"),
+            format!("`{action_id}` is not available on `{id}` right now"),
         );
     }
     let (filled, settings) = match check_filled(action, body) {
@@ -2378,7 +2558,7 @@ async fn restarted_with_action(
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(format!(
-                "the settings were saved, but `{id}` wasn't ready again within {} seconds: try again in a moment",
+                "the settings were saved, but `{id}` was not ready within {} seconds: try again shortly",
                 RESTART_FOR_ACTION.as_secs()
             ));
         }
@@ -2431,7 +2611,7 @@ fn check_filled(
         .keys()
         .find(|key| !chosen.settings.iter().any(|s| s == *key))
     {
-        return Err(format!("\"{}\" doesn't change `{stray}`", chosen.label));
+        return Err(format!("\"{}\" does not change `{stray}`", chosen.label));
     }
     let mut filled = irori_protocol::Filled {
         way: Some(chosen.id.clone()),
@@ -2477,7 +2657,7 @@ async fn stop_extension_action(
     let Some(overview) = core.extensions().remove(&id) else {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no extension `{id}`"),
+            format!("there is no extension `{id}`"),
         );
     };
     if !overview.open_actions.contains_key(&action_id) {
@@ -2566,7 +2746,7 @@ async fn give_secret(
     let Some(extension) = core.extensions().remove(&id) else {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("there's no extension `{id}`"),
+            format!("there is no extension `{id}`"),
         );
     };
     let asked = extension
@@ -2579,8 +2759,8 @@ async fn give_secret(
         return refused(
             StatusCode::CONFLICT,
             format!(
-                "`{id}` isn't asking for a secret there right now; it may already have one, or \
-                 have stopped waiting"
+                "`{id}` is not requesting a secret there; it may already have one, or the request \
+                 has expired"
             ),
         );
     };
@@ -2732,9 +2912,7 @@ fn needs_setup_reason(missing: &[String]) -> String {
         .map(|key| format!("`{key}`"))
         .collect::<Vec<_>>()
         .join(", ");
-    format!(
-        "waiting on a setting it can't start without: {named}. Open its settings to fill it in."
-    )
+    format!("waiting for a required setting: {named}. Open its settings to enter it.")
 }
 
 #[derive(Debug, Serialize)]
@@ -2794,7 +2972,7 @@ async fn install_official(
     let Some(item) = crate::packages::official_by_id(&id) else {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("`{id}` isn't an official extension"),
+            format!("`{id}` is not an official extension"),
         );
     };
     // There are no accounts yet (the server's own note at the top of this file), so this cannot
@@ -2931,7 +3109,8 @@ pub(crate) async fn place_official(
 #[derive(Debug, Deserialize)]
 struct InstallUrl {
     url: String,
-    /// Same acknowledgement as an official install. A tarball's manifest isn't known until it
+    /// Same acknowledgement as an official install, and for one that makes Irori reachable from
+    /// the internet as well. A tarball's manifest isn't known until it
     /// has been downloaded, so this is checked after that, against the manifest itself.
     #[serde(default)]
     approve_full_access: bool,
@@ -2941,7 +3120,8 @@ fn full_access_refusal(id: &ExtensionId) -> String {
     format!("`{id}` has full access to this machine. Install it only by approving that.")
 }
 
-/// Reads the staged package's manifest and refuses full access unless `approved`. Answers with
+/// Reads the staged package's manifest and refuses full access, and making Irori reachable from
+/// the internet, unless `approved`. Answers with
 /// the id the manifest gives itself.
 ///
 /// A package that can't be read is refused too: installing it would start whatever the manifest
@@ -2967,11 +3147,23 @@ pub(crate) fn unapproved_full_access(
             ),
         ));
     }
-    if manifest.permissions.full_access() && !approved {
+    let id = &manifest.extension.id;
+    let permissions = &manifest.permissions;
+    if !approved && permissions.expose {
+        let also = if permissions.full_access() {
+            "has full access to this machine and "
+        } else {
+            ""
+        };
         Err((
             StatusCode::CONFLICT,
-            full_access_refusal(&manifest.extension.id),
+            format!(
+                "`{id}` {also}makes Irori reachable from the internet. Install it only by \
+                 approving that."
+            ),
         ))
+    } else if !approved && permissions.full_access() {
+        Err((StatusCode::CONFLICT, full_access_refusal(id)))
     } else {
         Ok(manifest.extension.id)
     }
@@ -3053,6 +3245,11 @@ async fn uninstall(
     // stopped but its devices still in the home.
     tokio::spawn(async move {
         let _claim = claim;
+        // What it lends of the devices handed over from it, read while it can still answer.
+        let lent = match irori_types::ProtocolId::try_from(id.as_str()) {
+            Ok(protocol) => lent_before_leaving(&state, &protocol).await,
+            Err(_) => Vec::new(),
+        };
         match state.0.host.uninstall(&id, force).await {
             Ok(()) => {}
             Err(irori_core::NotRemoved::NotUndone(why)) => {
@@ -3080,12 +3277,115 @@ async fn uninstall(
             .forget_protocol(&state.0.core, &protocol)
             .await
         {
-            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Ok(kept) => {
+                // A device handed over to another extension's leaves its history with it.
+                for handover in &kept {
+                    state.0.history.keep_handed_over(handover);
+                }
+                keep_lent(&state, lent);
+                StatusCode::NO_CONTENT.into_response()
+            }
             Err(e) => edit_failed(e),
         }
     })
     .await
     .unwrap_or_else(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+/// What a bridge lent of one entity standing for a device handed over from it.
+struct Lent {
+    entity_id: EntityId,
+    changes: Vec<irori_types::EntityState>,
+    hours: Vec<irori_recorder::SummaryPoint>,
+}
+
+/// Reads what an extension about to be uninstalled lends of the devices handed over from it,
+/// as far back as it's ever asked: once it's gone, there is nobody to ask.
+async fn lent_before_leaving(state: &AppState, protocol: &irori_types::ProtocolId) -> Vec<Lent> {
+    let core = &state.0.core;
+    let back = |days: i64| {
+        irori_types::Timestamp::from_jiff(
+            core.now().as_jiff() - jiff::SignedDuration::from_hours(days * 24),
+        )
+    };
+    let mut lent = Vec::new();
+    for entity_id in core.standing_for_devices_of(protocol) {
+        // Read again where its record begins: this is the last chance to fill what retention
+        // deleted since that was remembered.
+        core.history_changed(&entity_id);
+        let deadline = tokio::time::Instant::now() + irori_core::PAST_TIMEOUT;
+        let changes = core
+            .past_changes(&entity_id, back(irori_core::PAST_CHANGES_DAYS), deadline)
+            .await
+            .map(|past| past.states)
+            .unwrap_or_default();
+        let hours = core
+            .past_hours(&entity_id, back(irori_core::PAST_HOURS_DAYS))
+            .await
+            .map(|past| {
+                past.hours
+                    .into_iter()
+                    .map(|hour| irori_recorder::SummaryPoint {
+                        start: hour.start,
+                        value: hour.value,
+                        min: hour.min,
+                        max: hour.max,
+                    })
+                    .collect()
+            })
+            // Averages can't be kept as a counter's amounts, nor the reverse.
+            .filter(|_| {
+                // whole-home: uninstalling is an owner's, and this answers nobody.
+                core.entity(&entity_id)
+                    .as_ref()
+                    .and_then(crate::history::class_of)
+                    .is_some_and(|class| core.lends_hours_of(&entity_id, class))
+            })
+            .unwrap_or_default();
+        lent.push(Lent {
+            entity_id,
+            changes,
+            hours,
+        });
+    }
+    lent
+}
+
+/// Keeps what a bridge lent as the entities' own history, before where Irori's own record of
+/// each begins, now that it includes what the device that stepped aside recorded.
+fn keep_lent(state: &AppState, lent: Vec<Lent>) {
+    let history = &state.0.history;
+    for Lent {
+        entity_id,
+        changes,
+        hours,
+    } in lent
+    {
+        let began = irori_core::HistorySource::began(history, &entity_id, false);
+        for change in changes {
+            if began.is_none_or(|began| change.last_updated < began) {
+                history.record(entity_id.clone(), change);
+            }
+        }
+        let began = irori_core::HistorySource::began(history, &entity_id, true);
+        let Some(class) = state
+            .0
+            .core
+            .entity(&entity_id)
+            .as_ref()
+            .and_then(crate::history::class_of)
+        else {
+            // Only a sensor that measures or counts has hours.
+            continue;
+        };
+        let hours = hours
+            .into_iter()
+            .filter(|hour| began.is_none_or(|began| hour.start < began))
+            .collect();
+        if let Err(why) = history.keep_hours(&entity_id, class, hours) {
+            tracing::warn!(%entity_id, why, "a bridge's hourly summaries were not kept");
+        }
+    }
 }
 
 /// An edit that couldn't be made says why; one that couldn't be written says that instead, because
@@ -3094,10 +3394,10 @@ fn edit_failed(error: EditError) -> Response {
     match error {
         EditError::Refused(why) => refused(StatusCode::BAD_REQUEST, why.to_string()),
         EditError::Io(e) => {
-            tracing::error!(%e, "couldn't write the config directory");
+            tracing::error!(%e, "could not write the config directory");
             refused(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("couldn't write the config directory: {e}"),
+                format!("could not write the config directory: {e}"),
             )
         }
     }
@@ -3846,7 +4146,7 @@ mod tests {
         // The waiter serve()'s own shutdown future would be. It is registered before the
         // request goes out so the handler's notify_one has a waiter to wake; a retained
         // notification (no waiter registered) is covered by the handler's semantics instead.
-        let mut shutdown = Box::pin(server.restart.notified());
+        let mut shutdown = std::pin::pin!(server.restart.notified());
         let waker = std::task::Waker::noop();
         let mut cx = std::task::Context::from_waker(waker);
         assert!(shutdown.as_mut().poll(&mut cx).is_pending());
@@ -3860,7 +4160,7 @@ mod tests {
         assert_eq!(status, StatusCode::ACCEPTED);
         assert!(
             server.restarting.load(Ordering::SeqCst),
-            "the restart was told it's a restart"
+            "the restart was told it is a restart"
         );
         assert!(
             shutdown.as_mut().poll(&mut cx).is_ready(),
@@ -4019,6 +4319,38 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(content_type.as_deref(), Some("image/svg+xml"));
         assert!(String::from_utf8(body)?.starts_with("<svg"));
+        Ok(())
+    }
+
+    /// What a phone needs to add Irori to its home screen: the manifest, every icon it names
+    /// at the size it says, and the one an iPhone uses.
+    #[cfg(feature = "ui")]
+    #[tokio::test]
+    async fn serves_what_a_home_screen_needs() -> anyhow::Result<()> {
+        use anyhow::Context as _;
+
+        let (status, content_type, body) = get("/manifest.webmanifest").await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(content_type.as_deref(), Some("application/manifest+json"));
+        let manifest: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(manifest["display"], "standalone");
+        assert_eq!(manifest["start_url"], "/devices");
+        let mut icons = vec![("/apple-touch-icon.png".to_owned(), "180x180".to_owned())];
+        for icon in manifest["icons"].as_array().context("no icons")? {
+            let said = |key: &str| icon[key].as_str().map(str::to_owned).context("not said");
+            icons.push((said("src")?, said("sizes")?));
+        }
+        for (path, size) in icons {
+            let (status, content_type, body) = get(&path).await?;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(content_type.as_deref(), Some("image/png"), "{path}");
+            // A PNG's header holds its width and height, four bytes each.
+            let side = |at: usize| -> anyhow::Result<u32> {
+                let bytes = body.get(at..at + 4).context("not a whole PNG")?;
+                Ok(u32::from_be_bytes(bytes.try_into()?))
+            };
+            assert_eq!(format!("{}x{}", side(16)?, side(20)?), size, "{path}");
+        }
         Ok(())
     }
 
@@ -4296,6 +4628,8 @@ mod tests {
             "map.js",
             "network_map.js",
             "favicon.svg",
+            "manifest.webmanifest",
+            "icon-192.png",
             "irori-ui.js",
             "irori-ui_bg.wasm",
             // Not 16 hex digits.
@@ -4336,6 +4670,110 @@ mod tests {
         Server::new(core)?.json("POST", path, body).await
     }
 
+    /// Irori starting again (issue #92): before any extension runs, the home it had is back —
+    /// the same devices and entity ids, each unavailable with the value it last had, as the API
+    /// serves it — and when the extension describes it again it is available, with nothing
+    /// added twice. Through the real database, its stored values and its history.
+    #[tokio::test]
+    async fn the_home_is_back_before_its_extensions_after_a_restart() -> anyhow::Result<()> {
+        let data = tempfile::tempdir()?;
+        let db = crate::db::open(data.path())?;
+        let storage: Arc<dyn irori_protocol::Storage> =
+            Arc::new(crate::db::SqliteStorage::open(&db)?);
+        let history =
+            crate::history::History::open(&db.path, irori_recorder::Retention::default())?;
+
+        let core = core();
+        core.use_storage(Arc::clone(&storage));
+        core.use_history(Arc::new(history.clone()));
+        let recording = tokio::spawn(crate::history::record(
+            core.clone(),
+            history.clone(),
+            core.subscribe(),
+        ));
+        core.restore_home([]);
+        let host = irori_core::ExtensionHost::start(
+            &core,
+            vec![
+                irori_protocol::builtin::<irori_protocol_demo::Demo>()
+                    .map_err(anyhow::Error::msg)?,
+            ],
+            irori_core::Timing::default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let lamp = EntityId::try_from("light.living_room_lamp")?;
+        until("the lamp has a value", || {
+            core.state(&lamp).is_some_and(|s| s.state.is_some())
+        })
+        .await?;
+        host.shutdown().await;
+        core.flush_known();
+        let before = core.state(&lamp).expect("the lamp");
+        until("its last value is in the history", || {
+            irori_core::HistorySource::last(&history, &lamp)
+                .is_some_and(|s| s.state == before.state)
+        })
+        .await?;
+        let devices: Vec<String> = core.devices().iter().map(|d| d.id.to_string()).collect();
+        let entities: Vec<String> = core.entities().iter().map(|e| e.id.to_string()).collect();
+        recording.abort();
+
+        // Irori starting again, on the same database. No extension yet.
+        let again = self::core();
+        again.use_storage(Arc::clone(&storage));
+        again.use_history(Arc::new(history.clone()));
+        again.restore_home([]);
+        assert_eq!(
+            again
+                .devices()
+                .iter()
+                .map(|d| d.id.to_string())
+                .collect::<Vec<_>>(),
+            devices
+        );
+        assert_eq!(
+            again
+                .entities()
+                .iter()
+                .map(|e| e.id.to_string())
+                .collect::<Vec<_>>(),
+            entities
+        );
+        let server = Server::new(again.clone())?;
+        let states = server.read("/api/states").await?;
+        let served = states
+            .as_array()
+            .and_then(|all| all.iter().find(|s| s["entity_id"] == lamp.as_str()))
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(served["availability"], "unavailable", "{served}");
+        assert_eq!(
+            served["state"],
+            serde_json::to_value(&before.state)?,
+            "{served}"
+        );
+
+        // The extension describes it again: available, the same entity, nothing new.
+        let host = irori_core::ExtensionHost::start(
+            &again,
+            vec![
+                irori_protocol::builtin::<irori_protocol_demo::Demo>()
+                    .map_err(anyhow::Error::msg)?,
+            ],
+            irori_core::Timing::default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        until("the lamp is available again", || {
+            again
+                .state(&lamp)
+                .is_some_and(|s| s.availability == irori_types::Availability::Available)
+        })
+        .await?;
+        assert_eq!(again.entities().len(), entities.len());
+        host.shutdown().await;
+        Ok(())
+    }
+
     /// What a home on a native protocol is served, recorded once and held still: `/api/home`,
     /// `/api/session`, the found ("held") list and one device's page, for a demo home with one
     /// device added and the rest found. Work for bridged homes (milestone 11) adds to the core,
@@ -4366,7 +4804,7 @@ mod tests {
         }
         // A slow machine that didn't get the demo started would otherwise fail below as a
         // confusing difference from the recording.
-        anyhow::ensure!(ready, "the demo didn't finish starting within 5 s");
+        anyhow::ensure!(ready, "the demo did not finish starting within 5 s");
         let server = Server::new(core.clone())?;
         std::fs::write(
             server.config_dir().join("devices.toml"),
@@ -4582,6 +5020,8 @@ mod tests {
         assert_eq!(history["entity"], serde_json::json!(entity.to_string()));
         let states = history["states"].as_array().expect("a list of states");
         assert_eq!(states.len(), 2, "the two recorded changes: {history}");
+        // The demo lends no history: what's served is Irori's own, said as before.
+        assert!(history.get("borrowed").is_none(), "{history}");
 
         // An entity Irori has never heard of is refused, not answered with an empty table.
         let (status, _) = server
@@ -4784,7 +5224,7 @@ mod tests {
         )
         .await?;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(body["error"], "there's no entity `light.nowhere`");
+        assert_eq!(body["error"], "there is no entity `light.nowhere`");
 
         // A sensor has nothing to turn on.
         let (status, body) = post(
@@ -5023,6 +5463,21 @@ mod tests {
             unapproved_full_access(dir.path(), None, false).is_ok(),
             "lan alone is not full access"
         );
+
+        let path = dir.path().join("irori-extension.toml");
+        let lan = std::fs::read_to_string(&path).expect("the manifest");
+        for (asks, also) in [("", false), ("host_shell = true", true)] {
+            std::fs::write(&path, format!("{lan}\nexpose = true\n{asks}")).expect("rewritten");
+            let refused = unapproved_full_access(dir.path(), None, false)
+                .expect_err("opening Irori to the internet is asked about");
+            assert!(
+                refused.1.contains("reachable from the internet"),
+                "{}",
+                refused.1
+            );
+            assert_eq!(refused.1.contains("full access"), also, "{}", refused.1);
+            assert!(unapproved_full_access(dir.path(), None, true).is_ok());
+        }
     }
 
     // --- Rooms and names ------------------------------------------------------------------
@@ -5059,7 +5514,7 @@ mod tests {
         assert_eq!(device["description"], "On the desk");
         assert_eq!(
             device["id"], "demo_living_room_lamp",
-            "renaming it didn't move its id"
+            "renaming it did not move its id"
         );
         assert_eq!(device["area_id"], "living_room");
 
@@ -5619,7 +6074,7 @@ mod tests {
             )
             .await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(body["error"], "there's no room `nowhere`");
+        assert_eq!(body["error"], "there is no room `nowhere`");
 
         let (status, body) = server
             .json(
@@ -5789,7 +6244,7 @@ mod tests {
                 let answer = match (incoming.action_id.as_str(), incoming.way.as_deref()) {
                     ("open", None) => Ok(()),
                     ("dial", Some(_)) if dialled != settings.code.as_deref() => {
-                        Err("that's not the combination".to_owned())
+                        Err("that is not the combination".to_owned())
                     }
                     ("dial", Some("typed")) => Ok(()),
                     ("dial", Some("relabel")) => match &settings.label {
@@ -6122,6 +6577,9 @@ mod tests {
                 })
                 .await?;
                 ctx.describe_entity(irori_types::EntityDescription {
+                    room_of: None,
+                    table: None,
+                    description: None,
                     unique_id: format!("{device}_switch").parse()?,
                     name: None,
                     device_unique_id: Some(device.parse()?),
@@ -6145,7 +6603,7 @@ mod tests {
                     irori_protocol::Incoming::Unpair(unpair)
                         if unpair.unique_id.as_str() == "sleepy" && !unpair.force =>
                     {
-                        unpair.reply(Err("it didn't answer".into()));
+                        unpair.reply(Err("it did not answer".into()));
                     }
                     // The network can't be reached for this one at all, forced or not.
                     irori_protocol::Incoming::Unpair(unpair)
@@ -6159,7 +6617,11 @@ mod tests {
                     {
                         unpair.reply(Ok(()));
                     }
+                    // Its entity first, then the device, before answering: the order a
+                    // network may well take, and still the person's removal.
                     irori_protocol::Incoming::Unpair(unpair) => {
+                        ctx.remove_entity(format!("{}_switch", unpair.unique_id).parse()?)
+                            .await?;
                         ctx.remove_device(unpair.unique_id.clone()).await?;
                         unpair.reply(Ok(()));
                     }
@@ -6175,6 +6637,9 @@ mod tests {
                     }
                     irori_protocol::Incoming::Talk(talk) => {
                         talk.line.end(Some("no cameras on this mesh".into()));
+                    }
+                    irori_protocol::Incoming::History(history) => {
+                        history.reply(Err("no history on this mesh".into()));
                     }
                     irori_protocol::Incoming::Ask(ask) => {
                         ask.reply(Err("the mesh answers no questions".into()));
@@ -6233,8 +6698,23 @@ mod tests {
     async fn removing_a_paired_device_takes_it_off_its_network() -> anyhow::Result<()> {
         let (core, host) = mesh().await?;
         let server = Server::new(core.clone())?;
+        // As the real server runs: a person's unpair must not be kept as gone (issue #95).
+        core.use_history(Arc::new(server.history.clone()));
+        tokio::spawn(server.config.clone().forget_retired(core.clone()));
         let home = server.read("/api/home").await?;
         assert_eq!(home["extensions"]["mesh"]["unpairs"], true, "{home}");
+        let bulb = core
+            .entities()
+            .into_iter()
+            .find(|entity| entity.unique_id.as_str() == "bulb_switch")
+            .ok_or_else(|| anyhow::anyhow!("no bulb"))?
+            .id;
+        server.history.record(
+            bulb.clone(),
+            core.state(&bulb)
+                .ok_or_else(|| anyhow::anyhow!("no state"))?,
+        );
+        assert!(!server.history.last_day(&bulb).states.is_empty());
 
         let (status, body) = server
             .json(
@@ -6261,40 +6741,38 @@ mod tests {
         );
         let written = std::fs::read_to_string(server.config_dir().join("devices.toml"))?;
         assert!(!written.contains("mesh_bulb"), "{written}");
+        assert!(
+            server.history.last_day(&bulb).states.is_empty(),
+            "its history went"
+        );
+        // The listener has had its turn and still didn't keep it.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(core.gone_devices().is_empty());
+        let written = std::fs::read_to_string(server.config_dir().join("devices.toml"))?;
+        assert!(!written.contains("mesh_bulb"), "{written}");
 
         host.shutdown().await;
         Ok(())
     }
 
-    /// A protocol that retires its one device, as the demo does its old ones: told anything,
-    /// it removes the lamp for good.
+    /// A protocol whose lamp comes and goes, as a broker's discovery does when another tool
+    /// clears it and publishes it again. Its remote stays: switching the remote off takes the
+    /// lamp away, switching it on brings it back, and the lamp reports itself on each time.
     #[derive(Debug)]
-    struct Retiring;
+    struct Comes;
 
     #[derive(Debug, Deserialize, schemars::JsonSchema)]
     #[serde(deny_unknown_fields)]
-    struct RetiringSettings {}
+    struct ComesSettings {}
 
-    impl irori_protocol::Protocol for Retiring {
-        type Config = RetiringSettings;
-        const MANIFEST: &'static str = r#"
-            [extension]
-            id = "retiring"
-            name = "Retiring"
-            version = "0.1.0"
-            irori = ">=0.0.0"
-
-            [[contributes.protocol]]
-            iot_class = "local_push"
-            entity_kinds = ["switch"]
-        "#;
-        async fn run(
-            _: RetiringSettings,
-            mut ctx: irori_protocol::ProtocolContext,
+    impl Comes {
+        async fn describe(
+            ctx: &irori_protocol::ProtocolContext,
+            device: &str,
         ) -> Result<(), irori_protocol::ProtocolError> {
             ctx.describe_device(irori_types::DeviceDescription {
-                unique_id: "lamp".parse()?,
-                name: "Old lamp".parse()?,
+                unique_id: device.parse()?,
+                name: device.parse()?,
                 manufacturer: None,
                 model: None,
                 sw_version: None,
@@ -6306,9 +6784,12 @@ mod tests {
             })
             .await?;
             ctx.describe_entity(irori_types::EntityDescription {
-                unique_id: "lamp_switch".parse()?,
+                room_of: None,
+                table: None,
+                description: None,
+                unique_id: format!("{device}_switch").parse()?,
                 name: None,
-                device_unique_id: Some("lamp".parse()?),
+                device_unique_id: Some(device.parse()?),
                 suggested_object_id: None,
                 capabilities: irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
                     device_class: None,
@@ -6316,63 +6797,222 @@ mod tests {
                 entity_category: None,
             })
             .await?;
+            ctx.report_state(irori_types::StateReport {
+                unique_id: format!("{device}_switch").parse()?,
+                state: Some(irori_types::State::Switch(irori_types::SwitchState {
+                    on: true,
+                })),
+                attributes: Default::default(),
+                caused_by: None,
+                replayed: false,
+            });
+            Ok(())
+        }
+    }
+
+    impl irori_protocol::Protocol for Comes {
+        type Config = ComesSettings;
+        const MANIFEST: &'static str = r#"
+            [extension]
+            id = "comes"
+            name = "Comes and goes"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["switch"]
+        "#;
+        async fn run(
+            _: ComesSettings,
+            mut ctx: irori_protocol::ProtocolContext,
+        ) -> Result<(), irori_protocol::ProtocolError> {
+            Self::describe(&ctx, "remote").await?;
+            Self::describe(&ctx, "lamp").await?;
             while let Some(call) = ctx.next_call().await {
-                let gone = ctx.remove_device("lamp".parse()?).await;
-                call.reply(gone.map_err(|e| irori_protocol::ServiceError::failed(e.to_string())));
+                let done = match call.call.service {
+                    // Its entity first, then the device, as the Home Assistant bridge and
+                    // Matter do.
+                    irori_types::Service::SwitchTurnOff => {
+                        match ctx.remove_entity("lamp_switch".parse()?).await {
+                            Ok(()) => ctx.remove_device("lamp".parse()?).await,
+                            Err(e) => Err(e),
+                        }
+                        .map_err(|e| e.to_string())
+                    }
+                    _ => Self::describe(&ctx, "lamp")
+                        .await
+                        .map_err(|e| e.to_string()),
+                };
+                call.reply(done.map_err(irori_protocol::ServiceError::failed));
             }
             Ok(())
         }
     }
 
-    /// A device its own protocol retires leaves the config files as one a person removes does:
-    /// its row, its entities' rows and its spot on the plan. Otherwise it would linger there.
-    #[tokio::test]
-    async fn a_device_its_protocol_retires_is_forgotten_by_the_files() -> anyhow::Result<()> {
+    /// The comes-and-goes lamp in a home that records history and follows removals, named by
+    /// a person, with a reading recorded.
+    async fn comes_home() -> anyhow::Result<(Core, Server, irori_core::ExtensionHost)> {
         let core = core();
-        let server = Server::new(core.clone())?;
-        tokio::spawn(server.config.clone().forget_retired(core.clone()));
         let host = irori_core::ExtensionHost::start(
             &core,
-            vec![irori_protocol::builtin::<Retiring>().map_err(anyhow::Error::msg)?],
+            vec![irori_protocol::builtin::<Comes>().map_err(anyhow::Error::msg)?],
             irori_core::Timing::default(),
         )
         .map_err(anyhow::Error::msg)?;
         for _ in 0..500 {
-            if known(&core, "retiring_lamp") {
+            if known(&core, "comes_lamp") && known(&core, "comes_remote") {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        // Written down as added, as a person adding both would.
+        let server = Server::new(core.clone())?;
+        core.use_history(Arc::new(server.history.clone()));
+        tokio::spawn(crate::history::record(
+            core.clone(),
+            server.history.clone(),
+            core.subscribe(),
+        ));
+        tokio::spawn(server.config.clone().forget_retired(core.clone()));
         let (status, body) = server
             .json(
                 "PATCH",
-                "/api/devices/retiring_lamp",
+                "/api/devices/comes_lamp",
                 serde_json::json!({"name": "Hall lamp"}),
             )
             .await?;
         assert_eq!(status, StatusCode::OK, "{body}");
-        let devices = || std::fs::read_to_string(server.config_dir().join("devices.toml"));
-        assert!(devices()?.contains("retiring_lamp"), "{}", devices()?);
+        let lamp: EntityId = "switch.comes_lamp".parse()?;
+        // A reading of its own, recorded while it's in the home.
+        server.history.record(
+            lamp.clone(),
+            core.state(&lamp)
+                .ok_or_else(|| anyhow::anyhow!("the lamp has no state"))?,
+        );
+        Ok((core, server, host))
+    }
 
+    /// Asks the remote to switch, which takes the lamp away or brings it back.
+    async fn remote(server: &Server, command: &str) -> anyhow::Result<()> {
         let (status, body) = server
             .json(
                 "POST",
                 "/api/command",
-                serde_json::json!({"entity_id": "switch.retiring_lamp", "command": "turn_on"}),
+                serde_json::json!({"entity_id": "switch.comes_remote", "command": command}),
             )
             .await?;
+        anyhow::ensure!(status.is_success(), "{status} {body}");
+        Ok(())
+    }
+
+    /// A device its own protocol takes away (issue #95: a broker's discovery cleared by another
+    /// tool) is kept as gone: its name and history stay, it's listed under `gone`, and when it
+    /// comes back it's in the home as it was, under the same entity id, with its history.
+    #[tokio::test]
+    async fn a_device_its_protocol_takes_away_is_kept_and_comes_back_as_it_was()
+    -> anyhow::Result<()> {
+        let (core, server, host) = comes_home().await?;
+        let lamp: EntityId = "switch.comes_lamp".parse()?;
+        let file = |name: &str| std::fs::read_to_string(server.config_dir().join(name));
+
+        remote(&server, "turn_off").await?;
+        until("the lamp is written down as gone", || {
+            file("gone.toml").is_ok_and(|text| text.contains("[devices.comes_lamp]"))
+        })
+        .await?;
+        assert!(!known(&core, "comes_lamp"), "it left the home");
         assert!(
-            status.is_success() || status == StatusCode::NOT_FOUND,
-            "{status} {body}"
+            file("devices.toml")?.contains("Hall lamp"),
+            "its name stays"
         );
-        for _ in 0..500 {
-            if !devices()?.contains("retiring_lamp") {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(!devices()?.contains("retiring_lamp"), "{}", devices()?);
-        assert!(!known(&core, "retiring_lamp"));
+        assert!(file("gone.toml")?.contains("\"switch.comes_lamp\" = \"lamp_switch\""));
+        assert!(
+            !server.history.last_day(&lamp).states.is_empty(),
+            "its history stays"
+        );
+        let home = server.read("/api/home").await?;
+        assert_eq!(home["gone"][0]["id"], "comes_lamp", "{home}");
+        assert_eq!(home["gone"][0]["name"], "Hall lamp", "{home}");
+        assert_eq!(home["gone"][0]["entities"], 1, "{home}");
+
+        remote(&server, "turn_on").await?;
+        until("the lamp is back", || {
+            core.devices()
+                .iter()
+                .any(|device| device.id.as_str() == "comes_lamp")
+        })
+        .await?;
+        let back = core
+            .entity(&lamp)
+            .ok_or_else(|| anyhow::anyhow!("not back under its own id"))?;
+        assert_eq!(back.name.as_str(), "Hall lamp");
+        assert!(!server.history.last_day(&lamp).states.is_empty());
+        until("gone.toml no longer lists it", || {
+            file("gone.toml").is_ok_and(|text| !text.contains("comes_lamp"))
+        })
+        .await?;
+        assert!(server.read("/api/home").await?.get("gone").is_none());
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// Removing a device kept as gone forgets it for good: its rows and its history.
+    #[tokio::test]
+    async fn removing_a_gone_device_forgets_it_with_its_history() -> anyhow::Result<()> {
+        let (core, server, host) = comes_home().await?;
+        let lamp: EntityId = "switch.comes_lamp".parse()?;
+        let file = |name: &str| std::fs::read_to_string(server.config_dir().join(name));
+        remote(&server, "turn_off").await?;
+        until("the lamp is gone", || {
+            core.gone_devices()
+                .contains_key(&"comes_lamp".parse().expect("valid"))
+        })
+        .await?;
+
+        let (status, body) = server
+            .json("DELETE", "/api/devices/comes_lamp", serde_json::Value::Null)
+            .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        assert!(!file("devices.toml")?.contains("comes_lamp"));
+        assert!(!file("gone.toml")?.contains("comes_lamp"));
+        assert!(server.history.last_day(&lamp).states.is_empty());
+        assert!(core.gone_devices().is_empty());
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// One gone for 30 days is forgotten; one gone for less is kept.
+    #[tokio::test]
+    async fn a_device_gone_thirty_days_is_forgotten() -> anyhow::Result<()> {
+        let (core, server, host) = comes_home().await?;
+        let lamp: EntityId = "switch.comes_lamp".parse()?;
+        remote(&server, "turn_off").await?;
+        until("the lamp is gone", || !core.gone_devices().is_empty()).await?;
+        let removed = core.gone_devices().values().next().expect("one").removed;
+        let day = 24 * 60 * 60;
+        let at = |days: i64| {
+            irori_types::Timestamp::from_second(removed.as_second() + days * day).expect("a time")
+        };
+
+        let forgotten = server
+            .config
+            .expire_gone(&core, at(29))
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        assert_eq!(forgotten, 0);
+        assert!(!server.history.last_day(&lamp).states.is_empty());
+
+        let forgotten = server
+            .config
+            .expire_gone(&core, at(irori_types::GONE_KEPT_DAYS))
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        assert_eq!(forgotten, 1);
+        assert!(core.gone_devices().is_empty());
+        let devices = std::fs::read_to_string(server.config_dir().join("devices.toml"))?;
+        assert!(!devices.contains("comes_lamp"), "{devices}");
+        assert!(server.history.last_day(&lamp).states.is_empty());
         host.shutdown().await;
         Ok(())
     }
@@ -6396,7 +7036,7 @@ mod tests {
             .await?;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["code"], "unpair_failed");
-        assert_eq!(body["error"], "it didn't answer");
+        assert_eq!(body["error"], "it did not answer");
         assert!(known(&core, "mesh_sleepy"));
 
         let (status, body) = server
@@ -6447,7 +7087,7 @@ mod tests {
         assert!(
             body["error"]
                 .as_str()
-                .is_some_and(|why| why.contains("nothing to unpair"))
+                .is_some_and(|why| why.contains("cannot be unpaired"))
         );
         let written = std::fs::read_to_string(server.config_dir().join("devices.toml"))?;
         assert!(
@@ -7055,7 +7695,7 @@ mod tests {
                     "fields": {"combination": "1234-5678"},
                     "settings": {"label": "Front"},
                 }),
-                "doesn't change `label`",
+                "does not change `label`",
             ),
             (
                 typed(&"9".repeat(irori_types::MAX_ACTION_INPUT + 1)),
@@ -7131,7 +7771,7 @@ mod tests {
             .json("POST", "/api/extensions/safe/actions/dial", relabel)
             .await?;
         assert!(body.to_string().contains("the door says Front"), "{body}");
-        assert_eq!(starts(), before + 1, "the same label doesn't restart it");
+        assert_eq!(starts(), before + 1, "the same label does not restart it");
 
         host.shutdown().await;
         Ok(())
@@ -7342,6 +7982,1178 @@ mod tests {
         assert!(listed("bridge_hub_plug").is_none());
         assert!(held().is_empty(), "the copy is never offered");
 
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// One plug, reached directly by `Here` (by its MAC) and through `Hub`, a bridge to another
+    /// system that names the plug's MAC. Each has the plug's relay and motion sensor; the bridge
+    /// also has a "connected" sensor the plug's own extension doesn't.
+    struct Here;
+    struct Hub;
+
+    fn plug_entity(
+        unique_id: &str,
+        device: &str,
+        motion: Option<bool>,
+    ) -> anyhow::Result<irori_types::EntityDescription> {
+        Ok(irori_types::EntityDescription {
+            room_of: None,
+            table: None,
+            description: None,
+            unique_id: unique_id.parse()?,
+            name: Some(unique_id.rsplit('-').next().unwrap_or(unique_id).parse()?),
+            device_unique_id: Some(device.parse()?),
+            suggested_object_id: None,
+            capabilities: match motion {
+                None => irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
+                    device_class: None,
+                }),
+                Some(motion) => {
+                    irori_types::Capabilities::BinarySensor(irori_types::BinarySensorCapabilities {
+                        device_class: motion.then_some(irori_types::BinarySensorClass::Motion),
+                    })
+                }
+            },
+            entity_category: None,
+        })
+    }
+
+    impl irori_protocol::Protocol for Here {
+        type Config = NoSettings;
+        const MANIFEST: &'static str = r#"
+            [extension]
+            id = "here"
+            name = "Here"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["switch", "binary_sensor"]
+        "#;
+        async fn run(
+            _: NoSettings,
+            mut ctx: irori_protocol::ProtocolContext,
+        ) -> Result<(), irori_protocol::ProtocolError> {
+            let failed = |e: anyhow::Error| irori_protocol::ProtocolError::new(e.to_string());
+            ctx.describe_device(plain("AA:BB:CC:DD:EE:01", "TS011F").map_err(failed)?)
+                .await?;
+            for (unique_id, motion) in [("plug-relay", None), ("plug-occupancy", Some(true))] {
+                ctx.describe_entity(
+                    plug_entity(unique_id, "AA:BB:CC:DD:EE:01", motion).map_err(failed)?,
+                )
+                .await?;
+            }
+            while ctx.next().await.is_some() {}
+            Ok(())
+        }
+    }
+
+    impl irori_protocol::Protocol for Hub {
+        type Config = NoSettings;
+        const MANIFEST: &'static str = r#"
+            [extension]
+            id = "hub"
+            name = "Hub"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["switch", "binary_sensor"]
+        "#;
+        async fn run(
+            _: NoSettings,
+            mut ctx: irori_protocol::ProtocolContext,
+        ) -> Result<(), irori_protocol::ProtocolError> {
+            let failed = |e: anyhow::Error| irori_protocol::ProtocolError::new(e.to_string());
+            let mut plug = plain("plug", "Kitchen plug").map_err(failed)?;
+            plug.connections = vec![
+                irori_types::Connection::new(irori_types::ConnectionKind::Mac, "aa:bb:cc:dd:ee:01")
+                    .map_err(|e| irori_protocol::ProtocolError::new(e.to_string()))?,
+            ];
+            ctx.describe_device(plug).await?;
+            for (unique_id, motion) in [
+                ("plug-switch", None),
+                ("plug-motion", Some(true)),
+                ("plug-connected", Some(false)),
+            ] {
+                ctx.describe_entity(plug_entity(unique_id, "plug", motion).map_err(failed)?)
+                    .await?;
+            }
+            while ctx.next().await.is_some() {}
+            Ok(())
+        }
+    }
+
+    /// A plug tried through a bridge moves to its own extension and back: it keeps its name and
+    /// room, what names its entities follows it, the bridged one is neither listed nor offered,
+    /// and nothing that names an entity with no counterpart is ever left pointing at nothing.
+    #[tokio::test]
+    async fn a_bridged_device_is_handed_over_to_its_own_extension_and_back() -> anyhow::Result<()> {
+        use std::sync::Mutex;
+        /// The one automation the test's Automations keeps, and how it misbehaves.
+        struct Kettle {
+            flow: serde_json::Value,
+            refuse_saving: bool,
+            fault_with: Option<String>,
+        }
+
+        let core = core();
+        let host = irori_core::ExtensionHost::start(
+            &core,
+            vec![
+                irori_protocol::builtin::<Here>().map_err(anyhow::Error::msg)?,
+                irori_protocol::builtin::<Hub>().map_err(anyhow::Error::msg)?,
+            ],
+            irori_core::Timing::default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let server = Server::new(core.clone())?;
+        let (bridged, native) = ("hub_plug", "here_aa_bb_cc_dd_ee_01");
+        std::fs::write(
+            server.config_dir().join("areas.toml"),
+            "[areas.kitchen]\nname = \"Kitchen\"\n",
+        )?;
+        std::fs::write(
+            server.config_dir().join("devices.toml"),
+            format!(
+                "[devices.{bridged}]\nadded = true\narea = \"kitchen\"\n\n\
+                 [devices.{native}]\nadded = true\n"
+            ),
+        )?;
+        server
+            .config
+            .edit(&core, |_| Ok(()))
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let entity = |device: &str, name: &str| {
+            core.entities()
+                .into_iter()
+                .find(|entity| {
+                    entity
+                        .device_id
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == device)
+                        && entity.name.as_str() == name
+                })
+                .map(|entity| entity.id.to_string())
+        };
+        for _ in 0..500 {
+            if entity(bridged, "connected").is_some() && entity(native, "occupancy").is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let switch = entity(bridged, "switch").expect("the bridged switch");
+        let connected = entity(bridged, "connected").expect("the bridged connected sensor");
+        let relay = entity(native, "relay").expect("the plug's own relay");
+
+        // Automations, answered here: one automation that turns the bridged switch on. Saving
+        // can be made to fail, and checking to find fault with the plug's own relay.
+        let kettle = Arc::new(Mutex::new(Kettle {
+            flow: serde_json::json!({
+                "id": "kettle",
+                "name": "Kettle",
+                "nodes": { "on": { "call": { "entity": switch, "command": "turn_on" } } },
+            }),
+            refuse_saving: false,
+            fault_with: None,
+        }));
+        let mut asked = core.answer_app_requests_here(&"automations".parse()?);
+        let answering = kettle.clone();
+        tokio::spawn(async move {
+            while let Some(call) = asked.recv().await {
+                let mut kettle = answering.lock().expect("the automation");
+                let answer = match call.method.as_str() {
+                    "flows.list" => Ok(serde_json::json!({
+                        "flows": [{ "id": "kettle", "name": "Kettle" }],
+                    })),
+                    "flows.get" => Ok(serde_json::json!({ "flow": kettle.flow, "problems": [] })),
+                    "flows.validate" => Ok(match &kettle.fault_with {
+                        Some(entity)
+                            if call.params["flow"].to_string().contains(entity.as_str()) =>
+                        {
+                            serde_json::json!([{ "severity": "error", "message": "a number is not text" }])
+                        }
+                        _ => serde_json::json!([]),
+                    }),
+                    "flows.save" if kettle.refuse_saving => Err("the disk is full".to_owned()),
+                    "flows.save" => {
+                        kettle.flow = call.params["flow"].clone();
+                        Ok(serde_json::json!({ "version": "2", "problems": [] }))
+                    }
+                    other => Err(format!("not asked of this test: {other}")),
+                };
+                let _ = call.reply.send(answer);
+            }
+        });
+        let flow_names = |entity: &str| {
+            kettle
+                .lock()
+                .expect("the automation")
+                .flow
+                .to_string()
+                .contains(entity)
+        };
+
+        assert_eq!(
+            server.read("/api/devices").await?.as_array().map(|all| all
+                .iter()
+                .find(|d| d["id"] == bridged)
+                .map(|d| d["duplicate_of"].clone())),
+            Some(Some(serde_json::json!(native)))
+        );
+
+        // A helper that names the sensor nothing stands for: refused, with nothing changed.
+        let helpers = server.config_dir().join("extensions/helpers.toml");
+        std::fs::create_dir_all(server.config_dir().join("extensions"))?;
+        std::fs::write(
+            &helpers,
+            format!(
+                "[groups.kitchen]\nname = \"Kitchen\"\nmembers = [\"{switch}\", \"{connected}\"]\n"
+            ),
+        )?;
+        let path = format!("/api/devices/{bridged}/handover");
+        let plan = server.read(&path).await?;
+        assert!(
+            plan["blocked"]
+                .as_str()
+                .is_some_and(|why| why.contains("Kitchen")),
+            "{plan}"
+        );
+        let (status, body) = server
+            .json("POST", &path, serde_json::json!({"to": native}))
+            .await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(!server.config_dir().join("handovers.toml").exists());
+
+        std::fs::write(
+            &helpers,
+            format!("[groups.kitchen]\nname = \"Kitchen\"\nmembers = [\"{switch}\"]\n"),
+        )?;
+        let plan = server.read(&path).await?;
+        assert!(plan.get("blocked").is_none(), "{plan}");
+        assert_eq!(plan["to"]["id"], native, "{plan}");
+        assert_eq!(plan["back"], false, "{plan}");
+        assert_eq!(plan["name"], "Kitchen plug", "{plan}");
+        assert_eq!(plan["area"], "kitchen", "{plan}");
+        assert_eq!(plan["entities"].as_array().map(Vec::len), Some(2), "{plan}");
+        assert_eq!(plan["left_behind"][0]["id"], connected.as_str(), "{plan}");
+        assert_eq!(plan["helpers"][0]["id"], "groups.kitchen", "{plan}");
+        assert_eq!(plan["automations"][0]["id"], "kettle", "{plan}");
+
+        // An automation that wouldn't work with the relay stops it, before anything is changed.
+        kettle.lock().expect("the automation").fault_with = Some(relay.clone());
+        let plan = server.read(&path).await?;
+        assert!(
+            plan["blocked"]
+                .as_str()
+                .is_some_and(|why| why.contains("Kettle") && why.contains("a number is not text")),
+            "{plan}"
+        );
+        kettle.lock().expect("the automation").fault_with = None;
+
+        // Shown one device, asked about another: nothing is done.
+        let (status, _) = server
+            .json("POST", &path, serde_json::json!({"to": bridged}))
+            .await?;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // What the bridged switch recorded an hour ago, and the relay's own since. The server
+        // under test isn't subscribed to the core, so both are handed to the diary.
+        let earlier = |entity: &str| -> anyhow::Result<irori_types::EntityState> {
+            let mut state = core
+                .state(&entity.parse()?)
+                .ok_or_else(|| anyhow::anyhow!("no state for {entity}"))?;
+            let hour_ago = irori_types::Timestamp::from_jiff(
+                state.last_updated.as_jiff() - jiff::SignedDuration::from_hours(1),
+            );
+            (state.last_changed, state.last_updated, state.last_reported) =
+                (hour_ago, hour_ago, hour_ago);
+            Ok(state)
+        };
+        let before = earlier(&switch)?;
+        let hour_ago = serde_json::to_value(before.last_updated)?;
+        server.history.record(switch.parse()?, before);
+        let now = core
+            .state(&relay.parse()?)
+            .ok_or_else(|| anyhow::anyhow!("no state for the relay"))?;
+        server.history.record(relay.parse()?, now);
+
+        let (status, body) = server
+            .json("POST", &path, serde_json::json!({"to": native}))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let devices = server.read("/api/devices").await?;
+        let listed = |id: &str| {
+            devices
+                .as_array()
+                .and_then(|all| all.iter().find(|d| d["id"] == id))
+                .cloned()
+        };
+        assert!(listed(bridged).is_none(), "the bridged one stepped aside");
+        let own = listed(native).expect("the plug's own is in the home");
+        assert_eq!(own["name"], "Kitchen plug", "{own}");
+        assert_eq!(own["area_id"], "kitchen", "{own}");
+        assert!(
+            core.held_devices()
+                .iter()
+                .all(|held| held.id.as_str() != bridged),
+            "the bridged one is not offered"
+        );
+        assert!(core.keeps_history(&switch.parse()?), "its history is kept");
+        assert!(
+            flow_names(&relay) && !flow_names(&switch),
+            "the automation follows it"
+        );
+
+        // The relay's history is the switch's until the handover, then its own: not what it
+        // recorded while both were in the home.
+        let later = core
+            .state(&relay.parse()?)
+            .map(|mut state| {
+                state.last_updated = core.now();
+                state
+            })
+            .ok_or_else(|| anyhow::anyhow!("no state for the relay"))?;
+        let after = later.last_updated;
+        server.history.record(relay.parse()?, later);
+        let history = server.read(&format!("/api/history/{relay}")).await?;
+        let times = |history: &serde_json::Value, entity: &str| -> Vec<serde_json::Value> {
+            let states = history["states"].as_array().cloned().unwrap_or_default();
+            assert!(
+                states.iter().all(|change| change["entity_id"] == entity),
+                "told as {entity}'s: {history}"
+            );
+            states
+                .into_iter()
+                .map(|change| change["last_updated"].clone())
+                .collect()
+        };
+        assert_eq!(
+            times(&history, &relay),
+            [hour_ago.clone(), serde_json::to_value(after)?],
+            "{history}"
+        );
+        let group = std::fs::read_to_string(&helpers)?;
+        assert!(
+            group.contains(&relay) && !group.contains(&switch),
+            "{group}"
+        );
+        let written = std::fs::read_to_string(server.config_dir().join("handovers.toml"))?;
+        assert!(
+            written.contains(&format!("[handovers.{bridged}]")),
+            "{written}"
+        );
+        assert!(written.contains(&format!("to = \"{native}\"")), "{written}");
+
+        // And back. Automations failing part way leaves both in the home, the automation as it
+        // was, and the handing back to be finished from the same page.
+        let path = format!("/api/devices/{native}/handover");
+        let plan = server.read(&path).await?;
+        assert_eq!(plan["back"], true, "{plan}");
+        assert_eq!(plan["to"]["id"], bridged, "{plan}");
+        kettle.lock().expect("the automation").refuse_saving = true;
+        let (status, body) = server
+            .json("POST", &path, serde_json::json!({"to": bridged}))
+            .await?;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert!(
+            body["error"].as_str().is_some_and(
+                |why| why.contains("Nothing was changed") && why.contains("back in the home")
+            ),
+            "{body}"
+        );
+        let in_home = server.read("/api/devices").await?;
+        for id in [bridged, native] {
+            assert!(
+                in_home
+                    .as_array()
+                    .is_some_and(|all| all.iter().any(|d| d["id"] == id)),
+                "{id} is in the home: {in_home}"
+            );
+        }
+        assert!(
+            flow_names(&relay),
+            "the automation names a device in the home"
+        );
+        let plan = server.read(&path).await?;
+        assert_eq!(plan["back"], true, "still offered, to finish: {plan}");
+        kettle.lock().expect("the automation").refuse_saving = false;
+        let (status, body) = server
+            .json("POST", &path, serde_json::json!({"to": bridged}))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            flow_names(&switch) && !flow_names(&relay),
+            "the automation follows it back"
+        );
+        // The switch's history is its own, with what the relay recorded while it stood for it.
+        let history = server.read(&format!("/api/history/{switch}")).await?;
+        assert_eq!(
+            times(&history, &switch),
+            [hour_ago, serde_json::to_value(after)?],
+            "{history}"
+        );
+        let devices = server.read("/api/devices").await?;
+        let back = devices
+            .as_array()
+            .and_then(|all| all.iter().find(|d| d["id"] == bridged))
+            .cloned()
+            .expect("the bridged one is back");
+        assert_eq!(back["name"], "Kitchen plug", "{back}");
+        assert_eq!(back["area_id"], "kitchen", "{back}");
+        assert!(
+            !devices
+                .as_array()
+                .is_some_and(|all| all.iter().any(|d| d["id"] == native))
+        );
+        assert!(
+            core.held_devices()
+                .iter()
+                .all(|held| held.id.as_str() != native),
+            "the plug's own is not offered either while it is handed back"
+        );
+        let group = std::fs::read_to_string(&helpers)?;
+        assert!(
+            group.contains(&switch) && !group.contains(&relay),
+            "{group}"
+        );
+        let written = std::fs::read_to_string(server.config_dir().join("handovers.toml"))?;
+        assert!(
+            written.contains(&format!("[handovers.{native}]")),
+            "{written}"
+        );
+        assert!(
+            !written.contains(&format!("[handovers.{bridged}]")),
+            "{written}"
+        );
+
+        // Removing the device it was handed back to drops the handover: the plug's own is then
+        // offered like any found device.
+        let (status, body) = server
+            .json(
+                "DELETE",
+                &format!("/api/devices/{bridged}"),
+                serde_json::json!(null),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let written = std::fs::read_to_string(server.config_dir().join("handovers.toml"))?;
+        assert!(!written.contains("[handovers."), "{written}");
+        assert!(
+            core.held_devices()
+                .iter()
+                .any(|held| held.id.as_str() == native),
+            "the plug's own is offered again"
+        );
+
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// How many days of statistics [`Statistics`] kept: more than a page is ever lent.
+    const STATISTICS_DAYS: i64 = 400;
+    /// Whether [`Statistics`]' flaky meter fails when asked for more than its last 90 days.
+    static FLAKY: AtomicBool = AtomicBool::new(true);
+
+    fn meter(id: &str, class: irori_types::StateClass) -> irori_types::EntityDescription {
+        irori_types::EntityDescription {
+            room_of: None,
+            table: None,
+            description: None,
+            unique_id: id.parse().expect("an id"),
+            name: Some(id.parse().expect("a name")),
+            device_unique_id: Some("meter".parse().expect("an id")),
+            suggested_object_id: None,
+            capabilities: irori_types::Capabilities::Sensor(irori_types::SensorCapabilities {
+                value_type: irori_types::SensorValueType::Number,
+                device_class: None,
+                unit: Some("kWh".into()),
+                state_class: Some(class),
+                options: Vec::new(),
+            }),
+            entity_category: None,
+        }
+    }
+
+    async fn describe_meters(
+        ctx: &irori_protocol::ProtocolContext,
+        ids: &[(&str, irori_types::StateClass)],
+    ) -> Result<(), irori_protocol::ProtocolError> {
+        ctx.describe_device(irori_types::DeviceDescription {
+            unique_id: "meter".parse()?,
+            name: "Meter".parse()?,
+            manufacturer: None,
+            model: None,
+            sw_version: None,
+            hw_version: None,
+            serial_number: None,
+            suggested_area: None,
+            via_device_unique_id: None,
+            connections: Vec::new(),
+        })
+        .await?;
+        for (id, class) in ids {
+            ctx.describe_entity(meter(id, *class)).await?;
+        }
+        Ok(())
+    }
+
+    /// A bridge that kept hourly statistics of its meters.
+    struct Statistics;
+    impl irori_protocol::Protocol for Statistics {
+        type Config = RoomsSettings;
+        const MANIFEST: &'static str = r#"
+            [extension]
+            id = "statistics"
+            name = "Statistics"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["sensor"]
+            history = true
+        "#;
+        async fn run(
+            _: RoomsSettings,
+            mut ctx: irori_protocol::ProtocolContext,
+        ) -> Result<(), irori_protocol::ProtocolError> {
+            use irori_types::StateClass::{Measurement, TotalIncreasing};
+            describe_meters(
+                &ctx,
+                &[
+                    ("energy", TotalIncreasing),
+                    ("flaky", TotalIncreasing),
+                    ("power", Measurement),
+                ],
+            )
+            .await?;
+            let hour = jiff::SignedDuration::from_hours(1);
+            let started = jiff::Timestamp::now();
+            let first = started - hour * (24 * STATISTICS_DAYS as i32);
+            while let Some(incoming) = ctx.next().await {
+                let irori_protocol::Incoming::History(asked) = incoming else {
+                    continue;
+                };
+                let since = asked.since.as_jiff();
+                let long_ago = started - hour * (24 * 100);
+                if asked.unique_id.as_str() == "flaky"
+                    && since < long_ago
+                    && FLAKY.load(Ordering::SeqCst)
+                {
+                    asked.reply(Err("Home Assistant took too long".into()));
+                    continue;
+                }
+                let mut hours = Vec::new();
+                let mut at = jiff::Timestamp::from_second(
+                    (since.max(first).as_second() + 3599).div_euclid(3600) * 3600,
+                )
+                .expect("a time");
+                // Only hours that are over by the end of the stretch, as Home Assistant has.
+                while at + hour <= asked.until.as_jiff() {
+                    hours.push(irori_protocol::PastHour {
+                        start: Timestamp::from_jiff(at),
+                        value: 0.5,
+                        min: None,
+                        max: None,
+                    });
+                    at += hour;
+                }
+                asked.reply(Ok(irori_protocol::Past {
+                    changes: Vec::new(),
+                    hours,
+                }));
+            }
+            Ok(())
+        }
+    }
+
+    /// The same meter, reached without the bridge.
+    struct NativeMeter;
+    impl irori_protocol::Protocol for NativeMeter {
+        type Config = RoomsSettings;
+        const MANIFEST: &'static str = r#"
+            [extension]
+            id = "native"
+            name = "Native"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["sensor"]
+        "#;
+        async fn run(
+            _: RoomsSettings,
+            mut ctx: irori_protocol::ProtocolContext,
+        ) -> Result<(), irori_protocol::ProtocolError> {
+            describe_meters(
+                &ctx,
+                &[("energy", irori_types::StateClass::TotalIncreasing)],
+            )
+            .await?;
+            while ctx.next().await.is_some() {}
+            Ok(())
+        }
+    }
+
+    /// The bridge and the native extension, with their meters in the home, over a server whose
+    /// history the core reads.
+    async fn metered() -> anyhow::Result<(Core, irori_core::ExtensionHost, Server)> {
+        let core = core();
+        let host = irori_core::ExtensionHost::start(
+            &core,
+            vec![
+                irori_protocol::builtin::<Statistics>().map_err(anyhow::Error::msg)?,
+                irori_protocol::builtin::<NativeMeter>().map_err(anyhow::Error::msg)?,
+            ],
+            irori_core::Timing::default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        for _ in 0..500 {
+            if core.held_devices().len() + core.devices().len() == 2 && core.entities().len() == 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let server = Server::new(core.clone())?;
+        core.use_history(Arc::new(server.history.clone()));
+        Ok((core, host, server))
+    }
+
+    /// The entity `protocol` calls `unique_id`.
+    fn known_as(core: &Core, protocol: &str, unique_id: &str) -> EntityId {
+        core.entities()
+            .into_iter()
+            .find(|entity| {
+                entity.protocol.as_str() == protocol && entity.unique_id.as_str() == unique_id
+            })
+            .map(|entity| entity.id)
+            .expect("the entity is in the home")
+    }
+
+    /// The start of the hour `ago` hours ago.
+    fn hour_ago(ago: i64) -> Timestamp {
+        let hour = jiff::Timestamp::now().as_second().div_euclid(3600) - ago;
+        Timestamp::from_jiff(jiff::Timestamp::from_second(hour * 3600).expect("a time"))
+    }
+
+    fn one_hour(start: Timestamp, value: f64) -> Vec<irori_recorder::SummaryPoint> {
+        vec![irori_recorder::SummaryPoint {
+            start,
+            value,
+            min: None,
+            max: None,
+        }]
+    }
+
+    /// The last year's hours of an entity as a page is given them: their starts and values, and
+    /// whether any were borrowed. Every hour is there once, in order.
+    async fn hours_shown(
+        server: &Server,
+        entity: &EntityId,
+    ) -> anyhow::Result<(Vec<(Timestamp, f64)>, bool)> {
+        let body = server
+            .read(&format!(
+                "/api/history/{entity}/summary?since={}",
+                hour_ago(365 * 24)
+            ))
+            .await?;
+        let points: Vec<(Timestamp, f64)> = body["points"]
+            .as_array()
+            .expect("points")
+            .iter()
+            .map(|point| {
+                (
+                    point["start"]
+                        .as_str()
+                        .expect("a start")
+                        .parse()
+                        .expect("a time"),
+                    point["value"].as_f64().expect("a value"),
+                )
+            })
+            .collect();
+        assert!(
+            points.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "each hour once, in order"
+        );
+        Ok((points, body.get("borrowed").is_some()))
+    }
+
+    /// An owner chooses a sensor, and Irori keeps every hour the bridge had of it, further back
+    /// than it lends for a chart: what Irori recorded itself stays, no hour is shown twice, and
+    /// what isn't chosen is still only borrowed (issue #157).
+    #[tokio::test]
+    async fn a_bridges_statistics_are_kept_for_the_sensors_chosen() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let energy = known_as(&core, "statistics", "energy");
+        let own = hour_ago(5);
+        server
+            .history
+            .keep_hours(
+                &energy,
+                irori_types::StateClass::TotalIncreasing,
+                one_hour(own, 9.0),
+            )
+            .map_err(anyhow::Error::msg)?;
+
+        let path = "/api/extensions/statistics/history";
+        let listed = server.read(path).await?;
+        let entities = listed["entities"].as_array().expect("a list");
+        assert_eq!(entities.len(), 3, "not the native one: {listed}");
+        let row = entities
+            .iter()
+            .find(|row| row["entity_id"] == energy.as_str())
+            .expect("the meter");
+        assert_eq!(row["since"], own.to_string(), "{listed}");
+        assert_eq!(row["unit"], "kWh");
+
+        // Read before, so that what was borrowed and where it began are remembered.
+        let (before, borrowed) = hours_shown(&server, &energy).await?;
+        assert!(borrowed);
+
+        let body = serde_json::json!({ "entity_id": energy });
+        let (status, answer) = server.json("POST", path, body.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let hours = answer["hours"].as_i64().expect("a count");
+        let most = STATISTICS_DAYS * 24 - 5;
+        assert!((most - 2..=most).contains(&hours), "{answer}");
+
+        let (after, borrowed) = hours_shown(&server, &energy).await?;
+        assert!(!borrowed, "all Irori's own now");
+        assert_eq!(after, before, "the chart reads the same");
+        assert_eq!(after.last(), Some(&(own, 9.0)), "Irori's own hour stays");
+        // Kept as a counter's: what a restart finds is the change, not an average.
+        let sums: i64 = rusqlite::Connection::open(server.dir.path().join("irori.db"))?.query_row(
+            "SELECT COUNT(*) FROM statistics WHERE entity_id = ?1 AND sum IS NOT NULL AND mean IS NULL",
+            [energy.as_str()],
+            |row| row.get(0),
+        )?;
+        assert_eq!(sums, hours + 1);
+
+        // Nothing is earlier than that, and the others weren't touched.
+        let (_, again) = server.json("POST", path, body).await?;
+        assert_eq!(again["hours"], 0, "{again}");
+        let power = known_as(&core, "statistics", "power");
+        assert!(hours_shown(&server, &power).await?.1, "still borrowed");
+
+        // Only what comes through that extension, and only sensors it knows.
+        let native = known_as(&core, "native", "energy");
+        for entity in [native.as_str(), "sensor.nowhere"] {
+            let (status, _) = server
+                .json("POST", path, serde_json::json!({ "entity_id": entity }))
+                .await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{entity}");
+        }
+        assert_eq!(
+            server.read("/api/extensions/native/history").await?["entities"],
+            serde_json::json!([])
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// A bridge that stops answering partway is said to have, with what was kept; the hours kept
+    /// are the newest, with no hole, so importing again goes on from there.
+    #[tokio::test]
+    async fn an_import_that_fails_partway_goes_on_from_there() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let flaky = known_as(&core, "statistics", "flaky");
+        let path = "/api/extensions/statistics/history";
+        let body = serde_json::json!({ "entity_id": flaky });
+        let (status, answer) = server.json("POST", path, body.clone()).await?;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+        let why = answer["error"].as_str().unwrap_or("");
+        assert!(
+            why.contains("took too long") && why.contains("hours were imported"),
+            "{why}"
+        );
+        // The newest 90 days are Irori's; the bridge still fails when asked for what is before.
+        let (shown, borrowed) = hours_shown(&server, &flaky).await?;
+        assert!(!borrowed);
+        assert!(
+            (90 * 24 - 1..=90 * 24 + 1).contains(&shown.len()),
+            "{}",
+            shown.len()
+        );
+
+        FLAKY.store(false, Ordering::SeqCst);
+        let (status, answer) = server.json("POST", path, body).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let kept = server
+            .history
+            .summaries(&flaky, hour_ago((STATISTICS_DAYS + 5) * 24));
+        let most = usize::try_from(STATISTICS_DAYS * 24).expect("a count");
+        // A read gives back the newest 9,000.
+        assert!(kept.len() >= most.min(9_000) - 2, "{}", kept.len());
+        assert!(
+            kept.windows(2).all(|pair| {
+                pair[1]
+                    .start
+                    .as_jiff()
+                    .duration_since(pair[0].start.as_jiff())
+                    == jiff::SignedDuration::from_hours(1)
+            }),
+            "no hole"
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// The import goes on without the page that asked for it, and leaves its row all the same;
+    /// one that was waited for leaves one row, not two.
+    ///
+    /// On more than one thread: on one, the import is over before the page gets a turn to close.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_import_whose_page_closed_is_in_the_activity_log() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let app = server.app_with(host.clone())?;
+        let person = serde_json::json!({ "name": "Nico", "password": "correct horse" });
+        let (_, _, cookie) = ask(&app, "POST", "/api/setup", Some(person), None, true).await?;
+        let owner = cookie.expect("a cookie");
+        let path = "/api/extensions/statistics/history";
+        let energy = known_as(&core, "statistics", "energy");
+        let body = Some(serde_json::json!({ "entity_id": energy }));
+        let first_written = async {
+            while irori_core::HistorySource::began(&server.history, &energy, true).is_none() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            answer = ask(&app, "POST", path, body, Some(&owner), true) => {
+                anyhow::bail!("the page was meant to close first: {answer:?}")
+            }
+            () = first_written => {}
+        }
+        let imported = |rows: &[serde_json::Value], entity: &EntityId| {
+            rows.iter()
+                .filter(|row| {
+                    row["action"] == "statistics_imported" && row["target"] == entity.as_str()
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let rows = log_of(&app, &owner, |rows| !imported(rows, &energy).is_empty()).await?;
+        let row = &imported(&rows, &energy)[0];
+        assert_eq!(row["outcome"], "ok", "{row}");
+        assert_eq!(row["actor"]["name"], "Nico", "{row}");
+
+        // Rows are written in order, so a second one of the first import would be here too.
+        let power = known_as(&core, "statistics", "power");
+        let body = Some(serde_json::json!({ "entity_id": power }));
+        let (status, ..) = ask(&app, "POST", path, body, Some(&owner), true).await?;
+        assert_eq!(status, StatusCode::OK);
+        let (status, ..) = ask(&app, "DELETE", "/api/session", None, Some(&owner), true).await?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let login = serde_json::json!({ "user": "nico", "password": "correct horse" });
+        let (_, _, cookie) = ask(&app, "POST", "/api/session", Some(login), None, true).await?;
+        let owner = cookie.expect("a cookie");
+        let rows = log_of(&app, &owner, |rows| {
+            rows.iter().any(|row| row["action"] == "sign_out")
+        })
+        .await?;
+        assert_eq!(imported(&rows, &energy).len(), 1, "{rows:?}");
+        assert_eq!(imported(&rows, &power).len(), 1, "{rows:?}");
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// The server waits for its requests before it stops, so an import doesn't keep it.
+    #[tokio::test]
+    async fn an_import_ends_when_irori_is_stopping() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let state = AppState::new(
+            crate::db::open(server.dir.path())?,
+            core.clone(),
+            server.config.clone(),
+            host.clone(),
+            server.history.clone(),
+            server.audit.clone(),
+            Arc::clone(&server.log),
+            server.restart.clone(),
+            server.restarting.clone(),
+        );
+        state.stopping().store(true, Ordering::SeqCst);
+        let energy = known_as(&core, "statistics", "energy");
+        let (status, answer, _) = bare(
+            &router(state),
+            "POST",
+            "/api/extensions/statistics/history",
+            Some(serde_json::json!({ "entity_id": energy })),
+            &[(setup_code::HEADER, TEST_CODE)],
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+        assert_eq!(answer["error"], "Irori is stopping");
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// A bridge that called a counter a measurement has averages of it, and those aren't
+    /// amounts: nothing is imported rather than wrong totals.
+    #[tokio::test]
+    async fn averages_are_not_imported_as_a_counters_amounts() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let (bridged, native) = (
+            known_as(&core, "statistics", "power"),
+            known_as(&core, "native", "energy"),
+        );
+        let device_of = |entity: &EntityId| {
+            core.entity(entity)
+                .and_then(|entity| entity.device_id)
+                .expect("a device")
+        };
+        let (from, to) = (device_of(&bridged), device_of(&native));
+        let handover = irori_types::Handover {
+            to,
+            entities: [(bridged.clone(), native.clone())].into(),
+            at: hour_ago(10),
+            since: None,
+            unique_ids: [(bridged, "power".parse()?)].into(),
+        };
+        server
+            .config
+            .edit(&core, move |settings| {
+                settings.devices.remove(&from);
+                settings.handovers.insert(from, handover);
+                Ok(())
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let path = "/api/extensions/statistics/history";
+        assert_eq!(server.read(path).await?["entities"], serde_json::json!([]));
+        let (status, answer) = server
+            .json("POST", path, serde_json::json!({ "entity_id": native }))
+            .await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert!(
+            server
+                .history
+                .summaries(&native, hour_ago(24 * 30))
+                .is_empty()
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// Hours older than Irori keeps them would be deleted again, so they aren't imported.
+    #[tokio::test]
+    async fn an_import_goes_no_further_back_than_hours_are_kept() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let (status, _) = server
+            .json(
+                "PUT",
+                "/api/recorder",
+                serde_json::json!({ "retain_days": 10, "summary_days": 30 }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        let path = "/api/extensions/statistics/history";
+        assert_eq!(server.read(path).await?["kept_days"], 30);
+        let power = known_as(&core, "statistics", "power");
+        let (_, answer) = server
+            .json("POST", path, serde_json::json!({ "entity_id": power }))
+            .await?;
+        let hours = answer["hours"].as_i64().expect("a count");
+        assert!((30 * 24 - 1..=30 * 24 + 1).contains(&hours), "{answer}");
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// Gives an entity 40 days of hours of its own, has the core remember where they begin, and
+    /// then shortens how long hours are kept to 30 days and lifts the limit again. Where its
+    /// hours begin after that.
+    async fn cut_to_thirty_days(server: &Server, entity: &EntityId) -> anyhow::Result<Timestamp> {
+        let hours = (1..=40 * 24)
+            .rev()
+            .flat_map(|ago| one_hour(hour_ago(ago), 1.0))
+            .collect();
+        server
+            .history
+            .keep_hours(entity, irori_types::StateClass::TotalIncreasing, hours)
+            .map_err(anyhow::Error::msg)?;
+        // Opening the list is what remembers it.
+        server.read("/api/extensions/statistics/history").await?;
+        let remembered = server.core.own_began(entity, true).expect("a beginning");
+        for summary_days in [Some(30), None] {
+            let (status, answer) = server
+                .json(
+                    "PUT",
+                    "/api/recorder",
+                    serde_json::json!({ "retain_days": 10, "summary_days": summary_days }),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+        let began = irori_core::HistorySource::began(&server.history, entity, true)
+            .expect("hours were kept");
+        assert!(began > remembered, "the oldest hours were deleted");
+        Ok(began)
+    }
+
+    /// Hours that retention deleted after the page was opened are imported too: an import that
+    /// began where the record used to begin would leave them out for good.
+    #[tokio::test]
+    async fn an_import_fills_what_a_shorter_limit_deleted() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let energy = known_as(&core, "statistics", "energy");
+        cut_to_thirty_days(&server, &energy).await?;
+        let (status, answer) = server
+            .json(
+                "POST",
+                "/api/extensions/statistics/history",
+                serde_json::json!({ "entity_id": energy }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let (hours, _) = hours_shown(&server, &energy).await?;
+        let gaps: Vec<_> = hours
+            .windows(2)
+            .filter(|pair| pair[1].0.as_second() - pair[0].0.as_second() != 3600)
+            .collect();
+        assert!(gaps.is_empty(), "{gaps:?}");
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// So does uninstalling the bridge: what it lends is read up to where the record begins now.
+    #[tokio::test]
+    async fn a_leaving_bridge_fills_what_a_shorter_limit_deleted() -> anyhow::Result<()> {
+        let (core, host, server) = metered().await?;
+        let (bridged, native) = (
+            known_as(&core, "statistics", "energy"),
+            known_as(&core, "native", "energy"),
+        );
+        let device_of = |entity: &EntityId| {
+            core.entity(entity)
+                .and_then(|entity| entity.device_id)
+                .expect("a device")
+        };
+        let from = device_of(&bridged);
+        let handover = irori_types::Handover {
+            to: device_of(&native),
+            entities: [(bridged.clone(), native.clone())].into(),
+            at: hour_ago(50 * 24),
+            since: None,
+            unique_ids: [(bridged, "energy".parse()?)].into(),
+        };
+        server
+            .config
+            .edit(&core, move |settings| {
+                settings.devices.remove(&from);
+                settings.handovers.insert(from, handover);
+                Ok(())
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let began = cut_to_thirty_days(&server, &native).await?;
+        let state = AppState::new(
+            crate::db::open(server.dir.path())?,
+            core.clone(),
+            server.config.clone(),
+            host.clone(),
+            server.history.clone(),
+            server.audit.clone(),
+            Arc::clone(&server.log),
+            server.restart.clone(),
+            server.restarting.clone(),
+        );
+        let lent = lent_before_leaving(&state, &"statistics".parse()?).await;
+        let [lent] = lent.as_slice() else {
+            anyhow::bail!("one entity stands for the bridge's");
+        };
+        assert_eq!(lent.entity_id, native);
+        let last = lent.hours.last().expect("hours were lent").start;
+        assert_eq!(
+            began.as_second() - last.as_second(),
+            3600,
+            "no hour is left out"
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// A device handed over to Irori's own extension imports what the bridge kept of it, into
+    /// the record that is shown for that time, and it is still there when the bridge has gone.
+    #[tokio::test]
+    async fn a_handed_over_sensors_statistics_outlive_the_bridge() -> anyhow::Result<()> {
+        use irori_types::StateClass::TotalIncreasing;
+        let (core, host, server) = metered().await?;
+        let (bridged, native) = (
+            known_as(&core, "statistics", "energy"),
+            known_as(&core, "native", "energy"),
+        );
+        // They ran side by side: the bridged one from 40 hours ago, the native one from 30, and
+        // the native one took over 10 hours ago.
+        let keep = |entity: &EntityId, ago: i64, value: f64| {
+            server
+                .history
+                .keep_hours(entity, TotalIncreasing, one_hour(hour_ago(ago), value))
+                .map_err(anyhow::Error::msg)
+        };
+        for ago in [40, 30, 11] {
+            keep(&bridged, ago, 1.0)?;
+        }
+        for ago in [30, 11, 5] {
+            keep(&native, ago, 2.0)?;
+        }
+        let device_of = |entity: &EntityId| {
+            core.entity(entity)
+                .and_then(|entity| entity.device_id)
+                .expect("a device")
+        };
+        let (from, to) = (device_of(&bridged), device_of(&native));
+        let handover = irori_types::Handover {
+            to,
+            entities: [(bridged.clone(), native.clone())].into(),
+            at: hour_ago(10),
+            since: None,
+            unique_ids: [(bridged.clone(), "energy".parse()?)].into(),
+        };
+        let written = handover.clone();
+        server
+            .config
+            .edit(&core, move |settings| {
+                settings.devices.remove(&from);
+                settings.handovers.insert(from, written);
+                Ok(())
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+
+        let (before, borrowed) = hours_shown(&server, &native).await?;
+        assert!(borrowed);
+        let own =
+            [(40, 1.0), (30, 1.0), (11, 1.0), (5, 2.0)].map(|(ago, value)| (hour_ago(ago), value));
+        assert!(before.ends_with(&own), "{:?}", &before[before.len() - 6..]);
+
+        let path = "/api/extensions/statistics/history";
+        let (status, answer) = server
+            .json("POST", path, serde_json::json!({ "entity_id": native }))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert!(answer["hours"].as_i64() > Some(9_000), "{answer}");
+        assert_eq!(
+            hours_shown(&server, &native).await?,
+            (before.clone(), false)
+        );
+
+        // The bridge goes, and leaves what it recorded to the one that took over.
+        server.history.keep_handed_over(&handover);
+        server
+            .config
+            .edit(&core, |settings| {
+                settings.handovers.clear();
+                Ok(())
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        assert_eq!(hours_shown(&server, &native).await?, (before, false));
         host.shutdown().await;
         Ok(())
     }
@@ -7701,7 +9513,11 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["added"], 2, "{body}");
         assert_eq!(held("mesh"), left, "the ones not chosen are still found");
-        assert_eq!(held("demo"), demo, "another extension's device isn't added");
+        assert_eq!(
+            held("demo"),
+            demo,
+            "another extension's device is not added"
+        );
         let mut in_home: Vec<String> = core.devices().iter().map(|d| d.id.to_string()).collect();
         in_home.sort();
         assert_eq!(in_home, chosen);
@@ -7920,6 +9736,9 @@ mod tests {
                 for entity in 0..entities {
                     let unique_id = format!("d{device}_e{entity}");
                     ctx.describe_entity(irori_types::EntityDescription {
+                        room_of: None,
+                        table: None,
+                        description: None,
                         unique_id: unique_id.parse()?,
                         name: Some(format!("Switch {entity}").parse()?),
                         device_unique_id: Some(format!("d{device}").parse()?),
@@ -8769,7 +10588,7 @@ mod tests {
             "{remaining:?}"
         );
         let (status, _) = call("pause", serde_json::Value::Null).await?;
-        assert_ne!(status, StatusCode::OK, "a paused timer isn't paused again");
+        assert_ne!(status, StatusCode::OK, "a paused timer is not paused again");
         call("cancel", serde_json::Value::Null).await?;
         until("cancelled", || {
             said(&core) == Some(serde_json::json!("cancelled"))
@@ -9065,6 +10884,9 @@ mod tests {
             })
             .await?;
             ctx.describe_entity(EntityDescription {
+                room_of: None,
+                table: None,
+                description: None,
                 unique_id: uid("gate-camera"),
                 name: None,
                 device_unique_id: Some(uid("gate")),
@@ -9314,6 +11136,9 @@ mod tests {
             };
             let uid = |id: &str| irori_types::UniqueId::try_from(id).expect("valid");
             ctx.describe_entity(EntityDescription {
+                room_of: None,
+                table: None,
+                description: None,
                 unique_id: uid("porch-camera"),
                 name: Some(Name::try_from("Porch")?),
                 device_unique_id: None,
@@ -9668,6 +11493,149 @@ mod tests {
                     if body["model"] == "broken" {
                         return (StatusCode::BAD_GATEWAY, "the provider said no").into_response();
                     }
+                    // Writes a dashboard's page in its words. `writes-board` then calls
+                    // propose_dashboard with no icon, and once refused, again with only the
+                    // corrected dashboard.toml. `writes-only` never calls it at first, and once
+                    // told, calls it with only the dashboard.toml. Then each says what it was told.
+                    // The dashboard's id, as the prompt names it.
+                    let board_id = body["messages"][0]["content"]
+                        .as_str()
+                        .and_then(|prompt| prompt.split("the id `").nth(1))
+                        .and_then(|rest| rest.split('`').next())
+                        .unwrap_or_default()
+                        .to_owned();
+                    // `writes-shared` is `writes-only` that also shares the dashboard with a
+                    // regular user, which is not the model's to do.
+                    if body["model"] == "writes-board"
+                        || body["model"] == "writes-only"
+                        || body["model"] == "writes-shared"
+                        || body["model"] == "writes-toml"
+                    {
+                        let told: Vec<String> = body["messages"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|m| m["role"] == "tool")
+                            .filter_map(|m| m["content"].as_str().map(str::to_owned))
+                            .collect();
+                        let call = |dashboard: serde_json::Value| {
+                            serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+                                "index": 0, "id": format!("c{}", told.len()), "function": {
+                                    "name": "propose_dashboard",
+                                    "arguments": serde_json::json!({
+                                        "id": board_id, "dashboard": dashboard,
+                                    }).to_string(),
+                                }}]}}]})
+                        };
+                        let said = |text: &str| {
+                            serde_json::json!({"choices": [{"delta": {"content": text}}]})
+                        };
+                        let mut board = serde_json::json!({"name": "Hall", "bridge": 1,
+                            "icon": "M4 4h16v16H4z"});
+                        if body["model"] == "writes-shared" {
+                            board["people"] = serde_json::json!(["reader"]);
+                        }
+                        let lines = match told.len() {
+                            0 => {
+                                let mut lines = vec![
+                                    said("Making the hall page.\n```file:index.html\n<button "),
+                                    said("data-irori-ask>Change</button>\n```\n"),
+                                ];
+                                if body["model"] == "writes-board" {
+                                    lines.push(call(serde_json::json!({"name": "Hall",
+                                        "bridge": 1})));
+                                }
+                                // Writes its dashboard.toml as a file too, and leaves it out
+                                // of the call.
+                                if body["model"] == "writes-toml" {
+                                    lines.push(said("```file:dashboard.toml\nname = \"Hall\"\n\
+                                        bridge = 1\nicon = \"M4 4h16v16H4z\"\n```\n"));
+                                    lines.push(call(serde_json::Value::Null));
+                                }
+                                lines
+                            }
+                            1 => vec![call(board)],
+                            _ => vec![said(&format!("Told: {}", told.join(" / ")))],
+                        };
+                        let stream: String = lines
+                            .iter()
+                            .map(|line| format!("data: {line}\n\n"))
+                            .chain(["data: [DONE]\n\n".to_owned()])
+                            .collect();
+                        return (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            stream,
+                        )
+                            .into_response();
+                    }
+                    // Calls propose_dashboard without the page, gives up once refused, and writes
+                    // the page only when Irori presses it to. Then says what it was told.
+                    if body["model"] == "gives-up" {
+                        let messages = body["messages"].as_array().cloned().unwrap_or_default();
+                        let pressed = messages.iter().any(|m| {
+                            m["role"] == "user"
+                                && m["content"].as_str().is_some_and(|c| c.contains("From Irori"))
+                        });
+                        let told = messages.iter().filter(|m| m["role"] == "tool").count();
+                        let said = |text: &str| {
+                            serde_json::json!({"choices": [{"delta": {"content": text}}]})
+                        };
+                        let call = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+                            "index": 0, "id": format!("g{told}"), "function": {
+                                "name": "propose_dashboard",
+                                "arguments": serde_json::json!({"id": board_id, "dashboard": {
+                                    "name": "Hall", "bridge": 1, "icon": "M4 4h16v16H4z"}})
+                                    .to_string(),
+                            }}]}}]});
+                        let lines = match (told, pressed) {
+                            (0, _) => vec![call],
+                            (1, false) => vec![said("Done, the slider is there.")],
+                            (1, true) => vec![
+                                said("```file:index.html\n<button data-irori-ask>C</button>\n```\n"),
+                                call,
+                            ],
+                            _ => vec![said("Drafted.")],
+                        };
+                        let stream: String = lines
+                            .iter()
+                            .map(|line| format!("data: {line}\n\n"))
+                            .chain(["data: [DONE]\n\n".to_owned()])
+                            .collect();
+                        return (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            stream,
+                        )
+                            .into_response();
+                    }
+                    // Calls propose_dashboard without ever writing the page, for as long as it is
+                    // offered tools; then says it is done.
+                    if body["model"] == "never-writes" {
+                        let line = if body["tools"].is_null() {
+                            serde_json::json!({"choices": [{"delta": {"content": "Done."}}]})
+                        } else {
+                            serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+                                "index": 0, "id": "a", "function": {
+                                    "name": "propose_dashboard",
+                                    "arguments": serde_json::json!({"id": board_id,
+                                        "dashboard": {"name": "Hall", "bridge": 1}}).to_string(),
+                                }}]}}]})
+                        };
+                        return (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            format!("data: {line}\n\ndata: [DONE]\n\n"),
+                        )
+                            .into_response();
+                    }
+                    // Says which effort it was asked for.
+                    if body["model"] == "grok-4.7" {
+                        let said = format!("effort={}", body["reasoning_effort"]);
+                        let line = serde_json::json!({"choices": [{"delta": {"content": said}}]});
+                        return (
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            format!("data: {line}\n\ndata: [DONE]\n\n"),
+                        )
+                            .into_response();
+                    }
                     // A model that was never taught tools, and says so the way Ollama does.
                     if body["model"] == "no-tools" && !body["tools"].is_null() {
                         return (
@@ -9851,7 +11819,7 @@ mod tests {
                                     "arguments": serde_json::json!({"ops": ops}).to_string(),
                                 }}],
                             }}]}),
-                            None => said("I can't draw here."),
+                            None => said("I cannot draw here."),
                         };
                         return (
                             [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
@@ -9990,6 +11958,273 @@ mod tests {
             Ok(())
         }
 
+        /// The page is written in the answer's words and shown as it comes, kept out of the
+        /// chat, and still drafted when the model's call leaves the files out or never comes.
+        #[tokio::test]
+        async fn a_dashboard_written_in_the_words_is_drafted_after_a_refusal() -> anyhow::Result<()>
+        {
+            let base = cloud().await;
+            for model in ["writes-board", "writes-only", "writes-toml"] {
+                let server = Server::new(core())?;
+                let (status, body) = server
+                    .json("PUT", "/api/assistant", configure(&base, model))
+                    .await?;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let (status, body) = server
+                    .json("POST", "/api/dashboards", serde_json::json!({}))
+                    .await?;
+                assert_eq!(status, StatusCode::CREATED, "{body}");
+                let id = body["id"].as_str().unwrap_or_default().to_owned();
+
+                let reply = events(&server, &format!("dashboard:{id}"), "A hall page").await?;
+                let events: Vec<serde_json::Value> = reply
+                    .lines()
+                    .filter_map(|line| {
+                        serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()
+                    })
+                    .collect();
+                // What was being written is progress, and progress close together may reach the
+                // page as only its latest: the draft below is what must be there.
+                assert!(
+                    events
+                        .iter()
+                        .any(|event| event["dashboard"]["id"] == id.as_str()),
+                    "{model}: {reply}"
+                );
+                let draft = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+                assert_eq!(draft["dashboard"]["name"], "Hall", "{model}: {draft}");
+                assert!(
+                    draft["files"]["index.html"]
+                        .as_str()
+                        .is_some_and(|page| page.contains("data-irori-ask")),
+                    "{model}: {draft}"
+                );
+                // The page went to the frame, not into the chat.
+                let kept = server
+                    .read(&format!("/api/assistant/transcript/dashboard:{id}"))
+                    .await?;
+                let answer = kept["turns"][1]["body"].as_str().unwrap_or_default();
+                assert!(
+                    answer.contains("Making the hall page."),
+                    "{model}: {answer}"
+                );
+                assert!(!answer.contains("<button"), "{model}: {answer}");
+                assert!(!answer.contains("```"), "{model}: {answer}");
+            }
+            Ok(())
+        }
+
+        /// A name or icon changed by hand reaches the saved dashboard and its waiting draft.
+        #[tokio::test]
+        async fn a_dashboard_is_renamed_by_hand_saved_and_drafted() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let page = serde_json::json!({"index.html": "<p data-irori-ask>Hi</p>"});
+            let (status, body) = server
+                .json(
+                    "PUT",
+                    "/api/dashboards/hall",
+                    serde_json::json!({"dashboard": {"name": "Hall", "bridge": 1}, "files": page}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (status, body) = server
+                .json(
+                    "PATCH",
+                    "/api/dashboards/hall",
+                    serde_json::json!({"name": " Hallway ", "icon": "M4 4h16v16H4z"}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["version"], 2);
+            let saved = server.read("/api/dashboards/hall").await?;
+            assert_eq!(saved["dashboard"]["name"], "Hallway");
+            assert_eq!(saved["dashboard"]["icon"], "M4 4h16v16H4z");
+
+            // Only path data is a glyph, and a name can't be empty.
+            for wrong in [
+                serde_json::json!({"icon": "<svg>"}),
+                serde_json::json!({"name": " "}),
+            ] {
+                let (status, body) = server.json("PATCH", "/api/dashboards/hall", wrong).await?;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+            }
+            let (status, _) = server
+                .json(
+                    "PATCH",
+                    "/api/dashboards/nowhere",
+                    serde_json::json!({"name": "X"}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+
+            // A new dashboard drafted by the assistant: its draft is renamed and keeps its number.
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "writes-only"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (_, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            let id = body["id"].as_str().unwrap_or_default().to_owned();
+            events(&server, &format!("dashboard:{id}"), "A hall page").await?;
+            let before = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+            let (status, body) = server
+                .json(
+                    "PATCH",
+                    &format!("/api/dashboards/{id}"),
+                    serde_json::json!({"name": "Porch"}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(body.get("version").is_none(), "{body}");
+            let after = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+            assert_eq!(after["dashboard"]["name"], "Porch");
+            assert_eq!(after["n"], before["n"]);
+            assert_eq!(after["files"], before["files"]);
+            Ok(())
+        }
+
+        /// A draft never changes who may open a dashboard: it keeps the saved dashboard's people.
+        #[tokio::test]
+        async fn a_draft_keeps_who_may_open_the_dashboard() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "writes-shared"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (_, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            let id = body["id"].as_str().unwrap_or_default().to_owned();
+            events(&server, &format!("dashboard:{id}"), "A hall page").await?;
+            let draft = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+            assert_eq!(draft["dashboard"]["name"], "Hall", "{draft}");
+            assert!(
+                draft["dashboard"]["people"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty),
+                "{draft}"
+            );
+            Ok(())
+        }
+
+        /// A deleted dashboard takes its chat with it, and its chat cannot draft it back.
+        #[tokio::test]
+        async fn a_deleted_dashboard_is_not_drafted_back() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "writes-toml"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let page = serde_json::json!({"index.html": "<p data-irori-ask>Hi</p>"});
+            let (status, body) = server
+                .json(
+                    "PUT",
+                    "/api/dashboards/hall",
+                    serde_json::json!({"dashboard": {"name": "Hall", "bridge": 1}, "files": page}),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            events(&server, "dashboard:hall", "Make it blue").await?;
+            let kept = server
+                .read("/api/assistant/transcript/dashboard:hall")
+                .await?;
+            assert!(
+                !kept["turns"].as_array().is_none_or(Vec::is_empty),
+                "{kept}"
+            );
+            let (status, _) = server
+                .json("DELETE", "/api/dashboards/hall", serde_json::Value::Null)
+                .await?;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+            let kept = server
+                .read("/api/assistant/transcript/dashboard:hall")
+                .await?;
+            assert!(kept["turns"].as_array().is_none_or(Vec::is_empty), "{kept}");
+
+            events(&server, "dashboard:hall", "Make it blue").await?;
+            let list = server.read("/api/dashboards").await?;
+            assert!(
+                list.as_array()
+                    .is_some_and(|all| all.iter().all(|d| d["id"] != "hall")),
+                "{list}"
+            );
+            Ok(())
+        }
+
+        /// A model that stops after a refusal is pressed once, and then drafts the page.
+        #[tokio::test]
+        async fn a_model_that_gives_up_after_a_refusal_is_pressed_to_draft() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "gives-up"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (_, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            let id = body["id"].as_str().unwrap_or_default().to_owned();
+            events(&server, &format!("dashboard:{id}"), "A hall page").await?;
+            let draft = server.read(&format!("/api/dashboards/{id}/draft")).await?;
+            assert_eq!(draft["dashboard"]["name"], "Hall", "{draft}");
+            let kept = server
+                .read(&format!("/api/assistant/transcript/dashboard:{id}"))
+                .await?;
+            let answer = kept["turns"][1]["body"].as_str().unwrap_or_default();
+            assert!(!answer.contains("was not drafted"), "{answer}");
+            assert!(!answer.contains("From Irori"), "{answer}");
+            Ok(())
+        }
+
+        /// A model that never gets its dashboard drafted does not end as if it had.
+        #[tokio::test]
+        async fn a_dashboard_never_drafted_is_said_to_be_so() -> anyhow::Result<()> {
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let (status, body) = server
+                .json("PUT", "/api/assistant", configure(&base, "never-writes"))
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (status, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            let id = body["id"].as_str().unwrap_or_default().to_owned();
+            events(&server, &format!("dashboard:{id}"), "A hall page").await?;
+            let kept = server
+                .read(&format!("/api/assistant/transcript/dashboard:{id}"))
+                .await?;
+            let answer = kept["turns"][1]["body"].as_str().unwrap_or_default();
+            assert!(answer.starts_with("Done."), "{answer}");
+            assert!(
+                answer.contains(
+                    "The dashboard was not drafted. The last try was refused: it has no files"
+                ),
+                "{answer}"
+            );
+
+            // Cancelled, the next new dashboard has an id of its own and an empty chat.
+            let (status, _) = server
+                .send(Request::delete(format!("/api/dashboards/{id}/draft")).body(Body::empty())?)
+                .await?;
+            assert!(status.is_success(), "{status}");
+            let (status, body) = server
+                .json("POST", "/api/dashboards", serde_json::json!({}))
+                .await?;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            let next = body["id"].as_str().unwrap_or_default();
+            assert_ne!(next, id);
+            let kept = server
+                .read(&format!("/api/assistant/transcript/dashboard:{next}"))
+                .await?;
+            assert_eq!(kept["turns"], serde_json::json!([]), "{kept}");
+            Ok(())
+        }
+
         #[tokio::test]
         async fn a_model_without_tools_is_asked_again_without_them() -> anyhow::Result<()> {
             let base = cloud().await;
@@ -10074,7 +12309,7 @@ mod tests {
                 .json("PUT", "/api/assistant", configure(&base, "proposes-badly"))
                 .await?;
             assert_eq!(status, StatusCode::OK, "{body}");
-            let said = lines(events(&server, "helpers", "Tell me when it's too warm").await?);
+            let said = lines(events(&server, "helpers", "Tell me when it is too warm").await?);
             assert!(
                 said.iter().all(|event| event.get("helper").is_none()),
                 "{said:?}"
@@ -10116,7 +12351,7 @@ mod tests {
             );
             let text = serde_json::Value::from(said).to_string();
             assert!(
-                text.contains("isn't installed") && text.contains("Nothing was changed"),
+                text.contains("is not installed") && text.contains("Nothing was changed"),
                 "{text}"
             );
 
@@ -10128,7 +12363,7 @@ mod tests {
             );
             let text = serde_json::Value::from(said).to_string();
             assert!(
-                text.contains("isn't installed") && text.contains("Nothing was changed"),
+                text.contains("is not installed") && text.contains("Nothing was changed"),
                 "{text}"
             );
 
@@ -10199,7 +12434,7 @@ mod tests {
             assert!(
                 events
                     .iter()
-                    .any(|event| event["delta"] == "I can't draw here.")
+                    .any(|event| event["delta"] == "I cannot draw here.")
             );
 
             // A room the home doesn't have is refused, in words the model can act on, and the
@@ -10236,7 +12471,7 @@ mod tests {
             assert!(
                 events
                     .iter()
-                    .any(|event| event["delta"] == "I can't draw here.")
+                    .any(|event| event["delta"] == "I cannot draw here.")
             );
 
             // The same tool, asked for from a conversation that isn't offered it.
@@ -10493,7 +12728,7 @@ mod tests {
 
             // Not something that isn't a picture, and not in a conversation that can't draw.
             let (_, reply) = ask("floorplan:ground", "text/html", "QUJD".into()).await?;
-            assert!(reply.contains("isn't a picture or a PDF"), "{reply}");
+            assert!(reply.contains("is not a picture or a PDF"), "{reply}");
             let (_, reply) = ask("general", "image/png", "QUJD".into()).await?;
             assert!(reply.contains("on the Floorplan page"), "{reply}");
             Ok(())
@@ -10544,7 +12779,7 @@ mod tests {
                 asked,
                 &serde_json::json!([{"kind": "area", "id": "kitchen", "name": "Kitchen"}])
             );
-            assert!(said.contains("There's no floor `attic`"), "{said}");
+            assert!(said.contains("There is no floor `attic`"), "{said}");
             assert!(said.contains("saved already"), "{said}");
 
             // One question gets only so many rooms added, however many it asks for.
@@ -10618,6 +12853,7 @@ mod tests {
                         "hello".into(),
                         None,
                         None,
+                        crate::assistant::Choice::default(),
                         tx,
                     )
                 })
@@ -10692,7 +12928,7 @@ mod tests {
             assert!(asked.contains("Automations, each with its id"), "{asked}");
             // No Automations extension runs here, and the model is told so, not left guessing.
             assert!(
-                asked.contains("isn't installed, or isn't running"),
+                asked.contains("is not installed, or is not running"),
                 "{asked}"
             );
             for tool in [
@@ -10805,6 +13041,62 @@ mod tests {
             }
             let status = server.read("/api/assistant").await?;
             assert_eq!(status["local_context"], 8192);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn a_question_picks_its_connection_and_effort() -> anyhow::Result<()> {
+            async fn asked(server: &Server, extra: serde_json::Value) -> anyhow::Result<String> {
+                let mut body = serde_json::json!({ "scope": "general", "message": "Hello?" });
+                for (key, value) in extra.as_object().into_iter().flatten() {
+                    body[key] = value.clone();
+                }
+                let (_, bytes) = server
+                    .send(
+                        Request::post("/api/assistant/turns")
+                            .header("content-type", "application/json")
+                            .body(Body::from(serde_json::to_vec(&body)?))?,
+                    )
+                    .await?;
+                Ok(String::from_utf8(bytes)?)
+            }
+
+            let base = cloud().await;
+            let server = Server::new(core())?;
+            let mut config = configure(&base, "grok-4.7");
+            config["preset"] = "grok".into();
+            let (status, body) = server.json("PUT", "/api/assistant", config).await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["connections"][0]["id"], "cloud", "{body}");
+            assert_eq!(
+                body["connections"][0]["efforts"],
+                serde_json::json!(["low", "medium", "high"])
+            );
+
+            let plain = asked(&server, serde_json::json!({})).await?;
+            assert!(plain.contains("effort=null"), "{plain}");
+            let high = asked(
+                &server,
+                serde_json::json!({ "connection": "cloud", "effort": "high" }),
+            )
+            .await?;
+            assert!(high.contains("effort=\\\"high\\\""), "{high}");
+            let wrong = asked(&server, serde_json::json!({ "effort": "max" })).await?;
+            assert!(wrong.contains("does not have that effort"), "{wrong}");
+            let other = asked(&server, serde_json::json!({ "connection": "subscription" })).await?;
+            assert!(other.contains("is not set up"), "{other}");
+
+            // Taking away the only connection turns the assistant off.
+            let (status, body) = server
+                .json(
+                    "PUT",
+                    "/api/assistant",
+                    serde_json::json!({ "remove": "cloud" }),
+                )
+                .await?;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["mode"], "off");
+            assert_eq!(body["connections"], serde_json::json!([]));
             Ok(())
         }
 
@@ -11008,6 +13300,7 @@ mod tests {
                 Some(serde_json::json!({ "url": "https://example.com/x.tar.gz" })),
             ),
             ("POST", "/api/assistant/install", None),
+            ("POST", "/api/assistant/claude/install", None),
             (
                 "POST",
                 "/api/areas",
@@ -11170,7 +13463,7 @@ mod tests {
             ("the cookie alone", upload(None, None)?),
             // Not text: the code is then read from the cookie, so it is a cookie's request.
             (
-                "a header that isn't text",
+                "a header that is not text",
                 upload(None, Some(HeaderValue::from_bytes(b"\xff")?))?,
             ),
         ] {
@@ -11504,7 +13797,7 @@ mod tests {
         assert!(
             why["error"]
                 .as_str()
-                .is_some_and(|e| e.contains("don't go together"))
+                .is_some_and(|e| e.contains("incorrect user name or password"))
         );
         // Somebody who isn't there gets the same answer: it doesn't say which was wrong.
         let (status, same, _) = ask(
@@ -11544,6 +13837,480 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (status, _, _) = ask(&app, "GET", "/api/home", None, Some(&cookie), false).await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    /// The same app, as reached from `address`.
+    fn reached_from(app: Router, address: &str) -> anyhow::Result<Router> {
+        let address: std::net::SocketAddr = address.parse()?;
+        Ok(app.layer(axum::Extension(axum::extract::ConnectInfo(
+            crate::tls::ClientAddr(address),
+        ))))
+    }
+
+    /// A home with an owner, reached from this machine, while an extension that makes Irori
+    /// reachable from the internet runs. It runs for as long as the host is kept.
+    async fn exposed_home(
+        server: &Server,
+    ) -> anyhow::Result<(Router, String, irori_core::ExtensionHost)> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let packages = server.dir.path().join("packages");
+        let package = packages.join("tunnel");
+        std::fs::create_dir_all(package.join("bin"))?;
+        std::fs::write(
+            package.join("irori-extension.toml"),
+            r#"
+            [extension]
+            id = "tunnel"
+            name = "Tunnel"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["light"]
+            run = { command = "bin/prog" }
+
+            [permissions]
+            expose = true
+            "#,
+        )?;
+        let program = package.join("bin/prog");
+        std::fs::write(&program, "#!/bin/sh\nwhile read line; do :; done\n")?;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        let host = irori_core::ExtensionHost::start_with_packages(
+            &server.core,
+            vec![],
+            irori_core::Timing::default(),
+            packages,
+        )
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let (app, cookie) = locked_home(server).await?;
+        // Setting the owner's password is what lets it start.
+        for _ in 0..500 {
+            if server.core.exposed() {
+                let app = reached_from(app, "127.0.0.1:50000")?;
+                return Ok((app, cookie, host));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::bail!("the extension never started")
+    }
+
+    /// Sends what `cloudflared` passes on for one visitor, from this machine.
+    async fn from_outside(
+        app: &Router,
+        method: &str,
+        path: &str,
+        visitor: &str,
+        scheme: &str,
+        cookie: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> anyhow::Result<(StatusCode, axum::http::HeaderMap)> {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "home.example.com")
+            .header("cf-connecting-ip", visitor)
+            .header("cf-ray", "1-NRT")
+            .header("cf-visitor", format!(r#"{{"scheme":"{scheme}"}}"#))
+            .header("x-forwarded-proto", scheme)
+            .header(UI_HEADER, "1");
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
+        }
+        let request = match body {
+            Some(body) => request
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&body)?))?,
+            None => request.body(Body::empty())?,
+        };
+        let response = app.clone().oneshot(request).await?;
+        Ok((response.status(), response.headers().clone()))
+    }
+
+    fn password_of_nico(password: &str) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "user": "nico", "password": password }))
+    }
+
+    #[tokio::test]
+    async fn a_home_without_an_owner_password_answers_nothing_from_outside() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let app = reached_from(server.app()?, "127.0.0.1:50000")?;
+        for path in ["/", "/api/health", "/api/session", "/api/home"] {
+            let (status, _) =
+                from_outside(&app, "GET", path, "203.0.113.9", "https", None, None).await?;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        }
+        let owner = Some(serde_json::json!({ "name": "Eve", "password": "correct horse" }));
+        let (status, _) = from_outside(
+            &app,
+            "POST",
+            "/api/setup",
+            "203.0.113.9",
+            "https",
+            None,
+            owner,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // At home it goes on as it was.
+        let (status, _, _) = ask(&app, "GET", "/api/home", None, None, false).await?;
+        assert_eq!(status, StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn signing_in_from_outside_is_over_https_with_a_secure_cookie() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, _, _host) = exposed_home(&server).await?;
+        let sign_in = |scheme| {
+            let right = password_of_nico("correct horse");
+            from_outside(
+                &app,
+                "POST",
+                "/api/session",
+                "203.0.113.9",
+                scheme,
+                None,
+                right,
+            )
+        };
+        let (status, headers) = sign_in("https").await?;
+        assert_eq!(status, StatusCode::OK);
+        let set = headers["set-cookie"].to_str()?;
+        assert!(set.contains("; Secure"), "{set}");
+        let cookie = set.split(';').next();
+        let (status, _) = from_outside(
+            &app,
+            "GET",
+            "/api/home",
+            "203.0.113.9",
+            "https",
+            cookie,
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        // Signing out has to name the same cookie the same way, or the browser keeps it.
+        let (_, headers) = from_outside(
+            &app,
+            "DELETE",
+            "/api/session",
+            "203.0.113.9",
+            "https",
+            cookie,
+            None,
+        )
+        .await?;
+        assert!(headers["set-cookie"].to_str()?.contains("; Secure"));
+
+        let (status, headers) = sign_in("http").await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(!headers.contains_key("set-cookie"));
+        let (status, headers) = from_outside(
+            &app,
+            "GET",
+            "/devices?room=hall",
+            "203.0.113.9",
+            "http",
+            None,
+            None,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            headers["location"].to_str()?,
+            "https://home.example.com/devices?room=hall"
+        );
+
+        // At home, over plain http, the cookie can't be marked: the browser wouldn't send it.
+        let request = Request::post("/api/session")
+            .header(UI_HEADER, "1")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&password_of_nico(
+                "correct horse",
+            ))?))?;
+        let response = app.clone().oneshot(request).await?;
+        assert!(
+            !response.headers()["set-cookie"]
+                .to_str()?
+                .contains("Secure")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn one_visitors_wrong_passwords_do_not_make_another_wait() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, _, _host) = exposed_home(&server).await?;
+        let try_from = |visitor, password| {
+            let body = password_of_nico(password);
+            from_outside(&app, "POST", "/api/session", visitor, "https", None, body)
+        };
+        for _ in 0..5 {
+            let (status, _) = try_from("203.0.113.9", "battery staple").await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, _) = try_from("203.0.113.9", "correct horse").await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let (status, _) = try_from("198.51.100.4", "correct horse").await?;
+        assert_eq!(status, StatusCode::OK);
+        let right = password_of_nico("correct horse");
+        let (status, _, _) = ask(&app, "POST", "/api/session", right, None, true).await?;
+        assert_eq!(status, StatusCode::OK, "nor somebody at home");
+        Ok(())
+    }
+
+    /// After tries at made-up names, a real name and another made-up one get the same answer.
+    #[tokio::test]
+    async fn sign_in_from_outside_does_not_say_which_names_exist() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, _, _host) = exposed_home(&server).await?;
+        let try_name = |name: String| {
+            let body = Some(serde_json::json!({ "user": name, "password": "battery staple" }));
+            from_outside(
+                &app,
+                "POST",
+                "/api/session",
+                "203.0.113.9",
+                "https",
+                None,
+                body,
+            )
+        };
+        assert_eq!(
+            try_name("nico".into()).await?,
+            try_name("nobody".into()).await?
+        );
+        for n in 0..3 {
+            let (status, _) = try_name(format!("made-up-{n}")).await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        for name in ["nico", "nobody"] {
+            let (status, _) = try_name(name.into()).await?;
+            assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{name}");
+        }
+        Ok(())
+    }
+
+    /// With nothing that makes Irori reachable, the header is whatever its sender wrote: naming a
+    /// new address for every try doesn't get past the wait.
+    #[tokio::test]
+    async fn a_made_up_address_does_not_get_past_the_wait() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, _) = locked_home(&server).await?;
+        let app = reached_from(app, "127.0.0.1:50000")?;
+        let mut last = StatusCode::OK;
+        for n in 0..6 {
+            let visitor = format!("203.0.113.{n}");
+            let body = password_of_nico("battery staple");
+            (last, _) =
+                from_outside(&app, "POST", "/api/session", &visitor, "https", None, body).await?;
+        }
+        assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_terminal_does_not_open_from_outside() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, cookie, _host) = exposed_home(&server).await?;
+        let body = Some(serde_json::json!({ "password": "correct horse" }));
+        let cookie = Some(cookie.as_str());
+        let (status, _) = from_outside(
+            &app,
+            "POST",
+            "/api/terminal",
+            "203.0.113.9",
+            "https",
+            cookie,
+            body.clone(),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, _) = ask(&app, "POST", "/api/terminal", body, cookie, true).await?;
+        assert_eq!(status, StatusCode::OK, "at the machine it still does");
+        Ok(())
+    }
+
+    /// The page's socket opens through a tunnel, which keeps the public name as the host.
+    #[tokio::test]
+    async fn the_live_socket_opens_from_the_public_address() -> anyhow::Result<()> {
+        use futures_util::StreamExt as _;
+        let server = Server::new(core())?;
+        let (app, cookie, _host) = exposed_home(&server).await?;
+        let address = listen(app).await?;
+        let mut socket = open_live(
+            address,
+            &[
+                ("host", "home.example.com"),
+                ("origin", "https://home.example.com"),
+                ("cf-connecting-ip", "203.0.113.9"),
+                ("cf-visitor", r#"{"scheme":"https"}"#),
+                ("cookie", &cookie),
+            ],
+        )
+        .await?;
+        let frame = socket.next().await;
+        assert!(matches!(
+            frame,
+            Some(Ok(tokio_tungstenite::tungstenite::Message::Text(_)))
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_terminal_ticket_needs_an_owner_their_password_and_this_machine() -> anyhow::Result<()>
+    {
+        let server = Server::new(core())?;
+        let open = reached_from(server.app()?, "127.0.0.1:50000")?;
+        let password = |p: &str| Some(serde_json::json!({ "password": p }));
+        // Nobody is set up, so there is no password to ask for, and no shell.
+        let (status, _, _) = ask(&open, "POST", "/api/terminal", password("x"), None, true).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (app, cookie) = locked_home(&server).await?;
+        let right = password("correct horse");
+        let far = reached_from(app.clone(), "192.0.2.7:50000")?;
+        let near = reached_from(app.clone(), "127.0.0.1:50000")?;
+        let cookie = Some(cookie.as_str());
+        let (status, _, _) =
+            ask(&far, "POST", "/api/terminal", right.clone(), cookie, true).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, _) = ask(&near, "POST", "/api/terminal", right.clone(), None, true).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _, _) =
+            ask(&near, "POST", "/api/terminal", right.clone(), cookie, false).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "not from the page");
+        let (status, given, _) =
+            ask(&near, "POST", "/api/terminal", right.clone(), cookie, true).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(given["ticket"].as_str().map(str::len), Some(64));
+        for _ in 0..5 {
+            let (status, _, _) = ask(
+                &near,
+                "POST",
+                "/api/terminal",
+                password("battery staple"),
+                cookie,
+                true,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, _, _) = ask(&near, "POST", "/api/terminal", right, cookie, true).await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_ticket_opens_a_shell_one_time() -> anyhow::Result<()> {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::tungstenite::Message;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+        let server = Server::new(core())?;
+        let (app, cookie) = locked_home(&server).await?;
+        let app = reached_from(app, "127.0.0.1:50000")?;
+        let (_, given, _) = ask(
+            &app,
+            "POST",
+            "/api/terminal",
+            Some(serde_json::json!({ "password": "correct horse" })),
+            Some(&cookie),
+            true,
+        )
+        .await?;
+        let start = serde_json::json!({ "ticket": given["ticket"], "cols": 80, "rows": 24 });
+        let app_again = app.clone();
+        let address = listen(app).await?;
+        let request = |origin: bool| -> anyhow::Result<_> {
+            let mut request = format!("ws://{address}/api/terminal/ws").into_client_request()?;
+            request.headers_mut().insert("cookie", cookie.parse()?);
+            if origin {
+                request
+                    .headers_mut()
+                    .insert("origin", format!("http://{address}").parse()?);
+            }
+            Ok(request)
+        };
+        match tokio_tungstenite::connect_async(request(false)?).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            }
+            other => anyhow::bail!("expected a refusal with no origin, got {other:?}"),
+        }
+
+        let (mut socket, _) = tokio_tungstenite::connect_async(request(true)?).await?;
+        socket.send(Message::text(start.to_string())).await?;
+        socket
+            .send(Message::binary(b"echo irori-$((40+2)); exit\r".to_vec()))
+            .await?;
+        let mut seen = Vec::new();
+        while let Ok(Some(Ok(message))) =
+            tokio::time::timeout(Duration::from_secs(20), socket.next()).await
+        {
+            match message {
+                Message::Binary(bytes) => seen.extend_from_slice(&bytes),
+                Message::Text(text) if text.contains("exit") => break,
+                _ => {}
+            }
+        }
+        let seen = String::from_utf8_lossy(&seen);
+        assert!(
+            seen.contains("irori-42"),
+            "the shell ran the command: {seen}"
+        );
+
+        // Much more than the pty holds, sent at once: it must not stall the terminal.
+        let (_, given, _) = ask(
+            &app_again,
+            "POST",
+            "/api/terminal",
+            Some(serde_json::json!({ "password": "correct horse" })),
+            Some(&cookie),
+            true,
+        )
+        .await?;
+        let (mut big, _) = tokio_tungstenite::connect_async(request(true)?).await?;
+        let begin = serde_json::json!({ "ticket": given["ticket"], "cols": 80, "rows": 24 });
+        big.send(Message::text(begin.to_string())).await?;
+        let mut lines = b"cat > /dev/null\r".to_vec();
+        lines.extend(
+            "0123456789012345678901234567890123456789\r"
+                .repeat(5000)
+                .bytes(),
+        );
+        big.send(Message::binary(lines)).await?;
+        big.send(Message::binary(
+            b"\x04echo irori-$((50+5)); exit\r".to_vec(),
+        ))
+        .await?;
+        let mut tail = Vec::new();
+        while let Ok(Some(Ok(message))) =
+            tokio::time::timeout(Duration::from_secs(30), big.next()).await
+        {
+            match message {
+                Message::Binary(bytes) => tail.extend_from_slice(&bytes),
+                Message::Text(text) if text.contains("exit") => break,
+                _ => {}
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&tail).contains("irori-55"),
+            "the terminal still answers after a large paste"
+        );
+
+        let (mut again, _) = tokio_tungstenite::connect_async(request(true)?).await?;
+        again.send(Message::text(start.to_string())).await?;
+        let answer = tokio::time::timeout(Duration::from_secs(5), again.next()).await?;
+        assert!(
+            matches!(&answer, Some(Ok(Message::Text(text))) if text.contains("not valid")),
+            "a used ticket is refused: {answer:?}"
+        );
         Ok(())
     }
 
@@ -12027,7 +14794,7 @@ mod tests {
                 serde_json::json!({
                     "name": "Mia", "password": "let me in!", "role": "owner", "areas": ["hall"],
                 }),
-                "owner has the whole home",
+                "owner has access to the whole home",
             ),
         ] {
             let (status, why, _) = add(body).await?;
@@ -12162,7 +14929,7 @@ mod tests {
             ),
             (
                 serde_json::json!({ "name": "nico", "password": "let me in!" }),
-                "already somebody",
+                "already exists",
             ),
         ] {
             let (status, why, _) =
@@ -12307,11 +15074,11 @@ mod tests {
         for (place, said) in [
             (
                 serde_json::json!({ "time_zone": "Europe/Atlantis" }),
-                "isn't a time zone Irori knows",
+                "is not a time zone Irori knows",
             ),
             (
                 serde_json::json!({ "time_zone": "Europe Brussels" }),
-                "isn't a time zone name",
+                "is not a time zone name",
             ),
             (
                 serde_json::json!({ "location": { "latitude": 123.0, "longitude": 4.0 } }),
@@ -12685,7 +15452,7 @@ mod tests {
         assert!(
             why["error"]
                 .as_str()
-                .is_some_and(|error| error.contains("already a token")),
+                .is_some_and(|error| error.contains("already exists")),
             "{why}"
         );
 
@@ -12774,7 +15541,7 @@ mod tests {
         assert!(
             why["error"]
                 .as_str()
-                .is_some_and(|error| error.contains("can't change how the home is set up")),
+                .is_some_and(|error| error.contains("cannot change the home's configuration")),
             "{why}"
         );
 
@@ -12790,7 +15557,7 @@ mod tests {
         assert!(
             why["error"]
                 .as_str()
-                .is_some_and(|error| error.contains("there's no token called `tablet`")),
+                .is_some_and(|error| error.contains("there is no token called `tablet`")),
             "{why}"
         );
         Ok(())
@@ -12997,7 +15764,7 @@ mod tests {
         let refused = token
             .post::<serde_json::Value>("/api/tokens", &body)
             .await
-            .expect_err("a token can't mint a token");
+            .expect_err("a token cannot mint a token");
         assert_eq!(refused.status, Some(403), "{refused}");
         let said = crate::cli::explain(&refused);
         assert!(said.contains("irori login"), "{said}");
@@ -13103,7 +15870,7 @@ mod tests {
         assert!(
             why["error"]
                 .as_str()
-                .is_some_and(|error| error.contains("couldn't write it down")),
+                .is_some_and(|error| error.contains("could not save the change")),
             "{why}"
         );
         let (status, _) = bearer(&app, "GET", "/api/states", None, &secret).await?;
@@ -13501,6 +16268,8 @@ mod tests {
         ("GET", "/api/home", Filtered),
         ("POST", "/api/command", Hidden),
         ("GET", "/api/ws", Socket),
+        ("POST", "/api/terminal", Run),
+        ("GET", "/api/terminal/ws", Run),
         ("GET", "/api/extension", Run),
         ("GET", "/api/tokens", Run),
         ("POST", "/api/tokens", Run),
@@ -13531,8 +16300,12 @@ mod tests {
         ("PUT", "/api/floorplan", Run),
         ("POST", "/api/devices/add", Run),
         ("POST", "/api/extensions/{id}/layout", Run),
+        ("GET", "/api/extensions/{id}/history", Run),
+        ("POST", "/api/extensions/{id}/history", Run),
         ("PATCH", "/api/devices/{id}", Run),
         ("DELETE", "/api/devices/{id}", Run),
+        ("GET", "/api/devices/{id}/handover", Run),
+        ("POST", "/api/devices/{id}/handover", Run),
         ("PATCH", "/api/entities/{id}", Run),
         ("GET", "/api/entities/{id}/picture", Hidden),
         ("GET", "/api/entities/{id}/live", Hidden),
@@ -13565,6 +16338,8 @@ mod tests {
         ("POST", "/api/assistant/pull", Run),
         ("POST", "/api/assistant/forget", Run),
         ("POST", "/api/assistant/install", Run),
+        ("POST", "/api/assistant/claude/check", Run),
+        ("POST", "/api/assistant/claude/install", Run),
         ("POST", "/api/assistant/uninstall", Run),
         ("GET", "/api/assistant/log", Run),
         ("POST", "/api/assistant/load", Run),
@@ -14442,6 +17217,41 @@ mod tests {
             no_device.replace("zq_never_was", "ID"),
             "a device he has no room for is answered as one that was never there"
         );
+        // A model has entity ids and names, not device ids: either finds a device, but only
+        // one in his rooms.
+        let by_entity = asked(
+            &app,
+            &leo,
+            "general",
+            &tool("get_device", serde_json::json!({ "id": lamp_entities[0] })),
+        )
+        .await?;
+        assert!(!by_entity.contains("there is no device"), "{by_entity}");
+        let hidden_entity = asked(
+            &app,
+            &leo,
+            "general",
+            &tool("get_device", serde_json::json!({ "id": CAMERA })),
+        )
+        .await?;
+        let never_entity = asked(
+            &app,
+            &leo,
+            "general",
+            &tool(
+                "get_device",
+                serde_json::json!({ "id": "camera.zq_never_was" }),
+            ),
+        )
+        .await?;
+        assert_eq!(
+            hidden_entity.replace(CAMERA, "ID"),
+            never_entity.replace("camera.zq_never_was", "ID")
+        );
+        // A dashboard is written from the home's entities, handed over up front.
+        let board = asked(&app, &owner, "new-dashboard", "A phone dashboard").await?;
+        assert!(names(&board, CAMERA), "{board}");
+        assert!(board.contains("by room"), "{board}");
         let history = asked(
             &app,
             &leo,
@@ -14479,11 +17289,17 @@ mod tests {
             "the owner reads the log: {told}"
         );
 
-        // How the home is set up is an owner's, in the chats as it is in Settings.
+        // How the home is set up is an owner's, in the chats as it is in Settings, and so are
+        // dashboards' chats, which read every dashboard and its draft.
         for (who, cookie) in [("Leo", &leo), ("Mia", &mia)] {
-            for scope in ["settings", "helpers"] {
+            for scope in [
+                "settings",
+                "helpers",
+                "new-dashboard",
+                "dashboard:dashboard_1",
+            ] {
                 let told = asked(&app, cookie, scope, "Hi").await?;
-                assert_eq!(told, "that conversation doesn't exist", "{who} {scope}");
+                assert_eq!(told, "the conversation does not exist", "{who} {scope}");
                 let (status, _, _) = call(
                     "GET",
                     &format!("/api/assistant/transcript/{scope}"),

@@ -12,17 +12,21 @@
 //! own backoff (a second, doubling to a minute) and marks what it brought over unavailable
 //! meanwhile, so the host's restart is never needed.
 
+pub mod acts_on;
 pub mod automations;
 pub mod client;
 pub mod http;
 pub mod live;
 pub mod model;
 pub mod network;
+pub mod past;
 pub mod settings;
 pub mod throttle;
 pub mod transport;
 pub mod twins;
 
+#[cfg(test)]
+mod demo;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 #[cfg(test)]
@@ -32,9 +36,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
 use irori_protocol::{
-    AvailabilityTarget, Health, Incoming, IncomingAsk, IncomingCall, IncomingLive, IncomingPicture,
-    IncomingRemoving, Picture, Protocol, ProtocolContext, ProtocolError, ServiceError,
+    AvailabilityTarget, Health, Incoming, IncomingAsk, IncomingCall, IncomingHistory, IncomingLive,
+    IncomingPicture, IncomingRemoving, Past, Picture, Protocol, ProtocolContext, ProtocolError,
+    ServiceError,
 };
 use irori_types::{
     Availability, Capabilities, ContextId, DeviceDescription, EntityDescription, SecretRequest,
@@ -112,11 +118,11 @@ const CAUSE_KEPT: Duration = Duration::from_secs(30);
 /// The waiting item while the token can't read the registries.
 const NOT_ADMIN: &str = "homeassistant-not-admin";
 /// What a request is told while Home Assistant isn't there.
-const NOT_CONNECTED: &str = "Home Assistant isn't connected right now";
+const NOT_CONNECTED: &str = "Home Assistant is not connected right now";
 /// The most a picture can be (`docs/specs/protocols.md` §5.2), and how long it can take.
 const PICTURE_MOST: usize = 2_000_000;
 const PICTURE_WITHIN: Duration = Duration::from_millis(4500);
-/// How long reading an automation's setup may take.
+/// How long reading an automation's or a script's setup may take.
 const SETUP_WITHIN: Duration = Duration::from_secs(10);
 /// The picture types Irori takes.
 const PICTURE_TYPES: [&str; 4] = ["image/jpeg", "image/png", "image/webp", "image/svg+xml"];
@@ -131,8 +137,10 @@ fn turn_away(incoming: Incoming) {
             ));
         }
         Incoming::Talk(talk) => talk.line.end(Some(
-            "you can't talk through a camera in Home Assistant from Irori".into(),
+            "you cannot talk through a camera in Home Assistant from Irori".into(),
         )),
+        // Answered by the session; here only when it isn't connected.
+        Incoming::History(history) => history.reply(Err(NOT_CONNECTED.into())),
         Incoming::Ask(ask) => ask.reply(Err(NOT_CONNECTED.into())),
         Incoming::Removing(removing) => removing.reply(Err(NOT_CONNECTED.into())),
         Incoming::Page(page) => page.answer(Err("Home Assistant has no page of its own".into())),
@@ -145,7 +153,7 @@ fn turn_away(incoming: Incoming) {
 fn unreachable(settings: &Settings, why: String) -> String {
     if settings.on_this_machine() {
         format!(
-            "couldn't reach the Home Assistant on this machine ({}): {why}. If it runs on another machine, or on another port, enter its address in this extension's settings",
+            "could not reach the Home Assistant on this machine ({}): {why}. If it runs on another machine, or on another port, enter its address in this extension's settings",
             settings::ON_THIS_MACHINE
         )
     } else {
@@ -302,7 +310,7 @@ struct Bridge {
 /// Why the extension can't be removed yet: these automations are still off in Home Assistant.
 fn cant_remove(held: &[Held], why: &str) -> String {
     format!(
-        "Irori switched off Home Assistant automations ({}) and couldn't switch them back on: \
+        "Irori switched off Home Assistant automations ({}) and could not switch them back on: \
          {why}. Try again once Home Assistant is reachable. Uninstalling anyway leaves them off \
          in Home Assistant until you switch them on there yourself",
         twins::names(held)
@@ -337,7 +345,7 @@ const TWIN_READ_TIMEOUT: Duration = Duration::from_secs(6);
 const TWIN_READ_BUDGET: Duration = Duration::from_secs(8);
 
 /// Why a twin isn't switched off while "Let Irori control devices" is off.
-const TWIN_READ_ONLY: &str = "read-only: \"Let Irori control devices\" is off in the Home Assistant extension's settings, so Irori doesn't switch Home Assistant's automation off; the flow stays off";
+const TWIN_READ_ONLY: &str = "read-only: \"Let Irori control devices\" is off in the Home Assistant extension's settings, so Irori does not switch Home Assistant's automation off; the flow stays off";
 
 /// The answer to every command while "Let Irori control devices" is off.
 const READ_ONLY: &str = "read-only: turn on \"Let Irori control devices\" in the Home Assistant extension's settings to control this from Irori";
@@ -366,7 +374,7 @@ async fn load_ids(ctx: &ProtocolContext, key: &str) -> (Vec<UniqueId>, usize) {
             }
             Ok(None) => break,
             Err(why) => {
-                tracing::warn!(key, %why, "couldn't read what was brought over before");
+                tracing::warn!(key, %why, "could not read what was brought over before");
                 break;
             }
         }
@@ -393,7 +401,7 @@ async fn store_ids(ctx: &ProtocolContext, key: &str, ids: &[UniqueId]) {
             .store(&format!("{key}.{index}"), serde_json::json!(part))
             .await
         {
-            tracing::warn!(key, %why, "couldn't keep what was brought over");
+            tracing::warn!(key, %why, "could not keep what was brought over");
             return;
         }
     }
@@ -422,7 +430,7 @@ impl Bridge {
             Err(why) => self.twins_unreadable = Some(why.to_string()),
         }
         if let Some(why) = &self.twins_unreadable {
-            tracing::warn!(%why, "couldn't read what Irori switched off");
+            tracing::warn!(%why, "could not read what Irori switched off");
         }
     }
 
@@ -430,13 +438,13 @@ impl Bridge {
     async fn keep_twins(&self, ctx: &ProtocolContext) -> Result<(), String> {
         if let Some(why) = &self.twins_unreadable {
             return Err(format!(
-                "the list of what Irori switched off in Home Assistant couldn't be read ({why}), \
-                 so it isn't changed"
+                "the list of what Irori switched off in Home Assistant could not be read ({why}), \
+                 so it is not changed"
             ));
         }
         ctx.store(twins::STORED, json!(self.twins))
             .await
-            .map_err(|why| format!("couldn't keep the list of what Irori switched off: {why}"))
+            .map_err(|why| format!("could not keep the list of what Irori switched off: {why}"))
     }
 
     fn twin(&mut self, entity_id: &str) -> Option<&mut Held> {
@@ -453,7 +461,7 @@ impl Bridge {
         ask: IncomingAsk,
     ) -> Option<(IncomingAsk, String)> {
         if ask.from != twins::ASKER {
-            let why = format!("`{}` can't ask this extension", ask.from);
+            let why = format!("`{}` cannot ask this extension", ask.from);
             ask.reply(Err(why));
             return None;
         }
@@ -512,8 +520,8 @@ impl Bridge {
     fn unreadable_list(&self) -> Option<String> {
         self.twins_unreadable.as_ref().map(|why| {
             format!(
-                "the list of Home Assistant automations Irori switched off couldn't be read \
-                 ({why}), so they can't be switched back on. Uninstalling anyway leaves any it \
+                "the list of Home Assistant automations Irori switched off could not be read \
+                 ({why}), so they cannot be switched back on. Uninstalling anyway leaves any it \
                  switched off as they are in Home Assistant"
             )
         })
@@ -699,6 +707,8 @@ struct Session<'a> {
     commands: bool,
     bridge: &'a mut Bridge,
     entities: Vec<Bridged>,
+    /// Which entities an automation's targets reach ([`acts_on`]), as last read.
+    reach: std::sync::Arc<acts_on::Reach>,
     by_entity_id: BTreeMap<String, usize>,
     by_unique_id: HashMap<UniqueId, usize>,
     /// Each entity's state and attributes, as the compact changes build them up.
@@ -714,9 +724,91 @@ struct Session<'a> {
     /// already there, not something happening now.
     heard_first: bool,
     registry_subscriptions: Vec<u64>,
+    /// One history question to Home Assistant at a time: its recorder reads the disk.
+    history_turn: std::sync::Arc<tokio::sync::Semaphore>,
     /// Steps of switching a twin, back to the loop.
     twin_tx: mpsc::Sender<TwinStep>,
 }
+
+/// How long reading what every automation acts on may take: inside the core's 20 s for an answer.
+const ACTING_WITHIN: Duration = Duration::from_secs(15);
+
+/// How long one automation's setup may take. It is read from memory, and one that never comes must
+/// not take the others with it when [`ACTING_WITHIN`] runs out.
+const ACTING_EACH_WITHIN: Duration = Duration::from_secs(3);
+
+/// How many automations' setups are asked for at once.
+const ACTING_AT_ONCE: usize = 8;
+
+/// Answers [`automations::ACTING`]: every message sent is a read.
+async fn acting(client: &Client, reach: &acts_on::Reach) -> Result<Value, String> {
+    let states = client
+        .request(Outgoing::GetStates, client::READ_TIMEOUT)
+        .await
+        .map_err(|why| format!("could not read Home Assistant's automations: {why}"))?;
+    // Only the automations are used; the registry is for the scripts' keys.
+    let on: Vec<Value> = automations::list(&states, &Value::Null, &[])["automations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|automation| automation["on"] == true)
+        .cloned()
+        .collect();
+    let reach = &reach.with_states(&model::states(&states));
+    drop(states);
+    // Each automation's answer, or its `entity_id` when its setup did not come.
+    let read: Vec<Result<Value, Value>> = futures_util::stream::iter(on)
+        .map(|automation| async move {
+            let entity_id = &automation["entity_id"];
+            let asked = Outgoing::AutomationConfig {
+                entity_id: entity_id.as_str().unwrap_or_default().to_owned(),
+            };
+            let setup = match client.request(asked, ACTING_EACH_WITHIN).await {
+                Ok(setup) => setup,
+                Err(why) => {
+                    tracing::debug!(%entity_id, %why, "no setup for an automation");
+                    // One removed just now acts on nothing. After any other error, or no answer,
+                    // what it acts on is not known now.
+                    return match why.code.as_deref() {
+                        Some("not_found") => Ok(Value::Null),
+                        _ => Err(entity_id.clone()),
+                    };
+                }
+            };
+            let acted = reach.acted_on(&setup["config"]);
+            if acted == acts_on::Acted::default() {
+                return Ok(Value::Null);
+            }
+            let mut one = json!({
+                "entity_id": entity_id, "name": automation["name"], "acts_on": acted.on,
+            });
+            for (key, more) in [("beside", acted.beside), ("within", acted.within)] {
+                if !more.is_empty() {
+                    one[key] = json!(more);
+                }
+            }
+            Ok(one)
+        })
+        .buffered(ACTING_AT_ONCE)
+        .collect()
+        .await;
+    let (mut known, mut unread) = (Vec::new(), Vec::new());
+    for one in read {
+        match one {
+            Ok(Value::Null) => {}
+            Ok(one) => known.push(one),
+            Err(entity_id) => unread.push(entity_id),
+        }
+    }
+    let mut answer = json!({ "automations": known });
+    if !unread.is_empty() {
+        answer["unread"] = json!(unread);
+    }
+    Ok(answer)
+}
+
+/// How long one history question may take, its turn included. Irori stops waiting soon after.
+const HISTORY_WITHIN: Duration = Duration::from_secs(7);
 
 async fn session(
     settings: &Settings,
@@ -791,6 +883,7 @@ async fn session(
         commands: settings.commands,
         bridge,
         entities: Vec::new(),
+        reach: std::sync::Arc::default(),
         by_entity_id: BTreeMap::new(),
         by_unique_id: HashMap::new(),
         cache: HashMap::new(),
@@ -801,6 +894,7 @@ async fn session(
         entities_subscription: None,
         heard_first: false,
         registry_subscriptions,
+        history_turn: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         twin_tx,
     };
     if let Err(why) = session.take(ctx, &registry, settings).await {
@@ -840,6 +934,7 @@ async fn session(
                 Some(Incoming::Call(call)) => session.call(call, &done_tx),
                 Some(Incoming::Picture(picture)) => session.picture(picture, settings),
                 Some(Incoming::Live(live)) => session.live(live, settings),
+                Some(Incoming::History(history)) => session.history(history),
                 Some(Incoming::Ask(ask)) if twins::asks(&ask.method) => {
                     session.twin_ask(ctx, ask).await;
                 }
@@ -894,7 +989,7 @@ async fn session(
 }
 
 async fn not_admin(ctx: &ProtocolContext, bridge: &mut Bridge) -> Ended {
-    let reason = "This access token's user isn't an administrator, so it can't read Home Assistant's devices, areas and entities. Make a long-lived token as an administrator and enter it here.";
+    let reason = "This access token's user is not an administrator, so it cannot read Home Assistant's devices, areas and entities. Make a long-lived token as an administrator and enter it here.";
     let item = Waiting {
         unique_id: UniqueId::try_from(NOT_ADMIN).expect("a valid id"),
         name: model::name("Home Assistant").expect("a valid name"),
@@ -936,6 +1031,16 @@ async fn read(client: Client) -> Result<Registry, HaError> {
     let floors = ask(Outgoing::FloorRegistry).await?;
     let areas = ask(Outgoing::AreaRegistry).await?;
     let devices = ask(Outgoing::DeviceRegistry).await?;
+    // Only the warning about automations uses it, so an answer that is an error (an older Home
+    // Assistant doesn't know the question) leaves it out and stops nothing else.
+    let splits = match ask(Outgoing::DeviceSplits).await {
+        Ok(splits) => model::splits(&splits),
+        Err(why) if why.code.is_some() => {
+            tracing::debug!(%why, "no list of split devices");
+            HashMap::new()
+        }
+        Err(why) => return Err(why),
+    };
     let entities = ask(Outgoing::EntityRegistry).await?;
     let states = ask(Outgoing::GetStates).await?;
     Ok(Registry {
@@ -944,6 +1049,7 @@ async fn read(client: Client) -> Result<Registry, HaError> {
         devices: model::list(&devices),
         entities: model::list(&entities),
         states: model::states(&states),
+        splits,
     })
 }
 
@@ -984,6 +1090,7 @@ impl Session<'_> {
             self.reported.remove(&gone.description.unique_id);
         }
         self.entities = plan.entities;
+        self.reach = std::sync::Arc::new(acts_on::Reach::new(registry, &self.entities));
         self.by_entity_id = model::by_entity_id(&self.entities);
         self.by_unique_id = self
             .entities
@@ -1217,7 +1324,7 @@ impl Session<'_> {
                     "no answer from Home Assistant ({why}); it may still happen"
                 )))),
                 Err(why) => call.reply(Err(ServiceError::failed(format!(
-                    "Home Assistant didn't do it: {why}"
+                    "Home Assistant did not do it: {why}"
                 )))),
             }
         });
@@ -1263,7 +1370,7 @@ impl Session<'_> {
                 }
                 self.switch(Some(ask), entity_id, true);
             }
-            other => ask.reply(Err(format!("this extension doesn't answer `{other}`"))),
+            other => ask.reply(Err(format!("this extension does not answer `{other}`"))),
         }
     }
 
@@ -1317,7 +1424,7 @@ impl Session<'_> {
                     "Home Assistant was slow to answer; nothing was switched off".to_owned(),
                 )),
                 Err(why) => ask.reply(Err(format!(
-                    "couldn't read Home Assistant's automations: {why}; nothing was switched off"
+                    "could not read Home Assistant's automations: {why}; nothing was switched off"
                 ))),
                 Ok(None) => ask.reply(Err(format!(
                     "Home Assistant has no automation `{entity_id}`; nothing was switched off"
@@ -1364,7 +1471,7 @@ impl Session<'_> {
             } => {
                 let Some(ask) = ask else {
                     if let Err(why) = result {
-                        tracing::warn!(%why, %entity_id, "couldn't switch the automation off again");
+                        tracing::warn!(%why, %entity_id, "could not switch the automation off again");
                     }
                     return;
                 };
@@ -1375,15 +1482,15 @@ impl Session<'_> {
                         self.bridge.twins.retain(|held| held.entity_id != entity_id);
                         let kept = self.bridge.keep_twins(ctx).await;
                         if let Err(also) = kept {
-                            tracing::warn!(%also, "couldn't keep the list");
+                            tracing::warn!(%also, "could not keep the list");
                         }
-                        ask.reply(Err(format!("Home Assistant didn't switch it off: {why}")));
+                        ask.reply(Err(format!("Home Assistant did not switch it off: {why}")));
                     }
                     // No answer: it may have happened. The flow stays off, so it's switched
                     // back on, now and at each connection until done.
                     Err(why) => {
                         if let Err(also) = self.bridge.release(ctx, &entity_id).await {
-                            tracing::warn!(%also, "couldn't keep the list");
+                            tracing::warn!(%also, "could not keep the list");
                         }
                         self.switch(None, entity_id, true);
                         ask.reply(Err(format!(
@@ -1420,14 +1527,14 @@ impl Session<'_> {
                     if self.bridge.twins.len() != before
                         && let Err(why) = self.bridge.keep_twins(ctx).await
                     {
-                        tracing::warn!(%why, "couldn't keep the list");
+                        tracing::warn!(%why, "could not keep the list");
                     }
                     if let Some(ask) = ask {
                         ask.reply(Ok(json!({ "switched_on": true })));
                     }
                 }
                 Err(why) => {
-                    tracing::warn!(%why, %entity_id, "couldn't switch the automation back on yet");
+                    tracing::warn!(%why, %entity_id, "could not switch the automation back on yet");
                     if let Some(ask) = ask {
                         ask.reply(Ok(
                             json!({ "switched_on": false, "waiting": why.to_string() }),
@@ -1472,7 +1579,7 @@ impl Session<'_> {
             // All back on: the extension can go.
             self.bridge.twins.clear();
             if let Err(also) = self.bridge.keep_twins(ctx).await {
-                tracing::warn!(%also, "couldn't keep the list");
+                tracing::warn!(%also, "could not keep the list");
             }
             removing.reply(Ok(()));
             return;
@@ -1499,7 +1606,7 @@ impl Session<'_> {
             }
         }
         if let Err(also) = self.bridge.keep_twins(ctx).await {
-            tracing::warn!(%also, "couldn't keep the list");
+            tracing::warn!(%also, "could not keep the list");
         }
         for entity_id in off_again {
             self.switch(None, entity_id, false);
@@ -1520,7 +1627,7 @@ impl Session<'_> {
             Some(Capabilities::Image(_)) => "image_proxy",
             _ => {
                 picture.reply(Err(
-                    "that isn't one of Home Assistant's cameras or images".into()
+                    "that is not one of Home Assistant's cameras or images".into()
                 ));
                 return;
             }
@@ -1551,11 +1658,83 @@ impl Session<'_> {
         });
     }
 
-    /// The Automations extension asking about Home Assistant's own automations, to bring one
-    /// over (see [`automations`]). Both answers are reads.
+    /// An entity's history from before Irori recorded it, read from Home Assistant's recorder.
+    /// Asked only when a page or a backtest wants it, never on connecting; one at a time.
+    fn history(&self, asked: IncomingHistory) {
+        let Some(bridged) = self
+            .by_unique_id
+            .get(&asked.unique_id)
+            .map(|&index| &self.entities[index])
+        else {
+            asked.reply(Err("that is not one of Home Assistant's entities".into()));
+            return;
+        };
+        let entity_id = bridged.entity_id.clone();
+        let caps = bridged.description.capabilities.clone();
+        let (since, until) = (asked.since, asked.until);
+        // The statistic an hour is drawn from, when hours are what's asked for.
+        let hourly = if asked.hourly {
+            let Some(value) = past::hourly_value(&caps) else {
+                // Home Assistant keeps no statistics for it either.
+                asked.reply(Ok(Past::default()));
+                return;
+            };
+            Some(value)
+        } else {
+            None
+        };
+        let message = if let Some(value) = hourly {
+            Outgoing::StatisticsDuringPeriod {
+                statistic_id: entity_id.clone(),
+                start_time: since.to_string(),
+                end_time: until.to_string(),
+                types: if value == "mean" {
+                    vec!["mean", "min", "max"]
+                } else {
+                    vec![value]
+                },
+            }
+        } else {
+            Outgoing::HistoryDuringPeriod {
+                entity_id: entity_id.clone(),
+                start_time: since.to_string(),
+                end_time: until.to_string(),
+                minimal: !past::reads_attributes(&caps),
+            }
+        };
+        let client = self.client.clone();
+        let turn = self.history_turn.clone();
+        tokio::spawn(async move {
+            let answer = tokio::time::timeout(HISTORY_WITHIN, async {
+                let _turn = turn
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| "stopping".to_owned())?;
+                client
+                    .request(message, HISTORY_WITHIN)
+                    .await
+                    .map_err(|why| format!("Home Assistant did not say: {why}"))
+            })
+            .await
+            .unwrap_or_else(|_| Err("Home Assistant took too long".into()));
+            asked.reply(answer.map(|answer| match hourly {
+                Some(value) => Past {
+                    changes: Vec::new(),
+                    hours: past::hours(&answer, &entity_id, value, since, until),
+                },
+                None => Past {
+                    changes: past::changes(&answer, &entity_id, &caps, since, until),
+                    hours: Vec::new(),
+                },
+            }));
+        });
+    }
+
+    /// The Automations extension asking about Home Assistant's own automations and scripts, to
+    /// bring one over or to warn about one (see [`automations`]). Every answer is a read.
     fn ask(&self, ask: IncomingAsk, settings: &Settings) {
         if ask.from != automations::ASKER {
-            let why = format!("`{}` can't ask this extension", ask.from);
+            let why = format!("`{}` cannot ask this extension", ask.from);
             ask.reply(Err(why));
             return;
         }
@@ -1565,19 +1744,33 @@ impl Session<'_> {
                 let client = self.client.clone();
                 let brought = self.entities.clone();
                 tokio::spawn(async move {
-                    let answer = client
-                        .request(Outgoing::GetStates, client::READ_TIMEOUT)
-                        .await
-                        .map(|states| automations::list(&states, &brought))
+                    let (states, registry) = tokio::join!(
+                        client.request(Outgoing::GetStates, client::READ_TIMEOUT),
+                        client.request(Outgoing::EntityRegistry, client::READ_TIMEOUT),
+                    );
+                    // Without the registry no script's key is known; the automations still are.
+                    let registry = registry.unwrap_or_else(|why| {
+                        tracing::warn!(%why, "could not read which configuration each script has");
+                        Value::Null
+                    });
+                    let answer = states
+                        .map(|states| automations::list(&states, &registry, &brought))
                         .map_err(|why| {
-                            format!("couldn't read Home Assistant's automations: {why}")
+                            format!("could not read Home Assistant's automations: {why}")
                         });
                     ask.reply(answer);
                 });
             }
-            automations::SETUP => {
-                let path =
-                    automations::asked_id(&ask.params).and_then(|id| automations::setup_path(&id));
+            automations::SETUP | automations::SCRIPT_SETUP => {
+                let script = method == automations::SCRIPT_SETUP;
+                let what = if script { "script" } else { "automation" };
+                let path = automations::asked_id(&ask.params).and_then(|id| {
+                    if script {
+                        automations::script_path(&id)
+                    } else {
+                        automations::setup_path(&id)
+                    }
+                });
                 let path = match path {
                     Ok(path) => path,
                     Err(why) => {
@@ -1597,22 +1790,34 @@ impl Session<'_> {
                     )
                     .await
                     .map_err(|why| match why.as_str() {
-                        "Home Assistant has nothing at that address" => {
-                            "Home Assistant keeps no setup for this automation that can be read"
-                                .to_owned()
+                        "Home Assistant returned not found for this address" => {
+                            format!(
+                                "Home Assistant keeps no setup for this {what} that can be read"
+                            )
                         }
                         _ => why,
                     })
                     .and_then(|answer| {
                         serde_json::from_slice::<Value>(&answer.body).map_err(|_| {
-                            "Home Assistant's answer about this automation isn't readable"
-                                .to_owned()
+                            format!("Home Assistant's answer about this {what} is not readable")
                         })
                     });
                     ask.reply(answer);
                 });
             }
-            other => ask.reply(Err(format!("this extension doesn't answer `{other}`"))),
+            automations::ACTING => {
+                let client = self.client.clone();
+                let reach = self.reach.clone();
+                tokio::spawn(async move {
+                    let answer = tokio::time::timeout(ACTING_WITHIN, acting(&client, &reach))
+                        .await
+                        .unwrap_or_else(
+                            |_| Err("Home Assistant did not answer in time".to_owned()),
+                        );
+                    ask.reply(answer);
+                });
+            }
+            other => ask.reply(Err(format!("this extension does not answer `{other}`"))),
         }
     }
 
@@ -1627,7 +1832,7 @@ impl Session<'_> {
             });
         let Some(camera) = camera else {
             live.feed.end(Some(
-                "that isn't one of Home Assistant's cameras that stream".into(),
+                "that is not one of Home Assistant's cameras that stream".into(),
             ));
             return;
         };

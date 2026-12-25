@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#1C1714</color>
+    <color name="ink">#FAF7F4</color>
+    <color name="error">#E07A4D</color>
+</resources>

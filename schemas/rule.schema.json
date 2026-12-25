@@ -931,6 +931,9 @@
         "timer.pause",
         "timer.start",
         "todo.add_item",
+        "todo.remove_completed_items",
+        "todo.remove_item",
+        "todo.update_item",
         "update.check",
         "update.clear_skipped",
         "update.install",
@@ -1166,6 +1169,20 @@
             "type": {
               "type": "string",
               "const": "startup"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Started by a `run` step of another flow, with the inputs the flow declares\n(`docs/specs/flows.md` §2.2). Only a flow marked callable has one; a rule can't be called.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "called"
             }
           },
           "additionalProperties": false,

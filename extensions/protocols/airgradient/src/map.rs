@@ -1,16 +1,19 @@
-//! A reading, as an Irori device, its sensors and their states.
+//! A reading and a monitor's settings, as an Irori device, its entities and their states.
 //!
 //! A monitor is one device, named and identified by the serial number it reports, so it survives
-//! a new address. A reading becomes a sensor the first time the monitor gives it, and stays one:
-//! when a later answer leaves it out, its state is unknown instead of holding the last number.
+//! a new address. A reading becomes a sensor the first time the monitor gives it, and a setting
+//! becomes a select, a number or a switch the same way, and stays one: when a later answer leaves
+//! it out, its state is unknown instead of holding the last value.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use irori_types::{
-    Capabilities, DeviceDescription, EntityDescription, Name, SensorCapabilities, SensorState,
-    SensorValue, SensorValueType, State, StateClass, UniqueId,
+    Capabilities, DeviceDescription, EntityCategory, EntityDescription, Name, NumberCapabilities,
+    NumberMode, NumberState, SelectCapabilities, SelectState, SensorCapabilities, SensorState,
+    SensorValue, SensorValueType, State, StateClass, SwitchCapabilities, SwitchState, UniqueId,
 };
 
+use crate::config::{Config, Control, Held, SETTINGS, Setting};
 use crate::measures::{Reading, SENSORS, Sensor};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +32,44 @@ fn name(text: &str) -> Result<Name, String> {
 
 fn entity_id(serial: &str, sensor: &Sensor) -> Result<UniqueId, String> {
     id(format!("{serial}-{}", sensor.suffix))
+}
+
+fn setting_id(serial: &str, setting: &Setting) -> Result<UniqueId, String> {
+    id(format!("{serial}-{}", setting.suffix))
+}
+
+/// The setting a command for `unique_id` is for, and the serial number of its monitor.
+pub fn setting_of(unique_id: &UniqueId) -> Option<(&str, &'static Setting)> {
+    SETTINGS.iter().find_map(|setting| {
+        let serial = unique_id
+            .as_str()
+            .strip_suffix(setting.suffix)?
+            .strip_suffix('-')?;
+        Some((serial, setting))
+    })
+}
+
+/// The settings of `config` this monitor is shown with. Only an indoor model (`I-…`) has the LED
+/// bar and the display; posting to AirGradient is on every model.
+pub fn offered<'a>(
+    config: &'a Config,
+    model: Option<&'a str>,
+) -> impl Iterator<Item = &'static str> + 'a {
+    let indoor = model.is_some_and(|model| model.starts_with("I-"));
+    SETTINGS
+        .iter()
+        .filter(move |setting| indoor || !setting.indoor_only)
+        .filter(|setting| config.values.contains_key(setting.suffix))
+        .map(|setting| setting.suffix)
+}
+
+/// The settings this monitor has given, in listing order.
+fn settings_given<'a>(
+    seen: &'a BTreeSet<&'static str>,
+) -> impl Iterator<Item = &'static Setting> + 'a {
+    SETTINGS
+        .iter()
+        .filter(move |setting| seen.contains(setting.suffix))
 }
 
 /// The sensors this monitor has given a value for, in listing order.
@@ -60,6 +101,9 @@ pub fn describe(reading: &Reading, seen: &BTreeSet<&'static str>) -> Result<Desc
     let entities = given(seen)
         .map(|sensor| {
             Ok(EntityDescription {
+                room_of: None,
+                table: None,
+                description: None,
                 unique_id: entity_id(serial, sensor)?,
                 name: Some(name(sensor.name)?),
                 device_unique_id: Some(device_id.clone()),
@@ -74,8 +118,65 @@ pub fn describe(reading: &Reading, seen: &BTreeSet<&'static str>) -> Result<Desc
                 entity_category: sensor.category,
             })
         })
-        .collect::<Result<_, String>>()?;
-    Ok(Described { device, entities })
+        .collect::<Result<Vec<_>, String>>()?;
+    let settings = settings_given(seen)
+        .map(|setting| {
+            Ok(EntityDescription {
+                room_of: None,
+                table: None,
+                description: None,
+                unique_id: setting_id(serial, setting)?,
+                name: Some(name(setting.name)?),
+                device_unique_id: Some(device_id.clone()),
+                suggested_object_id: None,
+                capabilities: setting_capabilities(setting.control),
+                entity_category: Some(EntityCategory::Config),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(Described {
+        device,
+        entities: entities.into_iter().chain(settings).collect(),
+    })
+}
+
+fn setting_capabilities(control: Control) -> Capabilities {
+    match control {
+        Control::Choice(options) => Capabilities::Select(SelectCapabilities {
+            options: options.iter().map(|option| (*option).to_owned()).collect(),
+        }),
+        Control::Percent => Capabilities::Number(NumberCapabilities {
+            min: 0.0,
+            max: 100.0,
+            step: 1.0,
+            unit: Some("%".to_owned()),
+            device_class: None,
+            mode: NumberMode::Slider,
+        }),
+        Control::Toggle => Capabilities::Switch(SwitchCapabilities { device_class: None }),
+    }
+}
+
+/// Every described setting's state in `config`: unknown for one the monitor left out.
+pub fn setting_states(
+    serial: &str,
+    config: &Config,
+    seen: &BTreeSet<&'static str>,
+) -> Result<BTreeMap<UniqueId, Option<State>>, String> {
+    settings_given(seen)
+        .map(|setting| {
+            let state = config.values.get(setting.suffix).map(|held| match *held {
+                Held::Choice(option) => State::Select(SelectState {
+                    option: option.to_owned(),
+                }),
+                Held::Percent(percent) => State::Number(NumberState {
+                    value: f64::from(percent),
+                }),
+                Held::Toggle(on) => State::Switch(SwitchState { on }),
+            });
+            Ok((setting_id(serial, setting)?, state))
+        })
+        .collect()
 }
 
 /// Every described sensor's state in this reading: unknown for one the monitor left out.

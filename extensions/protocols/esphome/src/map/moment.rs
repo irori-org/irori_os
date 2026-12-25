@@ -21,6 +21,9 @@ fn described(
     capabilities: Capabilities,
 ) -> Result<EntityDescription, ProtocolError> {
     Ok(EntityDescription {
+        room_of: None,
+        table: None,
+        description: None,
         unique_id: entity_id(device, kind, key)?,
         name: Some(Name::try_from(name)?),
         device_unique_id: Some(device.clone()),

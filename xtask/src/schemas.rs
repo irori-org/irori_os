@@ -69,6 +69,10 @@ fn extension_config_schemas() -> Vec<(&'static str, schemars::Schema)> {
             schemars::schema_for!(irori_protocol_onvif::settings::Settings),
         ),
         (
+            "extensions/protocols/bambu",
+            schemars::schema_for!(irori_protocol_bambu::settings::Settings),
+        ),
+        (
             "extensions/protocols/cast",
             schemars::schema_for!(irori_protocol_cast::settings::Settings),
         ),
@@ -93,12 +97,40 @@ fn extension_config_schemas() -> Vec<(&'static str, schemars::Schema)> {
             schemars::schema_for!(irori_protocol_tesla::settings::Settings),
         ),
         (
+            "extensions/protocols/petkit",
+            schemars::schema_for!(irori_protocol_petkit::settings::Settings),
+        ),
+        (
+            "extensions/protocols/met_no",
+            schemars::schema_for!(irori_protocol_met_no::settings::Settings),
+        ),
+        (
+            "extensions/protocols/forecast_solar",
+            schemars::schema_for!(irori_protocol_forecast_solar::settings::Settings),
+        ),
+        (
+            "extensions/protocols/ical",
+            schemars::schema_for!(irori_protocol_ical::settings::Settings),
+        ),
+        (
             "extensions/protocols/airgradient",
             schemars::schema_for!(irori_protocol_airgradient::settings::Settings),
         ),
         (
+            "extensions/protocols/echonet",
+            schemars::schema_for!(irori_protocol_echonet::settings::Settings),
+        ),
+        (
             "extensions/protocols/tplink",
             schemars::schema_for!(irori_protocol_tplink::settings::Settings),
+        ),
+        (
+            "extensions/protocols/tuya",
+            schemars::schema_for!(irori_protocol_tuya::settings::Settings),
+        ),
+        (
+            "extensions/protocols/cloudflared",
+            schemars::schema_for!(irori_protocol_cloudflared::settings::Settings),
         ),
         (
             "extensions/protocols/zigbee",

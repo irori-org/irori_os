@@ -57,9 +57,12 @@ the user-facing ids, timestamps, contexts, history, and checking that what it's 
    after 1 s, then 2 s, 4 s, … up to 5 minutes between attempts; the delay resets after
    10 minutes of running. A process that answers pings and says nothing at all, pongs
    included, for **90 seconds** counts as crashed too: it's killed, its entities become
-   `unavailable`, and it's restarted the same way. It's pinged once it has said nothing for 30 seconds.
-   One that stops reading counts the same: a message to it that can't be written before those
-   90 seconds are up ends it too, though every message gets at least 30 seconds to go through.
+   `unavailable`, and it's restarted the same way. It's pinged once it has said nothing for
+   between 30 and 60 seconds. Messages to a process are written by a task of their own, so one
+   that stops reading holds up only them, up to 64 waiting. Past that, a message waits for room
+   until the 90 seconds are up, and gets at least 30 seconds, so one that has stopped reading
+   too is ended within **120 seconds** of its last word. Turning it off or changing its settings
+   never waits to say `stop`: it gets its grace period either way.
 5. **Restart.** A restarted protocol describes its devices and entities again. The registry
    keeps them in between, matched by `unique_id`, so ids, areas, and names the user set survive.
    Nothing is removed unless the protocol removes it (§5).
@@ -74,6 +77,13 @@ handed the rest of the home in-process (`irori_protocol::home::Home`): entities,
 their changes, history, the home's place, and service calls made as the extension, with the
 call that caused them as their parent. Each needs its scope, as an engine's requests do
 ([automations.md](automations.md) §B2).
+
+**Where the home is.** A protocol that needs the home's location and time zone, such as a weather
+forecast, asks for `api = ["registry:read"]` and calls `ProtocolContext::place()`. From a process
+that is `get_registry` on the wire, of which the SDK keeps only `place`. Either part is absent
+until the owner sets it, and nothing says when it changes: ask again now and then. The
+coordinates are somebody's address, so a protocol never logs them, rounds what it sends to a
+service, and names that service in its `network` permission.
 
 **Isolation.** Built-in protocols run in their own task, and **must never block**: no
 long computation, blocking I/O, or `std::thread::sleep`, in `run` or before it returns its
@@ -110,8 +120,8 @@ core's process.
 |---|---|---|
 | Describe a device | `DeviceDescription` (§6.1) | Adds it, or updates the one with the same `unique_id` |
 | Describe an entity | `EntityDescription` (§6.2) | Same. Its device must be described first |
-| Remove a device | `unique_id` | Also removes its entities. The device is gone for good: Irori forgets it as it would one a person removed, its rows in the config files and its spot on the floorplan included ([config.md](config.md) §3.2) |
-| Remove an entity | `unique_id` | |
+| Remove a device | `unique_id` | Also removes its entities. After a person's unpair it is forgotten for good, as one a person removed. Said on the protocol's own, it is only *gone*: out of the home, with its names, room, floorplan spot and history kept and its entity ids held, back as it was if described again, forgotten after 30 days or when a person says so ([config.md](config.md) §3.2) |
+| Remove an entity | `unique_id` | Out of the home. Its name and history are kept, and its id is held for it until Irori restarts ([config.md](config.md) §3.2) |
 | Report state | `StateReport` (§6.3) | A new value for one of its entities |
 | Set availability | entity `unique_id`s, or a device `unique_id` for all its entities; `available` \| `unavailable` | §6.4 |
 | Set health | `running`, or `degraded` with a reason | §6.5 |
@@ -128,8 +138,19 @@ core's process.
 | Send live video | receives a camera entity's `unique_id`, a quality and the codecs the page plays; sends an init segment, then video, until told to stop | Only for its own `camera` entities that say `live`. §5.3 |
 | Answer another extension | receives a question (a method and its parameters) from an extension its manifest names in `answers`; replies with JSON or why not | Only with `answers` in its manifest. §5.5 |
 | Tidy up before removal | is told it's about to be removed; undoes what it changed outside Irori, replies with a result | Only with `tidies_up` in its manifest. An error keeps it installed unless the owner uninstalls it anyway. §5.6 |
+| Lend history | receives an entity's `unique_id`, a stretch of time and whether hours are wanted; replies with the changes or hourly summaries the bridged system kept | Only with `history` in its manifest. §5.7 |
 | Store small data | key (1–128 characters) → JSON value, up to 64 KB each; load, store, forget | Private to the protocol, kept across restarts of it and of Irori, in the data directory's database. E.g. pairing keys, a cloud token refresh, the value a helper was left at. Not for settings (a person's decisions go in the config directory) and not for history |
 | Log | leveled, structured log lines | Tagged with the protocol id |
+
+**A removal someone else can say (MQTT).** Home Assistant's MQTT discovery removes an entity
+by publishing an empty retained message on its config topic, and any client on the broker can
+publish one: Home Assistant or Zigbee2MQTT re-pairing, renaming or restarting with other
+settings, or a client spoofing it. The MQTT extension therefore never removes anything on such a
+message. It stops listening on that entity's state and availability topics and marks the entity
+`unavailable`, and that is all: the entity stays in the home with its name, room and history
+until a person removes its device, and a config published on the topic again brings it back
+under the same id. The Zigbee extension's own broker is reached by its own Zigbee2MQTT only; it
+reports a cleared config as *Remove an entity*, which keeps the entity's history (above).
 
 **Where an external protocol may keep files.** Its working directory is its own package
 directory, which uninstalling deletes whole — right for a manifest and a binary, wrong for
@@ -160,8 +181,8 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
 - An action can have **ways**, each a small form: `[[...actions.ways]]` with `id`, `label`, an
   optional `hint`, `fields = [{ id, label, hint?, placeholder? }]` (lines of text) and
   `settings = [...]` (names from the extension's `config_schema`). At most 4 ways, 4 fields and 8
-  settings each. Matter's "Add device" has two: *It's set up in another app* (a pairing code) and
-  *It's new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
+  settings each. Matter's "Add device" has two: *It is set up in another app* (a pairing code) and
+  *It is new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
   - The page shows a choice of way when there's more than one, then that way's settings,
     prefilled the way the settings form is, then its fields.
   - The call carries the way and every one of its fields, trimmed, not empty and at most 512 bytes.
@@ -277,14 +298,19 @@ for each chunk (`data` the bytes as base64) and `talk_stop { stream }`; the prot
 
 A protocol that bridges another system can answer questions about it that aren't devices or
 entities: the Home Assistant extension tells the Automations extension about Home Assistant's
-own automations, so the owner can bring one over as a flow
-([flows.md](flows.md) §8, issue #198).
+own automations and scripts, so the owner can bring one over as a flow
+([flows.md](flows.md) §8, issue #198), and what each automation acts on, so the owner is warned
+about a flow that acts on the same device (issue #224).
 
 - **The one asked decides who may ask.** Its manifest names the extensions in `answers`
   ([extensions.md](extensions.md) §4). The core passes a question on only from one of them,
   and says which one asked; nobody else's question reaches it, and no API scope is needed.
 - **An engine asks** with `ask_extension { id, extension, method, params }`
   ([automations.md](automations.md) §B2), answered with `answer` like its other requests.
+- **A protocol asks the same way**, with the same message and the same answer: SwitchBot asks
+  ESPHome for what its Bluetooth proxies heard (§5.7). In the SDK it is
+  `ProtocolContext::asker()`, a handle that can be cloned into the protocol's own tasks, whose
+  `ask` waits for the answer.
 - **The protocol receives it as `app_request`** with `from` set to the asker's id, and answers
   with `app_answer { id, value?, error? }`, the pair an engine's page uses. In the SDK it is
   `Incoming::Ask`, with `from`, `method` and `params`, answered with `reply`.
@@ -313,6 +339,104 @@ switched off for flows that ran in their place (issue #199).
   never becomes impossible because the other system is gone for good.
 - **It is sent only when the extension is removed**, not when Irori stops or the extension is
   updated or restarted: then it is `stop`, and what it changed stays until it runs again.
+### 5.7 History from before Irori
+
+A protocol that bridges a system with its own history (Home Assistant's recorder) can lend it,
+so a person trying Irori sees charts, and can backtest a flow, from the first day. It declares
+`history = true` in its manifest ([extensions.md](extensions.md) §6.1). Nothing asks a protocol
+that doesn't, so a home without one does no extra work.
+
+- **Asked, never pushed.** The core asks when a page opens an entity's history or an engine
+  reads it (`history:read`), one entity at a time. Nothing is asked when the protocol connects.
+- **Only before Irori's own record.** The stretch asked for ends where Irori's own record of the
+  entity begins (its first change, or for hours its first hourly summary), or now when it has
+  none. The two never cover the same moment, so nothing is counted twice. At the seam, Irori's
+  first change is dropped from what's shown when it says the same as the last lent one: it's
+  the protocol saying what the entity is as it connected, not a change. So is the row Irori
+  wrote itself as the entity was added, with no value yet; a device that said it didn't know
+  is kept.
+- **Only onto all of Irori's own.** When Irori's own changes were cut to the newest 2,000,
+  nothing is lent: it would end where Irori's record begins, and the stretch between that and
+  the oldest change shown would be covered by neither. A page says it was cut instead.
+- **Not stored, unless the owner asks.** What's lent is joined with Irori's own history in the answer and kept in
+  memory for up to 10 minutes. It isn't written to `irori.db`. Pages say where it came from:
+  `/api/history/{id}` and its `summary` carry `borrowed: { from, until }` ([api.md](api.md)).
+- **Kept, for the sensors the owner chooses.** `POST /api/extensions/<id>/history`
+  ([api.md](api.md)) asks for one sensor's hours in stretches of 90 days, back from where Irori's
+  own begin, and writes each to `irori.db` as Irori's own. The protocol sees ordinary questions
+  for hours, further back than a chart's. It answers one from before its system kept anything
+  with no hours, and one it couldn't read with an error: the first is how the start is found, and
+  the second stops the import and is told to the owner.
+- **Bounded.** To show, at most 7 days of changes and 366 days of hours; at most 2,000 changes (the
+  newest) and 8,784 hours in an answer, and 2,000 changes for an entity once joined with Irori's
+  own; two questions at a time across the home; 8 seconds to answer, after which Irori's own
+  history is shown alone. An engine's one question fills in at most 24 entities this way, all
+  within the same 8 seconds: once they're up, nothing more is asked. The core checks each change
+  against the entity, as it would a report, drops what's outside the stretch, and keeps only
+  what it checked.
+- **Changes** are `{ at, availability?, state }`, `state` the entity kind's value or `null`
+  when the system didn't know it. While the system had lost the device (`unavailable`), `state`
+  is the last value it had, as in Irori's own record.
+  **Hours** are `{ start, value, min?, max? }`: the hour's average for a measurement, or how much
+  a counter changed.
+
+On the wire the request is `past_history { id, unique_id, since, until, hourly? }`, answered
+with `past_history_result { id, changes?, hours?, error? }`. In the SDK it is
+`Incoming::History`, from `ProtocolContext::next`; `next_action` refuses it for a protocol that
+doesn't read it.
+
+### 5.7 Bluetooth through ESPHome proxies
+
+One Bluetooth radio doesn't reach a whole house, so homes put ESPHome boards around it as
+Bluetooth proxies (issue #139). A Bluetooth extension hears and reaches devices through them as
+well as through the machine's own adapter.
+
+- **The ESPHome extension holds the proxies.** A proxy sends its adverts to one listener only:
+  a second one to subscribe takes them over and closes the proxy's Bluetooth connections. So one
+  extension holds each proxy, and it is the one already connected to it. Other extensions ask it
+  (§5.5); none connects to a proxy itself.
+- **Only the proxies the owner names** are used: `bluetooth_proxies` in the ESPHome settings,
+  by the board's name or Wi-Fi MAC address, empty by default. Not by friendly name: ready-made
+  proxy firmware gives every unit the same one. Taking a proxy takes it from any other
+  listener, Home Assistant included, so it's moved over one board at a time, on purpose.
+- **Who may ask** is ESPHome's manifest's `answers`. A new Bluetooth extension (EcoFlow, #134)
+  is added there.
+- **Asking is polling.** The asker asks every few seconds, and the answer holds what was heard
+  since it last asked. Adverts arrive a couple of seconds late, which suits sensors; one that
+  needs to react sooner uses a connection (below).
+
+`bluetooth.adverts`, params `{ run?, since?, manufacturers?, services? }`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `run` | integer | The `run` of the last answer. A different one (ESPHome restarted) is answered as if `since` were `0` |
+| `since` | integer | The `cursor` of the last answer; absent or `0` the first time |
+| `manufacturers` | list of company ids | Adverts with manufacturer data from one of these |
+| `services` | list of 128-bit UUIDs, lower case | Or with service data for one of these. At least one of the two lists is needed, so phones' and watches' adverts stay in ESPHome |
+
+The answer, `{ run, cursor, proxies, adverts }`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `run` | integer | Changes when the ESPHome extension restarts. Send it back as `run` |
+| `cursor` | integer | Pass it back as `since` |
+| `proxies[]` | `{ device, name, host?, online }` | Every proxy named in the settings that ESPHome has met: `device` is its `unique_id` in ESPHome (its MAC), `host` its mDNS host as `NetworkNode::host` keeps it (`living-room-proxy.local`), for the network map |
+| `adverts[]` | `{ address, proxy, rssi, age_ms, manufacturer, service }` | One per device and proxy that heard it since `since`: the latest, with manufacturer and service data merged across its adverts and scan responses, at most 8 company ids and 8 UUIDs (past that, only the latest advert's). `age_ms` is how long ago the proxy heard it; an asker dates the advert by it. `address` is `AA:BB:CC:DD:EE:FF`; `proxy` a `device` above; `manufacturer` maps a company id (decimal) and `service` a UUID to the data in hex |
+
+ESPHome keeps the latest advert of at most 2048 devices across its proxies, forgetting the oldest
+first, and one unheard for 5 minutes. It answers at most 1024 adverts at a time; the next ask gets
+the rest.
+
+**The network map** shows which proxy hears which device. The asker draws each proxy as a
+`border_router` with the `host` from `proxies`, the way into Bluetooth. ESPHome draws the same
+board, by the same host, as a device on Wi-Fi. The map joins the two (§6.8), so the board is one
+node with ESPHome's Wi-Fi link on one side and the asker's Bluetooth links, each with its signal,
+on the other.
+
+**Not yet: connections.** Commands to a lock (#140) and an EcoFlow (#134) need a connection
+through the proxy, not just its adverts. They will be more methods on the same path,
+`bluetooth.connect`, `bluetooth.write`, `bluetooth.read`, `bluetooth.notifications`, `bluetooth.disconnect`, with
+ESPHome holding the connection and the proxy's slots (3 by default). They aren't built yet.
 
 **What it can't do:** see or change other protocols' devices and entities (without the `api`
 permissions, [extensions.md](extensions.md) §7), touch rules, write history, or set timestamps and
@@ -362,7 +486,9 @@ says what the device is, and the core recognises it:
 - A copy that isn't in the home isn't held or offered: it is left out of the found list, and "Add
   all" passes it over. The device it copies lists the copy's extension in `also_through`.
 - A copy that was added before its twin was found stays in the home, and both carry the flags.
-  Handing one over to the other is a later step.
+  Its page offers to hand it over to its twin, which keeps its name, room, floorplan spot and
+  history and takes over the automations that used it; it can be handed back
+  ([config.md](config.md) §3.11, [api.md](api.md) §3).
 - When the other device is gone from its extension, the copy is offered again. Taking a device
   out of the home is not that: it is still found, and its copies stay copies.
 - An extension that never sends `connections` changes nothing: until one does, the core builds
@@ -377,7 +503,8 @@ says what the device is, and the core recognises it:
 | `device_unique_id` | `UniqueId` | if no name | The device it belongs to |
 | `suggested_object_id` | slug | no | The part after `.` in its entity id, when it's new. Otherwise derived from the names |
 | `capabilities` | `Capabilities` ([entities.md](entities.md) §4.4) | yes | `capabilities.kind` is the entity's kind, and must be one of the manifest's `entity_kinds` |
-| `entity_category` | `config` \| `diagnostic` | no | When it's one of the device's settings or diagnostics ([entities.md](entities.md) §4.4). Updated each time it's described |
+| `entity_category` | `config` \| `diagnostic` | no | When it's one of the device's settings or diagnostics ([entities.md](entities.md) §4.4). Without one, the device's page lists the entity under Controls or Sensors by its kind. Updated each time it's described |
+| `room_of` | `EntityId` | no | Only without a device: another entity whose room this one is in. The core keeps it there as that entity's device moves, and puts it in no room while that entity is not in the home. A helper that shows a switch as a light uses it, so the light is in the switch's room for room views and for people limited to rooms ([access.md](access.md) §1.1) |
 
 Describing an existing entity again updates its name and capabilities (a nameless entity follows
 its device's name); it never changes its kind or its id. A different kind needs a different
@@ -543,7 +670,9 @@ What draws a map today:
 - **ESPHome**: every device on the home's Wi-Fi, each with its signal when it has a Wi-Fi signal
   sensor.
 - **SwitchBot**: Irori, then "SwitchBot cloud" over the internet, then each hub and each device on
-  Wi-Fi of its own, and the devices behind a hub hanging off it over Bluetooth.
+  Wi-Fi of its own, and the devices behind a hub hanging off it over Bluetooth. A device heard
+  nearby hangs off Irori over Bluetooth, and one heard through an ESPHome Bluetooth proxy off that
+  proxy (§5.7), each with its signal.
 - **ONVIF Cameras**: each camera, wired straight to Irori or on the home's Wi-Fi. A Reolink says which
   through its own API; another camera through ONVIF's network interfaces when it gives their
   type, and one that doesn't say is drawn on Wi-Fi.
@@ -633,6 +762,9 @@ manifest's `entity_kinds`.
 | `remote.turn_off` | none | |
 | `remote.send_command` | `command`, 1–32 names its protocol knows (`volume_up`); `device` (optional), which of the devices it drives; `repeats` (optional), 1–255 | |
 | `todo.add_item` | `item`, 1–255 characters | Needs `add` |
+| `todo.update_item` | `item`, its id or its text; `status` (`needs_action`, `completed`), `rename`, 1–255 characters: at least one of the two | Needs `update` |
+| `todo.remove_item` | `item`, its id or its text | Needs `remove` |
+| `todo.remove_completed_items` | none | Needs `remove` |
 | `date.set_value` | `date`, a calendar day (`2026-10-14`) | Home Assistant's field names, here and below |
 | `time.set_value` | `time`, a time of day (`06:45:00`, or `06:45`) | |
 | `datetime.set_value` | `datetime`, a `Timestamp` | An ESPHome device counts seconds from 1970 to 2106, and refuses a moment outside that |
@@ -815,7 +947,7 @@ answered with the same `id`. Sample conversations are in
 |---|---|---|---|
 | core → | `hello` | `settings`, `pings`? | The first message, always from the core: the extension's settings ([extensions.md](extensions.md) §5). `pings: true` offers pings to an extension that answers them. |
 | → core | `pong` | — | Sent once after a `hello` with `pings: true`, to say this extension answers pings, then in answer to each `ping`. Answer from the code that does the work, not from a thread that only reads the pipe: the answer is what tells the core the extension isn't hung. The Rust library does this for you. |
-| core → | `ping` | — | Are you still there? Sent only to an extension that said it answers, when it has been quiet. One that sends nothing for 90 s is taken for hung and restarted (§3). One that never answers is never pinged. |
+| core → | `ping` | — | Are you still there? Sent only to an extension that said it answers, when it has been quiet. One that sends nothing for 90 s is taken for hung and restarted, within 120 s if it has stopped reading too (§3). One that never answers is never pinged. |
 | core → | `stop` | — | Finish up and exit. Killed if it hasn't within the grace period (default 5 s). |
 | → core | `set_health` | `health`: `"running"` or `{"degraded": reason}` | What the extension says about itself (§6.5). |
 
@@ -846,6 +978,8 @@ answered with the same `id`. Sample conversations are in
 | → core | `action_result` | `id`, `error`? | The answer to `action_call`, `unpair_device` and `removing`. |
 | core → | `camera_picture` | `id`, `unique_id` | A page wants a picture from this camera. |
 | → core | `picture_result` | `id`, `picture`?: `{content_type, data}` (base64), `error`? | The picture, or why there's none. |
+| core → | `past_history` | `id`, `unique_id`, `since`, `until`, `hourly`? | An entity's history from before Irori recorded it (§5.7). Only to a protocol whose manifest says `history`. |
+| → core | `past_history_result` | `id`, `changes`?, `hours`?, `error`? | What the bridged system kept for that stretch, oldest first. |
 
 **Live video and talk** (§5.3, §5.4; not answered: `stream` ties each one to its stream)
 
@@ -875,12 +1009,12 @@ answered with the same `id`. Sample conversations are in
 
 | Direction | `type` | Fields | Meaning |
 |---|---|---|---|
-| → core | `get_registry`, `get_states` | `id` | Every entity; every entity's current state. |
+| → core | `get_registry`, `get_states` | `id` | Every entity, and where the home is; every entity's current state. A protocol may send `get_registry` too, for where the home is (§3). |
 | → core | `get_history` | `id`, `entities`, `since` | Recent changes, oldest first. |
 | → core | `get_reach` | `id`, `user` | What a person can see and do now. |
 | → core | `subscribe` | `id`, `states`?, `registry`? | Start receiving the two messages below. |
 | → core | `call_service` | `id`, `entity_id`, `command`, `data`?, `run_id`, `parent_id`? | Ask an entity to do something, as a run of the engine. |
-| → core | `ask_extension` | `id`, `extension`, `method`, `params`? | Ask another extension something it answers this one (§5.5). No scope: the one asked names this extension in `answers`. |
+| → core | `ask_extension` | `id`, `extension`, `method`, `params`? | Ask another extension something it answers this one (§5.5). No scope: the one asked names this extension in `answers`. A protocol may send it too, and gets the same `answer`. |
 | → core | `note` | `action`, `target`, `detail` | Something the engine did, for the activity log. Not answered. |
 | core → | `answer` | `id`, `value`?, `error`? | The answer to the operations above. |
 | core → | `state_changed` | `entity_id`, `old_state`?, `new_state` | A state changed (after `subscribe` with `states`). |

@@ -31,7 +31,7 @@ pub async fn devices(remote: &Remote, cmd: DevicesCmd) -> Result<(), String> {
                 .devices
                 .iter()
                 .find(|device| device.id.as_str() == id)
-                .ok_or_else(|| format!("there's no device `{id}`"))?;
+                .ok_or_else(|| format!("there is no device `{id}`"))?;
             output::show(link.json, device, || {
                 println!(
                     "{}\t{}\t{}\t{}",
@@ -105,7 +105,7 @@ pub async fn devices(remote: &Remote, cmd: DevicesCmd) -> Result<(), String> {
                 .get(&protocol_of(&home, &id))
                 .and_then(|ext| ext.get("unpairs").and_then(Value::as_bool));
             let extra = if unpairs == Some(true) {
-                " It is unpaired from its network; --force removes it even when that network doesn't answer."
+                " It is unpaired from its network; --force removes it even when that network does not answer."
             } else {
                 ""
             };
@@ -222,7 +222,7 @@ pub async fn entities(remote: &Remote, cmd: EntitiesCmd) -> Result<(), String> {
                 .entities
                 .iter()
                 .find(|entity| entity.id.as_str() == id)
-                .ok_or_else(|| format!("there's no entity `{id}`"))?;
+                .ok_or_else(|| format!("there is no entity `{id}`"))?;
             let view = json!({
                 "entity": entity,
                 "state": state_of(&home, &id),
@@ -293,7 +293,7 @@ pub async fn entities(remote: &Remote, cmd: EntitiesCmd) -> Result<(), String> {
                 .as_deref()
                 .map(serde_json::from_str::<Value>)
                 .transpose()
-                .map_err(|error| format!("--data isn't JSON: {error}"))?;
+                .map_err(|error| format!("--data is not JSON: {error}"))?;
             if let Some(Value::Object(_)) | None = &data {
             } else {
                 return Err("--data is a JSON object".to_owned());
@@ -503,9 +503,9 @@ async fn put_plan(client: &Client, file: &Path, json: bool, yes: bool) -> Result
         return output::done(json, "left the plan");
     }
     let text = std::fs::read_to_string(file)
-        .map_err(|error| format!("couldn't read {}: {error}", file.display()))?;
+        .map_err(|error| format!("could not read {}: {error}", file.display()))?;
     let plan: Value =
-        serde_json::from_str(&text).map_err(|error| format!("that file isn't JSON: {error}"))?;
+        serde_json::from_str(&text).map_err(|error| format!("that file is not JSON: {error}"))?;
     let saved = client
         .put::<Value>("/api/floorplan", &plan)
         .await

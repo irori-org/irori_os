@@ -1,13 +1,14 @@
 //! One plain `GET` to Home Assistant's HTTP API, for what its WebSocket API doesn't carry: a
 //! camera's picture (`/api/camera_proxy/<entity_id>`), its live stream (`/api/hls/…`), and an
-//! automation's setup (`/api/config/automation/config/<id>`).
+//! automation's or a script's setup (`/api/config/automation/config/<id>`,
+//! `/api/config/script/config/<key>`).
 //!
 //! A few lines of HTTP/1.1 over a connection from `transport.rs` (TCP, or TLS with its certificate
 //! checked) rather than a client library in the binary: one request per connection, the token in
 //! `Authorization`, the answer read up to a limit, within a time limit.
 //!
 //! **Only reads** (rule 5 of milestone 11): the request is always a `GET`, and only to an address
-//! under [`READ_PATHS`]. A `POST` to the same automation address would change it; there is no way
+//! under [`READ_PATHS`]. A `POST` to the same setup address would change it; there is no way
 //! to send one.
 
 use std::time::Duration;
@@ -29,6 +30,7 @@ pub const READ_PATHS: &[&str] = &[
     "/api/image_proxy/",
     "/api/hls/",
     "/api/config/automation/config/",
+    "/api/config/script/config/",
 ];
 
 /// Whether `path` is one this extension may read: under [`READ_PATHS`], one path with nothing
@@ -51,11 +53,11 @@ pub async fn get(
     within: Duration,
 ) -> Result<Answer, String> {
     if !readable(path) {
-        return Err(format!("`{path}` isn't an address this extension reads"));
+        return Err(format!("`{path}` is not an address this extension reads"));
     }
     tokio::time::timeout(within, fetch(transport, path, token, limit))
         .await
-        .map_err(|_| "Home Assistant didn't answer in time".to_owned())?
+        .map_err(|_| "Home Assistant did not answer in time".to_owned())?
 }
 
 async fn fetch(
@@ -73,7 +75,7 @@ async fn fetch(
     stream
         .write_all(request.as_bytes())
         .await
-        .map_err(|why| format!("couldn't ask Home Assistant: {why}"))?;
+        .map_err(|why| format!("could not ask Home Assistant: {why}"))?;
 
     // The head, then whatever of the body came with it.
     let mut received = Vec::new();
@@ -82,10 +84,10 @@ async fn fetch(
             break at;
         }
         if received.len() > 64 * 1024 {
-            return Err("Home Assistant's answer has no end to its headers".into());
+            return Err("Home Assistant's response has incomplete headers".into());
         }
         if read_some(&mut stream, &mut received).await? == 0 {
-            return Err("Home Assistant closed the connection without answering".into());
+            return Err("Home Assistant closed the connection without a response".into());
         }
     };
     let head = String::from_utf8_lossy(&received[..head_end]).into_owned();
@@ -95,7 +97,7 @@ async fn fetch(
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse::<u16>().ok())
-        .ok_or("Home Assistant's answer isn't HTTP")?;
+        .ok_or("Home Assistant's answer is not HTTP")?;
     let mut content_type = None;
     let mut length = None;
     let mut chunked = false;
@@ -120,13 +122,13 @@ async fn fetch(
     }
     match status {
         200 => {}
-        401 | 403 => return Err("Home Assistant refused the token for this".into()),
-        404 => return Err("Home Assistant has nothing at that address".into()),
-        other => return Err(format!("Home Assistant answered {other}")),
+        401 | 403 => return Err("Home Assistant rejected the token for this request".into()),
+        404 => return Err("Home Assistant returned not found for this address".into()),
+        other => return Err(format!("Home Assistant returned {other}")),
     }
     if length.is_some_and(|length| length > limit) {
         return Err(format!(
-            "Home Assistant's answer is bigger than {} MB",
+            "Home Assistant's response is larger than {} MB",
             limit / 1_000_000
         ));
     }
@@ -136,7 +138,7 @@ async fn fetch(
     while length.is_none_or(|length| body.len() < length) {
         if body.len() > most {
             return Err(format!(
-                "Home Assistant's answer is bigger than {} MB",
+                "Home Assistant's response is larger than {} MB",
                 limit / 1_000_000
             ));
         }
@@ -158,7 +160,7 @@ async fn fetch(
     }
     if body.len() > limit {
         return Err(format!(
-            "Home Assistant's answer is bigger than {} MB",
+            "Home Assistant's response is larger than {} MB",
             limit / 1_000_000
         ));
     }
@@ -193,7 +195,7 @@ fn gunzip(body: &[u8], limit: usize) -> Result<Vec<u8>, String> {
     flate2::read::GzDecoder::new(body)
         .take(limit as u64 + 1)
         .read_to_end(&mut out)
-        .map_err(|_| "Home Assistant's answer isn't readable".to_owned())?;
+        .map_err(|_| "Home Assistant's answer is not readable".to_owned())?;
     Ok(out)
 }
 
@@ -205,7 +207,7 @@ fn unchunk(mut raw: &[u8]) -> Result<Vec<u8>, String> {
         let line_end = find(raw, b"\r\n").ok_or_else(cut)?;
         let size_text = String::from_utf8_lossy(&raw[..line_end]);
         let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
-            .map_err(|_| "Home Assistant's answer isn't readable".to_owned())?;
+            .map_err(|_| "Home Assistant's answer is not readable".to_owned())?;
         raw = &raw[line_end + 2..];
         if size == 0 {
             return Ok(out);
@@ -325,6 +327,7 @@ mod tests {
             "/api/hls/abc/master_playlist.m3u8",
             "/api/hls/abc/playlist.m3u8?_HLS_msn=3",
             "/api/config/automation/config/1700000000000",
+            "/api/config/script/config/announce",
         ] {
             assert!(readable(path), "{path}");
         }
@@ -336,7 +339,9 @@ mod tests {
             "/api/config/automation/config/x%2F..%2Fy",
             "/api/config/automation/config/a b",
             "/api/config/automation/config/a\r\nX: y",
-            "/api/config/script/config/x",
+            "/api/config/script/config",
+            "/api/config/script/config/../../services/light/turn_on",
+            "/api/config/scene/config/x",
             "/api/events/x",
             "/",
         ] {
@@ -354,7 +359,7 @@ mod tests {
         )
         .await
         .expect_err("refused");
-        assert!(why.contains("isn't an address"), "{why}");
+        assert!(why.contains("is not an address"), "{why}");
         asked.abort();
 
         // What does leave is a GET.
@@ -412,6 +417,6 @@ mod tests {
         )
         .await
         .expect_err("too big");
-        assert!(why.contains("bigger"), "{why}");
+        assert!(why.contains("larger"), "{why}");
     }
 }

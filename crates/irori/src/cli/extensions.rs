@@ -60,7 +60,7 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
             )
             .await?;
             if !approved {
-                return output::done(link.json, "didn't install it");
+                return output::done(link.json, "did not install it");
             }
             let body = json!({
                 "approve_full_access": entry.full_access || approve_full_access,
@@ -84,9 +84,9 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
         ExtensionsCmd::Uninstall { id } => uninstall(&link.client, id, link.json, link.yes).await,
         ExtensionsCmd::Settings { id, file } => {
             let text = std::fs::read_to_string(&file)
-                .map_err(|error| format!("couldn't read {}: {error}", file.display()))?;
+                .map_err(|error| format!("could not read {}: {error}", file.display()))?;
             let body: Value = serde_json::from_str(&text)
-                .map_err(|error| format!("that file isn't JSON: {error}"))?;
+                .map_err(|error| format!("that file is not JSON: {error}"))?;
             if !body.is_object() {
                 return Err("settings are a JSON object".to_owned());
             }
@@ -131,7 +131,86 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
             let verb = if stop { "stopped" } else { "started" };
             output::done(link.json, &format!("{verb} {action}"))
         }
+        ExtensionsCmd::History {
+            id,
+            import,
+            import_energy,
+        } => history(&link.client, &id, import, import_energy, link.json).await,
         ExtensionsCmd::Log { id, follow } => follow_log(&link.client, &id, follow, link.json).await,
+    }
+}
+
+/// Lists what can be imported, or imports it: one sensor at a time, going on past one that
+/// fails and ending in an error if any did.
+async fn history(
+    client: &Client,
+    id: &str,
+    mut import: Vec<String>,
+    energy: bool,
+    json: bool,
+) -> Result<(), String> {
+    let path = format!("/api/extensions/{}/history", seg(id)?);
+    let listed = client.get::<Value>(&path).await.map_err(err)?;
+    let sensors = listed["entities"].as_array().cloned().unwrap_or_default();
+    let said = |sensor: &Value, key: &str| sensor[key].as_str().unwrap_or("").to_owned();
+    if import.is_empty() && !energy {
+        return output::show(json, &listed, || {
+            for sensor in &sensors {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    said(sensor, "entity_id"),
+                    said(sensor, "name"),
+                    said(sensor, "unit"),
+                    match sensor["since"].as_str() {
+                        Some(since) => format!("since {since}"),
+                        None => "nothing yet".to_owned(),
+                    }
+                );
+            }
+        });
+    }
+    if energy {
+        for sensor in &sensors {
+            let entity = said(sensor, "entity_id");
+            if sensor["device_class"] == "energy"
+                && sensor["state_class"] != "measurement"
+                && !import.contains(&entity)
+            {
+                import.push(entity);
+            }
+        }
+    }
+    let mut results = Vec::new();
+    let mut failed = 0;
+    for entity in import {
+        // It reads years of hours: no deadline.
+        let result = match client
+            .post_slow::<Value>(&path, &json!({ "entity_id": entity }))
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                failed += 1;
+                json!({ "entity_id": entity, "error": err(error) })
+            }
+        };
+        if !json {
+            match result["error"].as_str() {
+                Some(why) => eprintln!("{entity}: {why}"),
+                None => println!("{entity}\t{} hours", result["hours"]),
+            }
+        }
+        results.push(result);
+    }
+    output::show(json, &results, || {
+        if results.is_empty() {
+            println!("there are no energy sensors to import");
+        }
+    })?;
+    match failed {
+        0 => Ok(()),
+        1 => Err("1 sensor was not imported in full".to_owned()),
+        n => Err(format!("{n} sensors were not imported in full")),
     }
 }
 
@@ -145,7 +224,7 @@ fn find<'a>(catalog: &'a [CatalogEntry], id: &str) -> Result<&'a CatalogEntry, S
                 .map(|entry| entry.id.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("`{id}` isn't in the catalog. It has: {ids}")
+            format!("`{id}` is not in the catalog. It has: {ids}")
         })
 }
 
@@ -211,6 +290,7 @@ async fn install_url(client: &Client, url: &str, flag: bool, json: bool) -> Resu
     // given ahead of time is told what it approves, as the catalog install is.
     if flag {
         eprintln!("If this package asks for it, it {FULL_ACCESS}");
+        eprintln!("If this package asks for it, it makes Irori reachable from the internet.");
     }
     let body = json!({ "url": url, "approve_full_access": flag });
     match client
@@ -223,11 +303,21 @@ async fn install_url(client: &Client, url: &str, flag: bool, json: bool) -> Resu
     {
         Ok(()) => output::done(json, "installed the package"),
         Err(error)
-            if error.status == Some(409) && error.message.contains("full access") && !flag =>
+            if error.status == Some(409)
+                && error.message.contains("by approving that")
+                && !flag =>
         {
-            let name = "This package";
-            if !approve(client, name, true, false, json).await? {
-                return output::done(json, "didn't install it");
+            // Irori's own words: they say which of the two the package asks for, or both.
+            let interactive = !json && std::io::IsTerminal::is_terminal(&std::io::stdin());
+            if !interactive {
+                return Err(format!(
+                    "{} Re-run with --approve-full-access.",
+                    error.message
+                ));
+            }
+            eprintln!("{}", error.message);
+            if !prompt::confirm("Install anyway?", false, false)? {
+                return output::done(json, "did not install it");
             }
             let body = json!({ "url": url, "approve_full_access": true });
             client
@@ -268,7 +358,7 @@ async fn uninstall(
                 } else {
                     format!("installed: {ids}")
                 };
-                return Err(format!("`{id}` isn't installed. {ids}"));
+                return Err(format!("`{id}` is not installed. {ids}"));
             }
             id
         }
@@ -277,7 +367,7 @@ async fn uninstall(
                 return output::done(json, "no extensions are installed");
             }
             if json {
-                return Err("pass the extension id. --json doesn't open the menu.".to_owned());
+                return Err("pass the extension id. --json does not open the menu.".to_owned());
             }
             let rows = installed
                 .iter()
@@ -404,7 +494,7 @@ fn helper_fields(kind: HelperKind, settings: HelperSettings) -> Result<Map<Strin
         }),
         (HelperKind::Number | HelperKind::Counter, Some(text)) => Some(json!(
             text.parse::<f64>()
-                .map_err(|_| format!("`{text}` isn't a number to start at"))?
+                .map_err(|_| format!("`{text}` is not a number to start at"))?
         )),
         (_, Some(text)) => Some(json!(text)),
     };
@@ -412,7 +502,7 @@ fn helper_fields(kind: HelperKind, settings: HelperSettings) -> Result<Map<Strin
     for setting in settings.set {
         let (key, value) = setting
             .split_once('=')
-            .ok_or_else(|| format!("`--set {setting}` isn't a setting: write it as key=value"))?;
+            .ok_or_else(|| format!("`--set {setting}` is not a setting: write it as key=value"))?;
         let value = value.trim();
         fields.insert(
             key.trim().to_owned(),

@@ -1,7 +1,7 @@
 //! The home as a built-in protocol reads it ([`irori_protocol::home::Home`]), over [`Core`],
 //! within the API scopes its manifest asks for.
 
-use irori_protocol::home::{Answer, Home};
+use irori_protocol::home::{Answer, Change, Home};
 use irori_types::{
     ApiScope, ContextId, Entity, EntityId, EntityState, ExtensionId, HomeSettings, Origin,
     Timestamp,
@@ -25,7 +25,7 @@ impl CoreHome {
             tracing::warn!(
                 extension = %self.extension,
                 %scope,
-                "a built-in asked for what its manifest doesn't let it have"
+                "a built-in asked for what its manifest does not let it have"
             );
         }
         may
@@ -49,7 +49,7 @@ impl Home for CoreHome {
         }
     }
 
-    fn watch(&self) -> mpsc::UnboundedReceiver<EntityState> {
+    fn watch(&self) -> mpsc::UnboundedReceiver<Change> {
         let (tx, rx) = mpsc::unbounded_channel();
         if !self.may(ApiScope::StatesRead) {
             return rx;
@@ -59,7 +59,12 @@ impl Home for CoreHome {
             loop {
                 match events.recv().await {
                     Ok(Event::StateChanged { new_state, .. }) => {
-                        if tx.send(*new_state).is_err() {
+                        if tx.send(Change::State(new_state)).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(Event::EntityRemoved { entity_id }) => {
+                        if tx.send(Change::Removed(entity_id)).is_err() {
                             return;
                         }
                     }

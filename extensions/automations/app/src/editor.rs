@@ -276,10 +276,10 @@ pub fn Editor(id: String, is_new: bool) -> impl IntoView {
                     ed.draft.set(Some(flow.clone()));
                     ed.before.set(None);
                     ed.message.set(Some(if errors == 0 {
-                        "Saved. It's running.".into()
+                        "Saved. It is running.".into()
                     } else {
                         format!(
-                            "Saved, but it won't run until {errors} problem{} {} fixed.",
+                            "Saved, but it will not run until {errors} problem{} {} fixed.",
                             if errors == 1 { "" } else { "s" },
                             if errors == 1 { "is" } else { "are" }
                         )
@@ -317,13 +317,16 @@ pub fn Editor(id: String, is_new: bool) -> impl IntoView {
                 _ if ed.is_new.get() => view! { <span class="chip">"not saved yet"</span> }.into_any(),
                 Armed::Armed => view! { <span class="chip ok"><span class="dot"></span>"on"</span> }.into_any(),
                 Armed::Disabled => view! { <span class="chip">"off"</span> }.into_any(),
-                Armed::Unarmed { .. } => view! { <span class="chip error">"can't run"</span> }.into_any(),
+                Armed::Unarmed { .. } => view! { <span class="chip error">"cannot run"</span> }.into_any(),
             }}
             {ed.saved.with(|saved| saved.as_ref().and_then(|flow| flow.home_assistant.clone())).map(|twin| view! {
-                <span class="chip" title=format!(
-                    "Brought over from Home Assistant's {} (id {}), which Home Assistant keeps running",
-                    twin.entity_id, twin.id
-                )>"From Home Assistant"</span>
+                <span class="chip" title=if twin.is_automation() {
+                    format!("Imported from Home Assistant's {} (ID {}), which Home Assistant continues to run",
+                        twin.entity_id, twin.id)
+                } else {
+                    format!("Imported from Home Assistant's {}. The script in Home Assistant is not changed.",
+                        twin.entity_id)
+                }>"From Home Assistant"</span>
             })}
             {(errors > 0).then(|| view! {
                 <button class="chip error" on:click=move |_| {
@@ -447,8 +450,11 @@ fn HeaderToggle() -> impl IntoView {
     let ed = expect_context::<Editing>();
     let on = Signal::derive(move || ed.draft.with(|d| d.as_ref().is_some_and(|f| f.enabled)));
     let twin = Signal::derive(move || {
-        ed.saved
-            .with(|saved| saved.as_ref().and_then(|flow| flow.home_assistant.clone()))
+        ed.saved.with(|saved| {
+            saved
+                .as_ref()
+                .and_then(|flow| flow.automation_twin().cloned())
+        })
     });
     let confirming = RwSignal::new(false);
     let handing = RwSignal::new(false);
@@ -464,7 +470,7 @@ fn HeaderToggle() -> impl IntoView {
                 }
                 if let Some(why) = api::still_waiting(&done) {
                     ed.message.set(Some(format!(
-                        "Turned off. Home Assistant's automation will be switched back on as soon as it can be: {why}"
+                        "Turned off. Home Assistant's automation will be turned on again when possible: {why}"
                     )));
                 }
                 spawn_local(async move {
@@ -480,7 +486,7 @@ fn HeaderToggle() -> impl IntoView {
         let twinned = twin.get_untracked().is_some();
         if twinned && (ed.is_new.get_untracked() || ed.dirty()) {
             ed.message.set(Some(
-                "Save your changes first: a flow brought over from Home Assistant is turned on or off on its own."
+                "Save your changes first: a flow imported from Home Assistant is turned on or off separately."
                     .to_owned(),
             ));
             return;
@@ -514,6 +520,7 @@ fn HeaderToggle() -> impl IntoView {
         {move || (confirming.get()).then(|| view! {
             <div class="hand-over-float">
                 <crate::widgets::HandOverWarning
+                    flow=ed.id()
                     automation=twin.get().map(|twin| twin.entity_id).unwrap_or_default()
                     busy=handing
                     confirm=confirm

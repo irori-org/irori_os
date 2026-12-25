@@ -31,6 +31,9 @@ pub fn navigation(from: &str, to: &str, hint: Option<&str>) -> Option<&'static s
     if from == "/settings" && hint == Some("tile") {
         return Some("tile");
     }
+    if hint == Some("create") && to.starts_with("/d/") {
+        return Some("create");
+    }
     Some(match (place(from), place(to)) {
         (Some(from), Some(to)) if to > from => "down",
         (Some(from), Some(to)) if to < from => "up",
@@ -231,6 +234,12 @@ mod tests {
         assert_eq!(go("/", "/floorplan"), Some("down"));
         assert_eq!(go("/devices/demo_lamp", "/settings"), Some("down"));
         assert_eq!(go("/devices/a", "/devices/b"), Some("fade"));
+        // Create dashboard: its heading and chat become the new dashboard's.
+        assert_eq!(
+            navigation("/assistant", "/d/abc", Some("create")),
+            Some("create")
+        );
+        assert_eq!(navigation("/assistant", "/d/abc", None), Some("fade"));
         // The assistant is the mark at the top of the sidebar: every page is below it.
         assert_eq!(go("/floorplan", "/assistant"), Some("up"));
         assert_eq!(go("/assistant", "/settings"), Some("down"));

@@ -2,31 +2,52 @@
 //! SwitchBot's servers over the internet, they reach each hub and each device on Wi-Fi of its
 //! own, and a hub reaches the devices behind it over Bluetooth: a device that depends on a hub
 //! hangs off it, so a hub going offline shows what goes with it. A device heard nearby is also
-//! linked straight to Irori over Bluetooth, with its signal.
+//! linked straight to Irori over Bluetooth, with its signal, and one heard through an ESPHome
+//! Bluetooth proxy to that proxy. The proxy is drawn as the way into Bluetooth, on the home's
+//! Wi-Fi, by the same host ESPHome draws the board with, so the map joins the two
+//! (`docs/specs/protocols.md` §5.7).
 
 use std::collections::BTreeSet;
 
 use irori_types::{
     LinkQuality, Network, NetworkLink, NetworkMedium, NetworkNode, NetworkRole, UniqueId,
+    access_point_id,
 };
 
+use crate::ble::Proxy;
 use crate::cloud::Listed;
 
 const IRORI: &str = "irori";
 const CLOUD: &str = "cloud";
 
 /// One device as the map needs it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Drawn<'a> {
     pub listed: &'a Listed,
     /// The account lists it, so the cloud reaches it.
     pub through_cloud: bool,
-    /// Heard over Bluetooth lately, with its signal in dBm when the radio said.
-    pub heard: Option<Option<i16>>,
+    /// Heard over Bluetooth lately: by whom (`None` is this machine's radio, else a proxy's id
+    /// in ESPHome), with its signal in dBm when the radio said.
+    pub heard: Vec<(Option<&'a str>, Option<i16>)>,
 }
 
-/// The map. `cloud` is whether there's an account to reach devices through.
-pub fn draw<'a>(devices: impl IntoIterator<Item = Drawn<'a>>, cloud: bool) -> Network {
+/// A proxy's node id on this map.
+fn proxy_node(device: &str) -> String {
+    let own: String = device
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(50)
+        .collect();
+    format!("proxy:{own}")
+}
+
+/// The map. `cloud` is whether there's an account to reach devices through; `proxies` are the
+/// ESPHome Bluetooth proxies there are.
+pub fn draw<'a>(
+    devices: impl IntoIterator<Item = Drawn<'a>>,
+    cloud: bool,
+    proxies: &[Proxy],
+) -> Network {
     let devices: Vec<Drawn<'a>> = devices.into_iter().collect();
     let ids: BTreeSet<&str> = devices.iter().map(|d| d.listed.id.as_str()).collect();
     let node = |id: &str, name: &str, role, medium| NetworkNode {
@@ -57,6 +78,50 @@ pub fn draw<'a>(devices: impl IntoIterator<Item = Drawn<'a>>, cloud: bool) -> Ne
         ));
         links.push(link(CLOUD, IRORI, NetworkMedium::Internet));
     }
+    // Only the proxies something was heard through, on the home's Wi-Fi like ESPHome draws them.
+    let used: BTreeSet<&str> = devices
+        .iter()
+        .flat_map(|d| d.heard.iter().filter_map(|(via, _)| *via))
+        .collect();
+    let drawn: Vec<&Proxy> = proxies
+        .iter()
+        .filter(|proxy| used.contains(proxy.device.as_str()))
+        .collect();
+    if !drawn.is_empty() {
+        let wifi = access_point_id(None);
+        nodes.push(NetworkNode {
+            detail: Some("The home's Wi-Fi".to_owned()),
+            ..node(
+                &wifi,
+                "Wi-Fi",
+                NetworkRole::AccessPoint,
+                Some(NetworkMedium::Wifi),
+            )
+        });
+        links.push(link(&wifi, IRORI, NetworkMedium::Ip));
+        for proxy in &drawn {
+            let id = proxy_node(&proxy.device);
+            nodes.push(NetworkNode {
+                detail: Some(
+                    if proxy.online {
+                        "ESPHome Bluetooth proxy"
+                    } else {
+                        "ESPHome Bluetooth proxy, not connected"
+                    }
+                    .to_owned(),
+                ),
+                host: proxy.host.clone(),
+                ..node(
+                    &id,
+                    &proxy.name,
+                    NetworkRole::BorderRouter,
+                    Some(NetworkMedium::Wifi),
+                )
+            });
+            links.push(link(&id, &wifi, NetworkMedium::Wifi));
+        }
+    }
+    let drawn: BTreeSet<&str> = drawn.iter().map(|proxy| proxy.device.as_str()).collect();
     for device in &devices {
         let listed = device.listed;
         let Ok(unique_id) = UniqueId::try_from(listed.id.as_str()) else {
@@ -66,9 +131,10 @@ pub fn draw<'a>(devices: impl IntoIterator<Item = Drawn<'a>>, cloud: bool) -> Ne
         // the cloud instead.
         let hub = listed.hub.as_deref().filter(|hub| ids.contains(hub));
         let through_cloud = cloud && device.through_cloud;
-        let medium = match (device.heard, hub, through_cloud) {
-            (Some(_), _, _) | (None, Some(_), true) | (None, _, false) => NetworkMedium::Bluetooth,
-            (None, None, true) => NetworkMedium::Wifi,
+        let heard = !device.heard.is_empty();
+        let medium = match (heard, hub, through_cloud) {
+            (true, _, _) | (false, Some(_), true) | (false, _, false) => NetworkMedium::Bluetooth,
+            (false, None, true) => NetworkMedium::Wifi,
         };
         nodes.push(NetworkNode {
             device_unique_id: Some(unique_id),
@@ -81,16 +147,25 @@ pub fn draw<'a>(devices: impl IntoIterator<Item = Drawn<'a>>, cloud: bool) -> Ne
                 None => link(&listed.id, CLOUD, NetworkMedium::Internet),
             });
         }
-        if device.heard.is_some() || !through_cloud {
-            let rssi = device.heard.flatten();
+        let mut linked = false;
+        for (via, rssi) in &device.heard {
+            let to = match via {
+                None => IRORI.to_owned(),
+                Some(proxy) if drawn.contains(proxy) => proxy_node(proxy),
+                Some(_) => continue,
+            };
+            linked = true;
             links.push(NetworkLink {
                 quality: rssi.map(|dbm| LinkQuality::from_rssi(i64::from(dbm))),
                 reading: rssi.map(|dbm| format!("{dbm} dBm")),
-                ..link(&listed.id, IRORI, NetworkMedium::Bluetooth)
+                ..link(&listed.id, &to, NetworkMedium::Bluetooth)
             });
         }
+        if !linked && !through_cloud {
+            links.push(link(&listed.id, IRORI, NetworkMedium::Bluetooth));
+        }
     }
-    let heard = devices.iter().any(|d| d.heard.is_some());
+    let heard = devices.iter().any(|d| !d.heard.is_empty());
     Network {
         name: Some("SwitchBot".to_owned()),
         detail: Some(
@@ -124,14 +199,14 @@ mod tests {
         Drawn {
             listed,
             through_cloud: true,
-            heard: None,
+            heard: Vec::new(),
         }
     }
 
     #[test]
     fn a_device_behind_a_hub_hangs_off_it_and_the_hub_off_the_cloud() {
         let devices = [listed("HUB1", None), listed("METER1", Some("HUB1"))];
-        let map = draw(devices.iter().map(through_cloud), true);
+        let map = draw(devices.iter().map(through_cloud), true, &[]);
         map.validate().expect("a map the core accepts");
         let hub = map.links.iter().find(|l| l.from == "HUB1").expect("linked");
         assert_eq!(
@@ -148,9 +223,9 @@ mod tests {
             ("HUB1", Some(NetworkMedium::Bluetooth))
         );
         let orphan = [listed("METER2", Some("GONE"))];
-        draw(orphan.iter().map(through_cloud), true)
+        draw(orphan.iter().map(through_cloud), true, &[])
             .validate()
-            .expect("a device whose hub isn't drawn hangs off the cloud");
+            .expect("a device whose hub is not drawn hangs off the cloud");
     }
 
     #[test]
@@ -160,9 +235,10 @@ mod tests {
             [Drawn {
                 listed: &meter,
                 through_cloud: false,
-                heard: Some(Some(-61)),
+                heard: vec![(None, Some(-61))],
             }],
             false,
+            &[],
         );
         map.validate().expect("a map the core accepts");
         assert!(map.nodes.iter().all(|n| n.role != NetworkRole::Cloud));
@@ -170,5 +246,67 @@ mod tests {
         assert_eq!((link.from.as_str(), link.to.as_str()), ("METER1", "irori"));
         assert_eq!(link.reading.as_deref(), Some("-61 dBm"));
         assert!(link.quality.is_some());
+    }
+
+    #[test]
+    fn a_device_heard_through_a_proxy_hangs_off_it_and_the_proxy_off_the_wifi() {
+        let meter = listed("METER1", None);
+        let proxies = [
+            Proxy {
+                device: "11:22:33:44:55:66".into(),
+                name: "Hall proxy".into(),
+                host: Some("hall-proxy.local".into()),
+                online: true,
+            },
+            // Heard nothing: not drawn.
+            Proxy {
+                device: "11:22:33:44:55:77".into(),
+                name: "Attic proxy".into(),
+                host: None,
+                online: true,
+            },
+        ];
+        let map = draw(
+            [Drawn {
+                listed: &meter,
+                through_cloud: false,
+                heard: vec![(Some("11:22:33:44:55:66"), Some(-81)), (None, Some(-90))],
+            }],
+            false,
+            &proxies,
+        );
+        map.validate().expect("a map the core accepts");
+        let proxy = map
+            .nodes
+            .iter()
+            .find(|n| n.role == NetworkRole::BorderRouter)
+            .expect("the proxy is drawn");
+        assert_eq!(proxy.host.as_deref(), Some("hall-proxy.local"));
+        assert_eq!(
+            map.nodes
+                .iter()
+                .filter(|n| n.role == NetworkRole::BorderRouter)
+                .count(),
+            1,
+            "only the proxy that heard something"
+        );
+        let through = map
+            .links
+            .iter()
+            .find(|l| l.from == "METER1" && l.to == proxy.id)
+            .expect("the meter hangs off the proxy");
+        assert_eq!(through.reading.as_deref(), Some("-81 dBm"));
+        assert!(
+            map.links
+                .iter()
+                .any(|l| l.from == "METER1" && l.to == "irori"),
+            "and off Irori, which hears it too"
+        );
+        assert!(
+            map.links
+                .iter()
+                .any(|l| l.from == proxy.id && l.to == access_point_id(None)),
+            "the proxy is on the home's Wi-Fi"
+        );
     }
 }

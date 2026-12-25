@@ -1,8 +1,10 @@
 [extension]
 id = "switchbot"
 name = "SwitchBot"
-version = "0.1.2"
-irori = ">=1.6.0"
+version = "0.2.0"
+irori = ">=1.9.0"
+# 1.9.0 is the first core that passes a protocol's questions to another extension: what the ESPHome
+# Bluetooth proxies hear.
 # 1.6.0 is the first core whose network map has a vendor's cloud on it, and the first that knows
 # the bluetooth permission.
 description = "SwitchBot meters, sensors, locks, plugs, curtains, humidifiers and vacuums, through SwitchBot's cloud and over Bluetooth nearby."

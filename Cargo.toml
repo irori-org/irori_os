@@ -14,19 +14,28 @@ members = [
     "crates/irori-ha-discovery",
     "crates/irori-node-runtime",
     "crates/irori-cloud",
+    "crates/irori-forecast",
     "crates/irori",
     "extensions/demo",
     "extensions/automations",
     "extensions/protocols/onvif",
+    "extensions/protocols/bambu",
     "extensions/protocols/cast",
     "extensions/protocols/esphome",
     "extensions/protocols/matter",
     "extensions/protocols/mqtt",
     "extensions/protocols/switchbot",
     "extensions/protocols/tesla",
+    "extensions/protocols/petkit",
+    "extensions/protocols/met_no",
+    "extensions/protocols/forecast_solar",
+    "extensions/protocols/ical",
     "extensions/protocols/homeassistant",
     "extensions/protocols/tplink",
+    "extensions/protocols/tuya",
+    "extensions/protocols/cloudflared",
     "extensions/protocols/airgradient",
+    "extensions/protocols/echonet",
     "extensions/protocols/zigbee",
     "extras/irori-assist",
     "xtask",
@@ -65,6 +74,7 @@ irori-helpers = { path = "crates/irori-helpers" }
 irori-ha-discovery = { path = "crates/irori-ha-discovery" }
 irori-node-runtime = { path = "crates/irori-node-runtime" }
 irori-cloud = { path = "crates/irori-cloud" }
+irori-forecast = { path = "crates/irori-forecast" }
 irori-protocol-mqtt = { path = "extensions/protocols/mqtt" }
 irori-protocol-demo = { path = "extensions/demo" }
 irori-protocol-onvif = { path = "extensions/protocols/onvif" }
@@ -72,10 +82,18 @@ irori-protocol-cast = { path = "extensions/protocols/cast" }
 irori-protocol-esphome = { path = "extensions/protocols/esphome" }
 irori-protocol-zigbee = { path = "extensions/protocols/zigbee" }
 irori-protocol-tplink = { path = "extensions/protocols/tplink" }
+irori-protocol-tuya = { path = "extensions/protocols/tuya" }
+irori-protocol-cloudflared = { path = "extensions/protocols/cloudflared" }
 irori-protocol-airgradient = { path = "extensions/protocols/airgradient" }
+irori-protocol-echonet = { path = "extensions/protocols/echonet" }
 irori-protocol-matter = { path = "extensions/protocols/matter" }
+irori-protocol-bambu = { path = "extensions/protocols/bambu" }
 irori-protocol-switchbot = { path = "extensions/protocols/switchbot" }
 irori-protocol-tesla = { path = "extensions/protocols/tesla" }
+irori-protocol-petkit = { path = "extensions/protocols/petkit" }
+irori-protocol-met-no = { path = "extensions/protocols/met_no" }
+irori-protocol-forecast-solar = { path = "extensions/protocols/forecast_solar" }
+irori-protocol-ical = { path = "extensions/protocols/ical" }
 irori-protocol-homeassistant = { path = "extensions/protocols/homeassistant" }
 irori-assist = { path = "extras/irori-assist" }
 

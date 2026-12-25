@@ -8,9 +8,9 @@
 use std::collections::BTreeMap;
 
 use irori_types::{
-    Area, AreaId, Description, DeviceId, DeviceSettings, EntitySettings, ExtensionId,
-    ExtensionSettings, Floor, FloorId, Floorplan, HomeSettings, Name, Placement, Role, Settings,
-    SettingsKey, User, UserId,
+    Area, AreaId, Description, DeviceId, DeviceSettings, EntityId, EntitySettings, ExtensionId,
+    ExtensionSettings, Floor, FloorId, Floorplan, GoneDevice, Handover, HomeSettings, Name,
+    Placement, ProtocolId, Role, Settings, SettingsKey, Timestamp, UniqueId, User, UserId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,11 +25,13 @@ pub enum File {
     Secrets,
     Home,
     Users,
+    Gone,
+    Handovers,
 }
 
 impl File {
     /// Every file, in the order they're read.
-    pub const ALL: [File; 8] = [
+    pub const ALL: [File; 10] = [
         File::Irori,
         File::Areas,
         File::Floorplan,
@@ -38,10 +40,27 @@ impl File {
         File::Secrets,
         File::Home,
         File::Users,
+        File::Gone,
+        File::Handovers,
     ];
 
-    /// The files that make up [`Settings`], which are saved together.
-    pub const SETTINGS: [File; 4] = [File::Areas, File::Floorplan, File::Devices, File::Entities];
+    /// The files that make up [`Settings`], which are saved together. `gone.toml` and
+    /// `handovers.toml` are among them, but only written once there is something to say in
+    /// them ([`File::only_when_needed`]).
+    pub const SETTINGS: [File; 6] = [
+        File::Areas,
+        File::Floorplan,
+        File::Devices,
+        File::Entities,
+        File::Gone,
+        File::Handovers,
+    ];
+
+    /// Whether this file is left uncreated while it would say nothing: a home where no device
+    /// has gone or been handed over has no `gone.toml` or `handovers.toml`, as before.
+    pub fn only_when_needed(self) -> bool {
+        matches!(self, File::Gone | File::Handovers)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -53,6 +72,8 @@ impl File {
             File::Secrets => "secrets.toml",
             File::Home => "home.toml",
             File::Users => "users.toml",
+            File::Gone => "gone.toml",
+            File::Handovers => "handovers.toml",
         }
     }
 }
@@ -142,11 +163,56 @@ impl RawPlacement {
             RawPlacement::In(area) => Ok(Placement::In(area)),
             RawPlacement::Nowhere(false) => Ok(Placement::Nowhere),
             RawPlacement::Nowhere(true) => Err(
-                "`area = true` doesn't say which room; use a room's id, or `false` for none"
+                "`area = true` does not say which room; use a room's id, or `false` for none"
                     .to_owned(),
             ),
         }
     }
+}
+
+/// `handovers.toml`: which devices stepped aside for another way of reaching the same hardware
+/// (`docs/specs/config.md` §3.11). Its own file, so an Irori from before handovers, reading this
+/// directory after a rollback, finds `devices.toml` as it understands it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandoversFile {
+    #[serde(default)]
+    handovers: BTreeMap<DeviceId, RawHandover>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHandover {
+    to: DeviceId,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    entities: BTreeMap<EntityId, EntityId>,
+    at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    since: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unique_ids: BTreeMap<EntityId, irori_types::UniqueId>,
+}
+
+pub fn read_handovers(text: &str) -> Result<BTreeMap<DeviceId, Handover>, String> {
+    let file: HandoversFile = toml::from_str(text).map_err(|e| e.to_string())?;
+    file.handovers
+        .into_iter()
+        .map(|(id, raw)| {
+            if raw.to == id {
+                return Err(format!("`{id}` is handed over to itself"));
+            }
+            Ok((
+                id,
+                Handover {
+                    to: raw.to,
+                    entities: raw.entities,
+                    at: raw.at,
+                    since: raw.since,
+                    unique_ids: raw.unique_ids,
+                },
+            ))
+        })
+        .collect()
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -161,6 +227,51 @@ struct EntitiesFile {
 struct RawEntity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<Name>,
+}
+
+/// `gone.toml`: devices their own protocol said were gone, kept until they come back
+/// (`docs/specs/config.md` §3.2). A file of its own rather than a field in `devices.toml`, whose
+/// unknown fields an older Irori refuses: going back a version leaves this file unread, and
+/// the devices simply stay out of the home.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GoneFile {
+    #[serde(default)]
+    devices: BTreeMap<DeviceId, RawGone>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGone {
+    protocol: ProtocolId,
+    name: Name,
+    /// When its protocol said so, in RFC 3339.
+    removed: String,
+    /// Each entity's id, with the protocol's own id for it.
+    #[serde(default)]
+    entities: BTreeMap<EntityId, UniqueId>,
+}
+
+pub fn read_gone(text: &str) -> Result<BTreeMap<DeviceId, GoneDevice>, String> {
+    let file: GoneFile = toml::from_str(text).map_err(|e| e.to_string())?;
+    file.devices
+        .into_iter()
+        .map(|(id, raw)| {
+            let removed = raw
+                .removed
+                .parse()
+                .map_err(|e| format!("`{id}`: `removed`: {e}"))?;
+            Ok((
+                id,
+                GoneDevice {
+                    protocol: raw.protocol,
+                    name: raw.name,
+                    removed,
+                    entities: raw.entities,
+                },
+            ))
+        })
+        .collect()
 }
 
 /// The plan in `floorplan.toml`: the shape of the home, as somebody drew it.
@@ -246,7 +357,7 @@ pub fn write_home(home: &HomeSettings) -> String {
          # the time zone, sunrise and sunset need the location as well.\n\
          #\n\
          # Written by Irori, and yours to edit: changes are picked up within a couple of seconds.\n\
-         # Comments and ordering don't survive a rewrite. See docs/specs/config.md.\n\n{}",
+         # Comments and ordering do not survive a rewrite. See docs/specs/config.md.\n\n{}",
         toml::to_string_pretty(home).unwrap_or_default()
     )
 }
@@ -309,7 +420,7 @@ pub fn write_users(users: &[User]) -> String {
          # here: they are kept, hashed, in secrets.toml.\n\
          #\n\
          # Written by Irori, and yours to edit: changes are picked up within a couple of seconds.\n\
-         # Comments and ordering don't survive a rewrite. See docs/specs/config.md.\n\n{}",
+         # Comments and ordering do not survive a rewrite. See docs/specs/config.md.\n\n{}",
         toml::to_string_pretty(&file).unwrap_or_default()
     )
 }
@@ -364,6 +475,21 @@ pub struct ServerSettings {
     /// there is none).
     pub tls: Option<bool>,
     pub log_level: Option<LogLevel>,
+    /// Who can open the terminal. Missing is [`TerminalAccess::Local`].
+    pub terminal: Option<TerminalAccess>,
+}
+
+/// From where an owner can open the terminal in Irori's page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalAccess {
+    /// Only from this machine, or over HTTPS.
+    #[default]
+    Local,
+    /// Also over plain HTTP from the network.
+    Any,
+    /// Nobody.
+    Off,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -595,13 +721,13 @@ pub fn read_secrets(text: &str) -> Result<ExtensionSettings, String> {
             let line = text[..span.start.min(text.len())].lines().count().max(1);
             format!(" on line {line}")
         });
-        format!("isn't valid TOML{at}: {}", e.message())
+        format!("is not valid TOML{at}: {}", e.message())
     })?;
     let mut tables = std::collections::BTreeMap::new();
     for (extension, value) in table {
         let id: ExtensionId = extension
             .parse()
-            .map_err(|e| format!("`[{extension}]` isn't an extension id: {e}"))?;
+            .map_err(|e| format!("`[{extension}]` is not an extension id: {e}"))?;
         let toml::Value::Table(inner) = value else {
             return Err(format!(
                 "`{extension}` has to be a table (`[{extension}]`), holding that extension's secrets"
@@ -609,7 +735,7 @@ pub fn read_secrets(text: &str) -> Result<ExtensionSettings, String> {
         };
         // TOML's types all have a JSON form apart from dates, which no secret is.
         let serde_json::Value::Object(inner) = serde_json::to_value(inner)
-            .map_err(|_| format!("`[{extension}]` holds something that isn't a plain value"))?
+            .map_err(|_| format!("`[{extension}]` holds something that is not a plain value"))?
         else {
             unreachable!("a TOML table becomes a JSON object");
         };
@@ -623,7 +749,7 @@ pub fn read_extension(text: &str) -> Result<serde_json::Map<String, serde_json::
     let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
     match serde_json::to_value(table) {
         Ok(serde_json::Value::Object(map)) => Ok(map),
-        _ => Err("holds something that isn't a plain value".to_owned()),
+        _ => Err("holds something that is not a plain value".to_owned()),
     }
 }
 
@@ -637,7 +763,7 @@ pub fn write_extension(
 ) -> Result<String, String> {
     let body = toml::to_string_pretty(settings).map_err(|e| e.to_string())?;
     Ok(format!(
-        "# Settings for the `{extension}` extension that aren't secret. Secrets for it go in\n\
+        "# Settings for the `{extension}` extension that are not secret. Secrets for it go in\n\
          # secrets.toml, under [{extension}].\n\
          #\n\
          # Written by Irori, and yours to edit: changes are picked up within a couple of seconds, and\n\
@@ -713,10 +839,45 @@ pub fn write(file: File, settings: &Settings) -> String {
         // plan is nothing but coordinates, and `from = [0, 0]` is the point of writing it in
         // whole centimetres in the first place.
         File::Floorplan => toml::to_string(&settings.floorplan),
+        File::Handovers => toml::to_string_pretty(&HandoversFile {
+            handovers: settings
+                .handovers
+                .iter()
+                .map(|(id, handover)| {
+                    (
+                        id.clone(),
+                        RawHandover {
+                            to: handover.to.clone(),
+                            entities: handover.entities.clone(),
+                            at: handover.at,
+                            since: handover.since,
+                            unique_ids: handover.unique_ids.clone(),
+                        },
+                    )
+                })
+                .collect(),
+        }),
         File::Secrets => unreachable!("secrets are written by `write_secrets`"),
         File::Irori => unreachable!("irori.toml is only ever read"),
         File::Home => unreachable!("home.toml is written by `write_home`"),
         File::Users => unreachable!("users.toml is written by `write_users`"),
+        File::Gone => toml::to_string_pretty(&GoneFile {
+            devices: settings
+                .gone
+                .iter()
+                .map(|(id, gone)| {
+                    (
+                        id.clone(),
+                        RawGone {
+                            protocol: gone.protocol.clone(),
+                            name: gone.name.clone(),
+                            removed: gone.removed.to_string(),
+                            entities: gone.entities.clone(),
+                        },
+                    )
+                })
+                .collect(),
+        }),
         File::Entities => toml::to_string_pretty(&EntitiesFile {
             entities: settings
                 .entities
@@ -752,12 +913,25 @@ fn preamble(file: File) -> String {
              # corners in order; the last joins back to the first."
         }
         File::Devices => {
-            "What you've said about your devices: what each is called, what it's for, and which\n\
-             # room it's in. Each key is the device's id, the same one its page and the API use."
+            "What you have said about your devices: what each is called, what it is for, and which\n\
+             # room it is in. Each key is the device's id, the same one its page and the API use."
         }
         File::Entities => {
-            "What you've said about individual entities.\n\
+            "What you have said about individual entities.\n\
              # Each key is `<protocol>/<the protocol's own id for the entity>`."
+        }
+        File::Gone => {
+            "Devices removed by their extension, not by a user. Each retains its name, room,\n\
+             # floorplan position and history until it is reported again, a user selects Forget\n\
+             # now on the Devices page, or 30 days pass. Deleting a table here deletes nothing:\n\
+             # the device is no longer listed, and its settings and history remain."
+        }
+        File::Handovers => {
+            "Devices handed over to another way of reaching the same hardware, usually from a\n\
+             # bridge to Irori's own extension. Each key is the device that stepped aside, `to` the\n\
+             # one that took over, and `entities` which entity stands for which. Hand a device\n\
+             # back from its page rather than by editing this: the page rewrites the automations\n\
+             # that use it too."
         }
         File::Secrets | File::Home | File::Users => {
             unreachable!("this file has its own preamble")
@@ -768,7 +942,7 @@ fn preamble(file: File) -> String {
         "# {what}\n\
          #\n\
          # Written by Irori, and yours to edit: changes are picked up within a couple of seconds.\n\
-         # Comments and ordering don't survive a rewrite. See docs/specs/config.md.\n\n"
+         # Comments and ordering do not survive a rewrite. See docs/specs/config.md.\n\n"
     )
 }
 
@@ -1076,6 +1250,7 @@ mod tests {
     #[test]
     fn what_is_written_reads_back_the_same() {
         let settings = Settings {
+            gone: Default::default(),
             ask_before_adding: false,
             floors: vec![Floor {
                 id: "ground".parse().expect("valid"),
@@ -1107,6 +1282,31 @@ mod tests {
                 },
             )]
             .into(),
+            handovers: [(
+                "homeassistant_0f1e2d3c".parse::<DeviceId>().expect("valid"),
+                Handover {
+                    to: "esphome_34_98_7a_2b_09_00".parse().expect("valid"),
+                    entities: [(
+                        "binary_sensor.homeassistant_0f1e2d3c_occupancy"
+                            .parse()
+                            .expect("valid"),
+                        "binary_sensor.esphome_34_98_7a_2b_09_00_occupancy"
+                            .parse()
+                            .expect("valid"),
+                    )]
+                    .into(),
+                    at: "2026-11-20T09:30:00Z".parse().expect("valid"),
+                    since: Some("2026-11-02T18:00:00Z".parse().expect("valid")),
+                    unique_ids: [(
+                        "binary_sensor.homeassistant_0f1e2d3c_occupancy"
+                            .parse()
+                            .expect("valid"),
+                        "0f1e2d3c-occupancy".parse().expect("valid"),
+                    )]
+                    .into(),
+                },
+            )]
+            .into(),
         };
 
         assert_eq!(
@@ -1125,6 +1325,16 @@ mod tests {
             read_floorplan(&write(File::Floorplan, &settings)).expect("valid"),
             settings.floorplan
         );
+        assert_eq!(
+            read_handovers(&write(File::Handovers, &settings)).expect("valid"),
+            settings.handovers
+        );
+    }
+
+    #[test]
+    fn a_device_handed_over_to_itself_is_refused() {
+        let refused = read_handovers("[handovers.demo_lamp]\nto = \"demo_lamp\"\n");
+        assert!(refused.is_err(), "{refused:?}");
     }
 
     /// Two floors: a wall with a door in it, a wall without, a room traced out, and a device
@@ -1239,7 +1449,10 @@ mod tests {
         )
         .expect_err("a door hanging off the end");
         assert!(error.contains("hangs off the end"), "{error}");
-        assert!(error.contains("ground"), "and which floor it's on: {error}");
+        assert!(
+            error.contains("ground"),
+            "and which floor it is on: {error}"
+        );
     }
 
     /// An entry left with nothing in it is the shape a rename-then-undo leaves behind. Writing

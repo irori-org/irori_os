@@ -1,0 +1,10 @@
+# A sample dashboard for a phone or a wall tablet: the home by room, and its security. Push it with
+#   irori dashboards push examples/dashboards/at_a_glance
+name = "At a glance"
+description = "The whole home for a phone or a wall tablet: rooms and climate on one tab, cameras, locks and doors on the other."
+icon = "M4 11l8-7 8 7v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM9 20v-6h6v6"
+bridge = 1
+theme = "auto"
+entities = ["sensor.*", "binary_sensor.*", "camera.*"]
+control = ["light.*", "switch.*", "climate.*", "cover.*", "media_player.*", "lock.*"]
+people = []

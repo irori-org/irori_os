@@ -107,6 +107,8 @@ async fn world(settings: Settings, store: &Store) -> World {
                 | host::Op::SuggestLayout(_)
                 | host::Op::SetNetworks(_)
                 | host::Op::SetActionOpen(_, _)
+                | host::Op::Ask(..)
+                | host::Op::Place(..)
                 | host::Op::SetAvailableActions(_) => {}
             }
         }
@@ -316,7 +318,11 @@ async fn a_refused_login_is_never_sent_again_even_after_a_restart() {
         .until("it still waits", |log| !log.waiting.is_empty())
         .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(camera.seen().refused, 1, "the same login wasn't sent again");
+    assert_eq!(
+        camera.seen().refused,
+        1,
+        "the same login was not sent again"
+    );
     assert_eq!(camera.seen().logins, 1);
     world.stop().await;
 
@@ -790,7 +796,7 @@ async fn something_answering_as_a_camera_from_elsewhere_gets_no_login() {
     let world = world_again(moved, &store).await;
     world.sees(&impostor).await;
     world
-        .until("it's taken there", |log| {
+        .until("it is taken there", |log| {
             log.availability.contains(&Availability::Available)
         })
         .await;

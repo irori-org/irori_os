@@ -79,6 +79,10 @@ pub fn TriggerForm(
 ) -> impl IntoView {
     let home = expect_context::<Home>();
     let kind = trigger["type"].as_str().unwrap_or("state").to_owned();
+    // Started by another flow: nothing to pick here.
+    if kind == "called" {
+        return view! { <crate::calls::CalledTrigger /> }.into_any();
+    }
     let entity = trigger["entity"].as_str().unwrap_or_default().to_owned();
     let picked = match kind.as_str() {
         "startup" => STARTS_UP.to_owned(),
@@ -151,7 +155,7 @@ pub fn TriggerForm(
         _ => view! { <p class="muted">"This kind of trigger is edited as JSON below."</p> }
             .into_any(),
     };
-    view! { {what} {body} }
+    view! { {what} {body} }.into_any()
 }
 
 /// Whether an entity reports things happening (a button's presses) rather than a value that
@@ -172,7 +176,7 @@ fn state_form(
         return view! {
             {text_values_form(trigger, entity, edit)}
             <p class="muted" style="font-size:.8rem">
-                "Starts the flow every time it happens, the same one twice in a row included."
+                "Starts the flow every time it occurs, including repeated values."
             </p>
         }
         .into_any();
@@ -458,7 +462,7 @@ fn level_form(
         </div>
         {(watch != Watch::Change).then(|| view! {
             <p class="muted" style="font-size:.8rem">
-                "Only when it crosses the level, not while it's already there."
+                "Only when it crosses the level, not while it is already there."
                 {now.map(|n| format!(" It reads {n} now."))}
             </p>
         })}

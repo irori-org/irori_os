@@ -65,7 +65,7 @@ fn interval_secs<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u6
         Ok(secs as u64)
     } else {
         Err(serde::de::Error::custom(format!(
-            "sensor_interval_secs must be a whole number from 1 to 3600 (got {secs})"
+            "sensor_interval_secs must be an integer from 1 to 3600 (got {secs})"
         )))
     }
 }
@@ -150,6 +150,9 @@ async fn run(config: Config, mut ctx: ProtocolContext) -> Result<(), ProtocolErr
                     Some(Incoming::Talk(talk)) => {
                         talk.line.end(Some("the demo's cameras have no speaker".into()));
                     }
+                    Some(Incoming::History(history)) => {
+                        history.reply(Err("the demo keeps no history of its own".into()));
+                    }
                     Some(Incoming::Ask(ask)) => {
                         ask.reply(Err("the demo answers no questions".into()));
                     }
@@ -157,7 +160,7 @@ async fn run(config: Config, mut ctx: ProtocolContext) -> Result<(), ProtocolErr
                     Some(Incoming::Removing(removing)) => removing.reply(Ok(())),
                     Some(Incoming::Action(action)) if action.action_id == SCAN_NETWORK => {
                         if action.stop {
-                            action.reply(Err("a scan can't be stopped once it's under way".into()));
+                            action.reply(Err("a scan cannot be stopped once it is under way".into()));
                         } else {
                             action.reply(Ok(()));
                             if scanned.is_none() {
@@ -171,7 +174,7 @@ async fn run(config: Config, mut ctx: ProtocolContext) -> Result<(), ProtocolErr
                         action.reply(Err(format!("the demo has no `{id}` action")));
                     }
                     Some(Incoming::Unpair(unpair)) => {
-                        unpair.reply(Err("the demo's devices aren't paired".into()));
+                        unpair.reply(Err("the demo's devices are not paired".into()));
                     }
                 }
             }
@@ -268,10 +271,7 @@ mod tests {
                 .start(serde_json::json!({ "sensor_interval_secs": secs }), ctx)
                 .err()
                 .expect("not a whole number from 1 to 3600");
-            assert!(
-                err.contains("must be a whole number from 1 to 3600"),
-                "{err}"
-            );
+            assert!(err.contains("must be an integer from 1 to 3600"), "{err}");
         }
         for secs in [serde_json::json!(60), serde_json::json!(60.0)] {
             let (ctx, _host) = irori_protocol::host::connect();

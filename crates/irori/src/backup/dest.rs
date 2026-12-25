@@ -52,7 +52,7 @@ fn said(error: impl std::fmt::Display) -> String {
 }
 
 fn status_text(response: &reqwest::blocking::Response, what: &str) -> String {
-    format!("{what}: the server answered {}", response.status())
+    format!("{what}: the server returned {}", response.status())
 }
 
 /// Copies `file` to the destination under `name`.
@@ -63,7 +63,7 @@ pub fn put(
     name: &str,
 ) -> Result<(), String> {
     if !is_backup_name(name) {
-        return Err(format!("`{name}` isn't a backup's name"));
+        return Err(format!("`{name}` is not a backup's name"));
     }
     match dest {
         Destination::Path { path, .. } => put_path(path, file, name),
@@ -91,7 +91,7 @@ pub fn list(dest: &Destination, secret: Option<&str>) -> Result<Vec<Remote>, Str
 
 pub fn delete(dest: &Destination, secret: Option<&str>, name: &str) -> Result<(), String> {
     if !is_backup_name(name) {
-        return Err(format!("`{name}` isn't a backup's name"));
+        return Err(format!("`{name}` is not a backup's name"));
     }
     match dest {
         Destination::Path { path, .. } => fs::remove_file(path.join(name)).map_err(said),
@@ -104,7 +104,7 @@ pub fn delete(dest: &Destination, secret: Option<&str>, name: &str) -> Result<()
             if response.status().is_success() || response.status().as_u16() == 404 {
                 Ok(())
             } else {
-                Err(status_text(&response, "couldn't delete it"))
+                Err(status_text(&response, "could not delete it"))
             }
         }
         Destination::S3 { .. } => {
@@ -120,7 +120,7 @@ pub fn delete(dest: &Destination, secret: Option<&str>, name: &str) -> Result<()
             if response.status().is_success() || response.status().as_u16() == 404 {
                 Ok(())
             } else {
-                Err(status_text(&response, "couldn't delete it"))
+                Err(status_text(&response, "could not delete it"))
             }
         }
     }
@@ -129,7 +129,7 @@ pub fn delete(dest: &Destination, secret: Option<&str>, name: &str) -> Result<()
 /// Brings a backup from the destination to `to`.
 pub fn get(dest: &Destination, secret: Option<&str>, name: &str, to: &Path) -> Result<(), String> {
     if !is_backup_name(name) {
-        return Err(format!("`{name}` isn't a backup's name"));
+        return Err(format!("`{name}` is not a backup's name"));
     }
     let part = to.with_extension("part");
     let result = (|| -> Result<(), String> {
@@ -144,7 +144,7 @@ pub fn get(dest: &Destination, secret: Option<&str>, name: &str, to: &Path) -> R
                     .send()
                     .map_err(said)?;
                 if !response.status().is_success() {
-                    return Err(status_text(&response, "couldn't fetch it"));
+                    return Err(status_text(&response, "could not fetch it"));
                 }
                 let mut out = fs::File::create(&part).map_err(said)?;
                 response.copy_to(&mut out).map_err(said)?;
@@ -160,7 +160,7 @@ pub fn get(dest: &Destination, secret: Option<&str>, name: &str, to: &Path) -> R
                     long_transfer()?,
                 )?;
                 if !response.status().is_success() {
-                    return Err(status_text(&response, "couldn't fetch it"));
+                    return Err(status_text(&response, "could not fetch it"));
                 }
                 let mut out = fs::File::create(&part).map_err(said)?;
                 response.copy_to(&mut out).map_err(said)?;
@@ -180,12 +180,12 @@ pub fn check(dest: &Destination, secret: Option<&str>) -> Result<(), String> {
         Destination::Path { path, .. } => {
             if !path.is_dir() {
                 return Err(format!(
-                    "{} isn't a folder this machine can see. Is the share or the disk mounted?",
+                    "{} is not a folder on this machine. Check that the share or disk is mounted.",
                     path.display()
                 ));
             }
             let probe = path.join(".irori-write-test");
-            fs::write(&probe, b"x").map_err(|e| format!("can't write there: {e}"))?;
+            fs::write(&probe, b"x").map_err(|e| format!("cannot write there: {e}"))?;
             let _ = fs::remove_file(&probe);
             Ok(())
         }
@@ -198,13 +198,13 @@ pub fn check(dest: &Destination, secret: Option<&str>) -> Result<(), String> {
 fn put_path(dir: &Path, file: &Path, name: &str) -> Result<(), String> {
     if !dir.is_dir() {
         return Err(format!(
-            "{} isn't a folder this machine can see. Is the share or the disk mounted?",
+            "{} is not a folder on this machine. Check that the share or disk is mounted.",
             dir.display()
         ));
     }
     let part = dir.join(format!(".{name}.part"));
     let result = fs::copy(file, &part)
-        .map_err(|e| format!("couldn't copy to {}: {e}", dir.display()))
+        .map_err(|e| format!("could not copy to {}: {e}", dir.display()))
         .and_then(|_| fs::rename(&part, dir.join(name)).map_err(said));
     if result.is_err() {
         let _ = fs::remove_file(&part);
@@ -213,7 +213,7 @@ fn put_path(dir: &Path, file: &Path, name: &str) -> Result<(), String> {
 }
 
 fn list_path(dir: &Path) -> Result<Vec<Remote>, String> {
-    let read = fs::read_dir(dir).map_err(|e| format!("can't read {}: {e}", dir.display()))?;
+    let read = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
     Ok(read
         .flatten()
         .filter_map(|e| {
@@ -270,7 +270,10 @@ fn put_webdav(
         return Err("the server refused the user name or password".to_owned());
     }
     if !response.status().is_success() {
-        return Err(status_text(&response, "couldn't copy it there"));
+        return Err(status_text(
+            &response,
+            "could not copy the backup to the destination",
+        ));
     }
     let moved = client
         .request(
@@ -286,7 +289,7 @@ fn put_webdav(
         Ok(r) if r.status().is_success() => Ok(()),
         other => {
             let why = match other {
-                Ok(r) => status_text(&r, "couldn't put it in place"),
+                Ok(r) => status_text(&r, "could not move the backup into place"),
                 Err(e) => e,
             };
             let _ = client
@@ -318,7 +321,7 @@ fn list_webdav(base: &str, user: &str, password: &str) -> Result<Vec<Remote>, St
         return Ok(Vec::new());
     }
     if !response.status().is_success() {
-        return Err(status_text(&response, "couldn't look there"));
+        return Err(status_text(&response, "could not list the destination"));
     }
     let body = response.text().map_err(said)?;
     Ok(tag_values(&body, "href")
@@ -443,7 +446,10 @@ fn put_s3(dest: &Destination, secret: &str, file: &Path, name: &str) -> Result<(
     } else if matches!(response.status().as_u16(), 401 | 403) {
         Err("the storage refused the access key or the secret".to_owned())
     } else {
-        Err(status_text(&response, "couldn't copy it there"))
+        Err(status_text(
+            &response,
+            "could not copy the backup to the destination",
+        ))
     }
 }
 
@@ -472,10 +478,10 @@ fn list_s3(dest: &Destination, secret: &str) -> Result<Vec<Remote>, String> {
             return Err("the storage refused the access key or the secret".to_owned());
         }
         if response.status().as_u16() == 404 {
-            return Err("that bucket isn't there".to_owned());
+            return Err("the bucket does not exist".to_owned());
         }
         if !response.status().is_success() {
-            return Err(status_text(&response, "couldn't look there"));
+            return Err(status_text(&response, "could not list the destination"));
         }
         let body = response.text().map_err(said)?;
         for key in tag_values(&body, "Key") {
@@ -512,11 +518,11 @@ fn s3_request(
 ) -> Result<reqwest::blocking::Response, String> {
     let (endpoint, bucket, region, _, access) = s3_parts(dest);
     let mut url = reqwest::Url::parse(endpoint.trim_end_matches('/'))
-        .map_err(|e| format!("the endpoint isn't an address: {e}"))?;
+        .map_err(|e| format!("the endpoint is not a valid URL: {e}"))?;
     {
         let mut segments = url
             .path_segments_mut()
-            .map_err(|_| "the endpoint isn't an address".to_owned())?;
+            .map_err(|_| "the endpoint is not a valid URL".to_owned())?;
         segments.pop_if_empty().push(bucket);
         for part in key.split('/').filter(|p| !p.is_empty()) {
             segments.push(part);

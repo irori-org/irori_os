@@ -4,6 +4,7 @@ mod args;
 mod automations;
 mod backup;
 mod connect;
+mod dashboards;
 mod extensions;
 mod home;
 mod output;
@@ -119,6 +120,10 @@ pub fn execute(command: Command) -> anyhow::Result<()> {
         Cmd::Automations(args) => output::finish(
             args.remote.json,
             runtime.block_on(automations::run(&args.remote, args.cmd)),
+        ),
+        Cmd::Dashboards(args) => output::finish(
+            args.remote.json,
+            runtime.block_on(dashboards::run(&args.remote, args.cmd)),
         ),
         #[cfg(feature = "assist")]
         Cmd::Assistant(args) => output::finish(

@@ -67,6 +67,23 @@ curl -s -H "x-irori-setup-code: $(cat data/setup.code)" http://127.0.0.1:8480/ap
 curl -s -H "Authorization: Bearer irori_…" http://127.0.0.1:8480/api/states
 ```
 
+## On a phone
+
+Open Irori's address in the phone's browser. To keep it on the home screen, where it opens with
+its own icon:
+
+- **Android (Chrome):** the ⋮ menu, then **Add to Home screen**, then **Install**.
+- **iPhone (Safari):** the Share button, then **Add to Home Screen**.
+
+The icon opens the Devices list.
+
+An iPhone opens it full screen. Android opens it full screen only over https with a certificate
+the phone trusts. The one Irori makes itself with `--tls` is not trusted by a phone, so there
+Android saves a shortcut that opens in the browser.
+
+A dashboard's own full-screen page (`?kiosk`) can be added too: the shortcut opens that
+dashboard.
+
 ## Devices, rooms and extensions
 
 The web page has Floorplan, Devices, Extensions and Settings pages, plus the assistant once a
@@ -78,6 +95,9 @@ and it lists what it has found and what each device would bring, with **Add** on
 **Add all**. Removing a device deletes everything Irori keeps about it (name, room, entities,
 floorplan spot, history) and puts it back in that list. Uninstalling an extension removes its
 devices the same way.
+
+**From outside the home.** The Cloudflare Tunnel extension opens Irori from the internet, once an
+owner has a password: [remote-access.md](remote-access.md) has the steps.
 
 **ESPHome.** Once the ESPHome extension is installed there is nothing to configure: it listens
 for ESPHome devices announcing themselves on the network and connects to each one. A device with
@@ -98,7 +118,7 @@ page's **Helpers** tab; they keep their state through restarts.
 
 **Config files.** Everything you set (rooms, device and entity names, extension settings, keys)
 is kept in plain TOML files in the config directory, and the page writes the same files you
-would. Never commit `secrets.toml`. Edit the files by hand if you like: Irori picks up changes
-within a couple of seconds. A file that doesn't parse is ignored, with the reason in the log, and
+would. Never commit `secrets.toml`. The files can also be edited by hand: Irori applies changes
+within a few seconds. A file that does not parse is ignored, with the reason in the log, and
 the last good version keeps running. [docs/specs/config.md](specs/config.md) describes each
 file.

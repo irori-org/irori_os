@@ -1,8 +1,10 @@
 [extension]
 id = "esphome"
 name = "ESPHome"
-version = "0.7.1"
-irori = ">=1.5.0"
+version = "0.8.0"
+irori = ">=1.9.0"
+# 1.9.0 is the first core that passes on other extensions' questions (`answers` below): what the
+# Bluetooth proxies hear, for SwitchBot.
 # 1.5.0 is the first core that draws a protocol's network map.
 # 1.4.0 has the `update` kind: firmware a device can be told to install.
 description = "Devices running ESPHome firmware, over ESPHome's native API."
@@ -12,6 +14,9 @@ icon = "icon.svg"
 iot_class = "local_push"
 entity_kinds = ["light", "switch", "sensor", "binary_sensor", "number", "select", "text", "button", "event", "cover", "lock", "fan", "valve", "siren", "climate", "water_heater", "update", "alarm_control_panel", "date", "time", "datetime", "media_player"]
 run = { command = "bin/irori-ext-esphome" }
+# Bluetooth extensions ask what the proxies named in its settings hear
+# (`docs/specs/protocols.md` §5.7).
+answers = ["switchbot"]
 
 # Finding devices (mDNS) and talking to them (TCP 6053) happens entirely on the local network.
 # ESPHome's native API never leaves the house, which is why it's the first real protocol (D26).

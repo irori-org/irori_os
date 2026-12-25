@@ -441,7 +441,9 @@ mod protocol {
                     host::Op::SetNetworks(networks) => log.networks = networks,
                     host::Op::SetUnmodeled(_)
                     | host::Op::SetActionOpen(_, _)
-                    | host::Op::SuggestLayout(_) => {}
+                    | host::Op::SuggestLayout(_)
+                    | host::Op::Ask(..)
+                    | host::Op::Place(..) => {}
                     host::Op::Load(key, reply) => {
                         let _ = reply.send(Ok(log.stored.get(&key).cloned()));
                     }

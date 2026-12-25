@@ -145,6 +145,9 @@ pub enum Command {
     /// Flows. The extension has to be installed. Also spelled `rules`.
     #[command(alias = "rules")]
     Automations(AutomationsArgs),
+    /// Dashboards: web pages that show and control part of the home
+    /// (docs/specs/dashboards.md).
+    Dashboards(DashboardsArgs),
     /// The assistant, when this build includes it.
     #[cfg(feature = "assist")]
     Assistant(AssistantArgs),
@@ -449,6 +452,8 @@ pub enum ExtensionsCmd {
     /// Install a package from an http(s) URL.
     InstallUrl {
         url: String,
+        /// Say yes to full access to this machine, and to making Irori reachable from the
+        /// internet, if the package asks for them. The warnings are still printed.
         #[arg(long)]
         approve_full_access: bool,
     },
@@ -477,6 +482,18 @@ pub enum ExtensionsCmd {
         action: String,
         #[arg(long)]
         stop: bool,
+    },
+    /// The sensors whose hourly statistics from before Irori an extension (Home Assistant) can
+    /// bring over. With `--import`, keeps those of the sensors named, or of all energy sensors
+    /// with `--import-energy`.
+    History {
+        id: String,
+        /// The sensors to import, comma-separated.
+        #[arg(long, value_delimiter = ',', value_name = "ENTITY")]
+        import: Vec<String>,
+        /// Import every sensor that counts energy.
+        #[arg(long)]
+        import_energy: bool,
     },
     /// What an extension has said. `--follow` keeps printing until Ctrl-C.
     Log {
@@ -554,6 +571,8 @@ pub enum HelperKind {
     Timer,
     /// On during a week's times, given with `--set mon='[["07:00","09:00"]]'`: `schedule.<id>`.
     Schedule,
+    /// Things to buy or to do, ticked off as they are: `todo.<id>`.
+    List,
     /// Several entities as one: `--set kind=light --set members='["light.a","light.b"]'`.
     Group,
     /// Several sensors' readings as one: `--set sources='["sensor.a","sensor.b"]' --set of=mean`.
@@ -570,11 +589,18 @@ pub enum HelperKind {
     Integral,
     /// How fast a reading changes: `--set source=… --set over=…`.
     Derivative,
-    /// A reading's mean, min or max: `--set source=… --set of=mean --set over=…`.
+    /// A reading's mean, min, max, median or change: `--set source=… --set of=mean --set over=…`.
     Statistics,
     /// How long, how often or how much of the time something was a value:
     /// `--set source=… --set is=true --set measure=time`.
     History,
+    /// How damp an outside wall's coldest spot is: `--set indoor_temperature=…
+    /// --set indoor_humidity=… --set outdoor_temperature=… --set calibration_factor=2`.
+    MouldRisk,
+    /// One thermostat for a room's radiator valves, steered by the room's own sensor:
+    /// `--set valves='["climate.valve"]' --set room_temperature=sensor.room
+    /// --set windows='["binary_sensor.window"]' --set heater=switch.boiler`.
+    RoomThermostat,
 }
 
 impl HelperKind {
@@ -592,6 +618,7 @@ impl HelperKind {
             Self::Datetime => "datetimes",
             Self::Timer => "timers",
             Self::Schedule => "schedules",
+            Self::List => "lists",
             Self::Group => "groups",
             Self::Combined => "combined",
             Self::SwitchAs => "switch_as",
@@ -602,6 +629,8 @@ impl HelperKind {
             Self::Derivative => "derivatives",
             Self::Statistics => "statistics",
             Self::History => "history",
+            Self::MouldRisk => "mould_risk",
+            Self::RoomThermostat => "room_thermostats",
         }
     }
 }
@@ -815,6 +844,38 @@ pub enum RecorderCmd {
         #[arg(long)]
         summary_days: Option<u32>,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct DashboardsArgs {
+    #[command(flatten)]
+    pub remote: Remote,
+    #[command(subcommand)]
+    pub cmd: DashboardsCmd,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DashboardsCmd {
+    /// The dashboards you may open.
+    List,
+    /// Save a folder holding dashboard.toml and the page as a dashboard. Each push that
+    /// changes something is kept as a version.
+    Push {
+        dir: PathBuf,
+        /// The dashboard's id. Default: the folder's name.
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Write a dashboard's dashboard.toml and files into a folder.
+    Pull { id: String, dir: PathBuf },
+    /// The kept versions of a dashboard, newest first.
+    Versions { id: String },
+    /// Save an earlier version again as the newest.
+    Restore { id: String, version: u32 },
+    /// Delete a dashboard and its versions.
+    Remove { id: String },
+    /// Print the guide for whoever writes a dashboard, a person or an AI model.
+    Guide,
 }
 
 #[derive(Debug, Args)]

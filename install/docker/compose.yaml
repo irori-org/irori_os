@@ -8,8 +8,8 @@
 # Home Assistant at http://127.0.0.1:8123 with only a token, as a native install beside it does.
 #
 # Irori listens on this machine only (127.0.0.1:8480), like the systemd unit. Open it the first
-# time through an ssh tunnel (`ssh -L 8480:127.0.0.1:8480 you@this-machine`), set up the owner,
-# then open it wider as the guide describes.
+# time through an ssh tunnel (`ssh -L 8480:127.0.0.1:8480 you@this-machine`), set up the owner
+# (the setup code is in `docker compose logs irori`), then open it wider as the guide describes.
 name: irori
 
 services:

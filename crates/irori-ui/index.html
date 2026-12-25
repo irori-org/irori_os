@@ -20,6 +20,20 @@
   <link data-trunk rel="copy-file" href="src/camera_talk_worklet.js">
   <script src="/camera_talk.js" defer></script>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <!-- Added to a phone's home screen, Irori opens full screen like an app. Android reads the
+       manifest; an iPhone also reads the icon and the `web-app` lines. The manifest opens the
+       Devices list, so a full-screen dashboard hides it (dashboards.rs) and opens itself instead. -->
+  <link data-trunk rel="copy-file" href="../irori/assets/manifest.webmanifest">
+  <link data-trunk rel="copy-file" href="../irori/assets/icon-192.png">
+  <link data-trunk rel="copy-file" href="../irori/assets/icon-512.png">
+  <link data-trunk rel="copy-file" href="../irori/assets/apple-touch-icon.png">
+  <link id="manifest" rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Irori">
+  <meta name="theme-color" content="#fffdfb" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#241e1a" media="(prefers-color-scheme: dark)">
   <!-- Motion off, said before anything is drawn: the page sets this itself once it runs
        (src/main.rs, `MOTION_KEY`), but the sign-in card is on screen by then. -->
   <script>
@@ -150,12 +164,38 @@
     html[data-nav="to-list"] { --away: 16px 0; --from: -32px 0; }
     html[data-nav="fade"] { --away: 0 0; --from: 0 0; }
     html[data-nav="tile"] { --away: 0 0; --from: 0 24px; }
+    html[data-nav="create"] { --away: 0 0; --from: 0 0; }
     @keyframes page-away { to { opacity: 0; translate: var(--away); } }
     @keyframes page-arrive { from { opacity: 0; translate: var(--from); } }
     /* A Start tile, clicked, grows into the heading of the page it opens: the tile is `hero`
        for the change (transition.rs), and so is the new page's heading row — the browser grows
        one into the other while the rest of the page rises in behind. */
     html[data-nav="tile"] .page-head { view-transition-name: hero; }
+    /* Create dashboard: the assistant's heading row and chat card stay where they are and turn
+       into the new dashboard's, rather than the page fading out and a chat rising again. Each
+       picture keeps its size, cut to the box as it changes, so the text is never stretched. */
+    html[data-nav="create"] .page-head,
+    html[data-nav="create"] .studio-intro { view-transition-name: create-head; }
+    html[data-nav="create"] .chat-page .chat,
+    html[data-nav="create"] .studio.centered .studio-chat .chat { view-transition-name: create-card; }
+    html[data-nav="create"] .studio.centered .studio-chat { animation: none; }
+    html[data-nav="create"]::view-transition-image-pair(create-head),
+    html[data-nav="create"]::view-transition-image-pair(create-card) { overflow: clip; }
+    html[data-nav="create"]::view-transition-old(create-head),
+    html[data-nav="create"]::view-transition-new(create-head) {
+        height: 100%; object-fit: none; object-position: left center; }
+    html[data-nav="create"]::view-transition-old(create-card),
+    html[data-nav="create"]::view-transition-new(create-card) {
+        height: 100%; object-fit: none; object-position: center top; }
+    /* The heading's words go quickly and the new ones come in after, so the two are never read
+       on top of each other. The card stays solid: the new one, opaque, comes in over the old. */
+    html[data-nav="create"]::view-transition-old(create-head) {
+        animation: page-away var(--dur-fast) var(--ease-out) both; }
+    html[data-nav="create"]::view-transition-new(create-head) {
+        animation: page-arrive var(--dur-expressive) var(--ease-emphasized) var(--dur-fast) both; }
+    html[data-nav="create"]::view-transition-old(create-card) { animation: none; }
+    html[data-nav="create"]::view-transition-new(create-card) {
+        animation: page-arrive var(--dur-base) var(--ease-out) both; }
 
     /* The shell: a sidebar that folds down to icons, and the page beside it. The same on every
        page, so nothing moves when you switch. */
@@ -218,6 +258,11 @@
                      font-size: .95rem; white-space: nowrap; border-left: 2px solid transparent;
                      transition: color var(--dur-fast), background-color var(--dur-fast),
                                  border-color var(--dur-base) var(--ease-out); }
+    /* A dashboard just started: its tab opens up, moving the ones below it down. */
+    .sidebar nav a.arriving { overflow: hidden;
+        animation: tab-arrive var(--dur-expressive) var(--ease-emphasized) both; }
+    @keyframes tab-arrive { from { max-height: 0; padding-block: 0; opacity: 0; }
+                            to { max-height: 3rem; } }
     .sidebar nav a svg, .sidebar nav a img { width: 1.25rem; height: 1.25rem; flex: none; }
     .sidebar nav a:hover { color: var(--fg); background: var(--sunk); }
     .sidebar nav a[aria-current="page"] { color: var(--fg); background: var(--sunk);
@@ -282,7 +327,7 @@
        only the page being read is spelled out (the rest keep their names for screen readers and
        in their titles). With more pages than fit, the row of them scrolls sideways. */
     @media (max-width: 720px) {
-      .shell, .shell.folded { grid-template-columns: 1fr; }
+      .shell, .shell.folded { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
       .sidebar { position: static; height: auto; flex-direction: row; align-items: center;
                  padding: .5rem .75rem; border-right: none; border-bottom: 1px solid var(--line); }
       .sidebar-top { margin: 0; flex: none; }
@@ -426,6 +471,12 @@
     .cell.name-col .description { display: block; overflow: hidden; text-overflow: ellipsis;
                                   color: var(--muted); font-size: .8rem; font-weight: 400; }
     .cell.room { color: var(--muted); }
+    /* What a device is doing, on a phone (devices/glance.rs). */
+    .cell.glance { display: flex; align-items: center; justify-content: flex-end; gap: .6rem;
+                   overflow: visible; color: var(--muted); font-size: .85rem;
+                   font-variant-numeric: tabular-nums; }
+    .glance-words { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; }
+    .cell.glance .why { max-width: 9rem; margin: 0; white-space: normal; }
     .cell.number, .cell.battery { font-variant-numeric: tabular-nums; text-align: right; }
     /* An entity: its row, and the drawer its last 24 hours rolls down in. */
     .entity-block { border-bottom: 1px solid var(--line); }
@@ -789,6 +840,22 @@
     .choices button:focus-visible, button.press:focus-visible, a.press:focus-visible, label.press:focus-within {
         outline: 2px solid var(--ember); outline-offset: 2px; }
     .text-control { width: 12rem; padding: .2rem .5rem; font-size: .85rem; }
+    /* A calendar's reading is a sentence: it goes onto a second line rather than off the row. */
+    .calendar-reading { white-space: normal; overflow-wrap: anywhere; }
+    /* A list's items, under its row's own controls. A long list scrolls by itself. */
+    .todo-drawer { flex: 1 0 100%; order: 4; text-align: left; }
+    .text-control.todo-add { width: 9rem; }
+    .todo-items { list-style: none; margin: .35rem 0; padding: 0; max-height: 22rem;
+                  overflow-y: auto; }
+    .todo-items li { display: flex; align-items: center; justify-content: space-between;
+                     gap: .75rem; padding: .25rem .1rem; border-bottom: 1px solid var(--line); }
+    .todo-items li:last-child { border-bottom: none; }
+    .todo-items label { display: flex; align-items: center; gap: .5rem; min-width: 0;
+                        overflow-wrap: anywhere; cursor: pointer; }
+    .todo-items label span { min-width: 0; }
+    .todo-items input { flex: none; width: 1rem; height: 1rem; accent-color: var(--ember); }
+    .todo-items .press { flex: none; }
+    .todo-items .done label { color: var(--muted); text-decoration: line-through; }
     .cover-buttons { display: inline-flex; flex-wrap: wrap; align-items: center; }
     /* A button that is only there while it makes sense (controls `tuck`): it folds away to
        nothing and what's beside it closes up, rather than a row of buttons that don't apply. */
@@ -1186,6 +1253,8 @@
     .room-card h3 { margin: 0 0 .4rem; font-size: .95rem; font-weight: 500; }
     /* A device's settings and diagnostics, after what it's for. */
     .entity-group { margin: 1.1rem 0 .3rem; font-size: .8rem; font-weight: 500; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+    .entity-fold > summary.entity-group { cursor: pointer; width: fit-content; }
+    .entity-fold > summary.entity-group::marker { color: var(--muted); }
     .room-card ul { margin: 0; padding: 0; list-style: none; font-size: .875rem; }
     .room-card li { padding: .1rem 0; overflow-wrap: anywhere; }
     .room-card a { color: inherit; text-decoration: none; }
@@ -1542,6 +1611,41 @@
     /* A light's sliders take their own line: the chevron stays up by the switch. */
     .entity .light-controls { order: 2; }
     .entity .why { order: 3; }
+    /* What an entity is, from its protocol: a small round "?" beside its name, and a bubble
+       that grows out of it, from the "?" upward, with a little overshoot. */
+    .name-line { display: inline-flex; align-items: center; gap: .3rem; min-width: 0; }
+    .about-wrap { position: relative; display: inline-flex; flex: none; }
+    button.about { width: 1.05rem; height: 1.05rem; padding: 0; border-radius: 50%;
+                   border: 1px solid var(--line); background: none; color: var(--muted);
+                   font: inherit; font-size: .7rem; line-height: 1; cursor: pointer;
+                   transition: color var(--dur-base) var(--ease-out),
+                               border-color var(--dur-base) var(--ease-out),
+                               transform var(--dur-base) var(--ease-out); }
+    button.about:hover, button.about[aria-expanded="true"] { color: var(--ember);
+                   border-color: var(--ember); transform: scale(1.12); }
+    .about-pop { position: absolute; left: -.6rem; bottom: calc(100% + .55rem); z-index: 30;
+                 width: max-content; max-width: min(18rem, 70vw); padding: .55rem .7rem;
+                 background: var(--card); color: var(--fg); border: 1px solid var(--line);
+                 border-radius: .6rem; box-shadow: 0 .6rem 1.6rem rgba(0,0,0,.14);
+                 font-size: .8rem; font-weight: normal; line-height: 1.4; text-align: left;
+                 white-space: normal; pointer-events: none; opacity: 0;
+                 transform-origin: .95rem 100%; transform: translateY(.35rem) scale(.85);
+                 transition: opacity 140ms var(--ease-out),
+                             transform 260ms cubic-bezier(.34, 1.56, .64, 1); }
+    /* Its tail, pointing at the "?". */
+    .about-pop::after { content: ""; position: absolute; left: .78rem; top: 100%;
+                        width: .5rem; height: .5rem; margin-top: -.25rem;
+                        background: var(--card); border: solid var(--line);
+                        border-width: 0 1px 1px 0; transform: rotate(45deg); }
+    .about-wrap:hover .about-pop, .about-pop.open {
+                 opacity: 1; transform: none; pointer-events: auto; }
+    @media (prefers-reduced-motion: reduce) {
+      .about-pop, button.about { transition: opacity 120ms linear; transform: none; }
+    }
+    /* Entities that share a table, drawn as one grid. */
+    .entity-table { margin: .5rem 0 .75rem; }
+    .entity-table h4 { margin: 0 0 .35rem; font-size: .85rem; font-weight: 600; }
+    .entity-table td { font-variant-numeric: tabular-nums; }
 
     /* The drawer the history rolls down in. Rows of a grid from nothing to its content's
        height, so it opens to exactly what's inside, and closes as smoothly as it opens. */
@@ -1696,6 +1800,20 @@
     .about-form label > span { color: var(--muted); font: .7rem var(--mono); letter-spacing: .08em;
                                text-transform: uppercase; }
     .about-form input, .about-form textarea { padding: .45rem .6rem; resize: vertical; }
+    /* A choice list drawn like the fields around it, with its own arrow in place of the browser's. */
+    .about-form select {
+        appearance: none; -webkit-appearance: none; width: 100%; min-width: 0;
+        padding: .45rem 2rem .45rem .6rem; font: inherit; font-size: .9rem; color: var(--fg);
+        background: var(--bg)
+            linear-gradient(45deg, transparent 50%, var(--muted) 50%)
+            right .95rem center / .3rem .3rem no-repeat;
+        background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+                          linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+        background-position: right 1.1rem center, right .8rem center;
+        border: 1px solid var(--line); border-radius: .4rem; cursor: pointer;
+        transition: border-color var(--dur-fast); }
+    .about-form select:hover { border-color: color-mix(in srgb, var(--muted) 60%, var(--line)); }
+    .about-form select:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
 
     /* Found, and waiting for a person: a key to paste, a code to enter. */
     .waiting { border-color: var(--ember); }
@@ -1728,6 +1846,16 @@
         color: var(--card); }
     .inline-form .add.solid:hover { background: #ab4717; border-color: #ab4717; color: var(--card); }
     details.ignored summary { cursor: pointer; font-weight: 500; }
+    /* Devices their extension said were gone, kept until they come back (config.md §3.2). */
+    .gone { margin-top: 1.5rem; }
+    .gone h4 { margin: 0 0 .3rem; font-size: .7rem; font-family: var(--mono); font-weight: 400;
+               letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+    .gone > p { margin: 0 0 .6rem; }
+    .gone-list { display: grid; gap: .4rem; margin: 0; padding: 0; list-style: none; }
+    .gone-list li { display: flex; align-items: center; justify-content: space-between;
+                    gap: .7rem; padding: .6rem .75rem; background: var(--card);
+                    border: 1px dashed var(--line); border-radius: .5rem; }
+    .gone-list li > div { min-width: 0; }
 
     .empty { color: var(--muted); }
     .muted { color: var(--muted); }
@@ -1964,13 +2092,161 @@
     /* The Floorplan: a canvas that takes the whole page, with its controls floating over it.
        Everything drawn is in centimetres of the home; only the transform on each group turns
        those into pixels, so walls, grid and markers can't disagree about where anything is. */
-    main.full { max-width: none; padding: 0; position: relative; display: flex;
+    main.full, main:has(> .studio) { max-width: none; padding: 0; position: relative; display: flex;
                 flex-direction: column; }
     /* An extension's own page (app_frame.rs): the whole of what the sidebar leaves. */
     .app-frame { flex: 1; width: 100%; min-height: 100vh; border: 0; display: block;
                  background: var(--bg); }
     .app-frame.hidden { display: none; }
-    main.full > .card { margin: 2rem auto; max-width: 40rem; }
+    /* A dashboard full-screen (`/d/<id>?kiosk`): nothing of the shell around it, for a wall
+       tablet or a phone's home screen. */
+    html.kiosk .shell, html.kiosk .shell.folded { grid-template-columns: 1fr; }
+    html.kiosk .sidebar { display: none; }
+    html.kiosk .dashboard-frame, html.kiosk .studio { min-height: 100dvh; }
+    /* Above a dashboard: the way back, its name, and the page's own buttons, as on a device's
+       page. Nothing of it in full screen. */
+    .dashboard-head { flex-wrap: wrap; gap: .6rem; margin: 0; padding: 1.1rem 1.5rem .9rem; }
+    .dashboard-head h1 { font-size: 1.25rem; }
+    .dashboard-back { color: var(--muted); font-size: .9rem; text-decoration: none; }
+    a.dashboard-back:hover { color: var(--ember); }
+    .dashboard-draft { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap;
+                       margin: 0 1.5rem .9rem; }
+    .dashboard-draft > span { margin-right: auto; }
+    .dashboard-draft .add { margin-left: 0; }
+    main.full > .banner, main:has(> .studio) > .banner { margin: 0 1.5rem .9rem; }
+    html.kiosk .dashboard-head, html.kiosk .dashboard-draft { display: none; }
+    /* A dashboard and its chat (`DashboardPage`). A dashboard with nothing in it yet has only
+       its chat, where the assistant's page has its own, rising into place. Once something is asked the chat travels to
+       the right, `--shift` being how far it has to go, and the page comes in on the left. */
+    .studio { position: relative; display: flex; flex: 1; min-height: 100vh; min-width: 0; }
+    .studio-stage { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .studio-chat { display: flex; flex-direction: column; gap: .75rem; min-height: 0; }
+    .studio-chat .chat { flex: 1; min-height: 0; }
+    .studio.centered .studio-chat .chat { flex: none; height: min(42rem, calc(100vh - 9rem)); }
+    .studio.centered .studio-intro { min-height: 2.25rem; }
+    /* Started, with nothing in it yet: the heading and the chat sit just where the assistant's
+       page has its heading and chat, in the same column, so Create dashboard moves nothing. */
+    .studio.centered { display: block;
+        padding: 2rem max(1.25rem, calc((100% - 56rem) / 2 + 1.25rem)) 4rem; }
+    .studio.centered .studio-stage { display: none; }
+    .studio.centered .chat-head { display: none; }
+    .studio.centered .studio-chat { width: min(44rem, 100%); gap: 1.25rem;
+        animation: studio-rise var(--dur-expressive, .6s) cubic-bezier(.2, .8, .2, 1) both; }
+    .create-dashboard { display: inline-flex; align-items: center; gap: .45rem; }
+    .create-dashboard svg { width: 1rem; height: 1rem; flex: none; }
+    .studio-intro { display: flex; align-items: center; gap: .6rem; }
+    .studio-tools { display: flex; align-items: center; gap: .5rem; }
+    .studio-tools h1 { margin: 0 auto 0 0; font-size: 1rem; overflow: hidden; text-overflow: ellipsis;
+      white-space: nowrap; }
+    .studio-tools .dashboard-glyph { width: 1.75rem; height: 1.75rem; }
+    .name-editor { display: grid; gap: .7rem; padding: .8rem; border: 1px solid var(--line);
+      border-radius: 12px; background: var(--card); }
+    .name-editor label { display: grid; gap: .3rem; font-size: .85rem; color: var(--muted); }
+    .name-editor input { font: inherit; color: var(--fg); background: var(--sunk);
+      border: 1px solid var(--line); border-radius: 8px; padding: .45rem .6rem; }
+    .name-editor fieldset { border: 0; margin: 0; padding: 0; }
+    .name-editor legend { font-size: .85rem; color: var(--muted); margin-bottom: .3rem; }
+    .glyph-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(2.4rem, 1fr));
+      gap: .35rem; }
+    .glyph-choice { display: grid; place-items: center; height: 2.4rem; border-radius: 8px;
+      border: 1px solid var(--line); background: var(--sunk); color: var(--muted); cursor: pointer; }
+    .glyph-choice svg { width: 1.2rem; height: 1.2rem; }
+    .glyph-choice:hover { color: var(--fg); }
+    .glyph-choice.on { color: var(--ember); border-color: var(--ember); }
+    .name-editor-actions { display: flex; gap: .5rem; }
+    .studio-stage { position: relative; }
+    .studio-ask { position: absolute; right: 1rem; bottom: 1rem; z-index: 2;
+      box-shadow: 0 6px 18px rgba(0,0,0,.25); }
+    .studio-intro h1 { margin: 0; font-size: 1.35rem; margin-right: auto; }
+    .studio-glyph, .dashboard-glyph { display: inline-grid; place-items: center; width: 2rem;
+        height: 2rem; border-radius: .5rem; color: var(--ember);
+        background: color-mix(in srgb, var(--ember) 12%, transparent); }
+    .studio-glyph svg, .dashboard-glyph svg { width: 1.25rem; height: 1.25rem; }
+    .studio.docked .studio-chat { flex: none; width: 26rem; height: 100vh; position: sticky;
+        top: 0; padding: .75rem; border-left: 1px solid var(--line); background: var(--bg);
+        animation: studio-dock .75s cubic-bezier(.2, .8, .2, 1) both; }
+    .studio.docked .studio-chat .chat { box-shadow: none; }
+    .studio.docked .studio-stage {
+        animation: studio-stage-in .8s .12s cubic-bezier(.2, .8, .2, 1) both; }
+    @keyframes studio-rise {
+      from { opacity: 0; transform: translateY(1.5rem) scale(.98); }
+      to { opacity: 1; transform: none; } }
+    @keyframes studio-dock {
+      from { transform: translateX(calc(-1 * var(--shift, -32px))); }
+      to { transform: none; } }
+    @keyframes studio-stage-in {
+      from { opacity: 0; transform: translateX(-2rem) scale(.985); filter: blur(4px); }
+      to { opacity: 1; transform: none; filter: none; } }
+    html[data-motion="off"] .studio-chat, html[data-motion="off"] .studio-stage {
+        animation: none !important; }
+    @media (max-width: 52rem) {
+      .studio.docked { flex-direction: column; }
+      .studio.docked .studio-chat { width: 100%; height: 55vh; position: static;
+          border-left: 0; border-top: 1px solid var(--line); animation: none; }
+      .studio.docked .studio-stage { min-height: 45vh; }
+      /* The frame's own full height would push the chat off the bottom of the screen. */
+      .studio.docked .dashboard-frame { min-height: 45vh; }
+    }
+    /* On a phone the sidebar is a bar above the page. A frame as tall as the screen would then
+       end below it, and hide what a page keeps at its bottom edge: it takes what is left. */
+    @media (max-width: 720px) {
+      .shell:has(.app-frame) { min-height: 100dvh; }
+      main > .app-frame, main > .studio, .studio .app-frame { min-height: 0; }
+    }
+    /* Questions to start a dashboard from. */
+    .chat-start { margin: auto 0; display: grid; gap: 1rem; }
+    .chat-start .chat-empty { margin: 0 1rem; }
+    .chat-examples { list-style: none; margin: 0; padding: 0 .75rem; display: grid; gap: .5rem;
+        grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); }
+    .chat-examples button { width: 100%; height: 100%; display: flex; gap: .55rem;
+        align-items: flex-start; text-align: left; padding: .7rem .85rem; font: inherit;
+        font-size: .85rem; line-height: 1.4; color: var(--fg); background: var(--card);
+        border: 1px solid var(--line); border-radius: .6rem; cursor: pointer;
+        transition: border-color var(--dur-fast, .15s), transform var(--dur-fast, .15s); }
+    .chat-examples button:hover { border-color: var(--ember); transform: translateY(-1px); }
+    .chat-examples .spark { flex: none; width: .95rem; height: .95rem; margin-top: .15rem;
+        color: var(--ember); }
+    /* While the first draft is on its way: panes waiting to be filled. */
+    .dashboard-building { flex: 1; display: grid; gap: 1rem; padding: 1.5rem;
+        grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); align-content: start; }
+    .dashboard-building p { grid-column: 1 / -1; margin: 0; color: var(--muted);
+        font-size: .9rem; }
+    .dashboard-building-pane { height: 9rem; border-radius: .9rem; border: 1px solid var(--line);
+        background: linear-gradient(100deg, var(--card) 30%,
+            color-mix(in srgb, var(--ember) 10%, var(--card)) 50%, var(--card) 70%);
+        background-size: 250% 100%; animation: studio-shimmer 1.6s ease-in-out infinite; }
+    .dashboard-building-pane:nth-child(2) { animation-delay: .2s; }
+    .dashboard-building-pane:nth-child(3) { animation-delay: .4s; }
+    @keyframes studio-shimmer { from { background-position: 100% 0; }
+                                to { background-position: 0 0; } }
+    html[data-motion="off"] .dashboard-building-pane { animation: none; }
+    /* The page as it is being written, changed in place as it grows. */
+    .dashboard-preview { position: relative; flex: 1; min-height: 70vh; }
+    .dashboard-preview iframe { position: absolute; inset: 0; height: 100%; min-height: 0; }
+    .dashboard-preview-badge { position: absolute; top: .75rem; right: .75rem; display: flex;
+        align-items: center; gap: .4rem; padding: .3rem .65rem; border-radius: 999px;
+        font-size: .75rem; color: var(--fg); background: var(--card);
+        border: 1px solid var(--line); box-shadow: 0 .2rem .8rem rgba(28, 23, 20, .15); }
+    .dashboard-preview-badge::before { content: ""; width: .45rem; height: .45rem;
+        border-radius: 50%; background: var(--ember);
+        animation: studio-pulse 1.1s ease-in-out infinite; }
+    @keyframes studio-pulse { 50% { opacity: .3; transform: scale(.7); } }
+    html[data-motion="off"] .dashboard-preview-badge::before { animation: none; }
+    /* The list: cards like the Extensions page's, a little shorter, since a dashboard has
+       less to say. */
+    .dashboard-card { min-height: 11rem; }
+    .dashboard-card .name { color: var(--fg); text-decoration: none; font-weight: 600; }
+    .dashboard-card .name:hover { color: var(--ember); }
+    .dashboard-reach { margin: 0; }
+    .dashboard-card .ext-actions .add { flex: 1 1 auto; margin-left: 0; text-align: center;
+                                        text-decoration: none; }
+    .ext-more h3 { margin: .4rem 0 0; font-size: .9rem; }
+    .dashboard-waiting { margin: 0; color: var(--ember); font-size: .8rem; }
+    .dashboard-versions ul { list-style: none; padding: 0; margin: 0; display: grid; gap: .5rem; }
+    .dashboard-versions li { display: flex; gap: .75rem; align-items: center; }
+    .dashboard-versions li { font-size: .9rem; }
+    .dashboard-versions li > :last-child { margin-left: auto; }
+    main.full > .card, main:has(> .studio) > .card { margin: 2rem auto; max-width: 40rem; }
     .floorplan { position: relative; flex: 1; min-height: 24rem; overflow: hidden;
                  background: var(--bg); }
     .floorplan .canvas { position: absolute; inset: 0; cursor: grab; touch-action: none;
@@ -2131,11 +2407,13 @@
     .floorplan .markers { position: absolute; inset: 0; pointer-events: none; }
     .floorplan .marker { --tone: var(--tone-other);
                          --edge: color-mix(in oklab, var(--tone) 65%, var(--ink));
+                         --marker: 2.5rem;
                          position: absolute; transform: translate(-50%, -50%);
                          transform-origin: 50% 50%;
                          -webkit-touch-callout: none; user-select: none;
                          display: flex; align-items: center; pointer-events: auto;
-                         height: 2.5rem; min-width: 2.5rem; padding: 0; font: inherit;
+                         height: var(--marker); min-width: var(--marker);
+                         width: max-content; padding: 0; font: inherit;
                          font-size: .8rem; font-weight: 500; font-variant-numeric: tabular-nums;
                          color: var(--fg); background: var(--card); cursor: pointer;
                          border: 1px solid color-mix(in oklab, var(--edge) 32%, var(--line));
@@ -2155,7 +2433,7 @@
     .floorplan .marker[data-tone="other"] { --tone: var(--tone-other); }
     /* The glyph: 20px, in the middle of the circle the marker is while it's closed. */
     .floorplan .marker .glyph { position: relative; display: grid; place-items: center;
-                                flex: none; width: calc(2.5rem - 2px); height: 100%;
+                                flex: none; width: calc(var(--marker) - 2px); height: 100%;
                                 color: color-mix(in oklab, var(--edge) 55%, var(--fg));
                                 opacity: .8; }
     .floorplan .marker .glyph .icon { width: 1.25rem; height: 1.25rem; display: block; }
@@ -2206,8 +2484,8 @@
     .floorplan .marker.movable { cursor: move; }
     .floorplan .marker:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
     /* Which way a radar looks: a short arc on the marker's own ring. */
-    .floorplan .marker .facing { position: absolute; top: -1px; left: -1px; width: 2.5rem;
-                                 height: 2.5rem; overflow: visible; pointer-events: none;
+    .floorplan .marker .facing { position: absolute; top: -1px; left: -1px; width: var(--marker);
+                                 height: var(--marker); overflow: visible; pointer-events: none;
                                  display: none; }
     .floorplan .marker.aimed .facing { display: block; }
     .floorplan .marker .facing path { fill: none; stroke: var(--edge); stroke-width: 3.5;
@@ -2228,7 +2506,8 @@
                                       opacity: .9; visibility: visible; }
     /* An aimed radar keeps its glyph on its spot, where its field is drawn from, and opens to
        the right: every other marker opens evenly on both sides. */
-    .floorplan .marker.aimed { transform: translate(-1.25rem, -50%); transform-origin: 1.25rem 50%; }
+    .floorplan .marker.aimed { transform: translate(calc(var(--marker) / -2), -50%);
+                                transform-origin: calc(var(--marker) / 2) 50%; }
     /* A copy, while arranging: a ring of dots says it stands for a device placed elsewhere. */
     .floorplan.editing .marker.copy { border-style: dotted; }
 
@@ -2562,6 +2841,11 @@
     .combo-shown { position: absolute; left: calc(.55rem + 1px); right: 1.9rem; top: 50%;
                    translate: 0 -50%; display: flex; align-items: baseline; gap: .35rem;
                    min-width: 0; pointer-events: none; font-size: .85rem; }
+    /* Where an entity comes from ("Home Assistant"): beside each option, and over the field's
+       right end, on its label's line, once it's picked. */
+    .combo-tag { flex: none; font-size: .7rem; line-height: 1.3; padding: .05rem .45rem;
+      border: 1px solid var(--line); border-radius: 999px; color: var(--muted); white-space: nowrap; }
+    .combo-tag.current { position: absolute; right: 0; bottom: calc(100% + .3rem); pointer-events: none; }
     .combo-option-detail { font-size: .72rem; color: var(--muted); font-family: var(--mono);
                            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .combo-list mark { background: color-mix(in srgb, var(--ember) 25%, transparent);
@@ -2858,8 +3142,27 @@
       .floorplan .toolbar > .glide { display: none; }
       .floorplan .device-picker { top: 4rem; left: 1rem; right: 1rem; width: auto; }
       .floorplan .inspector { width: auto; }
-      .floorplan .plan-side { top: 4rem; right: 1rem; max-height: 45%; }
-      .floorplan .floor-picker { min-width: 0; }
+      /* The floors are a row over the plan, which has no width to spare for a column. */
+      .floorplan .plan-side { top: 4rem; left: 1rem; right: 1rem; max-height: 45%;
+                              pointer-events: none; }
+      .floorplan .plan-side > * { pointer-events: auto; }
+      .floorplan .floor-picker { flex: none; flex-direction: row; align-self: flex-start;
+                                 min-width: 0; max-width: 100%; overflow-x: auto; }
+      .floorplan .floor-picker:has(.add-floor) { flex-wrap: wrap; }
+      .floorplan .floor-picker > .glide { display: none; }
+      .floorplan .floor-picker > button.chosen { background: var(--ember);
+                                                 border-color: var(--ember); }
+      .floorplan .floor-picker button { flex: none; min-width: 0; white-space: nowrap; }
+      .floorplan .floor-picker .add-floor { flex: 1 1 100%; }
+      /* Smaller, so a whole home's devices fit side by side. A little over half as wide as a
+         fingertip, and the plan zooms in for the ones that are closer than that. */
+      .floorplan .marker { --marker: 2rem; }
+      .floorplan .marker .glyph .icon { width: 1.05rem; height: 1.05rem; }
+      /* Along the bottom rather than beside its marker, where most of it would be off the
+         screen. The marker's place is in the panel's own style, so this has to insist. */
+      .floorplan .more { left: 50% !important; top: auto !important; bottom: 1rem;
+                         translate: -50% 0; }
+      .floorplan:has(.more) .plan-foot { visibility: hidden; }
       .floorplan .plan-foot { align-items: flex-start; }
     }
 
@@ -2888,6 +3191,36 @@
     .modal { animation: rise-in var(--dur-layout) var(--ease-emphasized) backwards; }
     @keyframes dim { from { background: rgba(28, 23, 20, 0); } }
     @keyframes rise-in { from { opacity: 0; translate: 0 .75rem; scale: .98; } }
+
+    /* The terminal (terminal.rs). Dark in both themes: it is a window onto the machine, with
+       Irori's ink, paper and ember. */
+    .modal.wide:has(.terminal) { max-width: 56rem; }
+    .terminal-gate { display: flex; flex-direction: column; gap: .75rem; }
+    .terminal-gate label { display: flex; flex-direction: column; gap: .35rem; }
+    .terminal-gate label span { color: var(--muted); font: .65rem var(--mono);
+                                letter-spacing: .08em; }
+    .terminal-gate input { width: 100%; box-sizing: border-box; padding: .5rem .6rem;
+                           font: inherit; color: var(--fg); background: var(--sunk);
+                           border: 1px solid var(--line); border-radius: .4rem; }
+    .terminal { display: flex; flex-direction: column; gap: .6rem; min-width: 0;
+                --term-bg: #1c1714; --term-fg: #f3ede7;
+                --term-0: #3a322d; --term-1: #e0705a; --term-2: #9dbb6c; --term-3: #e8b25c;
+                --term-4: #7fa7d9; --term-5: #c99ac4; --term-6: #7cc0b4; --term-7: #d8d0c8;
+                --term-8: #8a7f76; --term-9: #f08b73; --term-10: #b5d383; --term-11: #f4c675;
+                --term-12: #9cc0ee; --term-13: #deb3d9; --term-14: #97d6ca; --term-15: #faf7f4; }
+    .terminal-screen { position: relative; height: min(56vh, 28rem); overflow: hidden;
+                       padding: 8px 10px; border-radius: .5rem; cursor: text;
+                       background: var(--term-bg); color: var(--term-fg);
+                       border: 1px solid var(--line); font: 13px/1.3 var(--mono); }
+    .terminal-screen:focus-within { border-color: var(--ember); }
+    .terminal-row { height: 1.3em; white-space: pre; overflow: hidden; }
+    .terminal-cursor { background: var(--ember); color: var(--term-fg); }
+    .terminal-ruler { position: absolute; visibility: hidden; white-space: pre; }
+    .terminal-input { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px;
+                      padding: 0; border: 0; opacity: 0; resize: none; }
+    .terminal-link { display: flex; align-items: center; gap: .6rem; min-width: 0; }
+    .terminal-link a { white-space: nowrap; }
+    .terminal-link span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
     /* Asking before something that can't be taken back. */
     .confirm p { margin: 0 0 .6rem; }
@@ -3083,6 +3416,9 @@
                        border-radius: .5rem; }
     .listening-empty p { margin: 0; }
     .listening-empty.closed { padding-block: 1rem; }
+    .missing-hint { display: flex; align-items: center; justify-content: space-between; gap: .8rem;
+      margin-block: .5rem; }
+    .missing-hint p { margin: 0; }
     .listening-ring { position: relative; width: .7rem; height: .7rem; margin-bottom: .4rem;
                       border-radius: 50%; background: var(--ember); }
     .listening-ring::after { content: ""; position: absolute; inset: 0; border-radius: 50%;
@@ -3107,6 +3443,22 @@
     .layout-offer-text { flex: 1 1 16rem; min-width: 0; }
     .layout-offer-text p { margin: 0; }
     .layout-offer-text p + p { margin-top: .25rem; }
+    /* The sensors whose statistics can be imported: under the offer, across its whole width. */
+    .history-offer > .drawer { flex: 1 1 100%; }
+    .history-offer > .drawer:not(.open) { margin-top: -.8rem; }
+    .history-offer-head { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center;
+                          margin: .5rem 0; }
+    .history-offer-head .filter { flex: 1 1 12rem; margin: 0; }
+    .history-offer-list { max-height: 22rem; overflow-y: auto; margin: 0; padding: 0;
+                          list-style: none; border-block: 1px solid var(--line); }
+    .history-offer-list li { display: flex; flex-wrap: wrap; gap: .1rem .8rem;
+                             align-items: center; justify-content: space-between;
+                             padding: .45rem .1rem; }
+    .history-offer-list li + li { border-top: 1px solid var(--line); }
+    .history-offer-list .pick { display: flex; gap: .5rem; align-items: center; min-width: 0; }
+    .history-offer-name { overflow-wrap: anywhere; }
+    .history-offer-foot { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center;
+                          padding: .6rem 0 .1rem; }
 
     /* What's already in the home: the same card, pointing to the device's page. */
     .home-card .device-card-inner:hover { border-color: var(--ember); }
@@ -3351,6 +3703,20 @@
                          background: transparent; border: none; outline: none;
                          field-sizing: content; }
     .composer textarea::placeholder { color: var(--muted); }
+    /* Which connection answers, and how hard: small lists over the box. */
+    .chat-picks { display: flex; flex-wrap: wrap; gap: .4rem; margin: 0 .7rem .4rem; }
+    .chat-picks select {
+        appearance: none; -webkit-appearance: none; max-width: 100%; min-width: 0;
+        padding: .25rem 1.6rem .25rem .7rem; font: inherit; font-size: .78rem; color: var(--muted);
+        background-color: var(--bg); text-overflow: ellipsis;
+        background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+                          linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+        background-position: right .85rem center, right .6rem center;
+        background-size: .25rem .25rem; background-repeat: no-repeat;
+        border: 1px solid var(--line); border-radius: 1rem; cursor: pointer;
+        transition: color var(--dur-fast), border-color var(--dur-fast); }
+    .chat-picks select:hover { color: var(--fg); border-color: var(--ember); }
+    .chat-picks select:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
     /* A file to go with the question: a paperclip beside the box, and the file's name over it
        once one is chosen, which drops in the way anything arriving in the chat does. */
     .composer .attach { display: grid; place-items: center; width: 1.9rem; height: 1.9rem;
@@ -3397,11 +3763,11 @@
     .send.stop { background: var(--fg); color: var(--bg); }
 
     /* The Settings card. It folds like the others, and says beside its name how it is set. */
-    .assistant-card .modes { position: relative; display: grid; grid-template-columns: 1fr 1fr;
+    .assistant-card .modes { position: relative; display: grid; grid-template-columns: repeat(var(--n, 2), 1fr);
                              padding: 4px; margin: .9rem 0 1rem; background: var(--sunk);
                              border: 1px solid var(--line); border-radius: 999px; }
     .assistant-card .modes-thumb { position: absolute; top: 4px; bottom: 4px; left: 4px;
-                                   width: calc((100% - 8px) / 2); border-radius: 999px;
+                                   width: calc((100% - 8px) / var(--n, 2)); border-radius: 999px;
                                    background: var(--card); translate: calc(var(--at) * 100%) 0;
                                    box-shadow: 0 1px 3px rgb(0 0 0 / .14);
                                    transition: translate var(--dur-expressive) var(--ease-spring); }
@@ -3455,6 +3821,16 @@
                                 animation: pop var(--dur-layout) var(--ease-spring) backwards; }
     .assistant-models .needs { font: .75rem var(--mono); }
     .assistant-models .needs.tight { color: var(--warn); }
+    /* The connections a chat can use: one row each, the default marked. */
+    /* The tabs and what each sets up, in one box: everything after it is for every
+       connection, so it stands apart, with room between its sections. */
+    .assistant-setup { display: grid; gap: .9rem; padding: .9rem; border: 1px solid var(--line);
+                       border-radius: .8rem; background: color-mix(in srgb, var(--sunk) 45%, transparent); }
+    .assistant-setup > .label, .assistant-connections .label {
+        color: var(--muted); font: .7rem var(--mono); letter-spacing: .08em;
+        text-transform: uppercase; }
+    .assistant-connections { margin-top: 1.75rem; }
+    .assistant-models li .quiet-button { flex: none; }
     .assistant-memory { display: grid; gap: .3rem; font: .75rem var(--mono); color: var(--muted); }
     .assistant-memory .bar { height: .3rem; overflow: hidden; background: var(--sunk);
                              border-radius: 999px; }
@@ -3484,7 +3860,7 @@
     .chat-context.high .bar span { background: var(--warn); }
     .assistant-context { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
     .assistant-context input { width: 8rem; padding: .45rem .6rem; font-family: var(--mono); }
-    .assistant-instructions { margin-top: 1.1rem; padding-top: 1rem;
+    .assistant-instructions { margin-top: 1.75rem; padding-top: 1.5rem;
                               border-top: 1px solid var(--line); }
     .assistant-instructions textarea { width: 100%; min-height: 5.5rem; font: inherit;
                                        font-size: .9rem; line-height: 1.45; }
@@ -4037,6 +4413,85 @@
     @media (max-width: 40rem) {
       .nm-find { width: 100%; }
       .nm-name.small { display: none; }
+    }
+
+    /* A phone's own rules, for every page. Last, so they win over what they change; what belongs
+       to one page's layout is beside that page's rules.
+
+       A finger needs about 44 pixels. A button grows to that, and one that is drawn small on
+       purpose (a switch, a pencil beside a name) keeps its size and takes presses around it. */
+    @media (max-width: 720px) {
+      button:not(.toggle, .marker, .icon-button, .about, .swatch), summary, select,
+      a.quiet-button, a.press, label.press, .add, .danger-button, .sidebar nav a,
+      .sidebar .settings-link, .sidebar a.mark { min-width: 2.75rem; min-height: 2.75rem; }
+      a.quiet-button, a.add { display: inline-flex; align-items: center; justify-content: center; }
+      .sidebar nav a, .sidebar .settings-link, .unroll { justify-content: center; }
+      /* What the bar's links grew by, taken from the space around them. */
+      .sidebar { padding-inline: .25rem; gap: 0; }
+      .sidebar nav, .sidebar-bottom { gap: 0; }
+      /* With more pages than fit, the one being read stays in sight. */
+      .sidebar nav a[aria-current="page"] { position: sticky; left: 0; right: 0; z-index: 2; }
+      .icon-button { min-width: 2.75rem; min-height: 2.75rem; }
+      .toggle, .icon-button.pencil, button.about { position: relative; }
+      .icon-button.pencil { min-width: 0; min-height: 0; }
+      .toggle::after, .icon-button.pencil::after, button.about::after { content: "";
+          position: absolute; left: 50%; top: 50%; width: 2.75rem; height: 2.75rem;
+          min-width: 100%; translate: -50% -50%; }
+
+      /* An iPhone zooms the page into a box whose letters are smaller than this. */
+      input:not([type="range"], [type="checkbox"], [type="radio"], [type="color"]), select,
+      textarea, .plan-code pre { font-size: 16px !important; }
+      input:not([type="range"], [type="checkbox"], [type="radio"], [type="color"]) {
+          min-height: 2.75rem; }
+      h1 input:not([type="range"]) { font-size: inherit !important; }
+      /* While a name is typed, what can be done to the page goes under it. */
+      .page-head:has(h1 .editing) { flex-wrap: wrap; }
+
+      /* A device's row: its name with its room under it, what it is doing, and its switch. The
+         whole row leads to the device's page. */
+      .device-list .grouped-inner { min-width: 0; }
+      .device-list .line.columns, .device-line > :is(.make, .model, .battery, .number) {
+          display: none; }
+      .device-line { position: relative; grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+                     column-gap: .75rem; min-height: 3.5rem; padding: .4rem .8rem; }
+      .device-line > .icon-col { grid-row: 1 / span 2; }
+      .device-line > .name-col { grid-column: 2; }
+      .device-line > .room { grid-column: 2; grid-row: 2; font-size: .8rem; }
+      .device-line > .glance { grid-column: 3; grid-row: 1 / span 2; }
+      .device-line:not(:has(> .room)) > .name-col { grid-row: 1 / span 2; }
+      .device-line .name-col a::after { content: ""; position: absolute; inset: 0; }
+      .device-line .toggle { z-index: 1; }
+
+      /* The assistant's chat ends above the bottom of the screen, as tall as that is with the
+         browser's own bars showing. */
+      .chat-page, .studio.centered .studio-chat .chat { height: calc(100dvh - 10rem); }
+
+      input[type="range"], .volume-group { height: 2.75rem; }
+      .chip-device { padding-block: 0; }
+      .chip-device .row-link { display: inline-flex; align-items: center;
+                               min-width: 2.75rem; min-height: 2.75rem; }
+      .modal-close { flex: none; }
+      .setting > .toggle { margin-block: .5rem; }
+      /* A list's item is ticked by its words too. */
+      .todo-items label { flex: 1; min-height: 2.75rem; }
+
+      /* Editing a plan: every button of the bar fits in it, Save included, without the title;
+         and the tools stand above what is along the bottom, where two fingers zoom instead of
+         buttons. */
+      .floorplan.editing .plan-head h1, .floorplan.editing .plan-foot .zoom { display: none; }
+      .floorplan.editing .plan-actions { flex: 1; justify-content: space-between; gap: .25rem; }
+      .floorplan.editing .plan-actions button:not(.step) { margin: 0; padding-inline: .5rem; }
+      .floorplan.editing .toolbar { bottom: 10rem; padding: .3rem 0; gap: 0; }
+      .floorplan .toolbar button { flex: 1; min-width: 0; }
+      /* The devices to place: between the floors and the tools. */
+      .floorplan .device-picker { top: 8rem; bottom: 14rem; max-height: none; }
+
+      /* A device's page: what it does before what it is. */
+      main:has(> .device-info) { display: flex; flex-direction: column; }
+      main > .device-info { order: 1; }
+      /* A name too long to share the line with its control keeps it, and the control goes under. */
+      .entity { padding-inline: 0; column-gap: .6rem; }
+      .entity > .names { flex: 1 1 7rem; }
     }
   </style>
 </head>

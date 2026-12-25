@@ -1,6 +1,8 @@
 //! What a run leaves behind (`docs/specs/flows.md` §6): its record, step by step, and the
 //! near-misses of firings that didn't become runs.
 
+use std::collections::BTreeMap;
+
 use irori_types::{Availability, ContextId, EntityId, ObjectId, RuleId, Timestamp, UserId};
 use serde::{Deserialize, Serialize};
 
@@ -60,8 +62,12 @@ pub enum AbortReason {
     Cancelled,
     Shutdown,
     /// Irori or the extension stopped without the chance to say so (a crash, a kill, the power
-    /// going): found still in progress at the next start (issue #93).
+    /// going), or the run couldn't go on when Irori came back: found still in progress at the
+    /// next start (issue #93). Its record says why.
     Interrupted,
+    /// What the run waited for fell due while Irori was stopped, longer ago than a resumed run
+    /// may still act (`docs/specs/flows.md` §6.1).
+    Overdue,
 }
 
 /// Where a path ended: the node, and the port it left by (none for a `stop`, or a path that
@@ -98,6 +104,9 @@ pub struct Step {
     /// For a call: what was asked and what it answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<CallDetail>,
+    /// For a `run` step: the runs of the flow it called, one per round, as far as each got.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub called: Vec<RunRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -142,6 +151,25 @@ pub struct RunRecord {
     /// Said when a dry run had to assume something, e.g. that nothing changed during a wait.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assumptions: Vec<String>,
+    /// For a run of a callable flow: the inputs it was given, defaults filled in.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, serde_json::Value>,
+    /// For a run started by a `run` step that repeats: which round it is, from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
+}
+
+impl RunRecord {
+    /// Every record in it: itself, then the runs its steps called, depth first.
+    pub fn nested(&self) -> Vec<&RunRecord> {
+        let mut out = vec![self];
+        for step in &self.steps {
+            for called in &step.called {
+                out.extend(called.nested());
+            }
+        }
+        out
+    }
 }
 
 /// Why a firing didn't become a run, or a trigger couldn't fire.

@@ -71,6 +71,8 @@ async fn world(settings: Settings) -> World {
                 | host::Op::SuggestLayout(_)
                 | host::Op::SetNetworks(_)
                 | host::Op::SetActionOpen(_, _)
+                | host::Op::Ask(..)
+                | host::Op::Place(..)
                 | host::Op::SetAvailableActions(_) => {}
                 host::Op::Load(_, reply) => {
                     let _ = reply.send(Ok(None));
@@ -476,7 +478,7 @@ async fn an_unreachable_known_host_is_counted_without_naming_it() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    assert_eq!(message, "1 Cast device can't be reached");
+    assert_eq!(message, "1 Cast device cannot be reached");
     assert!(!message.contains("10.0.0.9"));
     world.shutdown().await;
 }

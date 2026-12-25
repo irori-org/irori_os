@@ -113,6 +113,18 @@ pub enum FromExt {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// The answer to `past_history` (`docs/specs/protocols.md` §5.7): the changes, or the hours
+    /// when hours were asked for, oldest first; or why there's none. Empty lists when the
+    /// system kept nothing for that stretch.
+    PastHistoryResult {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changes: Vec<crate::PastChange>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hours: Vec<crate::PastHour>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// A live stream's init segment (`docs/specs/protocols.md` §5.3), base64.
     LiveInit {
         stream: u64,
@@ -286,6 +298,18 @@ pub enum ToExt {
         id: u64,
         unique_id: UniqueId,
     },
+    /// A page or an engine wants an entity's history from before Irori recorded it, from
+    /// `since` up to (not including) `until`: its changes, or with `hourly` its hourly
+    /// summaries. Only sent to a protocol whose manifest says `history`
+    /// (`docs/specs/protocols.md` §5.7). Answered with `past_history_result`.
+    PastHistory {
+        id: u64,
+        unique_id: UniqueId,
+        since: Timestamp,
+        until: Timestamp,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hourly: bool,
+    },
     /// A page wants to watch one of its cameras live. Answered with `live_init`, then
     /// `live_fragment`s, until `live_end` or `live_stop`.
     LiveStart {
@@ -364,6 +388,15 @@ pub fn schemas() -> Vec<irori_types::SchemaDoc> {
     ]
 }
 
+fn past_refused(id: u64, error: String) -> FromExt {
+    FromExt::PastHistoryResult {
+        id,
+        changes: Vec::new(),
+        hours: Vec::new(),
+        error: Some(error),
+    }
+}
+
 /// A picture on the wire: its type, and its bytes as base64.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WirePicture {
@@ -388,7 +421,7 @@ impl TryFrom<WirePicture> for Picture {
         use base64::Engine;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(wire.data.as_bytes())
-            .map_err(|e| format!("the picture isn't base64: {e}"))?;
+            .map_err(|e| format!("the picture is not base64: {e}"))?;
         Ok(Self {
             content_type: wire.content_type,
             bytes,
@@ -444,7 +477,7 @@ pub async fn serve<I: Protocol>() -> Result<(), ProtocolError> {
         .name("protocol-stdout".into())
         .spawn(move || write_stdout(out_rx, live_rx, &writer_runtime))
         .map_err(|e| {
-            ProtocolError::new(format!("couldn't start the protocol stdout thread: {e}"))
+            ProtocolError::new(format!("could not start the protocol stdout thread: {e}"))
         })?;
 
     let (ctx, host_end) = host::connect();
@@ -463,7 +496,7 @@ pub async fn serve<I: Protocol>() -> Result<(), ProtocolError> {
         .name("protocol-stdin".into())
         .spawn(move || read_stdin(hello_tx, pending_in, calls, actions, stop, out_in, runtime))
         .map_err(|e| {
-            ProtocolError::new(format!("couldn't start the protocol stdin thread: {e}"))
+            ProtocolError::new(format!("could not start the protocol stdin thread: {e}"))
         })?;
 
     let hello = tokio::task::spawn_blocking(move || hello_rx.recv())
@@ -704,7 +737,7 @@ fn queue_action(
                 out,
                 &FromExt::ActionResult {
                     id,
-                    error: Some("the extension is busy and can't take this action yet".into()),
+                    error: Some("the extension is busy and cannot take this action yet".into()),
                 },
             );
             true
@@ -764,7 +797,7 @@ fn handle_host_line(
                             id,
                             error: Some(WireServiceError {
                                 code: "unavailable".into(),
-                                message: "the extension is busy and can't take this call yet"
+                                message: "the extension is busy and cannot take this call yet"
                                     .into(),
                             }),
                         },
@@ -824,7 +857,7 @@ fn handle_host_line(
                     &FromExt::PictureResult {
                         id,
                         picture: None,
-                        error: Some("the extension is busy and can't take this yet".into()),
+                        error: Some("the extension is busy and cannot take this yet".into()),
                     },
                 ),
             }
@@ -865,6 +898,43 @@ fn handle_host_line(
                 ),
             }
         }
+        ToExt::PastHistory {
+            id,
+            unique_id,
+            since,
+            until,
+            hourly,
+        } => {
+            let (incoming, result) = host::incoming_history(crate::PastAsk {
+                unique_id,
+                since,
+                until,
+                hourly,
+            });
+            match actions.try_send(incoming) {
+                Ok(()) => {
+                    let out = out.clone();
+                    runtime.spawn(async move {
+                        let message = match result.await {
+                            Ok(Ok(past)) => FromExt::PastHistoryResult {
+                                id,
+                                changes: past.changes,
+                                hours: past.hours,
+                                error: None,
+                            },
+                            Ok(Err(error)) => past_refused(id, error),
+                            Err(_) => past_refused(id, "the protocol dropped the request".into()),
+                        };
+                        enqueue_json(&out, &message);
+                    });
+                }
+                Err(TrySendError::Closed(_)) => return ReadControl::Stop,
+                Err(TrySendError::Full(_)) => enqueue_json(
+                    out,
+                    &past_refused(id, "the extension is busy and cannot take this yet".into()),
+                ),
+            }
+        }
         ToExt::LiveStart {
             stream,
             unique_id,
@@ -879,7 +949,7 @@ fn handle_host_line(
                     out,
                     &FromExt::LiveEnd {
                         stream,
-                        error: Some("the extension is busy and can't take this yet".into()),
+                        error: Some("the extension is busy and cannot take this yet".into()),
                     },
                 ),
             }
@@ -894,7 +964,7 @@ fn handle_host_line(
                     out,
                     &FromExt::TalkEnd {
                         stream,
-                        error: Some("the extension is busy and can't take this yet".into()),
+                        error: Some("the extension is busy and cannot take this yet".into()),
                     },
                 ),
             }
@@ -913,10 +983,10 @@ fn handle_host_line(
         // Engine traffic is read by `engine::run`, not by a protocol extension's `serve`.
         // A line that arrives here is consumed so the reader stays up; the same messages
         // were ignored by the reader this replaced.
-        ToExt::Hello { .. }
-        | ToExt::Answer { .. }
-        | ToExt::StateChanged { .. }
-        | ToExt::RegistryChanged { .. } => {}
+        // The answer to a question this protocol asked another extension (`ask_extension`), or
+        // to where the home is (`get_registry`).
+        ToExt::Answer { id, value, error } => pending.complete_answer(id, value, error),
+        ToExt::Hello { .. } | ToExt::StateChanged { .. } | ToExt::RegistryChanged { .. } => {}
         // Another extension asking this protocol something its manifest says it answers.
         ToExt::AppRequest {
             id,
@@ -944,7 +1014,7 @@ fn handle_host_line(
                     &FromExt::AppAnswer {
                         id,
                         value: None,
-                        error: Some("the extension is busy and can't take this yet".into()),
+                        error: Some("the extension is busy and cannot take this yet".into()),
                     },
                 ),
             }
@@ -976,12 +1046,18 @@ fn enqueue_json(tx: &mpsc::Sender<String>, value: &impl Serialize) {
 }
 
 type LoadReply = oneshot::Sender<Result<Option<serde_json::Value>, Rejected>>;
+type AskReply = oneshot::Sender<Result<serde_json::Value, String>>;
+type PlaceReply = oneshot::Sender<Result<irori_types::HomeSettings, Rejected>>;
 
 #[derive(Default)]
 struct Pending {
     next_id: AtomicU64,
     replies: Mutex<HashMap<u64, Reply>>,
     loads: Mutex<HashMap<u64, LoadReply>>,
+    /// Questions to other extensions, waiting for the core's `answer`.
+    asks: Mutex<HashMap<u64, AskReply>>,
+    /// Questions about where the home is, waiting for the core's `answer`.
+    places: Mutex<HashMap<u64, PlaceReply>>,
     /// Each live stream's forwarder, by the host's stream number, so `live_stop` can end it.
     live: Arc<Mutex<HashMap<u64, tokio::task::AbortHandle>>>,
     /// Where live video lines go: their own queue (see `serve`). Unset in tests, which read
@@ -1193,6 +1269,29 @@ impl Pending {
                     .insert(id, reply);
                 Some(FromExt::Store { id, key, value })
             }
+            Op::Ask(extension, method, params, reply) => {
+                let mut asks = self
+                    .asks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // An asker that gave up (timed out) leaves its entry; drop those here so a core
+                // that never answers can't grow this without bound.
+                asks.retain(|_, reply| !reply.is_closed());
+                asks.insert(id, reply);
+                Some(FromExt::AskExtension {
+                    id,
+                    extension,
+                    method,
+                    params,
+                })
+            }
+            Op::Place(reply) => {
+                self.places
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(id, reply);
+                Some(FromExt::GetRegistry { id })
+            }
         }
     }
 
@@ -1211,6 +1310,39 @@ impl Pending {
         }
     }
 
+    /// An `answer` from the core: to a question about where the home is, or to one put to
+    /// another extension. Both are numbered from the same count.
+    fn complete_answer(&self, id: u64, value: Option<serde_json::Value>, error: Option<String>) {
+        let place = self
+            .places
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
+        match place {
+            Some(reply) => {
+                let _ = reply.send(match error {
+                    None => place_in(value.unwrap_or_default()),
+                    Some(error) => Err(Rejected(error)),
+                });
+            }
+            None => self.complete_ask(id, value, error),
+        }
+    }
+
+    fn complete_ask(&self, id: u64, value: Option<serde_json::Value>, error: Option<String>) {
+        if let Some(reply) = self
+            .asks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id)
+        {
+            let _ = reply.send(match error {
+                None => Ok(value.unwrap_or(serde_json::Value::Null)),
+                Some(error) => Err(error),
+            });
+        }
+    }
+
     fn complete_load(&self, id: u64, value: Option<serde_json::Value>, error: Option<String>) {
         if let Some(reply) = self
             .loads
@@ -1225,6 +1357,31 @@ impl Pending {
             let _ = reply.send(result);
         }
     }
+}
+
+/// The home's place in a `get_registry` answer. The answer left `place` out if nothing is set.
+/// An error never quotes a value: coordinates are somebody's address.
+fn place_in(mut registry: serde_json::Value) -> Result<irori_types::HomeSettings, Rejected> {
+    let unreadable = || Rejected("the core sent a home location that cannot be read".into());
+    let place = match registry.get_mut("place").map(serde_json::Value::take) {
+        None | Some(serde_json::Value::Null) => return Ok(irori_types::HomeSettings::default()),
+        Some(place) => {
+            serde_json::from_value::<crate::engine::Place>(place).map_err(|_| unreadable())?
+        }
+    };
+    Ok(irori_types::HomeSettings {
+        time_zone: place
+            .time_zone
+            .map(irori_types::TimeZoneName::try_from)
+            .transpose()
+            .map_err(|_| unreadable())?,
+        location: place
+            .latitude
+            .zip(place.longitude)
+            .map(|(latitude, longitude)| irori_types::Location::new(latitude, longitude, None))
+            .transpose()
+            .map_err(|_| unreadable())?,
+    })
 }
 
 /// The longest line either side reads off the pipe, in bytes, not counting the newline that ends
@@ -1400,12 +1557,12 @@ pub fn spawn(
     // found it fine. Canonicalizing first makes the two independent.
     let command = command
         .canonicalize()
-        .map_err(|e| format!("couldn't resolve {}: {e}", command.display()))?;
+        .map_err(|e| format!("could not resolve {}: {e}", command.display()))?;
     // Absolute, because the child's own working directory is `package_dir`: a relative path here
     // would mean somewhere inside the very directory this exists to stay out of.
     let state_dir = std::path::absolute(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
     create_private_dir(&state_dir)
-        .map_err(|e| format!("couldn't create {}: {e}", state_dir.display()))?;
+        .map_err(|e| format!("could not create {}: {e}", state_dir.display()))?;
     let mut child_command = Command::new(&command);
     child_command
         .current_dir(package_dir)
@@ -1424,7 +1581,7 @@ pub fn spawn(
     #[cfg(unix)]
     child_command.process_group(0);
     let mut child = spawn_child(&mut child_command)
-        .map_err(|e| format!("couldn't start {}: {e}", command.display()))?;
+        .map_err(|e| format!("could not start {}: {e}", command.display()))?;
     let stdin = child
         .stdin
         .take()
@@ -1830,7 +1987,7 @@ mod tests {
         assert_eq!(
             control,
             ReadControl::Continue,
-            "a ping doesn't end the reader"
+            "a ping does not end the reader"
         );
         let line = out_rx.recv().await.expect("an answer");
         assert_eq!(line, "{\"type\":\"pong\"}\n");
@@ -1894,7 +2051,133 @@ mod tests {
         );
         assert_eq!(control, ReadControl::Continue);
         let busy = out_rx.try_recv().expect("a full queue answers immediately");
-        assert!(busy.contains("can't take this action yet"));
+        assert!(busy.contains("cannot take this action yet"));
+    }
+
+    /// A protocol asking another extension: the question goes out as `ask_extension`, and the
+    /// core's `answer` with the same id comes back to it, value or error.
+    #[tokio::test]
+    async fn a_protocol_asks_another_extension_and_gets_the_answer() {
+        let pending = Pending::default();
+        let (reply, answer) = oneshot::channel();
+        let asked = irori_types::ExtensionId::try_from("esphome").expect("valid");
+        let line = pending
+            .encode_op(Op::Ask(
+                asked,
+                "bluetooth.adverts".into(),
+                serde_json::json!({ "since": 0 }),
+                reply,
+            ))
+            .expect("goes out");
+        let FromExt::AskExtension {
+            id,
+            extension,
+            method,
+            params,
+        } = line
+        else {
+            panic!("an ask_extension: {line:?}");
+        };
+        assert_eq!(
+            (extension.as_str(), method.as_str()),
+            ("esphome", "bluetooth.adverts")
+        );
+        assert_eq!(params, serde_json::json!({ "since": 0 }));
+
+        let (calls, _calls_rx) = tokio::sync::mpsc::channel(1);
+        let (actions, _actions_rx) = tokio::sync::mpsc::channel(1);
+        let (out_tx, _out_rx) = mpsc::channel(STDOUT_QUEUE);
+        let runtime = tokio::runtime::Handle::current();
+        let control = handle_host_line(
+            &format!(r#"{{"type":"answer","id":{id},"value":{{"cursor":3}}}}"#),
+            &pending,
+            &calls,
+            &actions,
+            &out_tx,
+            &runtime,
+        );
+        assert_eq!(control, ReadControl::Continue);
+        assert_eq!(
+            answer.await.expect("answered"),
+            Ok(serde_json::json!({ "cursor": 3 }))
+        );
+
+        let (reply, answer) = oneshot::channel();
+        let Some(FromExt::AskExtension { id, .. }) = pending.encode_op(Op::Ask(
+            irori_types::ExtensionId::try_from("esphome").expect("valid"),
+            "m".into(),
+            serde_json::Value::Null,
+            reply,
+        )) else {
+            panic!("an ask_extension");
+        };
+        handle_host_line(
+            &format!(r#"{{"type":"answer","id":{id},"error":"`esphome` isn't running"}}"#),
+            &pending,
+            &calls,
+            &actions,
+            &out_tx,
+            &runtime,
+        );
+        assert_eq!(
+            answer.await.expect("answered"),
+            Err("`esphome` isn't running".to_owned())
+        );
+    }
+
+    /// A protocol asking where the home is: it goes out as `get_registry`, and only the place is
+    /// read from the answer. A core with nothing set leaves the place out; one that refuses
+    /// says why.
+    #[tokio::test]
+    async fn a_protocol_asks_where_the_home_is() {
+        let pending = Pending::default();
+        let (calls, _calls_rx) = tokio::sync::mpsc::channel(1);
+        let (actions, _actions_rx) = tokio::sync::mpsc::channel(1);
+        let (out_tx, _out_rx) = mpsc::channel(STDOUT_QUEUE);
+        let runtime = tokio::runtime::Handle::current();
+        let ask = async |answered: serde_json::Value| {
+            let (reply, answer) = oneshot::channel();
+            let Some(FromExt::GetRegistry { id }) = pending.encode_op(Op::Place(reply)) else {
+                panic!("a get_registry");
+            };
+            let mut line = serde_json::json!({ "type": "answer", "id": id });
+            line.as_object_mut()
+                .expect("an object")
+                .extend(answered.as_object().expect("an object").clone());
+            let control = handle_host_line(
+                &line.to_string(),
+                &pending,
+                &calls,
+                &actions,
+                &out_tx,
+                &runtime,
+            );
+            assert_eq!(control, ReadControl::Continue);
+            answer.await.expect("answered")
+        };
+
+        let home = ask(serde_json::json!({ "value": {
+            "entities": [{ "of a kind": "this extension has never heard of" }],
+            "place": { "time_zone": "Europe/Oslo", "latitude": 60.1, "longitude": 9.58 }
+        }}))
+        .await
+        .expect("a place");
+        assert_eq!(home.time_zone.expect("a zone").as_str(), "Europe/Oslo");
+        let at = home.location.expect("a location");
+        assert_eq!((at.latitude, at.longitude), (60.1, 9.58));
+
+        let unset = ask(serde_json::json!({ "value": { "entities": [], "place": null } })).await;
+        assert_eq!(unset, Ok(irori_types::HomeSettings::default()));
+
+        let refused = ask(serde_json::json!({ "error": "not yours" })).await;
+        assert_eq!(refused, Err(Rejected("not yours".into())));
+
+        let bad = ask(serde_json::json!({ "value": {
+            "place": { "latitude": 123.456, "longitude": 9.58 }
+        }}))
+        .await
+        .expect_err("out of range");
+        assert!(!bad.0.contains("123"), "{bad}");
     }
 
     /// A page watching a camera: the request reaches the protocol as one, its video comes back

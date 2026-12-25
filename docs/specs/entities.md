@@ -39,7 +39,7 @@ Two halves, deliberately kept apart:
 | What | What exists and what it can do | What it's doing right now |
 | Types | `Floor`, `Area`, `Device`, `Entity` | `EntityState` |
 | Changes | Rarely: pairing a device, renaming, moving rooms | Constantly: every sensor report |
-| Stored | In the core's memory; names, rooms and other edits are TOML in the config dir | In memory; history in the recorder |
+| Stored | In the core's memory, and what each protocol last said kept in `irori.db` for the next start (§4.6); names, rooms and other edits are TOML in the config dir | In memory; history in the recorder |
 
 Splitting them keeps every state update small, and lets rules be checked against the
 registry ("does this light support color temperature?") without looking at live values.
@@ -77,7 +77,8 @@ writing.
 
 The registry is built in the core's memory from two sources: what the protocol extensions report
 (id, maker, model, entities) and what a person has set in the config dir (name, description,
-room). Only the second is kept in files; see the diagram in [config.md](config.md) §3.
+room). Only the second is kept in files; see the diagram in [config.md](config.md) §3. What the
+protocols said is kept too, so the home is back as soon as Irori starts again (§4.6).
 
 ### 4.1 Floor
 
@@ -108,6 +109,7 @@ A physical or virtual thing a protocol talks to. It has one or more entities.
 | `unique_id` | `UniqueId` | yes | Unique within `protocol` |
 | `name` | `Name` | yes | Its one name: a person's, else what the protocol reports. Never two side by side |
 | `description` | `Description` | no | What it's for, in a person's words |
+| `table` | `{title, row, column}`, each 1–60 characters | no | Its place in a table of its device's entities: pages draw the entities that share a title as one grid, rows and columns in the order the entities come. Set by the protocol; entity format 30 |
 | `manufacturer`, `model`, `sw_version`, `hw_version`, `serial_number` | string | no | As reported; informational only |
 | `area_id` | `AreaId` | no | |
 | `suggested_area` | `Name` | no | The room the device says it's in; used only while no one has placed it ([config.md](config.md) §5) |
@@ -132,7 +134,8 @@ motion sensor are three entities.
 | `device_id` | `DeviceId` | no | Entities without a device are allowed (e.g. a computed value) |
 | `area_id` | `AreaId` | no | **Overrides** the device's area. Effective area = `entity.area_id` ?? `device.area_id` |
 | `capabilities` | object tagged by `kind` | yes | What it can do; see below |
-| `entity_category` | `config` \| `diagnostic` | no | One of the device's settings (a motion sensor's timeout) or diagnostics (its signal strength) rather than what it's for. Pages list these after the device's other entities. Home Assistant's names; set by the protocol |
+| `entity_category` | `config` \| `diagnostic` | no | One of the device's settings (a motion sensor's timeout) or diagnostics (its signal strength) rather than what it's for. Decides the entity's group on its device's page (below). Home Assistant's names; set by the protocol |
+| `description` | string, 1–300 characters | no | What it is or does, in a sentence or two: what a setting changes, or how a reading is counted. Pages show it beside the name. Set by the protocol; entity format 30 |
 
 **Kinds:** `light`, `switch`, `sensor`, `binary_sensor`, `number`, `select`, `text`, `button`,
 `event`, `cover`, `lock`, `fan`, `valve`, `siren`, `climate`, `water_heater`, `humidifier`,
@@ -145,6 +148,26 @@ a remote control, the weather, a calendar and a to-do list. Home Assistant's voi
 not something in the home, and has no kind. Adding a kind is an
 additive change: a file in `crates/irori-types/src/kinds/` with its capabilities, state, service
 data and checks, and a new tag in `Capabilities`, `State` and `Service`.
+A new kind also needs its place in `EntityKind::takes_commands`: it doesn't build until it has one,
+and a test fails if that place doesn't match whether the kind has a service.
+
+**Groups on a device's page.** A device's page lists its entities in four groups, in this order,
+each under its heading and only when it has something in it:
+
+| Group | Which entities |
+|---|---|
+| Controls | No `entity_category`, and a kind that takes commands: `light`, `switch`, `number`, `select`, `text`, `button`, `cover`, `lock`, `fan`, `valve`, `siren`, `climate`, `water_heater`, `humidifier`, `media_player`, `update`, `alarm_control_panel`, `date`, `time`, `datetime`, `vacuum`, `lawn_mower`, `scene`, `timer`, `notify`, `remote`, `todo`, `camera` |
+| Sensors | No `entity_category`, and a kind that is only read: `sensor`, `binary_sensor`, `event`, `device_tracker`, `schedule`, `image`, `weather`, `calendar` |
+| Settings | `entity_category` is `config`, whatever the kind |
+| Diagnostics | `entity_category` is `diagnostic`, whatever the kind. Folded by default, with its count, unless it's the page's only group |
+
+The rule is `EntityGroup::of` in `irori-types`; a protocol sends nothing new for it. Within a
+group, the device's own entity (the one named after the device) comes first, then the rest by
+name. Entities that share a `table` are drawn as one grid in the group of the first of them, so
+a table is never split. When the page has only Controls or only Sensors, the group's heading is
+left out. Cameras and images keep a card of their own above the groups, whatever group their kind is in. Home Assistant has the
+same groups under its own names (Configuration, Diagnostic) and three more of its own (Notifications,
+Events, Assist): here a `notify` is a control and an `event` a sensor.
 
 Every kind has one **primary value** (`on`, a reading, a position…), a bool, number or text. It's
 what automations compare (`on()`, `num()`, `text()`, a state trigger's `to`, [rules.md](rules.md)
@@ -207,6 +230,7 @@ what automations compare (`on()`, `num()`, `text()`, a state trigger's `to`, [ru
 | `weather` | none | | | The weather where the home is, as a weather service says it is now |
 | `calendar` | none | | | A calendar the home can read |
 | `todo` | `add` | bool | `false` | A to-do or shopping list. Items can be added to it |
+| | `update`, `remove` | bool | `false` | Its items can be ticked off and renamed; can be removed. Entity format 31 |
 | `valve` | `device_class` | `water` \| `gas` | absent | |
 | | `position`, `stop` | bool | `false` | Opens part of the way; can be stopped |
 | `siren` | `tones` | up to 256 distinct strings | `[]` | The tones it can sound |
@@ -218,7 +242,7 @@ what automations compare (`on()`, `num()`, `text()`, a state trigger's `to`, [ru
 | | `target_temperature_range` | bool | `false` | Takes a range: heats below `target_temp_low`, cools above `target_temp_high` |
 | | `target_humidity` | `{ min, max }` in % | absent | Takes a target humidity in this range |
 | | `fan_modes`, `swing_modes`, `preset_modes` | up to 256 distinct strings each | `[]` | E.g. `auto`/`low`/`high`; `off`/`vertical`; `eco`/`away`/`boost` |
-| `water_heater` | `operation_modes` | 1 or more of `off` \| `eco` \| `electric` \| `gas` \| `heat_pump` \| `high_demand` \| `performance` | **required** | The modes it can be put in |
+| `water_heater` | `operation_modes` | 1 or more of `off` \| `eco` \| `electric` \| `gas` \| `heat_pump` \| `high_demand` \| `performance`, or a mode the device names itself (lowercase letters, digits and `_`, starting with a letter, at most 48 characters, such as an ECHONET Lite heater's `manual_heating`) | **required** | The modes it can be put in. A device whose modes aren't Home Assistant's names its own rather than borrow a name that misdescribes it |
 | | `min_temp`, `max_temp`, `temp_step` | °C, as a climate entity's | **required** | |
 | | `target_temperature` | bool | `false` | Takes a target |
 | | `on_off` | bool | `false` | Has its own on and off apart from its modes. While switched off its mode reads `off`, even if `off` isn't among its modes |
@@ -280,6 +304,34 @@ held for "+ Add device": nobody has to be asked whether Irori may be in the home
 automation engine starts watching, so it can't be seen changing; engines keep a `startup`
 trigger for it, and the flow editor offers it under Irori.
 
+### 4.6 Across a restart
+
+Every device and entity in the home is kept in `irori.db` as its protocol last described it,
+with the entity's id: among the stored values of Irori's own extension (`extension_kv`, keys
+`home.device/<device id>` and `home.entity/<entity id>`), so this needs no change to the database.
+Changes are written a couple of seconds after they happen, all that changed meanwhile in one
+transaction, and once more as Irori stops.
+
+When Irori starts, after reading the config dir and before any extension runs, all of it is put
+back: the same devices and entity ids, each entity `unavailable` with the value it last had in
+the recorder (§5.2). Flows that name it are armed, pages list it, the API serves it. A service
+call to it fails as it does for any stopped protocol. When its extension describes it again it
+is `available` with that value, as after an extension restarts, and its next report updates it.
+Something that happens rather than a value that lasts (`event`, `button`) comes back with
+`state: null`, so a flow doesn't see its last press as a new one. Coming back with the same
+value isn't a change, so a trigger doesn't fire on it, but one with a `for` starts counting again
+([flows.md](flows.md) §3).
+
+What leaves the home leaves this too: a protocol removing a device or an entity, a person
+removing a device, an extension being uninstalled. A device that now waits to be added (§3.2 of
+[config.md](config.md)) isn't put back, but stays kept: a `devices.toml` that doesn't read at a
+start makes every device look like that, and the next start that reads it puts them back. And what a protocol stops mentioning without removing
+doesn't stay for ever: a device or entity its protocol hasn't described or reported on for
+**30 days** isn't put back at the next start, and what was kept of it is dropped. Only that: its
+names and room stay in the config dir, and its history ages out as any other. An extension that
+is turned off is the exception: its devices wait for it however long it is off. Irori's built-in
+protocols (its own device, helpers) aren't kept: they describe everything the moment they start.
+
 ## 5. State
 
 ### 5.1 EntityState
@@ -312,7 +364,8 @@ These are different questions, so they're different fields:
 |---|---|---|
 | Normal | `available` | the value |
 | Device offline | `unavailable` | **the last known value**, kept |
-| Never reported since startup | `available` | `null` |
+| Never reported | `available` | `null` |
+| Irori just started, its protocol hasn't described it yet (§4.6) | `unavailable` | the last known value |
 | Offline and never reported | `unavailable` | `null` |
 
 In Home Assistant both replace the value with a string (`"unavailable"`, `"unknown"`), so the
@@ -363,10 +416,12 @@ All are tagged with `kind`, e.g. `{ "kind": "light", "on": true, "brightness": 1
 | | `wind_speed`, `wind_gust_speed` | km/h | no | |
 | | `wind_bearing` | degrees from north, 0–360 | no | Where the wind comes from |
 | | `uv_index` | number | no | |
-| | `visibility` | km | no | Forecasts aren't here yet |
+| | `visibility` | km | no | How far one can see. Forecasts aren't fields here: the MET Norway extension reports them as sensors (rain today, high tomorrow) |
 | `calendar` | `on` | bool | yes | Its typed value, for rules (`on()`): an event is on now |
 | | `event` | `{ summary, start, start_time?, end, end_time?, location?, description? }` | no | The event on now, or the next one, in the home's own time: days (`2026-11-20`) and times of day (`09:00:00`). One with no times lasts all day, and its `end` is the day after its last. Absent when it has none coming |
-| `todo` | `open` | integer, 0 or more | yes | Its typed value, for rules (`num()`): how many items are still to do. Its items aren't here yet |
+| | `next` | as `event` | no | The event after the one on now, only while `on` and with an `event`. Entity format 31 |
+| `todo` | `open` | integer, 0 or more | yes | Its typed value, for rules (`num()`): how many items are still to do |
+| | `items` | up to 200 × `{ id, text, done }` | no | The items, in the list's own order. `id` is what a command names one by, and is unique in the list. Absent for a list that only says how many are left. `open` is how many aren't done. Entity format 31 |
 | `timer` | `state` | `idle` \| `active` \| `paused` | yes | Its typed value, for rules (`text()`) |
 | | `duration` | seconds, 0 to a year | yes | How long it runs when started without being told |
 | | `finishes_at` | `Timestamp` | while `active` | When it runs out. A running timer says this rather than how long is left, so its state doesn't change every second |
@@ -433,7 +488,7 @@ A field is one of the names in the table above, with its value as on/off, a numb
 | `camera` | `motion_detection` |
 | `remote` | `activity` |
 | `weather` | `temperature`, `apparent_temperature`, `dew_point`, `humidity`, `pressure`, `wind_speed`, `wind_gust_speed`, `wind_bearing`, `cloud_coverage`, `uv_index`, `visibility` |
-| `calendar` | `event`, the event's `summary` |
+| `calendar` | Of `event`: `event` (its `summary`), `start`, `end`, `location`. Of the first event that hasn't begun: `next_event`, `next_start`. A moment reads as `2026-11-20 09:00`, or `2026-11-20` for an all-day event |
 
 An entity has the fields its capabilities allow (a light that can't dim has no `brightness`);
 readings nothing announces ahead of time, like a thermostat's `current_temperature`, are listed
@@ -569,7 +624,10 @@ Recorded as D20 in the ROADMAP decision log.
 
 1. **Entity renames.** When a user renames `light.hallway` to `light.hall_ceiling`, should the
    core rewrite rule files (they're the user's plain-text source of truth, D18), keep an alias,
-   or refuse while rules reference it? Decide in M0.7 (config) with M0.3 (rules).
+   or refuse while rules reference it? Decide in M0.7 (config) with M0.3 (rules). Handing a
+   device over ([config.md](config.md) §3.11) chose rewriting: the automations are rewritten
+   through the extension that owns them, and anything naming an entity with nothing to stand
+   for it refuses the handover.
 2. ~~**Text sensor values.**~~ Decided: a text sensor may list its `options` (§4.4), and rules are
    checked against them.
 3. **Units.** Temperatures are decided: °C in the model, converted by protocols (§4.4). Other

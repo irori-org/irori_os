@@ -272,3 +272,12 @@ role = "fan"
 discriminator = 3584
 passcode = 20202028
 port = 5547
+
+[[matter]]
+name = "Hallway remote"
+vendor = "IKEA of Sweden"
+model = "BILRESA remote control"
+role = "button"
+discriminator = 2304
+passcode = 20202029
+port = 5548

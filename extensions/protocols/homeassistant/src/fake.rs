@@ -2,8 +2,9 @@
 //! For the tests, and for the load gate (`dev/ha-load`, through `examples/fake_ha.rs`).
 //!
 //! It serves a [`World`] of floors, areas, devices, entities and states; sends changes to whoever
-//! subscribed; carries out `call_service` on lights and switches; and records every message it
-//! receives, so a test can check what this extension sent.
+//! subscribed; carries out `call_service` on lights and switches; answers the recorder's reads
+//! with a made-up past ([`past_value`]); and records every message it receives, so a test can
+//! check what this extension sent.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,9 +33,21 @@ pub struct World {
     /// Automations' setups, by their `id`, as `GET /api/config/automation/config/<id>` gives
     /// them.
     pub automation_setups: BTreeMap<String, Value>,
+    /// Scripts' setups, by their key, as `GET /api/config/script/config/<key>` gives them.
+    pub script_setups: BTreeMap<String, Value>,
+    /// Automations whose setup is asked for over the WebSocket and never given, by `entity_id`.
+    pub silent_automations: BTreeSet<String>,
+    /// Automations whose setup Home Assistant fails to give, with an error of its own.
+    pub failing_automations: BTreeSet<String>,
+    /// The answer to `config/device_registry/list_composite_splits`; `null` for a Home Assistant
+    /// older than 2026.8, which doesn't know the command.
+    pub device_splits: Value,
     /// Service calls refused with this message, as Home Assistant refuses one it can't carry
     /// out: none when `None`.
     pub refuse_calls: Option<String>,
+    /// When its recorder began keeping statistics, in seconds since the epoch: as far back as
+    /// anyone asks when `None`.
+    pub statistics_since: Option<f64>,
 }
 
 impl World {
@@ -96,8 +109,17 @@ impl World {
         self
     }
 
+    /// Gives the entity added last the name its integration gave it, as a real one has
+    /// ("Power"), in place of its entity id.
+    pub fn named(&mut self, original_name: &str) -> &mut Self {
+        if let Some(entity) = self.entities.last_mut() {
+            entity["original_name"] = json!(original_name);
+        }
+        self
+    }
+
     /// An automation: its state (`on` or `off`), and its setup under `id` when it has one (one
-    /// written in YAML without an `id` has none to read).
+    /// written in YAML without an `id` has none to read over REST, only over the WebSocket).
     pub fn automation(
         &mut self,
         entity_id: &str,
@@ -109,8 +131,9 @@ impl World {
         let mut attributes = json!({ "friendly_name": name, "mode": "single" });
         if let Some(id) = id {
             attributes["id"] = json!(id);
-            self.automation_setups.insert(id.to_owned(), setup);
         }
+        self.automation_setups
+            .insert(id.unwrap_or(entity_id).to_owned(), setup);
         self.states.insert(
             entity_id.to_owned(),
             (
@@ -118,6 +141,23 @@ impl World {
                 attributes.as_object().cloned().unwrap_or_default(),
             ),
         );
+        self
+    }
+
+    /// A script, its setup under `key`: what its service is called, whatever its entity is.
+    pub fn script(&mut self, entity_id: &str, key: &str, name: &str, setup: Value) -> &mut Self {
+        self.entity(
+            &format!("script-{key}"),
+            entity_id,
+            None,
+            "off",
+            json!({ "friendly_name": name, "mode": "single" }),
+        );
+        if let Some(entity) = self.entities.last_mut() {
+            entity["platform"] = json!("script");
+            entity["unique_id"] = json!(key);
+        }
+        self.script_setups.insert(key.to_owned(), setup);
         self
     }
 
@@ -483,7 +523,7 @@ where
     }
 }
 
-/// One plain HTTP request: an automation's setup, with the token. Nothing else is served.
+/// One plain HTTP request: an automation's or a script's setup, with the token. Nothing else is served.
 async fn serve_http<S>(mut stream: S, head: &[u8], shared: &Shared)
 where
     S: tokio::io::AsyncWrite + Unpin,
@@ -498,9 +538,17 @@ where
         .push(first.clone());
     let mut words = first.split_whitespace();
     let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-    let (token, setups) = {
+    let (token, setup) = {
         let world = shared.lock_world();
-        (world.token.clone(), world.automation_setups.clone())
+        let setup = path
+            .strip_prefix("/api/config/automation/config/")
+            .and_then(|id| world.automation_setups.get(id))
+            .or_else(|| {
+                path.strip_prefix("/api/config/script/config/")
+                    .and_then(|key| world.script_setups.get(key))
+            })
+            .cloned();
+        (world.token.clone(), setup)
     };
     let authorized = head
         .lines()
@@ -509,11 +557,8 @@ where
         ("401 Unauthorized", json!({ "message": "Unauthorized" }))
     } else if method != "GET" {
         ("405 Method Not Allowed", json!({ "message": "not here" }))
-    } else if let Some(setup) = path
-        .strip_prefix("/api/config/automation/config/")
-        .and_then(|id| setups.get(id))
-    {
-        ("200 OK", setup.clone())
+    } else if let Some(setup) = setup {
+        ("200 OK", setup)
     } else {
         ("404 Not Found", json!({ "message": "Resource not found" }))
     };
@@ -616,6 +661,39 @@ fn compact(state: &str, attributes: &Map<String, Value>) -> Value {
 }
 
 /// What the fake answers `asked` with, in order.
+/// What an entity was at `at` (seconds since the epoch), made up from what it is now: a number
+/// swings a fifth either way over each day, anything with `on` and `off` takes turns every three
+/// hours, and anything else stays as it is. The same moment always gives the same answer.
+pub fn past_value(now: &str, at: f64) -> String {
+    if let Ok(number) = now.parse::<f64>() {
+        let swing = (number.abs() * 0.2).max(1.0);
+        let value = number + swing * (at / 86_400.0 * std::f64::consts::TAU).sin();
+        return format!("{:.1}", value);
+    }
+    match now {
+        "on" | "off" => {
+            if ((at / 10_800.0).floor() as i64) % 2 == 0 {
+                "on".to_owned()
+            } else {
+                "off".to_owned()
+            }
+        }
+        other => other.to_owned(),
+    }
+}
+
+/// A read's `start_time` and `end_time`, in seconds since the epoch. No end is now.
+fn period(asked: &Value) -> Option<(f64, f64)> {
+    let seconds = |text: &Value| {
+        let parsed: jiff::Timestamp = text.as_str()?.parse().ok()?;
+        Some(parsed.as_millisecond() as f64 / 1000.0)
+    };
+    let start = seconds(&asked["start_time"])?;
+    let end = seconds(&asked["end_time"])
+        .unwrap_or_else(|| jiff::Timestamp::now().as_millisecond() as f64 / 1000.0);
+    Some((start, end))
+}
+
 fn answer_to(shared: &Shared, connection: u64, asked: &Value) -> Vec<Value> {
     let id = &asked["id"];
     let kind = asked["type"].as_str().unwrap_or("");
@@ -650,7 +728,30 @@ fn answer_to(shared: &Shared, connection: u64, asked: &Value) -> Vec<Value> {
         "config/floor_registry/list" => vec![registry(&world.floors)],
         "config/area_registry/list" => vec![registry(&world.areas)],
         "config/device_registry/list" => vec![registry(&world.devices)],
+        "config/device_registry/list_composite_splits" if !world.device_splits.is_null() => {
+            vec![result(id, world.device_splits.clone())]
+        }
         "config/entity_registry/list" => vec![registry(&world.entities)],
+        "automation/config" => {
+            // As Home Assistant has it in memory: one without an `id` is kept here under its
+            // `entity_id`.
+            let entity_id = asked["entity_id"].as_str().unwrap_or("");
+            if world.silent_automations.contains(entity_id) {
+                return Vec::new();
+            }
+            if world.failing_automations.contains(entity_id) {
+                return vec![error(id, "unknown_error", "Unknown error")];
+            }
+            let Some((_, attributes)) = world.states.get(entity_id) else {
+                return vec![error(id, "not_found", "Entity not found")];
+            };
+            let key = attributes
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or(entity_id);
+            let setup = world.automation_setups.get(key);
+            vec![result(id, json!({ "config": setup }))]
+        }
         "get_states" => vec![result(
             id,
             Value::Array(
@@ -702,6 +803,71 @@ fn answer_to(shared: &Shared, connection: u64, asked: &Value) -> Vec<Value> {
                 subscriptions.remove(&subscription);
             }
             vec![result(id, Value::Null)]
+        }
+        "history/history_during_period" => {
+            let Some((start, end)) = period(asked) else {
+                return vec![error(id, "invalid_start_time", "Invalid start_time")];
+            };
+            let mut answer = Map::new();
+            for entity_id in asked["entity_ids"].as_array().into_iter().flatten() {
+                let Some(entity_id) = entity_id.as_str() else {
+                    continue;
+                };
+                let Some((state, attributes)) = world.states.get(entity_id) else {
+                    continue;
+                };
+                let numeric = state.parse::<f64>().ok();
+                // A reading every quarter hour; a switch's change every three hours.
+                let step = if numeric.is_some() { 900.0 } else { 10_800.0 };
+                let mut rows = Vec::new();
+                let mut at = start;
+                while at < end {
+                    let s = past_value(state, at);
+                    // A minimal answer has attributes on its first row only.
+                    let minimal = asked["minimal_response"].as_bool().unwrap_or(false);
+                    let row = if rows.is_empty() || !minimal {
+                        json!({ "s": s, "a": attributes, "lu": at })
+                    } else {
+                        json!({ "s": s, "lu": at })
+                    };
+                    rows.push(row);
+                    at = (at / step).floor() * step + step;
+                }
+                answer.insert(entity_id.to_owned(), Value::Array(rows));
+            }
+            vec![result(id, Value::Object(answer))]
+        }
+        "recorder/statistics_during_period" => {
+            let Some((start, end)) = period(asked) else {
+                return vec![error(id, "invalid_start_time", "Invalid start_time")];
+            };
+            let mut answer = Map::new();
+            for entity_id in asked["statistic_ids"].as_array().into_iter().flatten() {
+                let Some(entity_id) = entity_id.as_str() else {
+                    continue;
+                };
+                let Some((state, attributes)) = world.states.get(entity_id) else {
+                    continue;
+                };
+                if attributes.get("state_class").is_none() || state.parse::<f64>().is_err() {
+                    continue;
+                }
+                let mut rows = Vec::new();
+                let start = world.statistics_since.map_or(start, |since| start.max(since));
+                let mut hour = (start / 3600.0).ceil() * 3600.0;
+                while hour + 3600.0 <= end {
+                    let mean: f64 = past_value(state, hour + 1800.0).parse().unwrap_or(0.0);
+                    let spread = (mean.abs() * 0.05).max(0.5);
+                    rows.push(json!({
+                        "start": (hour * 1000.0) as i64, "end": ((hour + 3600.0) * 1000.0) as i64,
+                        "mean": mean, "min": mean - spread, "max": mean + spread,
+                        "change": spread,
+                    }));
+                    hour += 3600.0;
+                }
+                answer.insert(entity_id.to_owned(), Value::Array(rows));
+            }
+            vec![result(id, Value::Object(answer))]
         }
         "call_service" => {
             let refused = shared.lock_world().refuse_calls.clone();

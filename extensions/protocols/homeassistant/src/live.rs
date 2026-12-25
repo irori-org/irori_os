@@ -158,19 +158,19 @@ async fn stream(
             ASK_WITHIN,
         )
         .await
-        .map_err(|why| format!("Home Assistant wouldn't stream it: {why}"))?;
+        .map_err(|why| format!("Home Assistant refused the stream: {why}"))?;
     let master = answer
         .get("url")
         .and_then(|url| url.as_str())
-        .ok_or("Home Assistant didn't say where its stream is")?
+        .ok_or("Home Assistant did not return a stream address")?
         .to_owned();
     let text = |path: String, within: Duration| async move {
         let answer = http::get(transport, &path, token, 1 << 20, within).await?;
         let kind = answer.content_type.clone();
         String::from_utf8(answer.body).map_err(|bad| {
             let head: Vec<u8> = bad.as_bytes().iter().take(16).copied().collect();
-            tracing::warn!(content_type = %kind, length = bad.as_bytes().len(), ?head, "a playlist that isn't text");
-            "Home Assistant's playlist isn't text".to_owned()
+            tracing::warn!(content_type = %kind, length = bad.as_bytes().len(), ?head, "a playlist that is not text");
+            "Home Assistant's playlist is not text".to_owned()
         })
     };
 
@@ -185,19 +185,19 @@ async fn stream(
         Some(variant) => (resolve(&master, &variant.uri), variant.codecs),
         None => (master.clone(), None),
     };
-    let codecs = codecs.ok_or("Home Assistant's stream doesn't say its codecs")?;
+    let codecs = codecs.ok_or("Home Assistant's stream does not specify its codecs")?;
     let have = families(&codecs);
     let video = have
         .iter()
         .find(|family| ["avc1", "hvc1", "av01", "vp09"].contains(&family.as_str()))
         .ok_or("the stream has no video")?;
     if !accepts.iter().any(|family| family == video) {
-        return Err(format!("this page can't play the camera's {video} video"));
+        return Err(format!("this page cannot play the camera's {video} video"));
     }
     if let Some(sound) = have.iter().find(|family| *family != video)
         && !accepts.iter().any(|family| family == sound)
     {
-        return Err(format!("this page can't play the camera's {sound} sound"));
+        return Err(format!("this page cannot play the camera's {sound} sound"));
     }
 
     let mut sent_init = false;

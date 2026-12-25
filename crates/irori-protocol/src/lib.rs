@@ -24,13 +24,19 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 pub use irori_types as types;
 
+// Extensions and engines are processes, which a page in a browser has none of.
+#[cfg(not(target_family = "wasm"))]
 pub mod engine;
+pub mod history;
 pub mod home;
 pub mod live;
+#[cfg(not(target_family = "wasm"))]
 mod process;
 pub mod talk;
 pub use bytes::Bytes;
+pub use history::{IncomingHistory, Past, PastAsk, PastChange, PastHour};
 pub use live::{IncomingLive, LiveChunk, LiveClosed, LiveFeed, Sent};
+#[cfg(not(target_family = "wasm"))]
 pub use process::{
     ExtProcess, FromExt, MAX_LINE, ProcessGroup, ToExt, WireCommand, schemas, serve, spawn,
 };
@@ -94,6 +100,29 @@ pub trait Storage: Send + Sync + fmt::Debug {
 
     /// Forgets every stored value for this extension (uninstall).
     fn clear(&self, extension: &irori_types::ExtensionId) -> Result<(), String>;
+
+    /// Every key this extension has stored that starts with `prefix`, in order. A storage that
+    /// can't list says so rather than answering that there are none.
+    fn keys(
+        &self,
+        extension: &irori_types::ExtensionId,
+        prefix: &str,
+    ) -> Result<Vec<String>, String> {
+        let _ = (extension, prefix);
+        Err("this storage can't list its keys".into())
+    }
+
+    /// Several [`Storage::store`]s at once. A storage that can should write them together:
+    /// the core keeps hundreds of these at the first start after an upgrade.
+    fn store_many(
+        &self,
+        extension: &irori_types::ExtensionId,
+        values: &[(String, Option<serde_json::Value>)],
+    ) -> Result<(), String> {
+        values
+            .iter()
+            .try_for_each(|(key, value)| self.store(extension, key, value.as_ref()))
+    }
 }
 
 /// Storage that lasts as long as the process. For tests, and for a core nobody gave a database.
@@ -135,6 +164,21 @@ impl Storage for MemoryStorage {
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(id, _), _| id != extension);
         Ok(())
+    }
+
+    fn keys(
+        &self,
+        extension: &irori_types::ExtensionId,
+        prefix: &str,
+    ) -> Result<Vec<String>, String> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .filter(|(id, key)| id == extension && key.starts_with(prefix))
+            .map(|(_, key)| key.clone())
+            .collect())
     }
 }
 
@@ -305,6 +349,7 @@ impl Picture {
 enum ActionReply {
     Done(oneshot::Sender<Result<(), String>>),
     Picture(oneshot::Sender<Result<Picture, String>>),
+    History(oneshot::Sender<Result<Past, String>>),
     Answer(oneshot::Sender<Result<serde_json::Value, String>>),
 }
 
@@ -354,6 +399,10 @@ pub struct IncomingAction {
     /// Set when it's a page asking to talk through a camera, which travels the same way too.
     /// [`ProtocolContext::next`] hands those out as [`Incoming::Talk`].
     talk: Option<IncomingTalk>,
+    /// Set when it's the core asking for history from before Irori recorded an entity, which
+    /// travels the same way too. [`ProtocolContext::next`] hands those out as
+    /// [`Incoming::History`].
+    history: Option<Box<PastAsk>>,
     /// Set when it's another extension asking this one something its manifest says it answers
     /// (`answers`), which travels the same way too. [`ProtocolContext::next`] hands those out
     /// as [`Incoming::Ask`].
@@ -386,6 +435,9 @@ impl IncomingAction {
             ActionReply::Picture(reply) => {
                 let _ = reply.send(result.and_then(|()| Err("it sent no picture".to_owned())));
             }
+            ActionReply::History(reply) => {
+                let _ = reply.send(result.and_then(|()| Err("it sent no history".to_owned())));
+            }
             ActionReply::Answer(reply) => {
                 let _ = reply.send(result.map(|()| serde_json::Value::Null));
             }
@@ -404,6 +456,9 @@ impl IncomingAction {
             }
             ActionReply::Picture(reply) => {
                 let _ = reply.send(result.and_then(|_| Err("it sent no picture".to_owned())));
+            }
+            ActionReply::History(reply) => {
+                let _ = reply.send(result.and_then(|_| Err("it sent an answer".to_owned())));
             }
         }
     }
@@ -425,10 +480,36 @@ impl IncomingAction {
             ActionReply::Done(reply) => {
                 let _ = reply.send(result.map(|_| ()));
             }
+            ActionReply::History(reply) => {
+                let _ = reply.send(result.and_then(|_| Err("it sent a picture".to_owned())));
+            }
             ActionReply::Answer(reply) => {
                 let _ = reply.send(result.and_then(|_| Err("it sent a picture".to_owned())));
             }
         }
+    }
+
+    /// Answers a history request; for the host, which reads the answer off the pipe.
+    pub fn reply_history(self, result: Result<Past, String>) {
+        match self.reply {
+            ActionReply::History(reply) => {
+                let _ = reply.send(result);
+            }
+            ActionReply::Done(reply) => {
+                let _ = reply.send(result.map(|_| ()));
+            }
+            ActionReply::Picture(reply) => {
+                let _ = reply.send(result.and_then(|_| Err("it sent history".to_owned())));
+            }
+            ActionReply::Answer(reply) => {
+                let _ = reply.send(result.and_then(|_| Err("it sent history".to_owned())));
+            }
+        }
+    }
+
+    /// The history wanted, if that's what this is. For the host.
+    pub fn remembering(&self) -> Option<&PastAsk> {
+        self.history.as_deref()
     }
 
     /// Whether it's the core saying the extension is about to be removed. For the host.
@@ -482,6 +563,18 @@ impl IncomingAction {
             }
             (_, reply) => reply,
         };
+        let reply = match (self.history, reply) {
+            (Some(ask), ActionReply::History(reply)) => {
+                return Incoming::History(IncomingHistory {
+                    unique_id: ask.unique_id,
+                    since: ask.since,
+                    until: ask.until,
+                    hourly: ask.hourly,
+                    reply,
+                });
+            }
+            (_, reply) => reply,
+        };
         let reply = match (self.ask, reply) {
             (Some(question), ActionReply::Answer(reply)) => {
                 return Incoming::Ask(IncomingAsk {
@@ -527,6 +620,7 @@ impl IncomingAction {
                 page,
                 live: None,
                 talk: None,
+                history: None,
                 ask: None,
                 removing: false,
                 reply,
@@ -636,6 +730,7 @@ pub enum Incoming {
     Page(IncomingPage),
     Live(IncomingLive),
     Talk(IncomingTalk),
+    History(IncomingHistory),
     Ask(IncomingAsk),
     Removing(IncomingRemoving),
 }
@@ -654,6 +749,45 @@ pub struct ProtocolContext {
 
 const CORE_GONE: &str = "the core is shutting down";
 
+/// How long [`Asker::ask`] waits for an answer: the core gives the one asked 20 seconds, and
+/// this covers a core that never answers at all.
+const ASK_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// Asks other extensions questions they answer this protocol: only one whose manifest names
+/// this protocol in `answers` is asked (spec §5.5). Cheap to clone. A core older than 1.9.0
+/// doesn't know the message, so a protocol that asks says `irori = ">=1.9.0"`.
+#[derive(Debug, Clone)]
+pub struct Asker {
+    ops: mpsc::Sender<host::Op>,
+}
+
+impl Asker {
+    /// Asks `extension` `method` with `params`, and waits for its answer, or why there's none:
+    /// it isn't installed or running, doesn't answer this protocol, or didn't answer in time.
+    pub async fn ask(
+        &self,
+        extension: &irori_types::ExtensionId,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let (reply, answer) = oneshot::channel();
+        self.ops
+            .send(host::Op::Ask(
+                extension.clone(),
+                method.to_owned(),
+                params,
+                reply,
+            ))
+            .await
+            .map_err(|_| CORE_GONE.to_owned())?;
+        match tokio::time::timeout(ASK_WAIT, answer).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => Err(CORE_GONE.to_owned()),
+            Err(_) => Err(format!("`{extension}` did not respond in time")),
+        }
+    }
+}
+
 impl ProtocolContext {
     /// The rest of the home: other entities, their states and history, and calls to them.
     /// Only for a built-in whose manifest asks for API scopes; `None` for every other.
@@ -664,6 +798,20 @@ impl ProtocolContext {
     /// Gives the protocol the rest of the home. The host does this for a built-in that asks.
     pub fn give_home(&mut self, home: Arc<dyn home::Home>) {
         self.home = Some(home);
+    }
+
+    /// Where the home is and its time zone, as the owner set them: either is absent until they
+    /// do. For a protocol that needs them, such as a weather forecast. Its manifest asks for
+    /// `registry:read`, since on the wire this is `get_registry`, of which only the place is
+    /// kept; without the scope the core refuses. Nothing says when the place changes, so ask
+    /// again now and then.
+    pub async fn place(&self) -> Result<irori_types::HomeSettings, Rejected> {
+        let (reply, answer) = oneshot::channel();
+        self.ops
+            .send(host::Op::Place(reply))
+            .await
+            .map_err(|_| Rejected(CORE_GONE.into()))?;
+        answer.await.map_err(|_| Rejected(CORE_GONE.into()))?
     }
 
     async fn request(&self, op: impl FnOnce(host::Reply) -> host::Op) -> Result<(), Rejected> {
@@ -710,6 +858,14 @@ impl ProtocolContext {
     pub async fn set_health(&self, health: Health) {
         // If the core is gone there's nobody to tell.
         let _ = self.ops.send(host::Op::SetHealth(health)).await;
+    }
+
+    /// A handle for asking other extensions questions they answer this one (spec §5.5), which
+    /// can be cloned into the protocol's own tasks.
+    pub fn asker(&self) -> Asker {
+        Asker {
+            ops: self.ops.clone(),
+        }
     }
 
     /// Reads a value it stored earlier, or `None` if there isn't one (spec §5). Kept across
@@ -833,7 +989,7 @@ impl ProtocolContext {
                         Incoming::Action(action) => return Some(action),
                         // A protocol that only reads actions never said it unpairs.
                         Incoming::Unpair(unpair) => {
-                            unpair.reply(Err("this protocol can't unpair a device".into()));
+                            unpair.reply(Err("this protocol cannot unpair a device".into()));
                         }
                         Incoming::Picture(picture) => {
                             picture.reply(Err("this protocol has no pictures".into()));
@@ -845,7 +1001,10 @@ impl ProtocolContext {
                             live.feed.end(Some("this protocol has no live video".into()));
                         }
                         Incoming::Talk(talk) => {
-                            talk.line.end(Some("this protocol can't talk through a camera".into()));
+                            talk.line.end(Some("this protocol cannot talk through a camera".into()));
+                        }
+                        Incoming::History(history) => {
+                            history.reply(Err("this protocol keeps no history".into()));
                         }
                         Incoming::Ask(ask) => {
                             ask.reply(Err("this protocol answers no questions".into()));
@@ -1011,6 +1170,14 @@ pub fn builtin<I: Protocol>() -> Result<Builtin, String> {
             ));
         }
     }
+    // The core holds back a program until an owner has a password, and stops it when none does.
+    // It has no such hold on what runs inside it.
+    if manifest.permissions.expose {
+        return Err(format!(
+            "extension `{id}`: one that makes Irori reachable from the internet (`expose`) can't \
+             be built in; it has to run as its own program"
+        ));
+    }
     let config_schema = serde_json::to_value(schemars::schema_for!(I::Config))
         .map_err(|e| format!("extension `{id}`: config schema: {e}"))?;
     // The manifest is what says there's an icon; the constant is only where a built-in keeps it.
@@ -1018,17 +1185,17 @@ pub fn builtin<I: Protocol>() -> Result<Builtin, String> {
     match (&manifest.extension.icon, I::ICON) {
         (Some(_), Some(svg)) if svg.trim_start().starts_with("<svg") => {}
         (Some(_), Some(_)) => {
-            return Err(format!("extension `{id}`: its icon isn't an SVG document"));
+            return Err(format!("extension `{id}`: its icon is not an SVG document"));
         }
         (Some(path), None) => {
             return Err(format!(
                 "extension `{id}`: the manifest names the icon `{path}`, but the protocol \
-                 doesn't embed it (`const ICON`)"
+                 does not embed it (`const ICON`)"
             ));
         }
         (None, Some(_)) => {
             return Err(format!(
-                "extension `{id}`: the protocol embeds an icon the manifest doesn't name \
+                "extension `{id}`: the protocol embeds an icon the manifest does not name \
                  (`icon = \"icon.svg\"`)"
             ));
         }
@@ -1175,6 +1342,16 @@ pub mod host {
         ),
         /// `None` forgets the key.
         Store(String, Option<serde_json::Value>, Reply),
+        /// Asks another extension something it answers this one (spec §5.5): the extension, the
+        /// method and its params, and where the answer goes.
+        Ask(
+            irori_types::ExtensionId,
+            String,
+            serde_json::Value,
+            oneshot::Sender<Result<serde_json::Value, String>>,
+        ),
+        /// Where the home is and its time zone.
+        Place(oneshot::Sender<Result<irori_types::HomeSettings, Rejected>>),
     }
 
     /// Bounded, so a runaway protocol waits instead of growing the core's memory.
@@ -1278,6 +1455,7 @@ pub mod host {
             page: None,
             live: None,
             talk: None,
+            history: None,
             ask: None,
             removing: false,
             reply: ActionReply::Done(reply),
@@ -1340,6 +1518,7 @@ pub mod host {
             page: None,
             live: None,
             talk: None,
+            history: None,
             ask: None,
             removing: false,
             reply: ActionReply::Picture(reply),
@@ -1372,9 +1551,37 @@ pub mod host {
             })),
             live: None,
             talk: None,
+            history: None,
             ask: None,
             removing: false,
             reply: ActionReply::Answer(reply),
+        };
+        (incoming, result)
+    }
+
+    /// Builds a history request for the protocol, as it travels: on the actions channel.
+    /// [`ProtocolContext::next`] hands it out as [`Incoming::History`].
+    pub fn incoming_history(
+        ask: crate::PastAsk,
+    ) -> (
+        IncomingAction,
+        oneshot::Receiver<Result<crate::Past, String>>,
+    ) {
+        let (reply, result) = oneshot::channel();
+        let incoming = IncomingAction {
+            action_id: String::new(),
+            stop: false,
+            way: None,
+            fields: BTreeMap::new(),
+            unpair: None,
+            picture: None,
+            page: None,
+            live: None,
+            talk: None,
+            history: Some(Box::new(ask)),
+            ask: None,
+            removing: false,
+            reply: ActionReply::History(reply),
         };
         (incoming, result)
     }
@@ -1405,6 +1612,7 @@ pub mod host {
                 feed,
             }),
             talk: None,
+            history: None,
             ask: None,
             removing: false,
             reply: ActionReply::Done(reply),
@@ -1440,6 +1648,7 @@ pub mod host {
                 audio,
                 line,
             }),
+            history: None,
             ask: None,
             removing: false,
             reply: ActionReply::Done(reply),
@@ -1469,6 +1678,7 @@ pub mod host {
             page: None,
             live: None,
             talk: None,
+            history: None,
             ask: Some(crate::Question {
                 from,
                 method,
@@ -1641,6 +1851,32 @@ mod tests {
         assert!(builtin::<NoRun>().is_ok());
     }
 
+    /// The rule that an owner needs a password first is kept by not starting a program.
+    #[test]
+    fn a_builtin_cannot_make_irori_reachable_from_the_internet() {
+        struct Tunnel;
+        impl Protocol for Tunnel {
+            type Config = NoSettings;
+            const MANIFEST: &'static str = r#"
+                [extension]
+                id = "tunnel"
+                name = "Tunnel"
+                version = "0.1.0"
+                irori = ">=0.0.0"
+                [[contributes.protocol]]
+                iot_class = "cloud_push"
+                entity_kinds = ["light"]
+                [permissions]
+                expose = true
+            "#;
+            async fn run(_: NoSettings, _: ProtocolContext) -> Result<(), ProtocolError> {
+                Ok(())
+            }
+        }
+        let refused = builtin::<Tunnel>().expect_err("refused");
+        assert!(refused.contains("expose"), "{refused}");
+    }
+
     macro_rules! with_icon {
         ($name:ident, $manifest_icon:expr, $icon:expr) => {
             struct $name;
@@ -1681,13 +1917,13 @@ mod tests {
         for (err, says) in [
             (
                 builtin::<NamedNotEmbedded>().expect_err("missing"),
-                "doesn't embed",
+                "does not embed",
             ),
             (
                 builtin::<EmbeddedNotNamed>().expect_err("unnamed"),
-                "doesn't name",
+                "does not name",
             ),
-            (builtin::<NotAnSvg>().expect_err("not svg"), "isn't an SVG"),
+            (builtin::<NotAnSvg>().expect_err("not svg"), "is not an SVG"),
         ] {
             assert!(err.contains(says), "{err}");
         }

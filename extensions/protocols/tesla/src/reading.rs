@@ -1021,6 +1021,9 @@ pub(crate) async fn describe(
             continue;
         };
         let description = EntityDescription {
+            room_of: None,
+            table: None,
+            description: None,
             unique_id,
             name: Name::try_from(entity.name.as_str()).ok(),
             device_unique_id: Some(device_id.clone()),

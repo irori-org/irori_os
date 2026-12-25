@@ -1,0 +1,375 @@
+{
+  "devices": [
+    {
+      "manufacturer": "Mitsubishi Electric",
+      "model": "DEMO-WH",
+      "name": "Electric water heater DEMO-WH",
+      "unique_id": "fe00000601010101010101010101010101-026b01"
+    },
+    {
+      "manufacturer": "Panasonic",
+      "model": "DEMO-PV",
+      "name": "Solar power DEMO-PV",
+      "unique_id": "fe00000b02020202020202020202020202-027901"
+    },
+    {
+      "manufacturer": "Panasonic",
+      "model": "DEMO-DB",
+      "name": "Distribution board DEMO-DB",
+      "unique_id": "fe00000b03030303030303030303030303-028701"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "kind": "water_heater",
+        "max_temp": 100.0,
+        "min_temp": 0.0,
+        "on_off": false,
+        "operation_modes": [
+          "auto",
+          "manual_heating",
+          "manual_no_heating"
+        ],
+        "target_temperature": false,
+        "temp_step": 1.0
+      },
+      "description": "When the heater heats its tank. auto: the heater decides, mostly at night. manual_heating: heat now. manual_no_heating: do not heat.",
+      "device_unique_id": "fe00000601010101010101010101010101-026b01",
+      "unique_id": "fe00000601010101010101010101010101-026b01-water_heater"
+    },
+    {
+      "capabilities": {
+        "device_class": "temperature",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "°C",
+        "value_type": "number"
+      },
+      "device_unique_id": "fe00000601010101010101010101010101-026b01",
+      "name": "Water temperature",
+      "unique_id": "fe00000601010101010101010101010101-026b01-water_temperature"
+    },
+    {
+      "capabilities": {
+        "device_class": "volume_storage",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "L",
+        "value_type": "number"
+      },
+      "description": "Estimated hot water left, counted as water mixed with cold water to a usable temperature at the tap, so it can be more than the tank capacity.",
+      "device_unique_id": "fe00000601010101010101010101010101-026b01",
+      "name": "Hot water remaining",
+      "unique_id": "fe00000601010101010101010101010101-026b01-hot_water_remaining"
+    },
+    {
+      "capabilities": {
+        "device_class": "volume_storage",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "L",
+        "value_type": "number"
+      },
+      "description": "How much water the tank holds.",
+      "device_unique_id": "fe00000601010101010101010101010101-026b01",
+      "entity_category": "diagnostic",
+      "name": "Tank capacity",
+      "unique_id": "fe00000601010101010101010101010101-026b01-tank_capacity"
+    },
+    {
+      "capabilities": {
+        "device_class": "heat",
+        "kind": "binary_sensor"
+      },
+      "description": "Whether the heat pump is heating the tank now.",
+      "device_unique_id": "fe00000601010101010101010101010101-026b01",
+      "name": "Heating",
+      "unique_id": "fe00000601010101010101010101010101-026b01-heating"
+    },
+    {
+      "capabilities": {
+        "device_class": "running",
+        "kind": "binary_sensor"
+      },
+      "description": "Whether hot water is flowing to a tap, shower or the bath now.",
+      "device_unique_id": "fe00000601010101010101010101010101-026b01",
+      "name": "Supplying hot water",
+      "unique_id": "fe00000601010101010101010101010101-026b01-supplying_hot_water"
+    },
+    {
+      "capabilities": {
+        "device_class": "energy",
+        "kind": "sensor",
+        "state_class": "total_increasing",
+        "unit": "kWh",
+        "value_type": "number"
+      },
+      "device_unique_id": "fe00000601010101010101010101010101-026b01",
+      "name": "Energy",
+      "unique_id": "fe00000601010101010101010101010101-026b01-energy"
+    },
+    {
+      "capabilities": {
+        "device_class": "temperature",
+        "kind": "number",
+        "max": 100.0,
+        "min": 0.0,
+        "step": 1.0,
+        "unit": "°C"
+      },
+      "description": "Temperature of the hot water sent to taps and showers.",
+      "device_unique_id": "fe00000601010101010101010101010101-026b01",
+      "name": "Supplied water temperature",
+      "unique_id": "fe00000601010101010101010101010101-026b01-supplied_water_temperature"
+    },
+    {
+      "capabilities": {
+        "device_class": "power",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "W",
+        "value_type": "number"
+      },
+      "device_unique_id": "fe00000b02020202020202020202020202-027901",
+      "name": "Generating",
+      "unique_id": "fe00000b02020202020202020202020202-027901-generating"
+    },
+    {
+      "capabilities": {
+        "device_class": "energy",
+        "kind": "sensor",
+        "state_class": "total_increasing",
+        "unit": "kWh",
+        "value_type": "number"
+      },
+      "device_unique_id": "fe00000b02020202020202020202020202-027901",
+      "name": "Energy generated",
+      "unique_id": "fe00000b02020202020202020202020202-027901-energy_generated"
+    },
+    {
+      "capabilities": {
+        "device_class": "energy",
+        "kind": "sensor",
+        "state_class": "total_increasing",
+        "unit": "kWh",
+        "value_type": "number"
+      },
+      "device_unique_id": "fe00000b03030303030303030303030303-028701",
+      "name": "Energy from the grid",
+      "unique_id": "fe00000b03030303030303030303030303-028701-energy_from_grid"
+    },
+    {
+      "capabilities": {
+        "device_class": "energy",
+        "kind": "sensor",
+        "state_class": "total_increasing",
+        "unit": "kWh",
+        "value_type": "number"
+      },
+      "device_unique_id": "fe00000b03030303030303030303030303-028701",
+      "name": "Energy to the grid",
+      "unique_id": "fe00000b03030303030303030303030303-028701-energy_to_grid"
+    },
+    {
+      "capabilities": {
+        "device_class": "power",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "W",
+        "value_type": "number"
+      },
+      "device_unique_id": "fe00000b03030303030303030303030303-028701",
+      "name": "Grid power",
+      "unique_id": "fe00000b03030303030303030303030303-028701-grid_power"
+    },
+    {
+      "capabilities": {
+        "device_class": "current",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "A",
+        "value_type": "number"
+      },
+      "device_unique_id": "fe00000b03030303030303030303030303-028701",
+      "name": "Current, R phase",
+      "unique_id": "fe00000b03030303030303030303030303-028701-current_r"
+    },
+    {
+      "capabilities": {
+        "device_class": "current",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "A",
+        "value_type": "number"
+      },
+      "device_unique_id": "fe00000b03030303030303030303030303-028701",
+      "name": "Current, T phase",
+      "unique_id": "fe00000b03030303030303030303030303-028701-current_t"
+    },
+    {
+      "capabilities": {
+        "device_class": "voltage",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "V",
+        "value_type": "number"
+      },
+      "device_unique_id": "fe00000b03030303030303030303030303-028701",
+      "name": "Voltage, R to N",
+      "unique_id": "fe00000b03030303030303030303030303-028701-voltage_r_n"
+    },
+    {
+      "capabilities": {
+        "device_class": "voltage",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "V",
+        "value_type": "number"
+      },
+      "device_unique_id": "fe00000b03030303030303030303030303-028701",
+      "name": "Voltage, N to T",
+      "unique_id": "fe00000b03030303030303030303030303-028701-voltage_n_t"
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 1204.5
+      },
+      "unique_id": "fe00000601010101010101010101010101-026b01-energy"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "binary_sensor",
+        "on": false
+      },
+      "unique_id": "fe00000601010101010101010101010101-026b01-heating"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 240.0
+      },
+      "unique_id": "fe00000601010101010101010101010101-026b01-hot_water_remaining"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "number",
+        "value": 41.0
+      },
+      "unique_id": "fe00000601010101010101010101010101-026b01-supplied_water_temperature"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "binary_sensor",
+        "on": false
+      },
+      "unique_id": "fe00000601010101010101010101010101-026b01-supplying_hot_water"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 370.0
+      },
+      "unique_id": "fe00000601010101010101010101010101-026b01-tank_capacity"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "current_temperature": 62.0,
+        "kind": "water_heater",
+        "operation_mode": "auto",
+        "target_temperature": 65.0
+      },
+      "unique_id": "fe00000601010101010101010101010101-026b01-water_heater"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 62.0
+      },
+      "unique_id": "fe00000601010101010101010101010101-026b01-water_temperature"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 2310.4
+      },
+      "unique_id": "fe00000b02020202020202020202020202-027901-energy_generated"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 1840.0
+      },
+      "unique_id": "fe00000b02020202020202020202020202-027901-generating"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 3.4
+      },
+      "unique_id": "fe00000b03030303030303030303030303-028701-current_r"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 3.0
+      },
+      "unique_id": "fe00000b03030303030303030303030303-028701-current_t"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 6402.1
+      },
+      "unique_id": "fe00000b03030303030303030303030303-028701-energy_from_grid"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 1120.3
+      },
+      "unique_id": "fe00000b03030303030303030303030303-028701-energy_to_grid"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 640.0
+      },
+      "unique_id": "fe00000b03030303030303030303030303-028701-grid_power"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 100.6
+      },
+      "unique_id": "fe00000b03030303030303030303030303-028701-voltage_n_t"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 100.3
+      },
+      "unique_id": "fe00000b03030303030303030303030303-028701-voltage_r_n"
+    }
+  ]
+}

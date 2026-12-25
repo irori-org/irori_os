@@ -108,7 +108,7 @@ impl ExtensionManifest {
     }
 
     /// Whether its process answers its page's questions. An engine always has; a protocol only
-    /// when it's built for Irori 1.9.0 or later, the first whose toolkit hands a protocol its
+    /// when it's built for Irori 1.10.0 or later, the first whose toolkit hands a protocol its
     /// page's questions. An older protocol never answers, so its page is told at once that
     /// there's nobody to ask, rather than waiting out every question.
     pub fn answers_its_page(&self) -> bool {
@@ -132,13 +132,13 @@ impl ExtensionManifest {
         ] {
             if !entries.is_empty() {
                 warnings.push(format!(
-                    "extension `{id}`: `contributes.{kind}` isn't supported by this version of Irori yet; ignoring it"
+                    "extension `{id}`: `contributes.{kind}` is not supported by this version of Irori yet; ignoring it"
                 ));
             }
         }
         for kind in self.contributes.other.keys() {
             warnings.push(format!(
-                "extension `{id}`: `contributes.{kind}` isn't a contribution kind this version of Irori knows; ignoring it"
+                "extension `{id}`: `contributes.{kind}` is not a contribution kind this version of Irori knows; ignoring it"
             ));
         }
         warnings
@@ -341,6 +341,18 @@ pub struct ProtocolContribution {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 120))]
     pub answer_within_seconds: Option<u32>,
+    /// What to check when a device isn't found, shown on its "+ Add device" screen with a
+    /// button to its settings: "A device on Wi-Fi may not answer the search. Add its IP address
+    /// to Known hosts.", say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 300))]
+    pub missing_hint: Option<String>,
+    /// Whether it can read the history the system it bridges kept before Irori did
+    /// (`docs/specs/protocols.md` §5.7). With this set, a page or an engine asking for an
+    /// entity's history from before Irori began recording it is sent `past_history`. Nothing
+    /// asks a protocol that leaves it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history: bool,
     /// The extensions that may ask it questions (`docs/specs/protocols.md` §5.5): Automations
     /// asking a bridge for the other system's own automations, say. The one asked decides who
     /// may ask; nobody may unless named here.
@@ -395,6 +407,12 @@ impl ProtocolContribution {
                 )));
             }
             check_ways(action)?;
+            if action.on_open && !action.ways.is_empty() {
+                return Err(InvariantError(format!(
+                    "contributes.protocol.actions: action `{}` can't be on_open and have ways",
+                    action.id
+                )));
+            }
             if action
                 .answer_within_seconds
                 .is_some_and(|seconds| seconds == 0 || seconds > MAX_ACTION_ANSWER_SECONDS)
@@ -453,6 +471,10 @@ pub struct ProtocolAction {
     /// that's about the network rather than adding to it (Zigbee's scan).
     #[serde(default, skip_serializing_if = "ActionPlace::is_add_device")]
     pub place: ActionPlace,
+    /// Run once each time this protocol's "+ Add device" page opens, with no button: a search
+    /// for devices, say. Only for a plain action (no `ways`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_open: bool,
 }
 
 /// Where an action's button is.
@@ -495,7 +517,7 @@ pub struct ActionWay {
     /// slug, unique within the action.
     #[schemars(length(min = 1, max = 64), pattern(r"^[a-z0-9]+(_[a-z0-9]+)*$"))]
     pub id: String,
-    /// What the choice says, e.g. "It's new, or reset".
+    /// What the choice says, e.g. "It is new, or reset".
     #[schemars(length(min = 1), pattern(r"\S"))]
     pub label: String,
     /// A sentence under the choice saying when it's the one to pick.
@@ -656,6 +678,10 @@ pub struct Permissions {
     /// Run commands on the machine. Means full access to this machine.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_shell: bool,
+    /// Make Irori reachable from the internet, such as through a tunnel. The core runs such an
+    /// extension only while an owner of the home has a password.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expose: bool,
 }
 
 impl Permissions {
@@ -758,7 +784,7 @@ type Release = (u32, u32, u32);
 
 /// The first release whose toolkit hands a protocol its page's questions. If this release moves,
 /// so must the `irori` line of every protocol with a page (Tesla's test holds it to this).
-const PROTOCOL_PAGES_SINCE: Release = (1, 9, 0);
+const PROTOCOL_PAGES_SINCE: Release = (1, 10, 0);
 
 fn parse_version(value: &str) -> Result<(Release, Option<&str>), IdError> {
     const WHAT: &str = "version";
@@ -774,7 +800,7 @@ fn parse_version(value: &str) -> Result<(Release, Option<&str>), IdError> {
             return Err(err(
                 WHAT,
                 value,
-                "build metadata (`+...`) isn't allowed; use a pre-release (`-...`) instead",
+                "build metadata (`+...`) is not allowed; use a pre-release (`-...`) instead",
             ));
         }
     }
@@ -964,7 +990,7 @@ impl JsonSchema for PackagePath {
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
             "type": "string",
-            "description": "A path relative to the extension package root, e.g. `bin/esphome`. Segments use letters, digits, `.`, `_`, `-` and don't start with `.`.",
+            "description": "A path relative to the extension package root, e.g. `bin/esphome`. Segments use letters, digits, `.`, `_`, `-` and do not start with `.`.",
             "pattern": format!("^{SEGMENT}(/{SEGMENT})*$"),
             "maxLength": 255,
         })
@@ -1354,7 +1380,7 @@ mod tests {
         assert!(rejected.to_string().contains("action id"), "{rejected}");
     }
 
-    /// A protocol's page is answered only when the protocol is built for 1.9.0 or later: an
+    /// A protocol's page is answered only when the protocol is built for 1.10.0 or later: an
     /// older toolkit ignores its page's questions. Without a page there's nothing to answer.
     #[test]
     fn only_a_protocol_built_for_1_9_answers_its_page() {
@@ -1374,12 +1400,12 @@ mod tests {
         assert!(!protocol(">=1.6.0", true).answers_its_page());
         assert!(!protocol(">=1.8.9, <2.0.0", true).answers_its_page());
         assert!(
-            !protocol(">=1.8.0", true).answers_its_page(),
-            "1.7.0 and 1.8.0 shipped without it"
+            !protocol(">=1.9.0", true).answers_its_page(),
+            "1.7.0, 1.8.0 and 1.9.0 shipped without it"
         );
-        assert!(protocol(">=1.9.0", true).answers_its_page());
+        assert!(protocol(">=1.10.0", true).answers_its_page());
         assert!(protocol(">=1.10.0, <2.0.0", true).answers_its_page());
-        assert!(!protocol(">=1.9.0", false).answers_its_page());
+        assert!(!protocol(">=1.10.0", false).answers_its_page());
     }
 
     /// An action that asks for a line of text (Matter's pairing code) and takes a while to
@@ -1437,11 +1463,11 @@ mod tests {
             }))
         };
         let shared = serde_json::json!({
-            "id": "shared", "label": "It's set up in another app",
+            "id": "shared", "label": "It is set up in another app",
             "fields": [{"id": "code", "label": "Pairing code", "placeholder": "3497-011-2332"}]
         });
         let new = serde_json::json!({
-            "id": "new", "label": "It's new", "hint": "Fresh out of its box",
+            "id": "new", "label": "It is new", "hint": "Fresh out of its box",
             "settings": ["bluetooth", "wifi_ssid"],
             "fields": [{"id": "code", "label": "Pairing code", "hint": "On the device"}]
         });
@@ -1514,6 +1540,16 @@ mod tests {
             .expect_err("out of range");
             assert!(too.to_string().contains("answer_within_seconds"), "{too}");
         }
+        let searching = manifest(serde_json::json!({
+            "id": "search", "label": "Search again", "on_open": true
+        }))
+        .expect("a plain button can run on open");
+        assert!(searching.contributes.protocol[0].actions[0].on_open);
+        let asks_first = manifest(serde_json::json!({
+            "id": "add_device", "label": "Add", "ways": [new], "on_open": true
+        }))
+        .expect_err("a form can't run on open");
+        assert!(asks_first.to_string().contains("on_open"), "{asks_first}");
 
         let validator = validator::<ProtocolAction>();
         assert!(validator.is_valid(&serde_json::json!({

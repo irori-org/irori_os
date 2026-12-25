@@ -165,6 +165,7 @@ pub fn helper(table: &str) -> &'static str {
         "times" => CLOCK,
         "timers" => HOURGLASS,
         "schedules" => WEEK,
+        "lists" => CHECKLIST,
         "groups" => GROUP,
         "combined" => COMBINE,
         "switch_as" => SWITCH_AS,
@@ -175,6 +176,8 @@ pub fn helper(table: &str) -> &'static str {
         "derivatives" => SLOPE,
         "statistics" => BARS,
         "history" => LOOKBACK,
+        "mould_risk" => DROPLET,
+        "room_thermostats" => DIAL,
         _ => DOT,
     }
 }

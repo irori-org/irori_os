@@ -21,7 +21,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use irori_types::{ContextId, Entity, EntityId, EntityState, Timestamp, UserId};
+use irori_types::{
+    ContextId, DeviceId, Entity, EntityId, EntityState, ProtocolId, Timestamp, UniqueId, UserId,
+};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -46,6 +48,20 @@ pub struct Registry {
     /// which also answered `false` to both flags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
+    /// Entities of devices that are a second way to another device. Left out when there are
+    /// none, and by a core older than this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<EntityCopy>,
+}
+
+/// An entity of a device that two extensions reach, on the side that is the copy: a bridge's
+/// (Home Assistant's), mostly. It may not be in the home, so it is named as its protocol does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityCopy {
+    pub protocol: ProtocolId,
+    pub unique_id: UniqueId,
+    /// The device that is the same hardware: the one kept, or the one it was handed over to.
+    pub device_id: DeviceId,
 }
 
 /// Where the home is, as much as has been said (`home.toml`).
@@ -158,7 +174,7 @@ impl AppRequest {
                 value: None,
                 error: Some(format!(
                     "the answer to `{}` is too large to send ({:.1} MiB; an answer can be at most \
-                     {:.0} MiB), so it wasn't sent. Try asking for less at a time.",
+                     {:.0} MiB), so it was not sent. Try asking for less at a time.",
                     self.method,
                     size as f64 / MIB,
                     MAX_LINE as f64 / MIB,
@@ -258,7 +274,7 @@ impl EngineClient {
                     .answers
                     .remove(&id);
                 Err(EngineError(
-                    "the core didn't answer within 30 seconds".into(),
+                    "the core did not answer within 30 seconds".into(),
                 ))
             }
         }
@@ -270,7 +286,7 @@ impl EngineClient {
     ) -> Result<T, EngineError> {
         let value = self.ask(build).await?;
         serde_json::from_value(value)
-            .map_err(|e| EngineError(format!("the core's answer didn't fit: {e}")))
+            .map_err(|e| EngineError(format!("the core's answer did not fit: {e}")))
     }
 
     pub async fn get_registry(&self) -> Result<Registry, EngineError> {
@@ -525,7 +541,8 @@ async fn read_incoming<R>(
             | ToExt::ActionCall { .. }
             | ToExt::UnpairDevice { .. }
             | ToExt::Removing { .. }
-            | ToExt::CameraPicture { .. } => continue,
+            | ToExt::CameraPicture { .. }
+            | ToExt::PastHistory { .. } => continue,
         };
         if in_tx.send(incoming).is_err() {
             return;
@@ -675,7 +692,7 @@ mod tests {
             panic!("an answer should go out");
         };
         assert_eq!(id, 2);
-        assert!(value.is_none(), "the answer itself shouldn't be sent");
+        assert!(value.is_none(), "the answer itself should not be sent");
         let error = error.expect("an error instead");
         assert!(
             error.contains("`backtest`") && error.contains("too large"),

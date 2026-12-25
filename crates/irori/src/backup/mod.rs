@@ -49,14 +49,19 @@ const MAX_ENTRIES: usize = 500_000;
 
 /// Top-level entries of the data directory that a backup leaves out: models and logs that are
 /// big or rebuilt, installed packages (fetched again for this machine's CPU), the CLI's pointer
-/// to a running server, and the backups and a restore waiting to happen.
+/// to a running server, the assistant's dashboard drafts (a draft is the chat's, not the home's),
+/// and the backups and a restore waiting to happen.
 const SKIPPED_DATA: &[&str] = &[
     "ollama",
     "ollama.log",
     "ollama.pid",
+    // Claude Code's empty working folder, and the installer's.
+    "claude",
+    "claude-install",
     "extensions",
     "cli.url",
     crate::server::SETUP_CODE_FILE,
+    crate::server::dashboards::DRAFTS,
     DEFAULT_DIR,
     PENDING,
     RESULT,
@@ -157,7 +162,7 @@ pub fn create_named(
     let staging = tempfile::Builder::new()
         .prefix(".staging-")
         .tempdir_in(into)
-        .context("couldn't make a staging directory")?;
+        .context("could not create a staging directory")?;
     let root = staging.path();
     fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
 
@@ -237,7 +242,7 @@ pub fn create_named(
     })();
     if let Err(error) = written {
         let _ = fs::remove_file(&part);
-        return Err(error.context("couldn't write the backup"));
+        return Err(error.context("could not write the backup"));
     }
     fs::rename(&part, &target)?;
     Ok(target)
@@ -275,13 +280,13 @@ pub fn inspect(path: &Path) -> anyhow::Result<(bool, Manifest)> {
         .context("not a backup")?;
     ensure!(
         first.path()?.as_os_str() == "manifest.json",
-        "{} has no manifest.json first; it isn't an Irori backup",
+        "{} has no manifest.json first; it is not an Irori backup",
         path.display()
     );
     let mut bytes = Vec::new();
     (&mut first).take(1 << 20).read_to_end(&mut bytes)?;
     let manifest: Manifest =
-        serde_json::from_slice(&bytes).context("manifest.json isn't readable")?;
+        serde_json::from_slice(&bytes).context("manifest.json is not readable")?;
     Ok((false, manifest))
 }
 
@@ -416,7 +421,7 @@ fn unpack(path: &Path, key: Option<&str>, dest: &Path, max_bytes: u64) -> anyhow
         }
         ensure!(
             kind.is_file(),
-            "the backup holds something other than files and directories: {}",
+            "the backup contains an entry that is not a file or directory: {}",
             rel.display()
         );
         let room = max_bytes.saturating_sub(total);
@@ -444,11 +449,11 @@ fn unpack(path: &Path, key: Option<&str>, dest: &Path, max_bytes: u64) -> anyhow
             let bytes = fs::read(&target)?;
             manifest = Some(
                 serde_json::from_slice::<Manifest>(&bytes)
-                    .context("manifest.json isn't readable")?,
+                    .context("manifest.json is not readable")?,
             );
         }
     }
-    manifest.context("there is no manifest.json; this isn't an Irori backup")
+    manifest.context("there is no manifest.json; this is not an Irori backup")
 }
 
 /// A sealed stream that doesn't open surfaces as an I/O error from deep in the reader.
@@ -820,7 +825,7 @@ fn swap_in(
     let had_home = config.is_dir() || data.join("irori.db").exists();
     let safety = if had_home {
         let file = create_named(config, data, &dir(data), SAFETY_PREFIX, Plan::PLAIN)
-            .context("couldn't keep the current home first, so nothing was replaced")?;
+            .context("could not back up the current home, so nothing was replaced")?;
         file.file_name().map(|n| n.to_string_lossy().into_owned())
     } else {
         None
@@ -932,7 +937,7 @@ fn compose_database(current: &Path, staged: &Path, parts: Parts) -> anyhow::Resu
     let _ = fs::remove_file(&out);
     let sql_path = |p: &Path| -> anyhow::Result<String> {
         Ok(p.to_str()
-            .context("the path isn't UTF-8")?
+            .context("the path is not UTF-8")?
             .replace('\'', "''"))
     };
     // A table the backup didn't have is one its home never had, even once bringing it up to
@@ -942,7 +947,7 @@ fn compose_database(current: &Path, staged: &Path, parts: Parts) -> anyhow::Resu
     // refused before it is staged), and that is only ever put back whole.
     let staged_newer = crate::db::version_of(staged)? > LATEST;
     if !staged_newer {
-        crate::db::connect(staged).context("couldn't bring the backup's database up to date")?;
+        crate::db::connect(staged).context("could not migrate the backup's database")?;
     }
     let current_version = if current.exists() {
         Some(crate::db::version_of(current)?)
@@ -961,7 +966,7 @@ fn compose_database(current: &Path, staged: &Path, parts: Parts) -> anyhow::Resu
         crate::db::wait_when_busy(&conn)?;
         conn.execute_batch(&format!("VACUUM INTO '{}'", sql_path(&copy)?))?;
         drop(conn);
-        crate::db::connect(&copy).context("couldn't bring the database up to date")?;
+        crate::db::connect(&copy).context("could not migrate the database")?;
         copy
     } else {
         current.to_path_buf()
@@ -1206,14 +1211,14 @@ fn snapshot_database(from: &Path, to: &Path, history: bool) -> anyhow::Result<()
         return Ok(());
     }
     let conn = Connection::open_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .with_context(|| format!("couldn't open {}", from.display()))?;
+        .with_context(|| format!("could not open {}", from.display()))?;
     crate::db::wait_when_busy(&conn)?;
     let target = to
         .to_str()
-        .context("the staging path isn't valid UTF-8")?
+        .context("the staging path is not valid UTF-8")?
         .replace('\'', "''");
     conn.execute_batch(&format!("VACUUM INTO '{target}'"))
-        .context("couldn't snapshot the database")?;
+        .context("could not snapshot the database")?;
     let copy = Connection::open(to)?;
     let verdict: String = copy.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     ensure!(
@@ -1258,7 +1263,7 @@ fn starts_with_dot(rel: &Path) -> bool {
 }
 
 fn make_private_dir(path: &Path) -> anyhow::Result<()> {
-    fs::create_dir_all(path).with_context(|| format!("couldn't create {}", path.display()))?;
+    fs::create_dir_all(path).with_context(|| format!("could not create {}", path.display()))?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(())
 }

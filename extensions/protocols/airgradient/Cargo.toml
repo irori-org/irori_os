@@ -11,6 +11,7 @@ license.workspace = true
 irori-types.workspace = true
 irori-protocol.workspace = true
 
+mdns-sd = "0.21"
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

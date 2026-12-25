@@ -160,7 +160,7 @@ pub(crate) fn decode(
         };
         if let Some(Some(text)) = said(&climate.mode) {
             state.hvac_mode = HvacMode::parse(&text)
-                .ok_or_else(|| format!("{text:?} isn't a mode this thermostat has"))?;
+                .ok_or_else(|| format!("{text:?} is not a mode this thermostat has"))?;
             mode_known = true;
         }
         update(
@@ -200,7 +200,7 @@ pub(crate) fn decode(
                 .map(|text| text.as_deref().and_then(hvac_action)),
         );
         if !mode_known {
-            return Err("it hasn't said its mode yet".to_owned());
+            return Err("it has not said its mode yet".to_owned());
         }
         Ok(State::Climate(state))
     })())
@@ -228,13 +228,13 @@ pub(crate) fn encode(
         let setting = climate
             .mode
             .as_ref()
-            .ok_or("this thermostat's mode can't be set")?;
+            .ok_or("this thermostat's mode cannot be set")?;
         Ok(setting.publish(mode.as_str()))
     };
     let temperature = |setting: &Option<Setting>, celsius: f64| -> Result<Publish, String> {
         let setting = setting
             .as_ref()
-            .ok_or("this thermostat doesn't take that target")?;
+            .ok_or("this thermostat does not take that target")?;
         Ok(setting.publish(&device_temperature(climate.unit, celsius)))
     };
     let word =

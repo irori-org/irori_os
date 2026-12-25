@@ -11,6 +11,7 @@ mod home_access;
 mod host;
 mod installs;
 mod live;
+mod past;
 mod people;
 mod reach;
 mod services;
@@ -19,7 +20,7 @@ mod talk;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
@@ -58,6 +59,10 @@ pub const SERVICE_CALL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often an install that was sent is looked in on ([`installs`]).
 const INSTALL_CHECKED_EVERY: Duration = Duration::from_secs(15);
 
+/// How long what the home keeps of itself waits before it's written, so a burst of changes
+/// (an extension describing every device as it starts) is one write, not one per change.
+const KEEP_AFTER: Duration = Duration::from_secs(2);
+
 /// Where the skipped versions of updates are kept, among the system extension's stored values.
 const SKIPPED_UPDATES: &str = "skipped_updates";
 
@@ -75,6 +80,10 @@ pub const UNPAIR_TIMEOUT: Duration = Duration::from_secs(25);
 /// How long a page waits for a camera's picture. Longer than a live view can bear.
 pub const PICTURE_TIMEOUT: Duration = Duration::from_secs(5);
 
+pub use past::{
+    Borrowed, BorrowedChanges, BorrowedHours, Joined, PAST_CHANGES_DAYS, PAST_ENTITIES_PER_ASK,
+    PAST_HOURS_DAYS, PAST_TIMEOUT,
+};
 /// How long an extension asking another waits for the answer: the one asked may have to read
 /// it from the system it bridges (`docs/specs/protocols.md` §5.5).
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(20);
@@ -94,11 +103,25 @@ pub trait HistorySource: Send + Sync + fmt::Debug {
     /// This entity's states since `since`, oldest first.
     fn changes(&self, entity_id: &EntityId, since: Timestamp) -> Vec<EntityState>;
 
+    /// When this source's own record of an entity begins: its first kept change, or with
+    /// `hourly` its first hourly summary. `None` when it keeps nothing for it yet. History
+    /// borrowed from a bridged system only ever comes from before this
+    /// (`docs/specs/protocols.md` §5.7). Only asked about an entity whose protocol can lend
+    /// history, so a home without one never asks.
+    fn began(&self, entity_id: &EntityId, hourly: bool) -> Option<Timestamp>;
+
     /// Deletes what is kept for an entity that has left the home. The core calls it as the
     /// entity is removed, before the removal goes out as an event, so the deletion does not
     /// depend on a listener keeping up with the event bus. Called from wherever the home
     /// changes, so it must not block.
     fn forget(&self, entity_id: &EntityId);
+
+    /// The newest state kept for this entity, however old: what it last was before a restart.
+    /// `None` when nothing is kept.
+    fn last(&self, entity_id: &EntityId) -> Option<EntityState> {
+        let _ = entity_id;
+        None
+    }
 }
 
 /// A question from an extension's page to its engine, on its way to the engine's process.
@@ -125,9 +148,9 @@ pub enum AppRequestError {
 impl fmt::Display for AppRequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotRunning(extension) => write!(f, "`{extension}` isn't running"),
+            Self::NotRunning(extension) => write!(f, "`{extension}` is not running"),
             Self::Failed(why) => f.write_str(why),
-            Self::Timeout => f.write_str("the extension didn't answer within 30 seconds"),
+            Self::Timeout => f.write_str("the extension did not answer within 30 seconds"),
         }
     }
 }
@@ -199,6 +222,13 @@ pub struct ExtensionInfo {
     /// manifest's `unpairs`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unpairs: bool,
+    /// What to check when a device isn't found (the manifest's `missing_hint`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_hint: Option<String>,
+    /// Whether it can read the history the system it bridges kept before Irori did (the
+    /// manifest's `history`). Not sent: the history pages say where a stretch came from.
+    #[serde(skip)]
+    pub history: bool,
     /// Its page in the sidebar, if it has one (`docs/specs/automations.md` §B3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<AppInfo>,
@@ -220,6 +250,10 @@ pub struct ExtensionInfo {
     /// served: it's the core's to act on.
     #[serde(skip)]
     pub tidies_up: bool,
+    /// Whether it makes Irori reachable from the internet (the manifest's `expose`). Not sent:
+    /// what the page needs to know about it is in the extension's status.
+    #[serde(skip)]
+    pub exposes: bool,
 }
 
 /// An extension's page, as the shell lists it.
@@ -301,7 +335,7 @@ fn check_key(key: &str) -> Result<(), Rejected> {
     let length = key.chars().count();
     if !(1..=128).contains(&length) || key.chars().any(char::is_control) {
         return Err(Rejected(format!(
-            "`{key}` isn't a storage key: 1–128 characters, none of them control characters"
+            "`{key}` is not a storage key: 1–128 characters, none of them control characters"
         )));
     }
     Ok(())
@@ -384,12 +418,22 @@ impl Drop for Delivery<'_> {
     }
 }
 
-/// A device its protocol removed for good, and the entities it had, by protocol and unique id.
+/// A device its protocol removed, and the entities it had, by protocol and unique id.
 #[derive(Debug, Clone)]
 pub struct Retired {
     pub device: DeviceId,
     pub entities: Vec<(ProtocolId, UniqueId)>,
+    /// Set when the protocol took it away on its own, without a person asking, and it was in
+    /// the home: what to write down so it's kept rather than forgotten (`gone.toml`,
+    /// `docs/specs/config.md` §3.2). `None` when a person unpaired it, or it was only found:
+    /// then it's forgotten as a device a person removed is.
+    pub gone: Option<irori_types::GoneDevice>,
 }
+
+/// How long after a person asks to unpair a device its protocol's removal of it is taken as
+/// that person's: the unpair's own wait, the server's watch for a late answer, and room to
+/// spare.
+const UNPAIR_ASKED_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// What each list of rooms holds, with the revision of the home it was worked out at.
 type ReachCache = BTreeMap<Vec<AreaId>, (u64, Arc<Rooms>)>;
@@ -405,8 +449,11 @@ struct Shared {
     // Never held across an `.await`: every change is a short synchronous step.
     home: RwLock<Home>,
     events: broadcast::Sender<Event>,
-    /// Devices their own protocol removed for good, with the entities they had.
+    /// Devices their own protocol removed, with the entities they had.
     retired: broadcast::Sender<Retired>,
+    /// Devices a person asked to unpair, until when a removal of each by its protocol is
+    /// theirs: forgotten for good, rather than kept as gone.
+    unpairing: Mutex<HashMap<DeviceId, std::time::Instant>>,
     links: RwLock<HashMap<ProtocolId, mpsc::Sender<IncomingCall>>>,
     /// Keyed by extension id rather than protocol id: an action is triggered on the extension
     /// itself, not resolved through an entity the way a service call is (D25 makes the two ids
@@ -421,6 +468,10 @@ struct Shared {
     app_links: RwLock<HashMap<ExtensionId, mpsc::Sender<AppCall>>>,
     /// Where `history:read` is answered from; nothing until the binary provides it.
     history: RwLock<Option<Arc<dyn HistorySource>>>,
+    /// History borrowed from bridged systems, kept for a few minutes (`past.rs`).
+    past: past::PastCache,
+    /// Irori's own address on this machine, for extensions that say `expose`.
+    local_url: RwLock<Option<String>>,
     /// The config directory, handed to engines whose permissions name it.
     config_dir: RwLock<Option<PathBuf>>,
     /// Where the home is and its time zone (`home.toml`), for engines that fire by the clock.
@@ -440,8 +491,16 @@ struct Shared {
     /// Extensions a person has turned off (`irori.toml`). Watched like settings: turning one off
     /// stops it, turning it back on starts it.
     disabled: watch::Sender<BTreeSet<ExtensionId>>,
+    /// Whether an owner has a password. `false` until told: an extension that makes Irori
+    /// reachable from the internet waits for this ([`Core::apply_owner_password`]).
+    owner_password: watch::Sender<bool>,
     /// Each protocol's small private values (`docs/specs/protocols.md` §5).
     storage: RwLock<Arc<dyn irori_protocol::Storage>>,
+    /// Held while what the home keeps of itself is taken and written, so two writers can't
+    /// land in the other order and leave the older one kept (`home::known`).
+    keeping: Mutex<()>,
+    /// A write of what the home keeps is waiting to happen (`KEEP_AFTER`).
+    keep_due: AtomicBool,
     /// The last lines each extension wrote to its own stderr, newest last. An extension that
     /// fails says why in its own words and nowhere else; keeping the tail is what lets the card
     /// show a real reason instead of an exit status, and what the log window reads.
@@ -489,9 +548,9 @@ pub enum CallActionError {
 impl fmt::Display for CallActionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotRunning(extension) => write!(f, "`{extension}` isn't running"),
+            Self::NotRunning(extension) => write!(f, "`{extension}` is not running"),
             Self::Failed(why) => f.write_str(why),
-            Self::Timeout => f.write_str("the extension didn't answer in time"),
+            Self::Timeout => f.write_str("the extension did not answer in time"),
         }
     }
 }
@@ -504,6 +563,10 @@ fn read<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
 
 fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Core {
@@ -521,12 +584,15 @@ impl Core {
             home: RwLock::default(),
             events: broadcast::channel(EVENT_BUFFER).0,
             retired: broadcast::channel(EVENT_BUFFER).0,
+            unpairing: Mutex::default(),
             links: RwLock::default(),
             action_links: RwLock::default(),
             action_windows: RwLock::default(),
             networks: RwLock::default(),
             app_links: RwLock::default(),
             history: RwLock::default(),
+            past: past::PastCache::default(),
+            local_url: RwLock::default(),
             config_dir: RwLock::default(),
             place: RwLock::default(),
             busy: Mutex::default(),
@@ -536,7 +602,10 @@ impl Core {
             extensions: RwLock::default(),
             extension_settings: watch::Sender::new(ExtensionSettings::default()),
             disabled: watch::Sender::new(BTreeSet::new()),
+            owner_password: watch::Sender::new(false),
             storage: RwLock::new(Arc::new(irori_protocol::MemoryStorage::default())),
+            keeping: Mutex::default(),
+            keep_due: AtomicBool::new(false),
             logs: RwLock::new(BTreeMap::new()),
             registry_revision: AtomicU64::new(0),
             reaches: Mutex::default(),
@@ -761,8 +830,63 @@ impl Core {
         read(&self.0.home).held_bringing(protocol, entities)
     }
 
+    /// Every entity of a device that is a second way to another one, by what its protocol calls
+    /// it, with the device it is the same hardware as (`Home::copies`).
+    pub fn copies(&self) -> Vec<(ProtocolId, UniqueId, DeviceId)> {
+        read(&self.0.home).copies()
+    }
+
     pub fn entity_key(&self, id: &EntityId) -> Option<SettingsKey> {
         read(&self.0.home).entity_key(id)
+    }
+
+    /// The devices handed over to another way of reaching them (`handovers.toml`), by the id
+    /// of the one that stepped aside.
+    pub fn handovers(&self) -> BTreeMap<DeviceId, irori_types::Handover> {
+        read(&self.0.home).settings().handovers.clone()
+    }
+
+    /// The entities this one took over from, each with the handover that says when: what they
+    /// recorded in that span is shown as this one's history (`Handover::spans`). Empty in a
+    /// home that never handed a device over.
+    pub fn took_over_from(&self, entity: &EntityId) -> Vec<(EntityId, irori_types::Handover)> {
+        let home = read(&self.0.home);
+        home.settings()
+            .handovers
+            .values()
+            .flat_map(|handover| {
+                handover
+                    .entities
+                    .iter()
+                    .filter(|(_, now)| *now == entity)
+                    .map(|(before, _)| (before.clone(), handover.clone()))
+            })
+            .collect()
+    }
+
+    /// The entities standing for those of devices that stepped aside and came through
+    /// `protocol`: what that protocol lends of them is theirs to keep once it's gone.
+    pub fn standing_for_devices_of(&self, protocol: &ProtocolId) -> Vec<EntityId> {
+        let home = read(&self.0.home);
+        home.settings()
+            .handovers
+            .iter()
+            .filter(|(from, _)| home.found_protocol(from).as_ref() == Some(protocol))
+            .flat_map(|(_, handover)| handover.entities.values().cloned())
+            .collect()
+    }
+
+    /// Whether this entity's history stays although it left the home: its device was handed
+    /// over to another way of reaching it, or its protocol took it away without a person asking
+    /// (`docs/specs/config.md` §3.2).
+    pub fn keeps_history(&self, entity: &EntityId) -> bool {
+        read(&self.0.home).keeps_history(entity)
+    }
+
+    /// Whether two devices are one piece of hardware that two extensions reach
+    /// (`docs/specs/protocols.md` §6.1).
+    pub fn same_hardware(&self, one: &DeviceId, other: &DeviceId) -> bool {
+        read(&self.0.home).same_hardware(one, other)
     }
 
     /// Brings the registry in line with what a person has said, publishing what changed.
@@ -771,8 +895,133 @@ impl Core {
     /// someone editing the files (`irori-config`). The core itself never touches the disk.
     pub fn apply_settings(&self, settings: Settings) {
         let stamp = self.stamp();
-        let events = write(&self.0.home).apply_settings(settings, &stamp);
+        let (events, handed_over) = {
+            let mut home = write(&self.0.home);
+            let handed_over = home.settings().handovers != settings.handovers;
+            let mut events = home.apply_settings(settings, &stamp);
+            events.extend(home.follow_rooms());
+            (events, handed_over)
+        };
+        if handed_over {
+            self.0.past.clear();
+        }
+        self.keep_known();
         self.publish(events);
+    }
+
+    /// Puts back every device and entity the home had when Irori last ran, before any
+    /// extension starts: unavailable, with the value it last had, under the id it had, until
+    /// its extension describes it again (`home::known`, issue #92). Call it once, after
+    /// [`Self::use_storage`], [`Self::use_history`], the settings and the turned-off extensions,
+    /// and before the extension host starts. `builtins` are the protocols built into Irori:
+    /// they describe everything as they start, so nothing of theirs is kept.
+    pub fn restore_home(&self, builtins: impl IntoIterator<Item = ProtocolId>) {
+        let Ok(system) = system_extension() else {
+            return;
+        };
+        let storage = Arc::clone(&read(&self.0.storage));
+        let keys = match storage.keys(&system, home::known::PREFIX) {
+            Ok(keys) => keys,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the stored device records; devices will appear when their extensions describe them");
+                return;
+            }
+        };
+        let mut kept = Vec::with_capacity(keys.len());
+        for key in keys {
+            if !key.starts_with(home::known::DEVICE_PREFIX)
+                && !key.starts_with(home::known::ENTITY_PREFIX)
+            {
+                continue;
+            }
+            match storage.load(&system, &key) {
+                Ok(Some(value)) => kept.push((key, value)),
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%key, %error, "could not read a stored device record"),
+            }
+        }
+        let waiting: BTreeSet<ProtocolId> = self
+            .0
+            .disabled
+            .borrow()
+            .iter()
+            .filter_map(|extension| ProtocolId::try_from(extension.as_str()).ok())
+            .collect();
+        let history = read(&self.0.history).clone();
+        let last = |id: &EntityId| history.as_ref().and_then(|history| history.last(id));
+        let stamp = self.stamp();
+        let restored = write(&self.0.home).restore_known(
+            kept,
+            builtins.into_iter().collect(),
+            &waiting,
+            &last,
+            &stamp,
+        );
+        tracing::info!(
+            devices = restored.devices,
+            entities = restored.entities,
+            dropped = restored.dropped.len(),
+            "restored devices and entities from the previous run; each is unavailable until its extension describes it again"
+        );
+        let dropped: Vec<(String, Option<serde_json::Value>)> = restored
+            .dropped
+            .into_iter()
+            .map(|key| (key, None))
+            .collect();
+        if !dropped.is_empty()
+            && let Err(error) = storage.store_many(&system, &dropped)
+        {
+            tracing::warn!(%error, "could not delete expired device records");
+        }
+        let mut events = restored.events;
+        events.extend(write(&self.0.home).follow_rooms());
+        self.keep_known();
+        self.publish(events);
+    }
+
+    /// Writes what changed in what the home keeps of itself (`home::known`), soon: a moment later, together
+    /// with whatever else changes meanwhile, off the async runtime. With no runtime (a test),
+    /// at once.
+    fn keep_known(&self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            self.flush_known();
+            return;
+        };
+        if self.0.keep_due.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let core = self.clone();
+        runtime.spawn(async move {
+            tokio::time::sleep(KEEP_AFTER).await;
+            core.0.keep_due.store(false, Ordering::SeqCst);
+            let writing = tokio::task::spawn_blocking(move || core.flush_known());
+            if let Err(error) = writing.await {
+                tracing::warn!(%error, "could not save device records for the next start");
+            }
+        });
+    }
+
+    /// Writes what changed in what the home keeps of itself now, in one batch. Called as Irori
+    /// stops, so the last few changes aren't left waiting (`home::known`).
+    pub fn flush_known(&self) {
+        let _keeping = self
+            .0
+            .keeping
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = self.now();
+        let values = write(&self.0.home).known_to_store(now);
+        if values.is_empty() {
+            return;
+        }
+        let stored = system_extension().and_then(|system| {
+            read(&self.0.storage)
+                .store_many(&system, &values)
+                .map_err(Rejected)
+        });
+        if let Err(error) = stored {
+            tracing::warn!(%error, "could not save device records for the next start");
+        }
     }
 
     /// Says where the home is and what its time zone is. Engines that read the registry are
@@ -841,7 +1090,7 @@ impl Core {
         check_key(key)?;
         read(&self.0.storage)
             .load(extension, key)
-            .map_err(|e| Rejected(format!("couldn't read `{key}`: {e}")))
+            .map_err(|e| Rejected(format!("could not read `{key}`: {e}")))
     }
 
     fn store(
@@ -862,7 +1111,7 @@ impl Core {
         }
         read(&self.0.storage)
             .store(extension, key, value)
-            .map_err(|e| Rejected(format!("couldn't keep `{key}`: {e}")))
+            .map_err(|e| Rejected(format!("could not store `{key}`: {e}")))
     }
 
     /// Which extensions stay off. One that's running and is now named here is stopped; one that
@@ -879,6 +1128,40 @@ impl Core {
 
     pub(crate) fn disabled_extensions(&self) -> watch::Receiver<BTreeSet<ExtensionId>> {
         self.0.disabled.subscribe()
+    }
+
+    /// Whether an owner of the home has a password. An extension whose manifest says `expose`
+    /// runs only while one does: it starts when this becomes true and is stopped when it
+    /// becomes false.
+    pub fn apply_owner_password(&self, set: bool) {
+        self.0
+            .owner_password
+            .send_if_modified(|current| std::mem::replace(current, set) != set);
+    }
+
+    pub(crate) fn owner_password(&self) -> watch::Receiver<bool> {
+        self.0.owner_password.subscribe()
+    }
+
+    /// Whether an extension that makes Irori reachable from the internet is running now.
+    pub fn exposed(&self) -> bool {
+        read(&self.0.extensions).values().any(|overview| {
+            overview.info.as_ref().is_some_and(|info| info.exposes)
+                && matches!(
+                    overview.status,
+                    ExtensionStatus::Running | ExtensionStatus::Degraded { .. }
+                )
+        })
+    }
+
+    /// The address Irori listens on, as a program on this machine reaches it, such as
+    /// `http://127.0.0.1:8480`. Given to extensions that say `expose` as `IRORI_URL`.
+    pub fn use_local_url(&self, url: String) {
+        *write(&self.0.local_url) = Some(url);
+    }
+
+    pub(crate) fn local_url(&self) -> Option<String> {
+        read(&self.0.local_url).clone()
     }
 
     /// Asks an entity to do something, and waits for its protocol's answer (at most
@@ -1170,10 +1453,7 @@ impl Core {
             {
                 Ok(()) => return,
                 Err(error) => {
-                    self.fail_update(
-                        &entity_id,
-                        &format!("It couldn't be asked to install: {error}."),
-                    );
+                    self.fail_update(&entity_id, &format!("The install request failed: {error}."));
                     next = self.next_install(&protocol, &entity_id);
                 }
             }
@@ -1223,7 +1503,7 @@ impl Core {
             self.store(&system, SKIPPED_UPDATES, Some(&value))
         });
         if let Err(error) = stored {
-            tracing::warn!(%error, "couldn't keep which updates were skipped");
+            tracing::warn!(%error, "could not keep which updates were skipped");
         }
     }
 
@@ -1233,10 +1513,20 @@ impl Core {
             Ok(Some(Ok(skips))) => write(&self.0.home).restore_skips(skips),
             Ok(None) => {}
             Ok(Some(Err(error))) => {
-                tracing::warn!(%error, "couldn't read which updates were skipped");
+                tracing::warn!(%error, "could not read which updates were skipped");
             }
-            Err(error) => tracing::warn!(%error, "couldn't read which updates were skipped"),
+            Err(error) => tracing::warn!(%error, "could not read which updates were skipped"),
         }
+    }
+
+    /// Hands what is asked of `extension`'s engine to the caller instead of a process, until the
+    /// receiver is dropped. For tests of what asks an engine (the server's handover asks
+    /// Automations), which have no engine binary to start.
+    #[doc(hidden)]
+    pub fn answer_app_requests_here(&self, extension: &ExtensionId) -> mpsc::Receiver<AppCall> {
+        let (calls, asked) = mpsc::channel(16);
+        write(&self.0.app_links).insert(extension.clone(), calls);
+        asked
     }
 
     /// Asks an extension's engine something on behalf of its page, and waits for the answer (at
@@ -1297,22 +1587,24 @@ impl Core {
             .and_then(|overview| overview.info.as_ref())
             .is_some_and(|info| info.answers.contains(asker));
         if !answers {
-            return Err(format!("`{extension}` doesn't answer `{asker}`"));
+            return Err(format!(
+                "`{extension}` does not accept requests from `{asker}`"
+            ));
         }
         let sender = read(&self.0.action_links)
             .get(extension)
             .cloned()
-            .ok_or_else(|| format!("`{extension}` isn't running"))?;
+            .ok_or_else(|| format!("`{extension}` is not running"))?;
         let (incoming, result) =
             irori_protocol::host::incoming_ask(asker.as_str().to_owned(), method, params);
         let deadline = tokio::time::Instant::now() + ASK_TIMEOUT;
         match tokio::time::timeout_at(deadline, sender.send(incoming)).await {
             Ok(Ok(())) => {}
-            Ok(Err(_)) => return Err(format!("`{extension}` isn't running")),
+            Ok(Err(_)) => return Err(format!("`{extension}` is not running")),
             Err(_) => return Err(format!("`{extension}` is too busy to answer")),
         }
         match tokio::time::timeout_at(deadline, result).await {
-            Err(_) => Err(format!("`{extension}` didn't answer in time")),
+            Err(_) => Err(format!("`{extension}` did not respond in time")),
             Ok(Err(_)) => Err(format!(
                 "`{extension}` dropped the question without answering"
             )),
@@ -1423,13 +1715,13 @@ impl Core {
             .await
             .map_err(|why| match why {
                 CallActionError::NotRunning(_) => format!(
-                    "`{extension}` has to be running to undo what it changed outside Irori \
-                     before it's removed: turn it on, then remove it. Removing it anyway leaves \
-                     those changes as they are"
+                    "`{extension}` must be running to revert its changes outside Irori before \
+                     removal: start it, then remove it. Removing it anyway leaves those changes \
+                     in place"
                 ),
                 CallActionError::Timeout => format!(
-                    "`{extension}` didn't finish undoing what it changed outside Irori in time, \
-                     so it wasn't removed. Removing it anyway leaves what it didn't undo as it is"
+                    "`{extension}` did not revert its changes outside Irori in time, so it was \
+                     not removed. Removing it anyway leaves the remaining changes in place"
                 ),
                 CallActionError::Failed(why) => why,
             })
@@ -1455,11 +1747,57 @@ impl Core {
     pub async fn unpair_device(&self, id: &DeviceId, force: bool) -> Result<(), CallActionError> {
         let (protocol, unique_id) = read(&self.0.home)
             .device_key(id)
-            .ok_or_else(|| CallActionError::Failed(format!("there's no device `{id}`")))?;
+            .ok_or_else(|| CallActionError::Failed(format!("there is no device `{id}`")))?;
         let extension = ExtensionId::try_from(protocol.as_str())
             .map_err(|e| CallActionError::Failed(e.to_string()))?;
         let asked = irori_protocol::host::incoming_unpair(unique_id, force);
-        self.ask(&extension, asked, UNPAIR_TIMEOUT).await
+        // Marked before asking: the protocol removes the device before it answers. Kept after
+        // a timeout, because the network can still let it go late, and that's this person's
+        // removal too.
+        lock(&self.0.unpairing).insert(id.clone(), std::time::Instant::now() + UNPAIR_ASKED_FOR);
+        let answer = self.ask(&extension, asked, UNPAIR_TIMEOUT).await;
+        if matches!(
+            answer,
+            Err(CallActionError::Failed(_) | CallActionError::NotRunning(_))
+        ) {
+            lock(&self.0.unpairing).remove(id);
+        }
+        answer
+    }
+
+    /// Whether a person asked for this device to be unpaired lately, so its protocol removing
+    /// it is theirs.
+    fn unpair_asked(&self, id: &DeviceId) -> bool {
+        let now = std::time::Instant::now();
+        let mut unpairing = lock(&self.0.unpairing);
+        unpairing.retain(|_, until| *until > now);
+        unpairing.contains_key(id)
+    }
+
+    /// [`Self::unpair_asked`], for the removal the person asked for: the mark is used up, so the
+    /// network dropping the device on its own after it's paired again keeps it as gone.
+    fn unpair_answered(&self, id: &DeviceId) -> bool {
+        let asked = self.unpair_asked(id);
+        lock(&self.0.unpairing).remove(id);
+        asked
+    }
+
+    /// Forgets an entity's history for good: a device kept as gone has been forgotten.
+    pub fn forget_history(&self, entity: &EntityId) {
+        let history = read(&self.0.history).clone();
+        if let Some(history) = history {
+            history.forget(entity);
+        }
+    }
+
+    /// Lets go of the ids kept for entities that have been forgotten for good.
+    pub fn release_kept(&self, entities: &[EntityId]) {
+        write(&self.0.home).release_kept(entities);
+    }
+
+    /// Devices kept as gone, by id, as `gone.toml` says.
+    pub fn gone_devices(&self) -> BTreeMap<DeviceId, irori_types::GoneDevice> {
+        read(&self.0.home).settings().gone.clone()
     }
 
     /// A picture of what a camera sees now, or the one an image keeps, from its protocol
@@ -1472,14 +1810,14 @@ impl Core {
     ) -> Result<irori_protocol::Picture, CallActionError> {
         if !matches!(entity_id.kind(), EntityKind::Camera | EntityKind::Image) {
             return Err(CallActionError::Failed(format!(
-                "`{entity_id}` isn't a camera or an image"
+                "`{entity_id}` is not a camera or an image"
             )));
         }
         let (protocol, unique_id) = {
             let home = read(&self.0.home);
             let entity = home
                 .entity(entity_id)
-                .ok_or_else(|| CallActionError::Failed(format!("there's no `{entity_id}`")))?;
+                .ok_or_else(|| CallActionError::Failed(format!("there is no `{entity_id}`")))?;
             (entity.protocol.clone(), entity.unique_id.clone())
         };
         let extension = ExtensionId::try_from(protocol.as_str())
@@ -1523,20 +1861,20 @@ impl Core {
             let home = read(&self.0.home);
             let entity = home
                 .entity(entity_id)
-                .ok_or_else(|| CallActionError::Failed(format!("there's no `{entity_id}`")))?;
+                .ok_or_else(|| CallActionError::Failed(format!("there is no `{entity_id}`")))?;
             let irori_types::Capabilities::Camera(camera) = &entity.capabilities else {
                 return Err(CallActionError::Failed(format!(
-                    "`{entity_id}` isn't a camera"
+                    "`{entity_id}` is not a camera"
                 )));
             };
             if !camera.live {
                 return Err(CallActionError::Failed(format!(
-                    "`{entity_id}` can't be watched live"
+                    "`{entity_id}` does not support live video"
                 )));
             }
             if !camera.qualities.contains(&quality) {
                 return Err(CallActionError::Failed(format!(
-                    "`{entity_id}` can't be watched in {} quality",
+                    "`{entity_id}` does not support {} quality",
                     quality.as_str()
                 )));
             }
@@ -1551,7 +1889,7 @@ impl Core {
             return Ok(chunks);
         };
         let Some(sender) = read(&self.0.action_links).get(&extension).cloned() else {
-            starting.fail(format!("`{extension}` isn't running"));
+            starting.fail(format!("`{extension}` is not running"));
             return Ok(chunks);
         };
         let (incoming, from_protocol) =
@@ -1559,7 +1897,7 @@ impl Core {
         tokio::spawn(async move {
             match tokio::time::timeout(PICTURE_TIMEOUT, sender.send(incoming)).await {
                 Ok(Ok(())) => starting.run(from_protocol).await,
-                Ok(Err(_)) => starting.fail(format!("`{extension}` isn't running")),
+                Ok(Err(_)) => starting.fail(format!("`{extension}` is not running")),
                 Err(_) => starting.fail(format!("`{extension}` is too busy to start the video")),
             }
         });
@@ -1574,7 +1912,7 @@ impl Core {
             let home = read(&self.0.home);
             let entity = home
                 .entity(entity_id)
-                .ok_or_else(|| TalkError::Cant(format!("there's no `{entity_id}`")))?;
+                .ok_or_else(|| TalkError::Cant(format!("there is no `{entity_id}`")))?;
             let talks = matches!(
                 &entity.capabilities,
                 irori_types::Capabilities::Camera(camera) if camera.talk
@@ -1592,17 +1930,428 @@ impl Core {
         let sender = read(&self.0.action_links)
             .get(&extension)
             .cloned()
-            .ok_or_else(|| TalkError::NotRunning(format!("`{extension}` isn't running")))?;
+            .ok_or_else(|| TalkError::NotRunning(format!("`{extension}` is not running")))?;
         let (incoming, audio, words) = irori_protocol::host::incoming_talk(unique_id);
         match tokio::time::timeout(PICTURE_TIMEOUT, sender.send(incoming)).await {
             Ok(Ok(())) => Ok(Talking::new(audio, words, slot)),
             Ok(Err(_)) => Err(TalkError::NotRunning(format!(
-                "`{extension}` isn't running"
+                "`{extension}` is not running"
             ))),
             Err(_) => Err(TalkError::NotRunning(format!(
                 "`{extension}` is too busy to start talking"
             ))),
         }
+    }
+
+    /// Whether an entity's protocol can lend history from before Irori recorded it: its
+    /// manifest says `history` and it's running. Cheap, and false for every entity of a home
+    /// without such a protocol.
+    pub fn lends_history(&self, entity_id: &EntityId) -> bool {
+        self.lender(entity_id).is_some()
+    }
+
+    /// The extension that would lend an entity's history, its name, and the entity's
+    /// `unique_id` there. For an entity that took over from one that stepped aside, and whose
+    /// own extension lends nothing, the one it took over from's: what a bridge kept from before
+    /// Irori is the history of the device, whichever way Irori now reaches it.
+    fn lender(&self, entity_id: &EntityId) -> Option<(ExtensionId, String, UniqueId)> {
+        let (own, earlier) = {
+            let home = read(&self.0.home);
+            let own = home
+                .entity(entity_id)
+                .map(|entity| (entity.protocol.clone(), entity.unique_id.clone()));
+            let earlier: Vec<(ProtocolId, UniqueId)> = home
+                .settings()
+                .handovers
+                .iter()
+                .flat_map(|(from, handover)| {
+                    handover
+                        .entities
+                        .iter()
+                        .filter(|(_, now)| *now == entity_id)
+                        .filter_map(|(before, _)| {
+                            Some((
+                                home.found_protocol(from)?,
+                                handover.unique_ids.get(before)?.clone(),
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            (own?, earlier)
+        };
+        std::iter::once(own)
+            .chain(earlier)
+            .find_map(|(protocol, unique_id)| self.lends(&protocol, unique_id))
+    }
+
+    /// Whether `protocol` lends history, by its name, with what it calls the entity.
+    fn lends(
+        &self,
+        protocol: &ProtocolId,
+        unique_id: UniqueId,
+    ) -> Option<(ExtensionId, String, UniqueId)> {
+        let extension = ExtensionId::try_from(protocol.as_str()).ok()?;
+        let name = read(&self.0.extensions)
+            .get(&extension)
+            .and_then(|overview| overview.info.as_ref())
+            .filter(|info| info.history)
+            .map(|info| info.name.to_string())?;
+        read(&self.0.action_links)
+            .contains_key(&extension)
+            .then_some(())?;
+        Some((extension, name, unique_id))
+    }
+
+    /// The extension that would lend an entity's history from before Irori, if one would.
+    pub fn history_lender(&self, entity_id: &EntityId) -> Option<ExtensionId> {
+        self.lender(entity_id).map(|(extension, _, _)| extension)
+    }
+
+    /// Whether the hours lent of an entity are of the sort `class` keeps: averages for a
+    /// measurement, amounts for a counter. A device handed over may have been described the
+    /// other way by the extension it came from. Yes when that one hasn't described it yet.
+    pub fn lends_hours_of(&self, entity_id: &EntityId, class: irori_types::StateClass) -> bool {
+        use irori_types::{Capabilities, StateClass};
+        let Some((extension, _, unique_id)) = self.lender(entity_id) else {
+            return false;
+        };
+        let Ok(protocol) = ProtocolId::try_from(extension.as_str()) else {
+            return false;
+        };
+        let home = read(&self.0.home);
+        let Some(described) = home.described(&protocol, &unique_id) else {
+            return true;
+        };
+        let measures = |class: StateClass| class == StateClass::Measurement;
+        matches!(described, Capabilities::Sensor(sensor)
+            if sensor.state_class.map(measures) == Some(measures(class)))
+    }
+
+    /// Where Irori's own record of an entity begins, as its history is shown: with what the
+    /// entities it took over from recorded while they stood for it, and without what it
+    /// recorded itself meanwhile (`docs/specs/config.md` §3.11). Asked of the history source
+    /// once it has one.
+    pub fn own_began(&self, entity_id: &EntityId, hourly: bool) -> Option<Timestamp> {
+        if let Some(at) = self.0.past.began(entity_id, hourly) {
+            return Some(at);
+        }
+        let history = read(&self.0.history).clone()?;
+        let mut first = history.began(entity_id, hourly);
+        for (earlier, handover) in self.took_over_from(entity_id) {
+            if first.is_some_and(|at| handover.spans(at)) {
+                first = Some(handover.at);
+            }
+            let theirs = history
+                .began(&earlier, hourly)
+                .map(|at| handover.since.map_or(at, |since| at.max(since)))
+                .filter(|at| handover.spans(*at));
+            first = match (first, theirs) {
+                (Some(own), Some(theirs)) => Some(own.min(theirs)),
+                (own, theirs) => own.or(theirs),
+            };
+        }
+        let at = first?;
+        self.0.past.note_began(entity_id, hourly, at);
+        Some(at)
+    }
+
+    /// Which entity's record a moment of this one's history belongs in: that of the entity
+    /// that stood for it then, when another did, and its own otherwise. What is kept anywhere
+    /// else for that moment isn't shown.
+    pub fn recorded_as(&self, entity_id: &EntityId, at: Timestamp) -> EntityId {
+        self.took_over_from(entity_id)
+            .into_iter()
+            .find(|(_, handover)| handover.spans(at))
+            .map_or_else(|| entity_id.clone(), |(earlier, _)| earlier)
+    }
+
+    /// Where this entity's record begins may not be what was remembered, so it is read again
+    /// when next asked. Hours from before Irori were just written to it: without this they'd be
+    /// borrowed as well, and shown twice. Or what a bridge has is about to be kept for good, up
+    /// to where the record begins: retention may have deleted its oldest hours since, and the
+    /// gap would stay.
+    pub fn history_changed(&self, entity_id: &EntityId) {
+        self.0.past.forget(entity_id);
+    }
+
+    /// An entity's changes from `since` up to where Irori's own record of it begins, read from
+    /// the system its protocol bridges (`docs/specs/protocols.md` §5.7). `None` when its
+    /// protocol can't lend history, Irori's record already covers `since`, the system kept
+    /// nothing, or it didn't answer by `deadline`: past it, nothing more is asked, though an
+    /// answer kept from before is still used. Never more than [`past::PAST_CHANGES_DAYS`] back,
+    /// nor more than [`irori_protocol::history::MAX_PAST_CHANGES`] changes, the newest kept.
+    /// Each is checked against the entity, as a report would be.
+    pub async fn past_changes(
+        &self,
+        entity_id: &EntityId,
+        since: Timestamp,
+        deadline: tokio::time::Instant,
+    ) -> Option<past::BorrowedChanges> {
+        let (extension, from, unique_id) = self.lender(entity_id)?;
+        let (since, until, open) =
+            self.past_stretch(entity_id, since, false, past::PAST_CHANGES_DAYS)?;
+        let (answer, fresh) = self
+            .ask_past(
+                &extension, entity_id, unique_id, since, until, false, deadline,
+            )
+            .await?;
+        let entity = self.entity(entity_id)?;
+        let protocol = entity.protocol.clone();
+        let mut changes: Vec<irori_protocol::PastChange> = answer
+            .changes
+            .into_iter()
+            .filter(|change| change.at >= since && change.at < until)
+            .filter(|change| {
+                change
+                    .state
+                    .as_ref()
+                    .is_none_or(|state| entity.capabilities.fits(state).is_ok())
+            })
+            .collect();
+        changes.sort_by_key(|change| change.at);
+        let extra = changes
+            .len()
+            .saturating_sub(irori_protocol::history::MAX_PAST_CHANGES);
+        changes.drain(..extra);
+        // What's kept is what the core checked and cut, not what the extension sent.
+        if fresh {
+            self.0.past.put(
+                entity_id,
+                false,
+                since,
+                until,
+                open,
+                irori_protocol::Past {
+                    changes: changes.clone(),
+                    hours: Vec::new(),
+                },
+            );
+        }
+        let mut states: Vec<EntityState> = Vec::with_capacity(changes.len());
+        for change in changes {
+            let last_changed = match states.last() {
+                Some(before)
+                    if before.state == change.state
+                        && before.availability == change.availability =>
+                {
+                    before.last_changed
+                }
+                _ => change.at,
+            };
+            states.push(EntityState {
+                entity_id: entity_id.clone(),
+                availability: change.availability,
+                state: change.state,
+                attributes: irori_types::Attributes::new(),
+                last_changed,
+                last_updated: change.at,
+                last_reported: change.at,
+                context: Context {
+                    id: context_id::new_context_id(change.at),
+                    parent_id: None,
+                    origin: Origin::Device {
+                        protocol: protocol.clone(),
+                    },
+                },
+            });
+        }
+        (!states.is_empty()).then_some(past::BorrowedChanges {
+            states,
+            borrowed: past::Borrowed { from, until },
+        })
+    }
+
+    /// Irori's own changes of an entity, `own` as its history source read them since `since`,
+    /// with what the system its protocol bridges kept from before Irori recorded it, by
+    /// [`Self::past_changes`]. Nothing is borrowed when `own_cut`, Irori's own were cut to the
+    /// newest of them: the borrowed would end where Irori's record begins, and there would be
+    /// a stretch between that and the oldest of `own` that neither covers.
+    pub async fn with_past_changes(
+        &self,
+        entity_id: &EntityId,
+        since: Timestamp,
+        own: Vec<EntityState>,
+        own_cut: bool,
+        deadline: tokio::time::Instant,
+    ) -> past::Joined {
+        let past = if own_cut {
+            None
+        } else {
+            self.past_changes(entity_id, since, deadline).await
+        };
+        match past {
+            Some(past) => {
+                let (states, cut) = past::join(past.states, own);
+                past::Joined {
+                    states,
+                    borrowed: Some(past.borrowed),
+                    cut,
+                }
+            }
+            None => past::Joined {
+                states: own,
+                borrowed: None,
+                cut: own_cut,
+            },
+        }
+    }
+
+    /// An entity's hourly summaries from `since` up to Irori's own first one, read from the
+    /// system its protocol bridges. As [`Self::past_changes`], at most
+    /// [`past::PAST_HOURS_DAYS`] back.
+    pub async fn past_hours(
+        &self,
+        entity_id: &EntityId,
+        since: Timestamp,
+    ) -> Option<past::BorrowedHours> {
+        let (extension, from, unique_id) = self.lender(entity_id)?;
+        let (since, until, open) =
+            self.past_stretch(entity_id, since, true, past::PAST_HOURS_DAYS)?;
+        let deadline = tokio::time::Instant::now() + past::PAST_TIMEOUT;
+        let (answer, fresh) = self
+            .ask_past(
+                &extension, entity_id, unique_id, since, until, true, deadline,
+            )
+            .await?;
+        let hours = past::checked_hours(answer.hours, since, until);
+        if fresh {
+            self.0.past.put(
+                entity_id,
+                true,
+                since,
+                until,
+                open,
+                irori_protocol::Past {
+                    changes: Vec::new(),
+                    hours: hours.clone(),
+                },
+            );
+        }
+        (!hours.is_empty()).then_some(past::BorrowedHours {
+            hours,
+            borrowed: past::Borrowed { from, until },
+        })
+    }
+
+    /// The hours the system an entity's protocol bridges kept from `since` until `until`,
+    /// oldest first: for keeping them (`docs/specs/protocols.md` §5.7), so unlike
+    /// [`Self::past_hours`] an answer that didn't come is an error and not "nothing", and
+    /// nothing is remembered. `until - since` is at most [`past::PAST_HOURS_DAYS`].
+    pub async fn hours_between(
+        &self,
+        entity_id: &EntityId,
+        since: Timestamp,
+        until: Timestamp,
+    ) -> Result<Vec<irori_protocol::PastHour>, String> {
+        let (extension, _, unique_id) = self
+            .lender(entity_id)
+            .ok_or("the extension that has this history is not running")?;
+        let ask = irori_protocol::PastAsk {
+            unique_id,
+            since,
+            until,
+            hourly: true,
+        };
+        let deadline = tokio::time::Instant::now() + past::PAST_TIMEOUT;
+        let _turn = tokio::time::timeout_at(deadline, self.0.past.at_once.acquire())
+            .await
+            .map_err(|_| "the extension took too long to answer")?
+            .map_err(|_| "Irori is stopping")?;
+        let answer = self.ask_lender(&extension, ask, deadline).await?;
+        Ok(past::checked_hours(answer.hours, since, until))
+    }
+
+    /// The stretch to borrow: from `since`, no further back than `days`, up to where Irori's own
+    /// record begins, or now. `None` when there's nothing before Irori's own.
+    fn past_stretch(
+        &self,
+        entity_id: &EntityId,
+        since: Timestamp,
+        hourly: bool,
+        days: i64,
+    ) -> Option<(Timestamp, Timestamp, bool)> {
+        let now = self.now();
+        let began = self.own_began(entity_id, hourly);
+        let until = began.map_or(now, |began| began.min(now));
+        let earliest = Timestamp::from_jiff(
+            until
+                .as_jiff()
+                .checked_sub(jiff::SignedDuration::from_hours(days * 24))
+                .ok()?,
+        );
+        let since = since.max(earliest);
+        (since < until).then_some((since, until, began.is_none()))
+    }
+
+    /// The answer for this stretch, and whether it's fresh from the extension rather than kept.
+    /// Nothing is asked once `deadline` has passed.
+    #[allow(clippy::too_many_arguments)]
+    async fn ask_past(
+        &self,
+        extension: &ExtensionId,
+        entity_id: &EntityId,
+        unique_id: UniqueId,
+        since: Timestamp,
+        until: Timestamp,
+        hourly: bool,
+        deadline: tokio::time::Instant,
+    ) -> Option<(irori_protocol::Past, bool)> {
+        if let Some(kept) = self.0.past.get(entity_id, hourly, since, until) {
+            return Some((kept, false));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        // Taken in turn across the home: a page of many sensors, or a backtest of many
+        // entities, doesn't become as many questions at once to the bridged system.
+        let _turn = tokio::time::timeout_at(deadline, self.0.past.at_once.acquire())
+            .await
+            .ok()?
+            .ok()?;
+        // Someone else may have asked while this waited its turn.
+        if let Some(kept) = self.0.past.get(entity_id, hourly, since, until) {
+            return Some((kept, false));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        let ask = irori_protocol::PastAsk {
+            unique_id,
+            since,
+            until,
+            hourly,
+        };
+        match self.ask_lender(extension, ask, deadline).await {
+            Ok(past) => Some((past, true)),
+            Err(why) => {
+                tracing::debug!(%extension, %entity_id, why, "no history from before Irori");
+                None
+            }
+        }
+    }
+
+    /// Asks an extension for history from before Irori, and why it has none to give when it
+    /// doesn't answer by `deadline`.
+    async fn ask_lender(
+        &self,
+        extension: &ExtensionId,
+        ask: irori_protocol::PastAsk,
+        deadline: tokio::time::Instant,
+    ) -> Result<irori_protocol::Past, String> {
+        let sender = read(&self.0.action_links)
+            .get(extension)
+            .cloned()
+            .ok_or("the extension is not running")?;
+        let (incoming, result) = irori_protocol::host::incoming_history(ask);
+        tokio::time::timeout_at(deadline, sender.send(incoming))
+            .await
+            .map_err(|_| "the extension took too long to answer")?
+            .map_err(|_| "the extension is not running")?;
+        tokio::time::timeout_at(deadline, result)
+            .await
+            .map_err(|_| "the extension took too long to answer")?
+            .map_err(|_| "the extension did not answer")?
     }
 
     async fn ask(
@@ -1684,11 +2433,16 @@ impl Core {
             }
             // History is told directly: a listener that falls behind the bus would miss the
             // event, and the entity's rows would outlive it.
-            if let Event::EntityRemoved { entity_id } = &event {
+            // Not for an entity whose history is kept: a handed-over device's, or one its
+            // protocol took away on its own.
+            if let Event::EntityRemoved { entity_id } = &event
+                && !self.keeps_history(entity_id)
+            {
                 let history = read(&self.0.history).clone();
                 if let Some(history) = history {
                     history.forget(entity_id);
                 }
+                self.0.past.forget(entity_id);
             }
             // No listeners is fine.
             let _ = self.0.events.send(event);
@@ -1701,7 +2455,19 @@ impl Core {
         f: impl FnOnce(&mut Home, &Stamp) -> Result<Vec<Event>, Rejected>,
     ) -> Result<(), Rejected> {
         let stamp = self.stamp();
-        let events = f(&mut write(&self.0.home), &stamp)?;
+        let events = {
+            let mut home = write(&self.0.home);
+            let mut events = f(&mut home, &stamp)?;
+            // A reading moves no room: only a change to the registry can.
+            if events
+                .iter()
+                .any(|event| !matches!(event, Event::StateChanged { .. }))
+            {
+                events.extend(home.follow_rooms());
+            }
+            events
+        };
+        self.keep_known();
         self.publish(events);
         Ok(())
     }
@@ -1715,7 +2481,12 @@ impl Core {
     ) {
         let (result, reply) = match op {
             Op::DescribeDevice(device, reply) => (
-                self.change(|home, _| home.describe_device(protocol, device)),
+                self.change(|home, stamp| {
+                    let unique_id = device.unique_id.clone();
+                    let events = home.describe_device(protocol, device)?;
+                    home.heard_device(protocol, &unique_id, stamp.now);
+                    Ok(events)
+                }),
                 reply,
             ),
             Op::DescribeEntity(entity, reply) => (
@@ -1725,17 +2496,46 @@ impl Core {
             Op::RemoveDevice(unique_id, reply) => {
                 let device = home::device_id_for(protocol, &unique_id);
                 let entities = self.device_entity_keys(&device).unwrap_or_default();
-                let removed = self.change(|home, _| home.remove_device(protocol, &unique_id));
-                if removed.is_ok() {
+                let removed = if self.unpair_answered(&device) {
+                    // A person asked: it goes for good, history and all.
+                    self.change(|home, _| home.remove_device(protocol, &unique_id))
+                        .map(|()| None)
+                } else {
+                    // Its protocol said so on its own: a network letting it go, a broker's
+                    // discovery cleared by another tool. Nothing a person said about it is lost
+                    // (`docs/specs/config.md` §3.2).
+                    let mut gone = None;
+                    self.change(|home, stamp| {
+                        let (events, kept) =
+                            home.remove_device_keeping(protocol, &unique_id, stamp.now)?;
+                        gone = kept;
+                        Ok(events)
+                    })
+                    .map(|()| gone)
+                };
+                let result = removed.map(|gone| {
                     // No listeners is fine.
-                    let _ = self.0.retired.send(Retired { device, entities });
-                }
-                (removed, reply)
+                    let _ = self.0.retired.send(Retired {
+                        device,
+                        entities,
+                        gone,
+                    });
+                });
+                (result, reply)
             }
-            Op::RemoveEntity(unique_id, reply) => (
-                self.change(|home, _| home.remove_entity(protocol, &unique_id)),
-                reply,
-            ),
+            // An entity its protocol takes away keeps its history and its id until it's back,
+            // unless a person is unpairing its device: a protocol may drop the entities first.
+            Op::RemoveEntity(unique_id, reply) => {
+                let unpairing = read(&self.0.home)
+                    .entity_device(protocol, &unique_id)
+                    .is_some_and(|device| self.unpair_asked(&device));
+                let result = if unpairing {
+                    self.change(|home, _| home.remove_entity(protocol, &unique_id))
+                } else {
+                    self.change(|home, _| home.remove_entity_keeping(protocol, &unique_id))
+                };
+                (result, reply)
+            }
             Op::SetAvailability(target, availability, reply) => (
                 self.change(|home, stamp| {
                     home.set_availability(protocol, target, availability, stamp)
@@ -1744,6 +2544,23 @@ impl Core {
             ),
             Op::Load(key, reply) => {
                 let _ = reply.send(self.load(extension, &key));
+                return;
+            }
+            // From a built-in only: a process asks with `get_registry`, which needs its scope.
+            // A built-in reads the place without one, as `irori_protocol::home::Home` does.
+            Op::Place(reply) => {
+                let _ = reply.send(Ok(self.place()));
+                return;
+            }
+            // A built-in asking another extension (`docs/specs/protocols.md` §5.5): answered on
+            // its own task, since the one asked may take a while.
+            Op::Ask(asked, method, params, reply) => {
+                let core = self.clone();
+                let asker = extension.clone();
+                tokio::spawn(async move {
+                    let answer = core.ask_extension(&asker, &asked, method, params).await;
+                    let _ = reply.send(answer);
+                });
                 return;
             }
             Op::Store(key, value, reply) => (self.store(extension, &key, value.as_ref()), reply),
@@ -1849,7 +2666,13 @@ impl Core {
 
     /// Removes every device this protocol brought in, including ignored ones.
     pub fn remove_protocol(&self, protocol: &ProtocolId) {
-        let mut events = write(&self.0.home).remove_protocol(protocol);
+        let mut events = {
+            let mut home = write(&self.0.home);
+            let mut events = home.remove_protocol(protocol);
+            events.extend(home.follow_rooms());
+            events
+        };
+        self.keep_known();
         if self.installs().forget(protocol) {
             events.push(Event::InstallsChanged);
         }
@@ -1864,6 +2687,11 @@ impl Core {
 
     /// The entities a device keeps — in the home, or remembered for a found one — as protocol
     /// and unique id pairs, the two fields an `entities.toml` key is made of.
+    /// Whose a device is and what that protocol calls it, in the home or only found.
+    pub fn device_key(&self, id: &DeviceId) -> Option<(ProtocolId, UniqueId)> {
+        read(&self.0.home).device_key(id)
+    }
+
     pub fn device_entity_keys(&self, id: &DeviceId) -> Option<Vec<(ProtocolId, UniqueId)>> {
         read(&self.0.home).device_entity_keys(id)
     }
@@ -2200,7 +3028,7 @@ fn sanitize_waiting(extension: &ExtensionId, waiting: Vec<Waiting>) -> Vec<Waiti
                     %extension,
                     unique_id = %item.unique_id,
                     reason = %why,
-                    "dropping secret request the UI couldn't answer"
+                    "dropping secret request the UI could not answer"
                 );
                 item.secret = None;
             }

@@ -17,6 +17,8 @@ pub mod settings;
 mod smart;
 
 #[cfg(test)]
+mod demo;
+#[cfg(test)]
 mod fake;
 #[cfg(test)]
 mod tests;
@@ -68,7 +70,7 @@ const COMMAND: Duration = Duration::from_secs(8);
 
 const NO_SUCH_SWITCH: &str = "no TP-Link device has that switch";
 const LED_IS_READ: &str =
-    "the TP-Link extension shows the LED and doesn't change it; set it in the Tapo or Kasa app";
+    "the TP-Link extension shows the LED and does not change it; set it in the Tapo or Kasa app";
 const NOT_A_PLUG: &str = "the TP-Link extension switches plugs and power strips only; switch this device in the Tapo or Kasa app";
 const BUSY: &str = "the TP-Link device has too many commands waiting; nothing was sent to it";
 
@@ -117,8 +119,8 @@ impl Devices {
         let mut problems = Vec::new();
         match offline {
             0 => {}
-            1 => problems.push("1 TP-Link device can't be reached".to_owned()),
-            n => problems.push(format!("{n} TP-Link devices can't be reached")),
+            1 => problems.push("1 TP-Link device cannot be reached".to_owned()),
+            n => problems.push(format!("{n} TP-Link devices cannot be reached")),
         }
         match refused {
             0 => {}
@@ -146,7 +148,7 @@ impl Devices {
             .map(|device| {
                 (
                     &device.found,
-                    "it doesn't accept the TP-Link account in this extension's settings",
+                    "it does not accept the TP-Link account in this extension's settings",
                 )
             });
         missing
@@ -296,7 +298,7 @@ fn adopt(
     if !found.readable() {
         if !devices.unsupported.contains_key(&found.mac) {
             tracing::info!(
-                "a {} ({}, {}) speaks a TP-Link protocol this extension doesn't read yet",
+                "a {} ({}, {}) speaks a TP-Link protocol this extension does not read yet",
                 found.model,
                 found.device_type,
                 found.encryption
@@ -350,7 +352,7 @@ fn moved(
     } else if device.distrusted != Some(found.address) {
         device.distrusted = Some(found.address);
         tracing::warn!(
-            "something at {} says it is the TP-Link device {} and doesn't prove the account; it stays at {}",
+            "something at {} says it is the TP-Link device {} and does not prove the account; it stays at {}",
             found.address,
             found.mac,
             device.found.address
@@ -438,7 +440,7 @@ async fn apply(ctx: &ProtocolContext, devices: &mut Devices, event: Event) {
             let described = match map::describe(&mac, &snapshot) {
                 Ok(described) => described,
                 Err(error) => {
-                    tracing::warn!("a TP-Link device couldn't be described: {error}");
+                    tracing::warn!("a TP-Link device could not be described: {error}");
                     return;
                 }
             };
@@ -463,13 +465,13 @@ async fn apply(ctx: &ProtocolContext, devices: &mut Devices, event: Event) {
             match map::targets(&mac, &snapshot) {
                 Ok(targets) => device.targets = targets,
                 Err(error) => {
-                    tracing::warn!("a TP-Link device's switches couldn't be read: {error}")
+                    tracing::warn!("a TP-Link device's switches could not be read: {error}")
                 }
             }
             let states = match map::states(&mac, &snapshot) {
                 Ok(states) => states,
                 Err(error) => {
-                    tracing::warn!("a TP-Link reading couldn't be used: {error}");
+                    tracing::warn!("a TP-Link reading could not be used: {error}");
                     return;
                 }
             };
@@ -523,13 +525,13 @@ async fn apply(ctx: &ProtocolContext, devices: &mut Devices, event: Event) {
 async fn describe(ctx: &ProtocolContext, described: &Described) -> bool {
     for device in &described.devices {
         if let Err(error) = ctx.describe_device(device.clone()).await {
-            tracing::warn!("a TP-Link device couldn't be added: {}", error.0);
+            tracing::warn!("a TP-Link device could not be added: {}", error.0);
             return false;
         }
     }
     for entity in &described.entities {
         if let Err(error) = ctx.describe_entity(entity.clone()).await {
-            tracing::warn!("a TP-Link entity couldn't be added: {}", error.0);
+            tracing::warn!("a TP-Link entity could not be added: {}", error.0);
             return false;
         }
     }
@@ -554,7 +556,7 @@ async fn remove_gone(
             continue;
         }
         if let Err(error) = ctx.remove_entity(entity.unique_id.clone()).await {
-            tracing::warn!("a TP-Link entity couldn't be removed: {}", error.0);
+            tracing::warn!("a TP-Link entity could not be removed: {}", error.0);
         }
         states.remove(&entity.unique_id);
     }

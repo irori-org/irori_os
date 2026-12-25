@@ -60,6 +60,8 @@ config/
   home.toml       where the home is, and its time zone
   backup.toml     when backups are made and where else they go (docs/specs/backup.md)
   users.toml      the people allowed in, and what each may do
+  gone.toml       devices their extension said were gone, kept until they come back (§3.2)
+  handovers.toml  devices handed over to another way of reaching them; only once there is one
   extensions/
     <id>.toml     an extension's settings that aren't secret
 ```
@@ -148,10 +150,49 @@ can belong to several apps at once; unpairing takes only Irori off it, and the o
   then found again if its protocol still knows it. The network's own controller has nothing to
   unpair, so removing it is only ever removing it from the home.
 
-A device its own protocol removes for good is forgotten the same way: its row, its entities'
-rows and its spot on the floorplan leave these files, so nothing of it lingers to come back as a
-ghost. The demo does this to the devices it no longer has, and Zigbee to one its network let go
-([protocols.md](protocols.md) §5, *Remove a device*).
+A device its protocol removes because a person unpaired it (above) is forgotten the same way.
+
+A device its protocol removes **on its own**, with nobody asking, is not forgotten: it is
+**gone** (issue #95). A network letting it go, the Home Assistant bridge no longer offering it,
+the demo dropping a device it no longer has, a cloud account no longer listing it: none of these
+is a person deciding, and on an MQTT broker any other client can publish the message that says
+so ([protocols.md](protocols.md) §5, *Remove a device*). So:
+
+- It leaves the home: it isn't listed, can't be switched, and nothing new is recorded for it.
+- Its row here, its entities' rows in `entities.toml` and its spot on the floorplan are left as
+  they are, and so is the history of its readings.
+- `gone.toml` says when it went, what it was called and which entities it had, by id:
+
+  ```toml
+  [devices.zigbee_0x00158d0001a2b3c4]
+  protocol = "zigbee"
+  name = "Hall sensor"
+  removed = "2026-12-01T10:00:00Z"
+
+  [devices.zigbee_0x00158d0001a2b3c4.entities]
+  "sensor.hall_sensor_temperature" = "0x00158d0001a2b3c4_temperature"   # entity id = the protocol's id
+  ```
+
+- Its entities' ids are held for it. Another entity asking for one meanwhile is given another
+  (`_2`), so history kept for an id never joins a stranger's.
+- If its protocol describes it again, it is in the home again at once, as it was: its name,
+  room, floorplan spot, the same entity ids, and its history carrying on. Its table leaves
+  `gone.toml`.
+- The Devices page lists gone devices for the owner. **Forget now** (or `DELETE
+  /api/devices/{id}`) forgets one for good, as Remove does: its rows in every file and its
+  history.
+- After **30 days** gone, it is forgotten for good the same way. Irori checks hourly.
+
+`gone.toml` is a file of its own, written only once a device has gone, rather than a field in
+this file: an older Irori refuses unknown fields here, and reads past an unknown file. Deleting a
+table from it by hand forgets nothing: the device is no longer listed as gone or forgotten after
+30 days, and its rows and history stay until it comes back and a person removes it. Forget now is
+the way to forget one early.
+
+An entity its protocol removes on its own (a device that lost a sensor, a bridge no longer
+offering one) leaves the home the same way: its row in `entities.toml` and its history stay, and
+its id is held for it until Irori restarts. If it is never back, its history is aged out by the
+recorder's retention like any other (§3.5).
 
 `ignored = true` is from when a device could be ignored rather than removed. A row that says it
 still reads, so the rest of the file isn't refused, but that device is simply not in the home:
@@ -182,7 +223,8 @@ which of an extension's secrets belongs to which device is the extension's busin
 what an encrypted device needs to be added back.
 
 Uninstalling an extension removes every device it brought in the same way, including ones that
-aren't around at the time, so installing it again starts with nothing of it in the home.
+aren't around at the time and ones kept as gone, so installing it again starts with nothing of it
+in the home. (Asking whether to keep names and history through an uninstall is not built yet.)
 
 ### 3.3 `entities.toml`
 
@@ -207,6 +249,9 @@ extension's business: the ESPHome extension's shape is in its README.
 
 Two tables are Irori's own and no extension's: `[assistant]` (§3.8), and `[users]`, which holds
 the hash of each person's password under `[users.passwords]` (§3.10).
+
+The automations extension keeps the lock and alarm codes flows name under
+`[automations.codes]`, a name and its code on each line ([flows.md](flows.md) §2.2.1).
 
 Handled as a secret throughout:
 
@@ -235,6 +280,7 @@ bind = "0.0.0.0:8480"
 bind_fallback = "127.0.0.1:8481"  # optional: where to listen if bind is already taken
 allow_unauthenticated_lan = true
 tls = true                    # serve over https; see below
+terminal = "local"            # "local" (default), "any", or "off"; see below
 log_level = "info"            # error, warn, info, debug, trace
 data = "/var/lib/irori"       # relative paths are relative to this directory
 
@@ -258,6 +304,22 @@ A command-line flag, or its environment variable, wins over the file, and the fi
 default. `[server]` is read at startup; changing it while Irori runs logs that a restart is
 needed. `[extensions] disabled` applies while Irori runs: naming an extension stops it, removing
 it starts it again.
+
+**Visitors from the internet.** A request with one of Cloudflare's headers (`cf-connecting-ip`,
+`cf-ray`, `cf-visitor`) is from outside the home, whichever way `cloudflared` was started. Irori
+refuses it with `403` while no owner has a password, sends it to https if it came over plain http,
+marks its session cookie `Secure`, and does not treat it as local for the terminal. The visitor's
+address in those headers counts for sign-in limits only while an extension with the `expose` permission
+runs ([extensions.md](extensions.md) §7) and the request comes from this machine; otherwise anyone
+could write a new one for each try. The headers only take trust away. To set this up, see
+[remote-access.md](../remote-access.md).
+
+`terminal` says from where an owner can open the terminal in the page: a shell that runs as
+Irori's user account (`root` in the container images). `"local"`, the default, permits it only
+from the Irori machine or over HTTPS, and never through Cloudflare. `"any"` also permits it from the
+internet and over plain HTTP, where anyone on the network can read the keys that you type, including
+your password. `"off"` removes it. A reverse proxy on the Irori machine, other than `cloudflared`,
+makes every visitor look local. If you use one, set `"off"`. The terminal works on macOS and Linux only.
 
 `[updates] check` is whether Irori looks for a newer release of itself on its own: once after
 it starts and twice a day, one request to GitHub that says nothing about the home. It is the
@@ -356,6 +418,7 @@ is an ordinary entity of a kind Irori already has, with no device:
 | `[datetimes.<id>]` | `datetime.<id>` | `initial` (`2026-10-14T06:45:00Z`) | unknown |
 | `[timers.<id>]` | `timer.<id>` and `event.<id>` | `duration` (seconds; 0, the default, means it's told each time), `restore` (on) | idle. Its event says `started`, `paused`, `cancelled` and `finished`. One that ran out while Irori was down finishes as Irori starts, and says so, unless `restore = false` |
 | `[schedules.<id>]` | `schedule.<id>` | `mon` … `sun`, each a list of `["07:00", "09:00"]` times; `24:00` ends one at midnight | its week, read on the home's clock (`home.toml`), or this machine's until the home says where it is |
+| `[lists.<id>]` | `todo.<id>` | none | empty. Up to 200 items, done ones included, each up to 255 characters, and 64 KiB together (about 80 of the longest in Japanese); items and what is ticked off are kept through restarts |
 
 **Helpers worked out from other entities.** Each reads its sources (by entity id, and `field`
 for one of a source's other values where it says) and comes to an ordinary entity. While it
@@ -367,14 +430,48 @@ no template helper.
 |---|---|---|---|
 | `[groups.<id>]` | `<kind>.<id>` | `kind` (`light`, `switch`, `fan`, `cover`, `binary_sensor`, `sensor`), `members`, `all`, `of` (sensors: as `[combined]`) | On while any member is (every one, with `all`); a call to it goes to each member |
 | `[combined.<id>]` | `sensor.<id>` | `sources` (sensors or numbers), `of` (`mean`, `median`, `min`, `max`, `range`, `sum`, `last`; `mean` if left out) | Their readings as one, in the first source's unit. `last` is whichever changed most recently |
-| `[switch_as.<id>]` | `<as>.<id>` | `switch`, `as` (`light`, `fan`, `cover`, `valve`, `lock`, `siren`), `invert` | A switch shown as what it powers. On is on, open, sounding or locked (off, with `invert`). Turning on, opening or locking it turns the switch on, and the opposite turns it off; anything else (a brightness, a position) is refused. The switch stays an entity of its own |
+| `[switch_as.<id>]` | `<as>.<id>` | `switch`, `as` (`light`, `fan`, `cover`, `valve`, `lock`, `siren`), `invert` | A switch shown as what it powers. On is on, open, sounding or locked (off, with `invert`). Turning on, opening or locking it turns the switch on, and the opposite turns it off. Anything else (a brightness, a colour, a position) is refused. It is in the switch's room, so a room's lights include it. The switch stays an entity of its own |
 | `[thresholds.<id>]` | `binary_sensor.<id>` | `source`, `field`, `above`, `below`, `hysteresis` | On while the reading is past the line, or between the two |
 | `[trends.<id>]` | `binary_sensor.<id>` | `source`, `field`, `direction` (`rising`, `falling`), `by`, `over` (seconds) | On while it changed by at least `by` over the last `over` |
-| `[meters.<id>]` | `sensor.<id>` | `source`, `every` (`hour`, `day`, `week`, `month`, `year`) | What a counting reading went up by since the period began on the home's clock; a device's count starting again is followed. Kept through restarts |
+| `[meters.<id>]` | `sensor.<id>` | `source`, `every` (`quarter_hour`, `hour`, `day`, `week`, `month`, `quarter`, `year`) | What a counting reading went up by since the period began on the home's clock; a device's count starting again is followed. Kept through restarts |
 | `[integrals.<id>]` | `sensor.<id>` | `source`, `field`, `per` (`second`, `minute`, `hour`) | The area under the reading, trapezoid by trapezoid: W into Wh. Kept through restarts |
 | `[derivatives.<id>]` | `sensor.<id>` | `source`, `field`, `per`, `over` | How fast it changes, per `per`, over the last `over` seconds |
-| `[statistics.<id>]` | `sensor.<id>` | `source`, `field`, `of` (`mean`, `min`, `max`), `over` | Over the last `over` seconds; the mean counts each reading for as long as it held |
+| `[statistics.<id>]` | `sensor.<id>` | `source`, `field`, `of` (`mean`, `min`, `max`, `median`, `change`), `over` | Over the last `over` seconds; the mean counts each reading for as long as it held, the median is the middle reading, and the change is the last reading less the one the window started from |
 | `[history.<id>]` | `sensor.<id>` | `source`, `is` (`true`, `false` or a text), `measure` (`time` in hours, `count`, `ratio` in %), `over` | Since midnight at home, or over the last `over` seconds |
+| `[mould_risk.<id>]` | `sensor.<id>` | `indoor_temperature`, `indoor_humidity`, `outdoor_temperature`, `calibration_factor` (1 or more) | The relative humidity, in %, at the coldest spot of an outside wall: the room's air cooled to it without losing water (the Magnus formula). The spot is `outdoor + (indoor − outdoor) / calibration_factor`, the factor measured once on a cold day. From about 70 % mould can grow. Home Assistant's mould indicator |
+| `[room_thermostats.<id>]` | `climate.<id>` | `valves` (climate entities), `room_temperature` (a sensor in °C), `windows` (binary sensors, on while open), `heater` (a switch), `min_interval` (seconds; 600 if left out), `window_delay` (seconds; 30 if left out) | One thermostat for a room's radiator valves, off or heat with one target (5 to 30 °C, kept through restarts). It acts on its own, unlike the others: see below. Home Assistant's Better Thermostat |
+
+**A room thermostat steers its valves itself.** A radiator valve measures the air right beside
+the radiator, which is warmer than the room. The room thermostat sets each valve to the target
+plus how much warmer the valve reads than the room sensor, rounded to the valve's step and kept
+within its range. So the room, not the radiator, reaches the target.
+
+- **Batteries.** A valve's target is sent only when the wanted target is three quarters of a step
+  or more from the valve's (so readings on a rounding edge don't move it back and forth), and a
+  correction (the room's reading moving) at most once per `min_interval` per valve. A target a
+  person sets goes at once, and so does a correction that replaces one worked out from a reading
+  not reported since Irori started (it may have been older than the others). The same write is
+  not sent again within a minute, while the valve has not reported it yet.
+- **Windows.** While any window is open, the valves are turned off at once and the heater with
+  them, and the thermostat's `problem` names the window. When all are closed, the valves heat
+  again. A window counts only once it has been open `window_delay` (30 seconds unless
+  said; acted on within a minute), so a door walked through doesn't wake the valves. A target set while a
+  window is open goes when it closes.
+- **Heater.** The heater switch is on while the thermostat heats and a valve asks for heat: its
+  `hvac_action` says heating, or, for a valve that doesn't say, the room is 0.3 °C or more below
+  the target. Several room thermostats can name one heater: it is on while any of them asks, and
+  off once none does. It is switched at most once a minute, whichever room it is for.
+- **A heater let go of.** When the last thermostat with a heater is deleted, or given another
+  heater, Irori turns the old one off, trying again until it says it is off, and then leaves it to
+  people. The valves are left as they were set, and go on by their own sensors. While the helpers
+  don't run (Irori is stopped, or `helpers.toml` has a mistake in it) nothing is switched, so a
+  heater stays as it was: a boiler needs its own safety limits.
+- **No room reading.** While the room sensor is unavailable or has no number, the valves get the
+  plain target and keep the room by their own sensors, as they would without this helper; the
+  `problem` says so. A correction already sent is taken back as soon as the valve has had a minute
+  to report it, without waiting `min_interval`. A valve that can't be reached, or is no longer in
+  the home, is left alone, named, and asks for no heat. A valve can be in one room thermostat only.
+- **Off.** Turned off, it turns the valves and the heater off.
 
 Windows are a week at most. Helpers that read each other in a ring are refused, naming the
 ring. Their unit follows the source's where it has one (`Wh` from `W`, `°C/h`).
@@ -589,7 +686,8 @@ read by the assistant in the `irori` binary, not by the shared loader in `irori-
 file that does not parse is logged and treated as absent.
 
 ```toml
-mode = "off"            # "off", "local", or "cloud"
+mode = "off"            # the default connection: "off", "local", "cloud", or "subscription"
+connections = []        # the connections that are set up, such as ["local", "cloud"]
 instructions = ""       # what the assistant is told to keep to, in your words; left out when empty
 
 [local]
@@ -600,7 +698,34 @@ context = 4096          # tokens of conversation the model is loaded with room f
 preset = "openai"       # "openai", "anthropic", "grok", or "compatible"
 base_url = "https://api.openai.com/v1"
 model = ""
+
+[subscription]
+model = ""              # a Claude Code alias such as "sonnet", or a full name; empty is its default
 ```
+
+You can set up one connection of each type: a model on this machine, a cloud model and Claude
+Code. `connections` lists them. `mode` names the default one. A file with no `connections` has
+one set-up connection, the one in `mode`. `mode = "off"` turns the assistant off and empties the
+list. The settings of each connection stay, so that each one can be set up again, one at a time.
+
+Each chat has a list to select the connection, when more than one is set up, and a list to select
+the effort, when the model has effort levels. The browser keeps the two selections. Everyone who
+can ask a question can use each set-up connection, which includes a cloud model that costs you
+money. When the selected connection is not ready, the question fails with the reason. Irori never
+sends it to a different connection, so a question meant for this machine does not leave the
+house. With no effort selected, Irori sends no effort and the model uses its own default.
+Irori knows the effort levels of these models:
+
+| Connection | Effort levels |
+|---|---|
+| Claude Code | `low`, `medium`, `high`, `xhigh`, `max` |
+| `anthropic` | the levels that Anthropic reports for the model |
+| `grok` | `low`, `medium`, `high` for Grok 4.5 to 4.7; `low`, `medium` for Grok 4.3 |
+| Ollama | the levels that Ollama reports for the model; most small models have none |
+| `openai`, `compatible` | none |
+
+With an effort selected, an Anthropic answer can be up to 16000 tokens long, because thinking is
+part of that length.
 
 `local.tag` is a name Ollama already understands (`qwen3:1.7b`, any other tag from the
 Ollama library, or `hf.co/<user>/<repo>` for a GGUF on Hugging Face). The address of a model's
@@ -614,11 +739,37 @@ installed yourself is used as it is and never removed. Unpacking needs `tar`, an
 Linux. A tag that is larger than the free memory on the machine can be downloaded and still
 not be used.
 
+The `subscription` connection sends questions to Claude Code, the `claude` program, on the Irori
+machine. Claude Code is signed in to your Claude plan. Irori starts the program and reads its
+output. Irori does not read, copy or keep the Claude sign-in. Irori does not connect to
+Anthropic. Irori turns off the tools of Claude Code. It describes its own tools in the prompt and
+runs them itself, with the same permission checks as for other models. Each round starts one
+`claude -p` process. The process saves no session and starts in the empty `claude/` folder of the
+data directory. Irori removes `ANTHROPIC_API_KEY` and similar variables from its environment, so
+that your plan pays and not an API key. The question goes to standard input.
+
+Irori looks for `claude` in `IRORI_CLAUDE_PATH` if that variable is set, and then nowhere else. If
+it is not set, Irori looks in the search path, then in `~/.local/bin` and `~/.claude/local`. You
+need version 2.1.248 or later. You sign in yourself with `claude auth login`, in Irori's terminal
+or in another terminal. Settings shows one of these states: not found, too old, not signed in, or
+ready. If Irori does not find Claude Code, Settings can install it. Settings first shows the
+steps. After you confirm, Irori downloads `https://claude.ai/install.sh` and runs it with `bash`.
+The installer puts Claude Code in `.local/bin` of the Irori user account. This works on macOS and
+Linux only.
+
+These limits apply. You cannot draw a floor from a picture or a PDF, because Irori sends only
+text. Claude Code must be on the Irori machine. You cannot set sampling parameters. In Docker,
+Claude Code must be in the image or in a volume. You must sign in as the Irori user account. The
+sign-in is lost if you replace the container, unless you keep the home folder of that account.
+Use this mode only for yourself. The Anthropic terms for your plan apply, and so do its usage
+limits.
+
 `local.context` is how many tokens the model holds at once: the picture of the home it is
 handed, the conversation so far, and its answer. It is between 2048 and 262144, and a model is
 never loaded with more than it says it was made for. The memory a model takes once loaded
-grows with it, and so does how much of the home and of the conversation a model on this
-machine is handed, which is cut to fit 4096 tokens otherwise. Changing it while the model is
+grows with it. A model on this machine is handed the same as a cloud model: the same picture
+of the home, the same tools, and the same conversation. What does not fit in its context is
+dropped from the start by Ollama, so a small context suits only short questions. Changing it while the model is
 in memory loads the model again, and is refused, with nothing written, if it would no longer
 fit. After each answer Irori keeps how many tokens that answer took (the provider's own
 count, or about four characters a token where it gives none), and a chat shows it: as a share
@@ -766,12 +917,112 @@ of the file ends that person's sessions, and setting the owner up through the we
 everybody's, and revokes every access token, so a browser signed in under the forgotten password (a lost phone, say) is out, and a program that had a token from before is out with it.
 
 Sessions are not config. A sign-in is a cookie (`HttpOnly`, `SameSite=Strict`, 30 days, and
-`Secure` when Irori serves https, §3.5) whose
+`Secure` when Irori serves https or the visitor came through Cloudflare, §3.5) whose
 SHA-256 is kept in the database, so it survives a restart and can't be turned back into a cookie
 by somebody who reads the file. Because a cookie goes along with a request whoever wrote the page
 that made it, every change in a locked home must also carry the `x-irori-ui: 1` header, which only
 Irori's own page sends. Tokens for other programs are kept the same way, beside sessions
 (`docs/specs/api.md`).
+
+### 3.11 `handovers.toml`
+
+Devices that stepped aside for another way of reaching the same hardware: usually a device first
+tried through a bridge (Home Assistant) and then handed over to the extension that reaches it
+directly ([protocols.md](protocols.md) §6.1, [api.md](api.md) §3).
+
+```toml
+[handovers.homeassistant_5f1c0e]
+to = "esphome_aa_bb_cc_dd_ee_ff"
+at = "2026-11-20T09:30:00Z"
+
+[handovers.homeassistant_5f1c0e.entities]
+"switch.homeassistant_5f1c0e_plug" = "switch.esphome_aa_bb_cc_dd_ee_ff_relay"
+"sensor.homeassistant_5f1c0e_power" = "sensor.esphome_aa_bb_cc_dd_ee_ff_power"
+
+[handovers.homeassistant_5f1c0e.unique_ids]
+"switch.homeassistant_5f1c0e_plug" = "switch.kitchen_plug"
+"sensor.homeassistant_5f1c0e_power" = "sensor.kitchen_plug_power"
+```
+
+Each key is the device that stepped aside. `to` is the one that took over, `entities` which of its
+entities stands for which of the other's, and `at` when. `unique_ids` is what the stepped-aside
+device's extension calls each of those entities, which is how its history is asked for once they
+are out of the registry; a handover written without it borrows nothing. A device handed back also
+has `since`: when it had itself stepped aside before. The file is written only once a device has been handed
+over, so a home that never did has none, as before. It is its own file rather than a field in
+`devices.toml` so that an earlier Irori, after a rollback, still reads `devices.toml`.
+
+While a device is listed here:
+
+- It is out of the home (it has no row in `devices.toml`) and is not offered under
+  **+ Add device**.
+- Its history is kept rather than deleted, as removing it would ([§3.2](#32-devicestoml)). From
+  `since` (or the start) until `at`, the history of an entity listed under `entities` is shown as
+  that of the entity standing for it, in place of what that one recorded meanwhile. So a device
+  handed over and back shows what each connection recorded while it had the device.
+- Its row in `entities.toml` stays, so handing it back finds its entities' names.
+
+Handing over is refused, with the reason, while the device taking over can't be reached (its
+extension isn't running, or one of the entities that would stand for the other's is unavailable),
+while an automation, a helper or a door or window on the floorplan names an entity with nothing to
+stand for it, and while an automation would no longer check once rewritten (a number compared with
+text, say). Entities stand for each other only when they are the same kind and class and their
+readings are of the same type in the same unit ([api.md](api.md) §3).
+
+Handing over first rewrites the automations and helpers that name the other's entities to name the
+ones standing for them. Then, in one edit:
+
+- The device that takes over gets the other's name, description and room. The other's win over any
+  it had, and a room the other was deliberately in none of stays none.
+- Its entities get the names a person gave the other's.
+- The other's spot on the floorplan becomes its spot: a marker it had of its own becomes a second
+  marker. A door or window the other's entity said was open is told by the one standing for it.
+- The other's row in `devices.toml` goes.
+- The handover is written here.
+
+Handing back is the same the other way round, with the pairs written here. The device that took
+over steps aside and is listed here in turn, and the first one's entry goes. It is done from the
+device's page, and only while the device that stepped aside is still found by its extension. That
+device is added back to the home first, beside the one handing it back, and only then are the
+automations rewritten to name it. So if a step fails part way, every automation still names a
+device in the home, and the device's page offers to finish.
+
+What handing back restores, and what it doesn't:
+
+- It restores the name, room, description and floorplan spot the device has now. Changes made
+  while it was handed over go back with it.
+- The device that took over keeps no settings of its own from before. It had the other's name and
+  room while it stood for it, and once it steps aside it is out of the home, listed here, until it
+  is handed over to again.
+- Nothing is changed in Home Assistant, whichever way: its own automations on the device keep
+  running there.
+
+Editing this file by hand changes only what is listed, never the automations. Removing either
+device, or uninstalling either one's extension, drops its handover from this file. The other
+device is then a found device again, offered under **+ Add device** with no name or room of its
+own. Automations that named the removed device's entities go on naming them, as with any removed
+device ([§4](#4-what-a-decision-is-attached-to)).
+
+What a bridge kept from before Irori ([protocols.md](protocols.md) §5.7) is the device's history,
+whichever way Irori reaches it: while the bridge is installed, the entities standing for the
+stepped-aside device's borrow it as that device's did, asking the bridge by `unique_ids`.
+
+Uninstalling the extension of the device that stepped aside is how a move ends: tried through Home
+Assistant, handed over to Irori's own extensions, then Home Assistant uninstalled. The device that
+took over keeps everything it had, and so does its history:
+
+- What the one that stepped aside recorded while the other stood for it (from `since`, or the
+  start, until `at`) becomes the history of the entities standing for its own, changes and hourly
+  summaries both, in place of what those recorded meanwhile.
+- What the bridge lends of them is read before it goes, as far back as Irori ever asks (a week of
+  changes, a year of hourly summaries), and kept as Irori's own from before its record begins.
+  Hourly summaries the owner imported before ([api.md](api.md)) go back further, and are part of
+  what the first point keeps, unless the device was handed over, handed back and handed over
+  again. Then the first point starts at `since`, and what was imported before that stays under the
+  entity that stepped aside, where nothing shows it. To keep it, import again for the entity that
+  took over, before uninstalling.
+
+So their charts look as they did before the uninstall. Nothing can be handed back after that.
 
 ## 4. What a decision is attached to
 

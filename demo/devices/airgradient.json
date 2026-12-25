@@ -1,0 +1,356 @@
+{
+  "devices": [
+    {
+      "manufacturer": "AirGradient",
+      "model": "I-9PSL",
+      "name": "AirGradient 4e5f",
+      "serial_number": "0a1b2c3d4e5f",
+      "sw_version": "3.1.3",
+      "unique_id": "0a1b2c3d4e5f"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "device_class": "co2",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "ppm",
+        "value_type": "number"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "name": "Carbon dioxide",
+      "unique_id": "0a1b2c3d4e5f-co2"
+    },
+    {
+      "capabilities": {
+        "device_class": "pm1",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "µg/m³",
+        "value_type": "number"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "name": "PM1",
+      "unique_id": "0a1b2c3d4e5f-pm1"
+    },
+    {
+      "capabilities": {
+        "device_class": "pm25",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "µg/m³",
+        "value_type": "number"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "name": "PM2.5",
+      "unique_id": "0a1b2c3d4e5f-pm25"
+    },
+    {
+      "capabilities": {
+        "device_class": "pm25",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "µg/m³",
+        "value_type": "number"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "name": "PM2.5, corrected",
+      "unique_id": "0a1b2c3d4e5f-pm25_corrected"
+    },
+    {
+      "capabilities": {
+        "device_class": "pm10",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "µg/m³",
+        "value_type": "number"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "name": "PM10",
+      "unique_id": "0a1b2c3d4e5f-pm10"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "particles/dL",
+        "value_type": "number"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "name": "PM0.3 count",
+      "unique_id": "0a1b2c3d4e5f-pm003_count"
+    },
+    {
+      "capabilities": {
+        "device_class": "temperature",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "°C",
+        "value_type": "number"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "name": "Temperature",
+      "unique_id": "0a1b2c3d4e5f-temperature"
+    },
+    {
+      "capabilities": {
+        "device_class": "temperature",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "°C",
+        "value_type": "number"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "name": "Temperature, corrected",
+      "unique_id": "0a1b2c3d4e5f-temperature_corrected"
+    },
+    {
+      "capabilities": {
+        "device_class": "humidity",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "%",
+        "value_type": "number"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "name": "Humidity",
+      "unique_id": "0a1b2c3d4e5f-humidity"
+    },
+    {
+      "capabilities": {
+        "device_class": "humidity",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "%",
+        "value_type": "number"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "name": "Humidity, corrected",
+      "unique_id": "0a1b2c3d4e5f-humidity_corrected"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "state_class": "measurement",
+        "value_type": "number"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "name": "VOC index",
+      "unique_id": "0a1b2c3d4e5f-voc_index"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "state_class": "measurement",
+        "value_type": "number"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "name": "NOx index",
+      "unique_id": "0a1b2c3d4e5f-nox_index"
+    },
+    {
+      "capabilities": {
+        "device_class": "signal_strength",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "dBm",
+        "value_type": "number"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "entity_category": "diagnostic",
+      "name": "Signal strength",
+      "unique_id": "0a1b2c3d4e5f-signal"
+    },
+    {
+      "capabilities": {
+        "kind": "select",
+        "options": [
+          "co2",
+          "pm",
+          "iaqs",
+          "off"
+        ]
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "entity_category": "config",
+      "name": "LED bar mode",
+      "unique_id": "0a1b2c3d4e5f-led_bar_mode"
+    },
+    {
+      "capabilities": {
+        "kind": "number",
+        "max": 100.0,
+        "min": 0.0,
+        "mode": "slider",
+        "step": 1.0,
+        "unit": "%"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "entity_category": "config",
+      "name": "LED bar brightness",
+      "unique_id": "0a1b2c3d4e5f-led_bar_brightness"
+    },
+    {
+      "capabilities": {
+        "kind": "number",
+        "max": 100.0,
+        "min": 0.0,
+        "mode": "slider",
+        "step": 1.0,
+        "unit": "%"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "entity_category": "config",
+      "name": "Display brightness",
+      "unique_id": "0a1b2c3d4e5f-display_brightness"
+    },
+    {
+      "capabilities": {
+        "kind": "switch"
+      },
+      "device_unique_id": "0a1b2c3d4e5f",
+      "entity_category": "config",
+      "name": "Post data to AirGradient",
+      "unique_id": "0a1b2c3d4e5f-post_data"
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 612.0
+      },
+      "unique_id": "0a1b2c3d4e5f-co2"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "number",
+        "value": 70.0
+      },
+      "unique_id": "0a1b2c3d4e5f-display_brightness"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 43.0
+      },
+      "unique_id": "0a1b2c3d4e5f-humidity"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 43.0
+      },
+      "unique_id": "0a1b2c3d4e5f-humidity_corrected"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "number",
+        "value": 50.0
+      },
+      "unique_id": "0a1b2c3d4e5f-led_bar_brightness"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "select",
+        "option": "co2"
+      },
+      "unique_id": "0a1b2c3d4e5f-led_bar_mode"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 1.0
+      },
+      "unique_id": "0a1b2c3d4e5f-nox_index"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 442.0
+      },
+      "unique_id": "0a1b2c3d4e5f-pm003_count"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 3.0
+      },
+      "unique_id": "0a1b2c3d4e5f-pm1"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 8.0
+      },
+      "unique_id": "0a1b2c3d4e5f-pm10"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 7.0
+      },
+      "unique_id": "0a1b2c3d4e5f-pm25"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 6.4
+      },
+      "unique_id": "0a1b2c3d4e5f-pm25_corrected"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "switch",
+        "on": true
+      },
+      "unique_id": "0a1b2c3d4e5f-post_data"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": -52.0
+      },
+      "unique_id": "0a1b2c3d4e5f-signal"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 21.87
+      },
+      "unique_id": "0a1b2c3d4e5f-temperature"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 21.87
+      },
+      "unique_id": "0a1b2c3d4e5f-temperature_corrected"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 100.0
+      },
+      "unique_id": "0a1b2c3d4e5f-voc_index"
+    }
+  ]
+}

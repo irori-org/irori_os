@@ -253,7 +253,7 @@ pub fn CameraLive(
             .and_then(|mount| mount.dyn_into::<Function>().ok());
         let Some(mount) = mount else {
             standing.set(Standing::Ended(
-                "the page's player didn't load; reload the page".into(),
+                "the video player did not load; reload the page".into(),
             ));
             return;
         };
@@ -454,7 +454,7 @@ pub fn CameraLive(
                                 type="button"
                                 class="live-seg"
                                 aria-pressed=move || (quality.get() == LiveQuality::Low).to_string()
-                                title="The camera's small stream: quick, and light on the network"
+                                title="The camera's low-resolution stream: lower latency and bandwidth"
                                 on:click=move |_| choose(LiveQuality::Low)
                             >
                                 "SD"

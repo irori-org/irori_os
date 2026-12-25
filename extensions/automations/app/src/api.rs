@@ -34,12 +34,12 @@ pub struct Listing {
     pub home_assistant: bool,
 }
 
-/// One of Home Assistant's own automations, as the engine lists them for bringing over.
+/// One of Home Assistant's own automations or scripts, as the engine lists them for bringing over.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct HaAutomation {
     pub entity_id: String,
     pub name: String,
-    /// Whether it's switched on in Home Assistant.
+    /// Whether it's switched on in Home Assistant; for a script, whether it is running.
     pub on: bool,
     /// Whether Home Assistant keeps a setup of it that can be read (one written in YAML without
     /// an `id` has none).
@@ -67,10 +67,12 @@ pub struct SwitchedOff {
 pub struct HaAutomations {
     pub automations: Vec<HaAutomation>,
     #[serde(default)]
+    pub scripts: Vec<HaAutomation>,
+    #[serde(default)]
     pub switched_off: Vec<SwitchedOff>,
 }
 
-/// Home Assistant's own automations, and those Irori switched off. Reading them changes
+/// Home Assistant's own automations and scripts, and those Irori switched off. Reading them changes
 /// nothing in Home Assistant.
 pub async fn ha_automations() -> Result<HaAutomations, String> {
     call("home_assistant.automations", json!({})).await
@@ -115,6 +117,12 @@ pub struct BroughtOver {
     pub flow: Option<String>,
     #[serde(default)]
     pub already: bool,
+    /// The flows made of the scripts it runs.
+    #[serde(default)]
+    pub scripts: Vec<String>,
+    /// What works differently in the flow.
+    #[serde(default)]
+    pub notes: Vec<String>,
     #[serde(default)]
     pub untranslatable: Vec<String>,
     /// Everything else could come over, but devices it uses aren't in the home yet.
@@ -136,6 +144,51 @@ pub async fn bring_over(entity_id: &str) -> Result<BroughtOver, String> {
         json!({ "entity_id": entity_id }),
     )
     .await
+}
+
+/// How one of Home Assistant's automations or scripts would come over, as a check found it: nothing is
+/// written by asking (`docs/specs/flows.md` §8, `home_assistant.check`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Checked {
+    pub entity_id: String,
+    /// `added`, `ready`, `needs_devices`, `refused` or `unreadable`.
+    pub status: String,
+    /// The flow brought over from it before, when `added`.
+    #[serde(default)]
+    pub flow: Option<String>,
+    #[serde(default)]
+    pub reasons: Vec<CheckReason>,
+    /// What would work differently in the flow.
+    #[serde(default)]
+    pub notes: Vec<String>,
+    #[serde(default)]
+    pub entities: Vec<EntityMatch>,
+}
+
+/// One reason an automation does not come over.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CheckReason {
+    pub why: String,
+    /// It only needs a device added.
+    #[serde(default)]
+    pub device: bool,
+}
+
+/// One of Home Assistant's entities an automation names, and what it is in Irori.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct EntityMatch {
+    pub home_assistant: String,
+    /// `matched`, `needs_device` or `not_imported`.
+    #[serde(rename = "match")]
+    pub found: String,
+    /// The Irori entity, or the flow of a script, when `matched`.
+    #[serde(default)]
+    pub entity: Option<String>,
+}
+
+/// Checks how one would come over. Nothing is written, in Irori or in Home Assistant.
+pub async fn check(entity_id: &str) -> Result<Checked, String> {
+    call("home_assistant.check", json!({ "entity_id": entity_id })).await
 }
 
 /// Asks Irori to add the devices `needs` names. Irori names them in its own window and adds
@@ -160,15 +213,15 @@ pub async fn bring_over_adding_devices(entity_id: &str) -> Result<BroughtOver, S
 /// What the owner is told when the devices weren't added (they said no, or adding failed).
 pub fn not_added(why: String) -> String {
     let why = if why == DECLINED {
-        "you didn't add the devices it uses".to_owned()
+        "you did not add the devices it uses".to_owned()
     } else {
-        format!("its devices couldn't be added: {why}")
+        format!("its devices could not be added: {why}")
     };
-    format!("Not added: {why}. Home Assistant keeps running it.")
+    format!("Not added: {why}. Home Assistant continues to run it.")
 }
 
 /// What Irori answers when the owner said no to adding the devices.
-const DECLINED: &str = "the devices weren't added";
+const DECLINED: &str = "the devices were not added";
 
 /// Brings one over again after its devices were added. They reach Automations a moment after
 /// the home, so it's asked again for a few seconds.
@@ -181,7 +234,7 @@ pub async fn once_added(entity_id: &str) -> Result<BroughtOver, String> {
         gloo_timers::future::sleep(std::time::Duration::from_millis(500)).await;
     }
     Err(
-        "Its devices were added, but Automations hasn't seen them yet. Try Add again in a moment."
+        "The devices were added, but Automations has not received them yet. Select Add again shortly."
             .to_owned(),
     )
 }

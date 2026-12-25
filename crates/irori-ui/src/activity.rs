@@ -31,7 +31,7 @@ pub fn what(entry: &AuditEntry) -> String {
     };
     match entry.action.as_str() {
         "sign_in" if ok => "signed in".to_owned(),
-        "sign_in" if target.is_empty() => "tried to sign in with a name nobody has".to_owned(),
+        "sign_in" if target.is_empty() => "tried to sign in with an unknown user name".to_owned(),
         "sign_in" => format!("tried to sign in as {target}"),
         "sign_out" => "signed out".to_owned(),
         "owner_set_up" if ok => "set the home up".to_owned(),
@@ -68,6 +68,7 @@ pub fn what(entry: &AuditEntry) -> String {
         "devices_added" => format!("{} ({detail})", named("added the found devices of")),
         "device_changed" => named("changed the device"),
         "device_removed" => named("removed the device"),
+        "device_handed_over" => named("handed over the device"),
         "entity_changed" => named("changed"),
         "extension_secret_given" => named("gave a secret to"),
         "layout_brought_over" if detail.is_empty() => named("brought over the rooms and floors of"),
@@ -75,6 +76,10 @@ pub fn what(entry: &AuditEntry) -> String {
             "{} ({detail})",
             named("brought over the rooms and floors of")
         ),
+        "statistics_imported" if detail.is_empty() => named("imported long-term statistics of"),
+        "statistics_imported" => {
+            format!("{} ({detail})", named("imported long-term statistics of"))
+        }
         "extension_settings_changed" => named("changed the settings of"),
         "extension_action_started" => named("started an action of"),
         "extension_action_stopped" => named("stopped an action of"),
@@ -86,6 +91,7 @@ pub fn what(entry: &AuditEntry) -> String {
         "assistant_changed" => "changed the assistant".to_owned(),
         "conversation_cleared" => "cleared a conversation".to_owned(),
         "backup_made" => "made a backup".to_owned(),
+        "terminal_opened" => "opened a terminal".to_owned(),
         "backup_uploaded" => "uploaded a backup".to_owned(),
         "backup_settings_changed" => "changed how backups are made".to_owned(),
         "backup_key_shown" => "looked at the backup recovery key".to_owned(),
@@ -93,6 +99,12 @@ pub fn what(entry: &AuditEntry) -> String {
         "backup_downloaded" => named("downloaded the backup"),
         "backup_fetched" => "fetched a backup".to_owned(),
         "backup_removed" => named("removed the backup"),
+        "dashboard_saved" => named("saved the dashboard"),
+        "dashboard_renamed" => named("renamed the dashboard or changed its icon"),
+        "dashboard_deleted" => named("deleted the dashboard"),
+        "dashboard_restored" => named("restored an earlier version of the dashboard"),
+        "dashboard_started" => named("started a new dashboard"),
+        "dashboard_draft_discarded" => named("discarded the assistant's draft of the dashboard"),
         "flow_saved" => named("saved the automation"),
         "flow_turned_on" => named("turned on the automation"),
         // Said by a person it is just that; said by Irori, because the home changed under the
@@ -100,7 +112,7 @@ pub fn what(entry: &AuditEntry) -> String {
         "flow_turned_off" if detail.is_empty() => named("turned off the automation"),
         "flow_turned_off" => format!("{}: {detail}", named("turned off the automation")),
         "flow_deleted" => named("deleted the automation"),
-        "flow_restored" => named("brought back an older version of the automation"),
+        "flow_restored" => named("restored an earlier version of the automation"),
         "flow_test_run" => named("ran a test of the automation"),
         "flow_handed_over" => format!("{}: {detail}", named("handed over the automation")),
         "restore_cancelled" => "cancelled a restore".to_owned(),
@@ -140,7 +152,7 @@ fn chip(outcome: Outcome) -> Option<&'static str> {
     match outcome {
         Outcome::Ok => None,
         Outcome::Denied => Some("Refused"),
-        Outcome::Failed => Some("Didn't work"),
+        Outcome::Failed => Some("Did not work"),
     }
 }
 
@@ -206,8 +218,9 @@ pub fn Section(
 
     view! {
         <p class="muted small">
-            "Everything that changed the home, and everything that was refused, with who did it. \
-             Looking is not written down. It keeps three months, or the last hundred thousand rows."
+            "Every change to the home and every refused request, with the user who made it. \
+             Read-only access is not logged. Entries are kept for three months, up to 100,000 \
+             rows."
         </p>
         <div class="activity-bar">
             <label class="activity-who">
@@ -323,7 +336,7 @@ mod tests {
         let mut row = entry(AuditActor::Nobody, "sign_in", Outcome::Denied);
         assert_eq!(
             sentence(&row),
-            "Someone tried to sign in with a name nobody has"
+            "Someone tried to sign in with an unknown user name"
         );
         row.target = Some("leo".to_owned());
         assert_eq!(sentence(&row), "Someone tried to sign in as leo");

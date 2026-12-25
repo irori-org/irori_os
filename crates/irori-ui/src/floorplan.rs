@@ -27,6 +27,7 @@ use crate::devices::Controls;
 use crate::icons::icon;
 
 mod ambience;
+mod fingers;
 mod look;
 mod many;
 mod more;
@@ -35,7 +36,8 @@ mod snapping;
 mod source;
 pub(crate) mod zoom;
 
-use look::{Look, look_for};
+use look::Look;
+pub(crate) use look::look_for;
 use many::Group;
 use snapping::{Hosts, Placed, hosts, on_grid, place, room_angles, twin};
 
@@ -235,6 +237,18 @@ impl Viewport {
         }
     }
 
+    /// The same view after fingers have moved it.
+    fn carried(self, moved: fingers::Moved) -> Self {
+        let zoomed = self.zoomed(self.scale * moved.by, moved.from);
+        Self {
+            pan: (
+                zoomed.pan.0 + moved.to.0 - moved.from.0,
+                zoomed.pan.1 + moved.to.1 - moved.from.1,
+            ),
+            ..zoomed
+        }
+    }
+
     /// How many centimetres a screen pixel is worth here, for turning a reach in pixels into a
     /// distance on the plan.
     fn cm_per_pixel(self) -> f64 {
@@ -290,27 +304,51 @@ impl Tool {
     fn hint(self) -> &'static str {
         match self {
             Tool::Select => {
-                "Click something to pick it up. Drag it to move it, or press Delete to take it \
-                 away. Drag the empty plan to move around, and scroll to zoom. Shift-drag a \
-                 box to pick up several things."
+                "Click an item to select it. Drag to move it, or press Delete to remove it. Drag \
+                 the empty plan to pan, and scroll to zoom. Shift-drag to select several items."
             }
             Tool::Many => {
-                "Drag a box round what you want: everything wholly inside it is picked up. \
-                 Drag inside the box to move it all, or press Delete to take it all away."
+                "Drag a box to select every item fully inside it. Drag inside the box to move the \
+                 selection, or press Delete to remove it."
             }
             Tool::Wall => {
-                "Click to start a wall, then click for each corner. Right-click or Escape ends \
-                 the run. Ends snap to corners, onto walls, and level with other walls; a \
-                 wall's middle is marked. Hold Alt for the grid alone."
+                "Click to start a wall, then click at each corner. Right-click or press Escape to \
+                 finish. Ends snap to corners, to walls and into line with other walls; the \
+                 midpoint of a wall is marked. Hold Alt to snap to the grid only."
             }
             Tool::Door => "Click a wall to cut a door into it.",
             Tool::Window => "Click a wall to cut a window into it.",
             Tool::Area => {
-                "Choose a room, then click round its corners. Corners land on the walls you've \
-                 drawn before they land on the grid. Click the first corner again, or \
-                 right-click, to close it."
+                "Choose a room, then click at each of its corners. Corners snap to existing walls \
+                 before the grid. Click the first corner again, or right-click, to close the \
+                 shape."
             }
             Tool::Device => "Choose a device, then click where it lives.",
+        }
+    }
+
+    /// The same for fingers, which have no right button, no keys, and move the plan when they
+    /// drag, whatever they land on.
+    fn touch_hint(self) -> &'static str {
+        match self {
+            Tool::Select => {
+                "Tap an item to select it. Drag to move the plan, and pinch to zoom. Moving an \
+                 item needs a mouse."
+            }
+            Tool::Many => "Selecting several items needs a mouse.",
+            Tool::Wall => {
+                "Tap to start a wall, then tap at each corner. Choose another tool to finish."
+            }
+            Tool::Door => "Tap a wall to cut a door into it.",
+            Tool::Window => "Tap a wall to cut a window into it.",
+            Tool::Area => {
+                "Choose a room, then tap at each of its corners. Tap the first corner again to \
+                 close the shape."
+            }
+            Tool::Device => {
+                "Choose a device, then tap where it is. To move a device, choose it again under \
+                 All."
+            }
         }
     }
 }
@@ -516,6 +554,9 @@ pub fn Floorplan() -> impl IntoView {
         plan.level(&nearest).cloned()
     });
 
+    let foot = NodeRef::<Div>::new();
+    let phone = crate::phone::narrow();
+
     // Where the canvas is in the window, so a pointer position can be turned into a place on the
     // plan. Read at the moment of the event rather than kept: the sidebar folds, and a canvas
     // that thinks it's still where it was would put walls a few centimetres out.
@@ -560,27 +601,45 @@ pub fn Floorplan() -> impl IntoView {
             return None;
         }
         let margin = 24.0;
-        let gutters = Insets {
-            top: 56.0 + margin,
-            bottom: 56.0 + margin,
-            left: 56.0 + margin,
-            // Measured rather than guessed: the column is as wide as its widest floor name, and
-            // isn't there at all for a home with one floor and nothing picked up.
-            right: side
-                .get_untracked()
-                .map_or(0.0, |node| node.get_bounding_client_rect().width())
-                + margin * 2.0,
+        // On a phone the floors are a row over the plan rather than a column beside it, and
+        // nothing stands down the left: the plan gets the whole width between them and the
+        // controls along the bottom.
+        let gutters = if phone.get_untracked() {
+            let floors = side.get_untracked().map_or(0.0, |node| {
+                node.get_bounding_client_rect().bottom() - rect.top()
+            });
+            let controls = foot.get_untracked().map_or(0.0, |node| {
+                rect.bottom() - node.get_bounding_client_rect().top()
+            });
+            // The tools sit over the controls while drawing.
+            let tools = if editing.get_untracked() { 56.0 } else { 0.0 };
+            Insets {
+                top: floors + margin,
+                bottom: controls + tools + margin,
+                left: margin,
+                right: margin,
+            }
+        } else {
+            Insets {
+                top: 56.0 + margin,
+                bottom: 56.0 + margin,
+                left: 56.0 + margin,
+                // Measured rather than guessed: the column is as wide as its widest floor name, and
+                // isn't there at all for a home with one floor and nothing picked up.
+                right: side
+                    .get_untracked()
+                    .map_or(0.0, |node| node.get_bounding_client_rect().width())
+                    + margin * 2.0,
+            }
         };
         let room = (
             width - gutters.left - gutters.right,
             height - gutters.top - gutters.bottom,
         );
-        (room.0 > 0.0 && room.1 > 0.0).then(|| {
-            (
-                (gutters.left + room.0 / 2.0, gutters.top + room.1 / 2.0),
-                room,
-            )
-        })
+        (room.0 > 0.0 && room.1 > 0.0).then_some((
+            (gutters.left + room.0 / 2.0, gutters.top + room.1 / 2.0),
+            room,
+        ))
     };
 
     // Frames the plan: the way somebody set it for this floor, or else the whole of it with a
@@ -818,7 +877,7 @@ pub fn Floorplan() -> impl IntoView {
             if !editing.get_untracked() {
                 start_editing();
                 note.set(Some(
-                    "The assistant drew on the plan. Save keeps it; Cancel or Undo takes it away."
+                    "The assistant changed the plan. Save keeps the changes; Cancel or Undo removes them."
                         .into(),
                 ));
             }
@@ -1738,6 +1797,41 @@ pub fn Floorplan() -> impl IntoView {
         view.update(|here| *here = here.zoomed(here.scale * factor, screen));
     };
 
+    // Fingers on the plan: one moves it, two also zoom it. The mouse has its own events above,
+    // which a finger only sends once it has tapped. Heard here for the whole canvas, so a finger
+    // that lands on a marker can move the plan too.
+    let fingers = StoredValue::new(fingers::Fingers::default());
+    let on_finger_down = move |event: ev::PointerEvent| {
+        let Some(screen) = at(&event) else { return };
+        if event.pointer_type() != "touch" {
+            return;
+        }
+        fingers.update_value(|fingers| fingers.press(event.pointer_id(), screen));
+        if fingers.with_value(fingers::Fingers::moving) {
+            hold.spend();
+        }
+    };
+    let on_finger_move = move |event: ev::PointerEvent| {
+        let Some(screen) = at(&event) else { return };
+        let already = fingers.with_value(fingers::Fingers::moving);
+        let Some(moved) = fingers
+            .try_update_value(|fingers| fingers.slide(event.pointer_id(), screen))
+            .flatten()
+        else {
+            return;
+        };
+        if !already {
+            // No longer a tap or a hold on whatever it landed on, and what a marker had opened
+            // would be left behind.
+            hold.spend();
+            held.set(None);
+        }
+        view.update(|here| *here = here.carried(moved));
+    };
+    let on_finger_up = move |event: ev::PointerEvent| {
+        fingers.update_value(|fingers| fingers.lift(event.pointer_id()));
+    };
+
     let zoom_by = move |step: f64| {
         let Some(node) = canvas.get_untracked() else {
             return;
@@ -1760,6 +1854,10 @@ pub fn Floorplan() -> impl IntoView {
                 on:click=on_click
                 on:contextmenu=on_right_click
                 on:wheel=on_wheel
+                on:pointerdown=on_finger_down
+                on:pointermove=on_finger_move
+                on:pointerup=on_finger_up
+                on:pointercancel=on_finger_up
             >
                 <svg class="plan" aria-hidden="true">
                     {move || editing.get().then(|| grid(view.get(), snap.get()))}
@@ -2071,7 +2169,7 @@ pub fn Floorplan() -> impl IntoView {
                                         here.pan.1 + middle.1 * here.scale,
                                     );
                                     let words = format!(
-                                        "This {}'s sensor isn't answering",
+                                        "This {}'s sensor is not responding",
                                         opening.kind.label().to_lowercase()
                                     );
                                     view! {
@@ -2095,7 +2193,31 @@ pub fn Floorplan() -> impl IntoView {
                         let is_editing = editing.get();
                         let chosen = is_editing.then(|| picked.get()).flatten();
                         let many = group.get();
-                        level.get()
+                        let level = level.get();
+                        // On a phone the markers stand close together, so one opens on its
+                        // reading only where that covers no other.
+                        let open = phone.get().then(|| {
+                            let markers: Vec<_> = level
+                                .devices
+                                .iter()
+                                .map(|placed| {
+                                    let look = placed.marked().map(|marked| looks(&home, &marked));
+                                    fingers::Wanting {
+                                        at: here.screen(placed.at),
+                                        aimed: placed.facing.is_some()
+                                            && look.as_ref().is_some_and(|look| look.radar),
+                                        letters: look
+                                            .and_then(|look| look.reading)
+                                            .map(|reading| reading.chars().count()),
+                                    }
+                                })
+                                .collect();
+                            let width = canvas
+                                .get()
+                                .map_or(0.0, |node| node.get_bounding_client_rect().width());
+                            fingers::room_for(&markers, width)
+                        });
+                        level
                             .devices
                             .iter()
                             .enumerate()
@@ -2110,6 +2232,7 @@ pub fn Floorplan() -> impl IntoView {
                                     &home,
                                     here,
                                     is_editing,
+                                    open.as_ref().is_none_or(|open| open[index]),
                                     chosen == Some(Pick::Device(index))
                                         || many.devices.contains(&index),
                                     controls,
@@ -2448,8 +2571,8 @@ pub fn Floorplan() -> impl IntoView {
                     <span class="tool-gap"></span>
                     <button
                         type="button"
-                        title="Remove what's picked up"
-                        aria-label="Remove what's picked up"
+                        title="Remove the selection"
+                        aria-label="Remove the selection"
                         disabled=move || picked.get().is_none() && group.with(Group::is_empty)
                         on:click=move |_| remove_picked()
                     >
@@ -2483,15 +2606,15 @@ pub fn Floorplan() -> impl IntoView {
                             <h2>"Picked up"</h2>
                             <p class="name">{many.said()}</p>
                             <p class="muted small">
-                                "Drag inside the box to move them together, or press Delete to \
-                                 take them all away."
+                                "Drag inside the box to move the selection, or press Delete to \
+                                 remove it."
                             </p>
                         </div>
                     })
                 }}
             </div>
 
-            <div class="plan-foot">
+            <div class="plan-foot" node_ref=foot>
                 <div class="zoom">
                     // Over the buttons, and quieter than them: the buttons get about, and
                     // this is for the last little bit.
@@ -2551,13 +2674,18 @@ pub fn Floorplan() -> impl IntoView {
                 <p class="hint">
                     {move || if floors.get().is_empty() {
                         ""
+                    } else if editing.get() && phone.get() {
+                        tool.get().touch_hint()
                     } else if editing.get() {
                         tool.get().hint()
                     } else if level.get().is_empty() {
                         ""
+                    } else if phone.get() {
+                        "Tap a light, plug or player to control it. Hold a device for its name \
+                         and other controls."
                     } else {
-                        "The devices on the plan show what they're doing. Hover one for its name, \
-                         and click a light, a plug or a player to switch it."
+                        "Devices on the plan show their current state. Hover over a device for \
+                         its name. Click a light, plug or player to control it."
                     }}
                 </p>
             </div>
@@ -3110,7 +3238,7 @@ fn Inspector(
                             {if sensor.is_some() {
                                 "It opens and shuts on the plan as its sensor says."
                             } else {
-                                "Give it a contact sensor, or the opener that drives it, and it opens and shuts on \
+                                "Link a contact sensor or its opener to show it open or closed on \
                                  the plan."
                             }}
                         </p>
@@ -3242,8 +3370,8 @@ fn Inspector(
                             <p class="name">{name}</p>
                             <p class="muted small">{marked.to_string()}</p>
                             <p class="muted small">{if copy {
-                                "Drag it to move it. A copy shows and switches the same device, \
-                                 and doesn't decide which room it is in."
+                                "Drag to move it. A copy shows and controls the same device and \
+                                 does not change its room."
                             } else {
                                 "Drag it to move it."
                             }}</p>
@@ -3658,7 +3786,7 @@ fn EmptyPlan(
                 view! {
                     <>
                         <p class="empty-title">"A plan belongs to a floor"</p>
-                        <p class="empty-lede">"and this home hasn't got one yet"</p>
+                        <p class="empty-lede">"and this home has no floors yet"</p>
                         <button
                             type="button"
                             class="solid"
@@ -3748,6 +3876,12 @@ impl Hold {
         self.from.set_value(None);
     }
 
+    /// The press turned out to be moving the plan: no hold, and no click when it ends.
+    fn spend(self) {
+        self.stop();
+        self.was.set_value(true);
+    }
+
     /// Whether the click arriving now ends a hold, which it then uses up.
     fn swallow(self) -> bool {
         let was = self.was.get_value();
@@ -3783,6 +3917,7 @@ fn marker(
     home: &Home,
     view: Viewport,
     editing: bool,
+    roomy: bool,
     chosen: bool,
     controls: Controls,
     picked: RwSignal<Option<Pick>>,
@@ -3829,7 +3964,7 @@ fn marker(
     };
     // Only a radar that has been aimed says which way it looks.
     let facing = placed.facing.filter(|_| look.radar);
-    let open = look.reading.is_some();
+    let open = roomy && look.reading.is_some();
     let reading = look.reading.clone().unwrap_or_default();
     let tip = said.clone();
     let glyph = placed.icon.map_or(look.glyph, crate::icons::of_glyph);
@@ -5557,7 +5692,7 @@ mod tests {
                     ..Opening::new(OpeningKind::Door, 200, 240)
                 }];
                 let opening = &wall.openings[0];
-                assert_eq!(leaves(&wall, opening)[0].swing, 0.0, "it doesn't turn");
+                assert_eq!(leaves(&wall, opening)[0].swing, 0.0, "it does not turn");
                 let (middle, _, normal) = along(&wall, 200.0);
                 let out = |point: (f64, f64)| {
                     (point.0 - middle.0) * normal.0 + (point.1 - middle.1) * normal.1
@@ -5669,7 +5804,7 @@ mod tests {
             )
             .point,
             Point::new(400, 0),
-            "the corner being dragged doesn't catch itself"
+            "the corner being dragged does not catch itself"
         );
     }
 
@@ -5878,7 +6013,7 @@ mod tests {
         );
         assert_ne!(
             mine.clockwise, theirs.clockwise,
-            "each bends the opposite way as it's drawn, into the same corner"
+            "each bends the opposite way as it is drawn, into the same corner"
         );
         // The two halves meet in the middle of the corner, on the inside of the drawn point.
         for half in [mine, theirs] {
@@ -5940,7 +6075,7 @@ mod tests {
         assert!((near.back - 2.0).abs() < 1e-9, "up to the door: {near:?}");
         assert!(
             (turned(finishes(&plan, 1).0).back - 2.0).abs() < 1e-9,
-            "and the other wall agrees, or the two halves wouldn't meet"
+            "and the other wall agrees, or the two halves would not meet"
         );
 
         let stub = Level {

@@ -43,6 +43,22 @@ pub struct Home {
     /// Updates waiting their turn to install, behind another on the same protocol.
     #[serde(default)]
     pub installs: Vec<QueuedInstall>,
+    /// Devices their own extension said were gone, kept until they come back.
+    #[serde(default)]
+    pub gone: Vec<GoneDevice>,
+}
+
+/// A device its extension said was gone, kept with its names, room and history.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct GoneDevice {
+    pub id: DeviceId,
+    pub name: Name,
+    pub protocol: String,
+    /// When, in RFC 3339.
+    pub removed: String,
+    /// When it's forgotten unless it comes back, in RFC 3339.
+    pub expires: String,
+    pub entities: usize,
 }
 
 /// An update that was asked to install and is waiting for another to finish.
@@ -161,6 +177,9 @@ pub struct Extension {
     /// so it has to join again to come back (Zigbee).
     #[serde(default)]
     pub unpairs: bool,
+    /// What to check when a device isn't found, with a button to its settings.
+    #[serde(default)]
+    pub missing_hint: Option<String>,
     /// Its own page, with an entry in the sidebar (`docs/specs/automations.md` §B3).
     #[serde(default)]
     pub app: Option<AppInfo>,
@@ -214,12 +233,12 @@ pub async fn fetch_apps() -> Result<Vec<AppEntry>, String> {
         .await
         .map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("/api/apps answered {}", response.status()));
+        return Err(format!("/api/apps returned {}", response.status()));
     }
     response
         .json::<Vec<AppEntry>>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// Asks an extension's engine something for its page. Answers the engine's value, or its
@@ -240,7 +259,7 @@ pub async fn app_rpc(
         let status = response.status();
         return Err(match response.json::<Refused>().await {
             Ok(refused) => refused.error,
-            Err(_) => format!("the extension didn't answer ({status})"),
+            Err(_) => format!("the extension did not respond ({status})"),
         });
     }
     #[derive(Deserialize)]
@@ -252,7 +271,7 @@ pub async fn app_rpc(
         .json::<Answer>()
         .await
         .map(|answer| answer.value)
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// A timed action that's open, as of when the extension was read.
@@ -269,13 +288,16 @@ pub struct ProtocolActionInfo {
     pub label: String,
     #[serde(default)]
     pub seconds: Option<u32>,
-    /// The ways it can be done, each a small form (Matter's "It's set up in another app" and
-    /// "It's new, or reset"). Empty for a plain button.
+    /// The ways it can be done, each a small form (Matter's "It is set up in another app" and
+    /// "It is new, or reset"). Empty for a plain button.
     #[serde(default)]
     pub ways: Vec<irori_types::ActionWay>,
     /// Where its button is: "+ Add device", or the network map (Zigbee's scan).
     #[serde(default)]
     pub place: irori_types::ActionPlace,
+    /// Run once when this protocol's "+ Add device" page opens (a search), with no button.
+    #[serde(default)]
+    pub on_open: bool,
 }
 
 /// The header only Irori's own page sends. Once somebody has a password, every change has to
@@ -304,7 +326,7 @@ fn delete(url: &str) -> gloo_net::http::RequestBuilder {
 /// person can act on, so they go to the console and the page says what it means instead.
 fn unreachable(error: gloo_net::Error) -> String {
     leptos::logging::error!("{error}");
-    "Can't reach Irori. Is it still running?".to_owned()
+    "Cannot connect to Irori. Check that it is running.".to_owned()
 }
 
 /// What Irori says about itself. Changes rarely, so the page asks once.
@@ -452,23 +474,23 @@ pub async fn fetch_usage() -> Result<Usage, String> {
     let url = "/api/system/usage";
     let response = Request::get(url).send().await.map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("{url} answered {}", response.status()));
+        return Err(format!("{url} returned {}", response.status()));
     }
     response
         .json::<Usage>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 pub async fn fetch_system() -> Result<System, String> {
     let response = Request::get(SYSTEM_URL).send().await.map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("{SYSTEM_URL} answered {}", response.status()));
+        return Err(format!("{SYSTEM_URL} returned {}", response.status()));
     }
     response
         .json::<System>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// Asks Irori to restart itself. It answers before it goes; the page finds out it's back from
@@ -510,23 +532,23 @@ pub async fn restart() -> RestartSent {
 pub async fn fetch_health() -> Result<Health, String> {
     let response = Request::get(HEALTH_URL).send().await.map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("{HEALTH_URL} answered {}", response.status()));
+        return Err(format!("{HEALTH_URL} returned {}", response.status()));
     }
     response
         .json::<Health>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 pub async fn fetch_home() -> Result<Home, String> {
     let response = Request::get(HOME_URL).send().await.map_err(unreachable)?;
     if !response.ok() {
-        return Err(format!("{HOME_URL} answered {}", response.status()));
+        return Err(format!("{HOME_URL} returned {}", response.status()));
     }
     response
         .json::<Home>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 #[derive(Debug, Serialize)]
@@ -572,7 +594,7 @@ async fn command(
     response
         .json::<Option<EntityState>>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// Turns an entity on or off.
@@ -785,6 +807,85 @@ pub async fn remove_device(device_id: &DeviceId, force: bool) -> Result<(), Remo
     })
 }
 
+/// One of the two devices in a handover, as Irori names it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverSide {
+    pub id: DeviceId,
+    pub name: Name,
+    /// The extension that reaches it.
+    pub through: String,
+}
+
+/// An entity and the one that stands for it once the device is handed over.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverPair {
+    pub from: EntityId,
+    pub to: EntityId,
+    pub name: Name,
+    /// What the one standing for it is called.
+    pub to_name: Name,
+}
+
+/// An entity with nothing to stand for it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverLeft {
+    pub id: EntityId,
+    pub name: Name,
+}
+
+/// An automation or helper that names the device's entities.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverUses {
+    pub id: String,
+    pub name: String,
+    pub entities: Vec<EntityId>,
+}
+
+/// What handing a device over would do (`GET /api/devices/{id}/handover`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct HandoverPlan {
+    pub from: HandoverSide,
+    pub to: HandoverSide,
+    pub back: bool,
+    pub name: Name,
+    #[serde(default)]
+    pub area: Option<AreaId>,
+    pub entities: Vec<HandoverPair>,
+    pub left_behind: Vec<HandoverLeft>,
+    pub automations: Vec<HandoverUses>,
+    pub helpers: Vec<HandoverUses>,
+    /// Why it can't be done now.
+    #[serde(default)]
+    pub blocked: Option<String>,
+}
+
+/// What handing `device_id` over would do. `None` when there's nothing to hand it over to.
+pub async fn fetch_handover(device_id: &DeviceId) -> Result<Option<HandoverPlan>, String> {
+    let response = Request::get(&format!("/api/devices/{device_id}/handover"))
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if response.status() == 404 {
+        return Ok(None);
+    }
+    read(response).await.map(Some)
+}
+
+/// Hands `device_id` over to `to`, as the plan the person saw said.
+pub async fn hand_over(device_id: &DeviceId, to: &DeviceId) -> Result<(), String> {
+    #[derive(Serialize)]
+    struct HandOver<'a> {
+        to: &'a DeviceId,
+    }
+    let response = post(&format!("/api/devices/{device_id}/handover"))
+        .json(&HandOver { to })
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(unreachable)?;
+    checked(response).await
+}
+
 #[derive(Debug, Serialize)]
 struct EntityEdit {
     name: Option<Name>,
@@ -925,7 +1026,7 @@ pub async fn save_floorplan(plan: &Floorplan) -> Result<PlanSaved, String> {
     response
         .json()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 pub async fn remove_area(id: &AreaId) -> Result<(), String> {
@@ -1003,6 +1104,26 @@ pub async fn preview_helper(
         return Err("Irori refused that".to_owned());
     }
     response.json().await.map_err(|e| e.to_string())
+}
+
+/// A helper as `GET /api/helpers` lists it: enough to tell which switches are already shown
+/// as something else.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ListedHelper {
+    pub kind: String,
+    #[serde(default)]
+    pub entity_id: Option<String>,
+    /// A `switch_as` helper's switch.
+    #[serde(default)]
+    pub switch: Option<String>,
+}
+
+pub async fn fetch_helpers() -> Result<Vec<ListedHelper>, String> {
+    let response = Request::get("/api/helpers")
+        .send()
+        .await
+        .map_err(unreachable)?;
+    read(response).await
 }
 
 /// Removes a helper by its kind's table and the id it was made with.
@@ -1295,6 +1416,62 @@ pub async fn accept_layout(
     checked(response).await
 }
 
+/// A sensor whose hourly statistics from before Irori an extension can bring over.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Importable {
+    pub entity_id: EntityId,
+    pub name: irori_types::Name,
+    #[serde(default)]
+    pub device_id: Option<DeviceId>,
+    #[serde(default)]
+    pub device_class: Option<irori_types::SensorClass>,
+    pub state_class: irori_types::StateClass,
+    #[serde(default)]
+    pub unit: Option<String>,
+    /// Where Irori's own hours of it begin. Absent when it has none yet.
+    #[serde(default)]
+    pub since: Option<irori_types::Timestamp>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct ImportableHistory {
+    pub entities: Vec<Importable>,
+    /// How many days hourly values are kept. Absent when they're kept for good.
+    #[serde(default)]
+    pub kept_days: Option<u32>,
+}
+
+/// What importing one sensor's statistics added.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Imported {
+    pub hours: u64,
+    #[serde(default)]
+    pub since: Option<irori_types::Timestamp>,
+}
+
+/// The sensors whose statistics from before Irori `extension` can bring over.
+pub async fn importable_history(extension: &ExtensionId) -> Result<ImportableHistory, String> {
+    let response = Request::get(&format!("/api/extensions/{extension}/history"))
+        .send()
+        .await
+        .map_err(unreachable)?;
+    read(response).await
+}
+
+/// Keeps one sensor's statistics from before Irori as Irori's own. It can take a minute.
+pub async fn import_history(
+    extension: &ExtensionId,
+    entity_id: &EntityId,
+) -> Result<Imported, String> {
+    let response = post(&format!("/api/extensions/{extension}/history"))
+        .json(&serde_json::json!({ "entity_id": entity_id }))
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(unreachable)?;
+    read(response).await
+}
+
 pub async fn give_secret(
     extension: &ExtensionId,
     path: &[String],
@@ -1371,6 +1548,18 @@ pub struct EntityHistory {
     /// Where the day has holes because Irori fell behind. Absent when there are none.
     #[serde(default)]
     pub gaps: Vec<Gap>,
+    /// The changes before `until` came from the system the entity's protocol bridges.
+    #[serde(default)]
+    pub borrowed: Option<Borrowed>,
+}
+
+/// Where the start of an entity's history came from: a bridged system's own history, read for
+/// the page and not stored by Irori, up to when Irori's own record takes over.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Borrowed {
+    /// The extension that read it, by name: "Home Assistant".
+    pub from: String,
+    pub until: irori_types::Timestamp,
 }
 
 /// The last day of an entity's changes, for the page's expandable table. The server keeps that
@@ -1391,7 +1580,7 @@ pub async fn entity_history(entity_id: &EntityId) -> Result<EntityHistory, Strin
     response
         .json::<EntityHistory>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 /// How long history is kept. `summary_days` is absent when hourly summaries are kept.
@@ -1763,7 +1952,7 @@ pub async fn setup_restore_backup(name: &str, key: &str) -> Result<BackupVerifie
 
 /// One hour of a sensor that measures or counts. `value` is the average, or how much a counter
 /// changed during that hour.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SummaryPoint {
     pub start: irori_types::Timestamp,
     pub value: f64,
@@ -1776,13 +1965,15 @@ pub struct SummaryPoint {
 #[derive(Debug, Deserialize)]
 struct SummaryResponse {
     points: Vec<SummaryPoint>,
+    #[serde(default)]
+    borrowed: Option<Borrowed>,
 }
 
 /// Hourly summaries from `since`, an RFC 3339 timestamp. Oldest first.
 pub async fn entity_summary(
     entity_id: &EntityId,
     since: &str,
-) -> Result<Vec<SummaryPoint>, String> {
+) -> Result<(Vec<SummaryPoint>, Option<Borrowed>), String> {
     let since = web_sys::js_sys::encode_uri_component(since)
         .as_string()
         .unwrap_or_else(|| since.to_owned());
@@ -1800,12 +1991,12 @@ pub async fn entity_summary(
     response
         .json::<SummaryResponse>()
         .await
-        .map(|summary| summary.points)
-        .map_err(|error| format!("Irori sent something this page can't read: {error}"))
+        .map(|summary| (summary.points, summary.borrowed))
+        .map_err(|error| format!("The response from Irori could not be read: {error}"))
 }
 
 /// Whether a model can answer, and the fields the Settings card edits. The key itself is absent.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct AssistantStatus {
     pub ready: bool,
     pub mode: String,
@@ -1842,6 +2033,54 @@ pub struct AssistantStatus {
     pub instructions: String,
     #[serde(default)]
     pub instructions_max: usize,
+    /// The person's own Claude Code, as a way to answer.
+    #[serde(default)]
+    pub subscription: SubscriptionStatus,
+    /// The connections that are set up, which a chat chooses between.
+    #[serde(default)]
+    pub connections: Vec<Connection>,
+}
+
+/// One set-up way to answer: `local`, `cloud` or `subscription`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Connection {
+    pub id: String,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub cloud: bool,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+}
+
+/// How Claude Code stands on the machine Irori runs on.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct SubscriptionStatus {
+    /// `not_found`, `too_old`, `installed`, `not_signed_in`, `ready` or `broken`.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub problem: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub min_version: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub login_command: String,
+    #[serde(default)]
+    pub install_steps: Vec<String>,
+    #[serde(default)]
+    pub can_install: bool,
+    #[serde(default)]
+    pub terminal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -1983,6 +2222,12 @@ pub enum Streamed {
     /// The model suggested a new version of the automation open in the editor. Nothing
     /// has been saved; the canvas takes it for the person to change, backtest and Save.
     Flow(serde_json::Value),
+    /// The model wrote a draft of a dashboard: `{id, n}`. Nothing has been saved; the
+    /// dashboard's page shows it for the person to Save or discard.
+    Dashboard(serde_json::Value),
+    /// The dashboard as the model is writing it: `{files: [[path, text, open]], bytes}`. Not
+    /// checked and not kept: only for showing it take shape.
+    Building(serde_json::Value),
     Failed(String),
     Done,
 }
@@ -2049,9 +2294,17 @@ pub async fn assistant_ask(
     message: &str,
     plan: Option<&Floorplan>,
     attachment: Option<&Attachment>,
+    // The connection and effort the chat chose. `None` leaves each to Irori.
+    (connection, effort): (Option<String>, Option<String>),
     on: impl FnMut(Streamed),
 ) -> Result<(), String> {
     let mut body = serde_json::json!({ "scope": scope, "message": message });
+    if let Some(connection) = connection {
+        body["connection"] = connection.into();
+    }
+    if let Some(effort) = effort {
+        body["effort"] = effort.into();
+    }
     if let Some(plan) = plan {
         body["plan"] = serde_json::to_value(plan).map_err(|error| error.to_string())?;
     }
@@ -2110,6 +2363,58 @@ pub async fn assistant_install(mut on: impl FnMut(Progress)) -> Result<(), Strin
             });
         }
     })
+    .await
+}
+
+/// Trades the owner's password for a ticket that opens one terminal.
+pub async fn terminal_ticket(password: &str) -> Result<String, String> {
+    let response = post("/api/terminal")
+        .json(&serde_json::json!({ "password": password }))
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if !response.ok() {
+        return match checked(response).await {
+            Err(reason) => Err(reason),
+            Ok(()) => Err("Irori refused without a reason.".into()),
+        };
+    }
+    let answer: serde_json::Value = response.json().await.map_err(unreachable)?;
+    answer["ticket"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "Irori sent no terminal ticket.".to_owned())
+}
+
+/// Looks at Claude Code on the machine Irori runs on again, its sign-in included.
+pub async fn assistant_claude_check() -> Result<AssistantStatus, String> {
+    let response = post("/api/assistant/claude/check")
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if !response.ok() {
+        return match checked(response).await {
+            Err(reason) => Err(reason),
+            Ok(()) => Err("the server refused without a reason".into()),
+        };
+    }
+    response.json().await.map_err(unreachable)
+}
+
+/// Installs Claude Code with Anthropic's installer. `on` hears each line it prints.
+pub async fn assistant_claude_install(mut on: impl FnMut(String)) -> Result<(), String> {
+    stream(
+        "/api/assistant/claude/install",
+        &serde_json::json!({}),
+        |event| {
+            if let Streamed::Delta(line) = event
+                && let Ok(value) = serde_json::from_str::<serde_json::Value>(&line)
+            {
+                on(value["status"].as_str().unwrap_or_default().to_owned());
+            }
+        },
+    )
     .await
 }
 
@@ -2228,10 +2533,10 @@ async fn read_stream(
         return Err(format!("Irori refused that ({status})"));
     }
     let Some(body) = response.body() else {
-        return Err("Irori answered with nothing.".to_owned());
+        return Err("Irori returned an empty response.".to_owned());
     };
     let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().unchecked_into();
-    let lost = |_| "The answer stopped early.".to_owned();
+    let lost = |_| "The response ended before it was complete.".to_owned();
     let mut events = Events::default();
     loop {
         let chunk = wasm_bindgen_futures::JsFuture::from(reader.read())
@@ -2242,7 +2547,7 @@ async fn read_stream(
             .and_then(|done| done.as_bool())
             .unwrap_or(true);
         if done {
-            return Err("The answer stopped early.".to_owned());
+            return Err("The response ended before it was complete.".to_owned());
         }
         let Ok(value) = Reflect::get(&chunk, &JsValue::from_str("value")) else {
             continue;
@@ -2297,137 +2602,15 @@ impl Events {
                 events.push(Streamed::Helper(helper.clone()));
             } else if let Some(flow) = value.get("flow") {
                 events.push(Streamed::Flow(flow.clone()));
+            } else if let Some(draft) = value.get("dashboard") {
+                events.push(Streamed::Dashboard(draft.clone()));
+            } else if let Some(building) = value.get("building") {
+                events.push(Streamed::Building(building.clone()));
             } else if value["done"] == true {
                 events.push(Streamed::Done);
             }
         }
         events
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use irori_types::{Availability, Context, Origin, State, SwitchState, Timestamp};
-
-    use super::*;
-
-    fn state(at: &str, on: bool) -> EntityState {
-        let at: Timestamp = at.parse().expect("a valid timestamp");
-        EntityState {
-            entity_id: "switch.plug".parse().expect("a valid entity id"),
-            availability: Availability::Available,
-            state: Some(State::Switch(SwitchState { on })),
-            attributes: Default::default(),
-            last_changed: at,
-            last_updated: at,
-            last_reported: at,
-            context: Context {
-                id: "01K5B2Q9A1B2C3D4E5F6G7H8J9"
-                    .parse()
-                    .expect("a valid context id"),
-                parent_id: None,
-                origin: Origin::System,
-            },
-        }
-    }
-
-    #[test]
-    fn a_state_never_goes_backwards_on_the_page() {
-        let mut home = Home {
-            states: vec![state("2026-09-16T10:00:00Z", false)],
-            ..Home::default()
-        };
-
-        assert!(home.accept(state("2026-09-16T10:00:01Z", true)), "newer");
-        assert!(!home.accept(state("2026-09-16T10:00:00Z", false)), "older");
-        assert!(
-            !home.accept(state("2026-09-16T10:00:01Z", false)),
-            "the same instant is the same change, however it reached the page"
-        );
-        assert_eq!(
-            home.states[0].state,
-            Some(State::Switch(SwitchState { on: true }))
-        );
-    }
-
-    #[test]
-    fn events_are_read_whole_however_the_bytes_were_cut() {
-        let text = "data: {\"delta\":\"café\"}\n\ndata: {\"step\":\"list_devices\"}\n\n\
-                    data: {\"delta\":\" 🙂\"}\n\ndata: {\"done\":true}\n\n"
-            .as_bytes();
-        for cut in 1..text.len() {
-            let mut events = Events::default();
-            let mut got = events.push(&text[..cut]);
-            got.extend(events.push(&text[cut..]));
-            assert_eq!(
-                got,
-                vec![
-                    Streamed::Delta("café".into()),
-                    Streamed::Step("list_devices".into()),
-                    Streamed::Delta(" 🙂".into()),
-                    Streamed::Done,
-                ],
-                "cut at {cut}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_file_is_written_in_base64_whatever_its_length() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"A"), "QQ==");
-        assert_eq!(base64(b"AB"), "QUI=");
-        assert_eq!(base64(b"ABC"), "QUJD");
-        assert_eq!(base64(&[0xff, 0xfe, 0xfd, 0xfc]), "//79/A==");
-    }
-
-    /// A plan the model drew arrives whole, and one this page can't read is not taken.
-    #[test]
-    fn a_plan_the_model_drew_is_read_off_the_stream() {
-        let mut events = Events::default();
-        let got = events.push(
-            b"data: {\"plan\":{\"floors\":{\"ground\":{\"walls\":[{\"from\":[0,0],\"to\":[400,0]}]}}}}\n\n\
-              data: {\"plan\":{\"storeys\":{}}}\n\ndata: {\"done\":true}\n\n",
-        );
-        let [Streamed::Plan(plan), Streamed::Done] = got.as_slice() else {
-            panic!("{got:?}");
-        };
-        let ground = plan.floors.values().next().expect("one floor");
-        assert_eq!(ground.walls.len(), 1);
-    }
-
-    /// A helper the model filled in comes through whole, for the builder to take.
-    #[test]
-    fn a_helper_the_model_filled_in_is_read_off_the_stream() {
-        let mut events = Events::default();
-        let got = events.push(
-            b"data: {\"helper\":{\"kind\":\"toggles\",\"name\":\"Guests\",\"settings\":{}}}\n\n",
-        );
-        let [Streamed::Helper(helper)] = got.as_slice() else {
-            panic!("{got:?}");
-        };
-        assert_eq!(helper["kind"], "toggles");
-    }
-
-    /// A flow the model suggested comes through whole, for the canvas to take.
-    #[test]
-    fn a_flow_the_model_suggested_is_read_off_the_stream() {
-        let mut events = Events::default();
-        let got =
-            events.push(b"data: {\"flow\":{\"id\":\"hall\",\"name\":\"Hall\",\"nodes\":{}}}\n\n");
-        let [Streamed::Flow(flow)] = got.as_slice() else {
-            panic!("{got:?}");
-        };
-        assert_eq!(flow["id"], "hall");
-    }
-
-    #[test]
-    fn a_failure_is_an_event_of_its_own() {
-        let mut events = Events::default();
-        assert_eq!(
-            events.push(b"data: {\"error\":\"no model\"}\n"),
-            vec![Streamed::Failed("no model".into())]
-        );
     }
 }
 
@@ -2499,7 +2682,7 @@ async fn read<T: for<'de> Deserialize<'de>>(
     response
         .json::<T>()
         .await
-        .map_err(|e| format!("Irori sent something this page can't read: {e}"))
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
 }
 
 pub async fn fetch_session() -> Result<Session, String> {
@@ -2702,11 +2885,11 @@ pub async fn find_address(query: &str) -> Result<Vec<Found>, String> {
     let url = format!("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q={asked}");
     let offline = |error: gloo_net::Error| {
         leptos::logging::error!("{error}");
-        "Can't reach the address search. Is this browser online?".to_owned()
+        "Cannot reach the address search. Is this browser online?".to_owned()
     };
     let response = Request::get(&url).send().await.map_err(offline)?;
     if !response.ok() {
-        return Err(format!("The address search answered {}", response.status()));
+        return Err(format!("The address search returned {}", response.status()));
     }
     let hits: Vec<Hit> = response.json().await.map_err(offline)?;
     Ok(hits
@@ -2739,4 +2922,352 @@ pub async fn zone_at(latitude: f64, longitude: f64) -> Option<String> {
     let answer: Answer = response.json().await.ok()?;
     // Out at sea it answers "GMT", which is nobody's home.
     answer.timezone.contains('/').then_some(answer.timezone)
+}
+
+// --- Dashboards (`docs/specs/dashboards.md`) -------------------------------------------------
+
+/// One dashboard this person may open, from `/api/dashboards`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DashboardEntry {
+    pub id: irori_types::DashboardId,
+    pub name: String,
+    /// What the screen is for, in a sentence. May be empty.
+    #[serde(default)]
+    pub description: String,
+    /// Its glyph in the sidebar: SVG path data, checked by the server. May be empty.
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub theme: irori_types::dashboard::Theme,
+    pub bridge: u32,
+    #[serde(default)]
+    pub entities: Vec<String>,
+    #[serde(default)]
+    pub control: Vec<String>,
+    /// Who may open it besides the owner. Only an owner is told.
+    #[serde(default)]
+    pub people: Vec<irori_types::UserId>,
+    /// The newest version Irori kept: 0 for a draft that was never saved, and for a dashboard
+    /// put in its folder by hand.
+    #[serde(default)]
+    pub version: u32,
+    /// Whether it is saved, rather than only a draft of the assistant's.
+    #[serde(default)]
+    pub saved: bool,
+    /// Where its page is framed.
+    pub src: String,
+    /// Which draft of it the assistant has waiting, if any. Only an owner is told.
+    #[serde(default)]
+    pub draft: Option<u32>,
+}
+
+impl DashboardEntry {
+    /// Its `dashboard.toml`, for checking what its page asks for.
+    pub fn as_dashboard(&self) -> irori_types::dashboard::Dashboard {
+        irori_types::dashboard::Dashboard {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            icon: self.icon.clone(),
+            bridge: self.bridge,
+            theme: self.theme,
+            entities: self.entities.clone(),
+            control: self.control.clone(),
+            people: self.people.clone(),
+        }
+    }
+}
+
+/// One kept version of a dashboard.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DashboardVersion {
+    pub version: u32,
+    /// RFC 3339.
+    pub saved_at: String,
+    #[serde(default)]
+    pub by: Option<irori_types::UserId>,
+}
+
+pub async fn fetch_dashboards() -> Result<Vec<DashboardEntry>, String> {
+    read(
+        Request::get("/api/dashboards")
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+pub async fn dashboard_versions(
+    id: &irori_types::DashboardId,
+) -> Result<Vec<DashboardVersion>, String> {
+    read(
+        Request::get(&format!("/api/dashboards/{id}/versions"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+pub async fn restore_dashboard(id: &irori_types::DashboardId, version: u32) -> Result<(), String> {
+    checked(
+        post(&format!("/api/dashboards/{id}/versions/{version}/restore"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+pub async fn delete_dashboard(id: &irori_types::DashboardId) -> Result<(), String> {
+    checked(
+        delete(&format!("/api/dashboards/{id}"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+/// Throws the assistant's draft of a dashboard away.
+/// Starts a new, empty dashboard for the assistant to write. Answers its id.
+pub async fn create_dashboard() -> Result<irori_types::DashboardId, String> {
+    #[derive(Deserialize)]
+    struct Created {
+        id: irori_types::DashboardId,
+    }
+    let created: Created = read(post("/api/dashboards").send().await.map_err(unreachable)?).await?;
+    Ok(created.id)
+}
+
+pub async fn discard_dashboard_draft(id: &irori_types::DashboardId) -> Result<(), String> {
+    checked(
+        delete(&format!("/api/dashboards/{id}/draft"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+/// What a camera sees now, as a `data:` URL a sandboxed page can put in an `<img>`.
+pub async fn picture_data_url(entity_id: &EntityId) -> Result<String, String> {
+    let response = Request::get(&format!("/api/entities/{entity_id}/picture"))
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if !response.ok() {
+        let status = response.status();
+        return Err(match response.json::<Refused>().await {
+            Ok(refused) => refused.error,
+            Err(_) => format!("Irori refused that ({status})"),
+        });
+    }
+    let kind = response
+        .headers()
+        .get("content-type")
+        .unwrap_or_else(|| "image/jpeg".to_owned());
+    let bytes = response
+        .binary()
+        .await
+        .map_err(|e| format!("The picture could not be read: {e}"))?;
+    Ok(format!("data:{kind};base64,{}", base64(&bytes)))
+}
+
+/// The assistant's draft of a dashboard, not saved yet.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DashboardDraft {
+    pub n: u32,
+    pub dashboard: irori_types::dashboard::Dashboard,
+    pub files: std::collections::BTreeMap<String, String>,
+    pub src: String,
+}
+
+/// A saved dashboard, whole: its description and its files.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SavedDashboard {
+    pub dashboard: irori_types::dashboard::Dashboard,
+    pub files: std::collections::BTreeMap<String, String>,
+    pub version: u32,
+}
+
+pub async fn read_dashboard(id: &irori_types::DashboardId) -> Result<SavedDashboard, String> {
+    read(
+        Request::get(&format!("/api/dashboards/{id}"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+pub async fn dashboard_draft(id: &irori_types::DashboardId) -> Result<DashboardDraft, String> {
+    read(
+        Request::get(&format!("/api/dashboards/{id}/draft"))
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+/// Saves the draft as the dashboard. Irori drops the draft once it is saved.
+/// A new name or icon for a dashboard, by hand. Irori changes the saved dashboard (a new
+/// version) and any draft waiting to be saved.
+pub async fn rename_dashboard(
+    id: &irori_types::DashboardId,
+    name: &str,
+    icon: &str,
+) -> Result<(), String> {
+    checked(
+        patch(&format!("/api/dashboards/{id}"))
+            .json(&serde_json::json!({ "name": name, "icon": icon }))
+            .map_err(|error| error.to_string())?
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+pub async fn save_dashboard_draft(
+    id: &irori_types::DashboardId,
+    draft: &DashboardDraft,
+) -> Result<(), String> {
+    let body = serde_json::json!({ "dashboard": draft.dashboard, "files": draft.files });
+    checked(
+        put(&format!("/api/dashboards/{id}"))
+            .json(&body)
+            .map_err(|error| error.to_string())?
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use irori_types::{Availability, Context, Origin, State, SwitchState, Timestamp};
+
+    use super::*;
+
+    fn state(at: &str, on: bool) -> EntityState {
+        let at: Timestamp = at.parse().expect("a valid timestamp");
+        EntityState {
+            entity_id: "switch.plug".parse().expect("a valid entity id"),
+            availability: Availability::Available,
+            state: Some(State::Switch(SwitchState { on })),
+            attributes: Default::default(),
+            last_changed: at,
+            last_updated: at,
+            last_reported: at,
+            context: Context {
+                id: "01K5B2Q9A1B2C3D4E5F6G7H8J9"
+                    .parse()
+                    .expect("a valid context id"),
+                parent_id: None,
+                origin: Origin::System,
+            },
+        }
+    }
+
+    #[test]
+    fn a_state_never_goes_backwards_on_the_page() {
+        let mut home = Home {
+            states: vec![state("2026-09-16T10:00:00Z", false)],
+            ..Home::default()
+        };
+
+        assert!(home.accept(state("2026-09-16T10:00:01Z", true)), "newer");
+        assert!(!home.accept(state("2026-09-16T10:00:00Z", false)), "older");
+        assert!(
+            !home.accept(state("2026-09-16T10:00:01Z", false)),
+            "the same instant is the same change, however it reached the page"
+        );
+        assert_eq!(
+            home.states[0].state,
+            Some(State::Switch(SwitchState { on: true }))
+        );
+    }
+
+    #[test]
+    fn events_are_read_whole_however_the_bytes_were_cut() {
+        let text = "data: {\"delta\":\"café\"}\n\ndata: {\"step\":\"list_devices\"}\n\n\
+                    data: {\"delta\":\" 🙂\"}\n\ndata: {\"done\":true}\n\n"
+            .as_bytes();
+        for cut in 1..text.len() {
+            let mut events = Events::default();
+            let mut got = events.push(&text[..cut]);
+            got.extend(events.push(&text[cut..]));
+            assert_eq!(
+                got,
+                vec![
+                    Streamed::Delta("café".into()),
+                    Streamed::Step("list_devices".into()),
+                    Streamed::Delta(" 🙂".into()),
+                    Streamed::Done,
+                ],
+                "cut at {cut}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_is_written_in_base64_whatever_its_length() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"A"), "QQ==");
+        assert_eq!(base64(b"AB"), "QUI=");
+        assert_eq!(base64(b"ABC"), "QUJD");
+        assert_eq!(base64(&[0xff, 0xfe, 0xfd, 0xfc]), "//79/A==");
+    }
+
+    /// A plan the model drew arrives whole, and one this page can't read is not taken.
+    #[test]
+    fn a_plan_the_model_drew_is_read_off_the_stream() {
+        let mut events = Events::default();
+        let got = events.push(
+            b"data: {\"plan\":{\"floors\":{\"ground\":{\"walls\":[{\"from\":[0,0],\"to\":[400,0]}]}}}}\n\n\
+              data: {\"plan\":{\"storeys\":{}}}\n\ndata: {\"done\":true}\n\n",
+        );
+        let [Streamed::Plan(plan), Streamed::Done] = got.as_slice() else {
+            panic!("{got:?}");
+        };
+        let ground = plan.floors.values().next().expect("one floor");
+        assert_eq!(ground.walls.len(), 1);
+    }
+
+    /// A helper the model filled in comes through whole, for the builder to take.
+    #[test]
+    fn a_helper_the_model_filled_in_is_read_off_the_stream() {
+        let mut events = Events::default();
+        let got = events.push(
+            b"data: {\"helper\":{\"kind\":\"toggles\",\"name\":\"Guests\",\"settings\":{}}}\n\n",
+        );
+        let [Streamed::Helper(helper)] = got.as_slice() else {
+            panic!("{got:?}");
+        };
+        assert_eq!(helper["kind"], "toggles");
+    }
+
+    /// A flow the model suggested comes through whole, for the canvas to take.
+    #[test]
+    fn a_flow_the_model_suggested_is_read_off_the_stream() {
+        let mut events = Events::default();
+        let got =
+            events.push(b"data: {\"flow\":{\"id\":\"hall\",\"name\":\"Hall\",\"nodes\":{}}}\n\n");
+        let [Streamed::Flow(flow)] = got.as_slice() else {
+            panic!("{got:?}");
+        };
+        assert_eq!(flow["id"], "hall");
+    }
+
+    #[test]
+    fn a_failure_is_an_event_of_its_own() {
+        let mut events = Events::default();
+        assert_eq!(
+            events.push(b"data: {\"error\":\"no model\"}\n"),
+            vec![Streamed::Failed("no model".into())]
+        );
+    }
 }

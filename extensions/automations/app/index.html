@@ -151,6 +151,11 @@
       display: flex; align-items: baseline; gap: .35rem; min-width: 0; pointer-events: none;
       font-size: .95rem; }
     @container (max-width: 13rem) { .combo-shown { right: 2.4rem; } }
+    /* Where an entity comes from ("Home Assistant"): beside each option, and over the field's
+       right end, on its label's line, once it's picked. */
+    .combo-tag { flex: none; font-size: .7rem; line-height: 1.3; padding: .05rem .45rem;
+      border: 1px solid var(--line); border-radius: 999px; color: var(--muted); white-space: nowrap; }
+    .combo-tag.current { position: absolute; right: 0; bottom: calc(100% + .3rem); pointer-events: none; }
     .combo-option-detail { font-size: .75rem; color: var(--muted); font-family: var(--mono);
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .combo-list mark { background: color-mix(in srgb, var(--ember) 25%, transparent); color: inherit;
@@ -160,6 +165,13 @@
             border-radius: 1rem; border: 1px solid var(--line); background: var(--sunk); white-space: nowrap; }
     .chip.ok { color: var(--ok); } .chip.warn { color: var(--warn); } .chip.error { color: var(--error); }
     .chip.live { color: var(--live); }
+    .ha-report { display: flex; flex-direction: column; gap: .5rem; margin: .5rem 0 .75rem; }
+    .ha-report .row.wrap { flex-wrap: wrap; gap: .4rem; }
+    .ha-reasons { margin: .3rem 0 0; padding-left: 1.1rem; font-size: .85rem; }
+    .ha-reasons li { margin: .15rem 0; }
+    .ha-count { display: inline-block; min-width: 1.6rem; font-variant-numeric: tabular-nums; color: var(--muted); }
+    .ha-checked { margin-top: .35rem; }
+    .ha-entities-head { margin: .6rem 0 0; }
     .dot { width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; }
 
     /* The list. */
@@ -236,6 +248,11 @@
             font-size: .85rem; cursor: pointer; background: var(--bg); }
     .item.on { border-color: var(--ember); }
     .item .when { font-size: .75rem; color: var(--muted); }
+    /* A run another flow started, shown inside the step that started it. */
+    .called { border-left: 2px solid var(--k-act); margin: .4rem 0 .2rem .2rem; padding-left: .55rem; }
+    .called .item { margin: .25rem 0; padding: .3rem .45rem; }
+    .input-row { gap: .35rem; margin: .25rem 0; }
+    .input-row input, .input-row select { min-width: 0; }
     .kv { display: grid; grid-template-columns: auto 1fr; gap: .15rem .6rem; font-size: .8rem; }
     .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
     .scrubber { width: 100%; }
@@ -534,6 +551,9 @@
       .palette h3 { display: none; }
       .palette button { width: auto; white-space: nowrap; }
       .panel { border-left: 0; border-top: 1px solid var(--line); max-height: 45vh; }
+      /* The columns are rows here, so there is nothing to fold to the side. */
+      .edge-toggle { display: none; }
+      .body.left-closed .palette, .body.right-closed .panel { visibility: visible; overflow: auto; }
     }
 
     /* ---- A time of day and the sun (clock_forms.rs) ------------------------------------- */
@@ -791,6 +811,48 @@
     .json-copy.failed { color: var(--error); border-color: var(--error);
                         animation: copy-shake var(--dur-expressive) var(--ease-out); }
     @keyframes copy-shake { 20%, 60% { translate: -3px 0; } 40%, 80% { translate: 3px 0; } }
+
+    /* ---- A phone ------------------------------------------------------------------------- */
+
+    /* Last, so it needs no more weight than what it changes. Everything a finger presses is
+       2.75rem (44px), and a field's text is 16px: an iPhone zooms the page into anything
+       smaller. */
+    @media (max-width: 720px) {
+      .list { padding: 1.25rem 1rem 3rem; }
+      .list > .row { flex-wrap: wrap; }
+      .btn, .btn.small, .tabs button, .modes button, .palette button, .value-chip button,
+      .join-toggle, .combo-option, .json-actions .btn.small, .check { min-height: 2.75rem; }
+      .scrubber { height: 2.75rem; }
+      .btn.small, .value-chip button { min-width: 2.75rem; }
+      .link { padding: .7rem 0; }
+      .json-head .x { width: 2.75rem; height: 2.75rem; }
+      input[type=text], input[type=number], input[type=datetime-local], select, textarea,
+      .json-box pre, .json-box textarea { font-size: 16px; }
+      /* A switch keeps its looks; what can be pressed reaches past it. */
+      .switch::after { content: ""; position: absolute; inset: -.7rem -.35rem; }
+
+      .editor { height: 100dvh; }
+      /* The name and the switch in one row, what can be done in the next. */
+      .bar { flex-wrap: wrap; padding: .4rem .75rem; gap: .4rem .6rem; }
+      .bar .title { flex: 1 1 6rem; }
+      .bar .grow { flex: 0 0 100%; }
+      .bar > .btn:not(.small) { flex: 1 1 auto; justify-content: center; padding-inline: .5rem; }
+      .hand-over-float { left: 1rem; }
+
+      .palette { grid-row: 1; }
+      .canvas { grid-row: 2; }
+      .panel { grid-row: 3; }
+      /* Reading runs is what a phone is for: the steps to add show only while editing, and
+         every other tab gets their room. */
+      .body:not(:has(.tabs button:first-child.on)) .palette { display: none; }
+      .body:not(:has(.tabs button:first-child.on)) .panel { max-height: 60vh; }
+      /* The canvas has no room for the hint, and the Edit tab says the same. */
+      .hint:not(.live-strip) { display: none; }
+      .live-strip { bottom: 4.1rem; }
+      .banner { left: .75rem; right: .75rem; translate: none; justify-content: space-between;
+                border-radius: 1rem; }
+      .banner .btn { flex: none; }
+    }
   </style>
 </head>
 <body></body>

@@ -212,7 +212,7 @@ pub fn install() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn workspace_root() -> PathBuf {
+pub(crate) fn workspace_root() -> PathBuf {
     // `xtask/` is one level below the workspace root, wherever the repository is checked out.
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()

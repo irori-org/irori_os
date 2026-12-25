@@ -53,6 +53,9 @@ pub fn DeviceTable(filter: RwSignal<String>) -> impl IntoView {
         (by, !needle.trim().is_empty(), sections)
     });
     let any = Memo::new(move |_| live.home.with(|home| !home.devices.is_empty()));
+    // A phone's rows say what each device is doing and switch it, in place of its make, model
+    // and counts, which have no room there.
+    let phone = crate::phone::narrow();
 
     view! {
         <div class="list-bar">
@@ -70,7 +73,7 @@ pub fn DeviceTable(filter: RwSignal<String>) -> impl IntoView {
                 let message = if any.get() {
                     "Nothing matches that."
                 } else {
-                    "No devices yet. Extensions bring them in; \"Add device\" says how."
+                    "No devices yet. Devices are added through extensions; see \"Add device\"."
                 };
                 return view! { <p class="empty">{message}</p> }.into_any();
             }
@@ -80,10 +83,10 @@ pub fn DeviceTable(filter: RwSignal<String>) -> impl IntoView {
                     <div class="grouped-inner">
                         // The headings, once, for the eye. Each group says them again for a
                         // screen reader, which reads a group as its own table.
-                        <div class="line columns" aria-hidden="true">{device_columns(by)}</div>
+                        <div class="line columns" aria-hidden="true">{device_columns(by, phone)}</div>
                         {sections
                             .into_iter()
-                            .map(|section| device_group(section, by, folded, filtering, travels))
+                            .map(|section| device_group(section, by, folded, filtering, travels, phone))
                             .collect_view()}
                     </div>
                 </div>
@@ -94,7 +97,7 @@ pub fn DeviceTable(filter: RwSignal<String>) -> impl IntoView {
 }
 
 /// The device table's column headings, without the one the groups already say.
-fn device_columns(by: DevicesBy) -> AnyView {
+fn device_columns(by: DevicesBy, phone: RwSignal<bool>) -> AnyView {
     let heading = |words: &'static str, class: &'static str| {
         view! { <span class=format!("cell {class}") role="columnheader">{words}</span> }
     };
@@ -103,11 +106,12 @@ fn device_columns(by: DevicesBy) -> AnyView {
             <span class="visually-hidden">"Protocol"</span>
         </span>
         {heading("Device", "")}
-        {(by != DevicesBy::Area).then(|| heading("Area", ""))}
-        {(by != DevicesBy::Make).then(|| heading("Make", ""))}
-        {heading("Model", "")}
+        {(by != DevicesBy::Area).then(|| heading("Area", "room"))}
+        {(by != DevicesBy::Make).then(|| heading("Make", "make"))}
+        {heading("Model", "model")}
         {heading("Battery", "battery")}
         {heading("Entities", "number")}
+        {move || phone.get().then(|| heading("State", "glance"))}
     }
     .into_any()
 }
@@ -119,17 +123,18 @@ fn device_group(
     folded: RwSignal<BTreeSet<String>>,
     filtering: bool,
     travels: bool,
+    phone: RwSignal<bool>,
 ) -> AnyView {
     let count = section.rows.len();
     let label = section.label.clone();
     let rows = section
         .rows
         .into_iter()
-        .map(|line| device_row(line, by, travels))
+        .map(|line| device_row(line, by, travels, phone))
         .collect_view();
     let body = view! {
         <div class="lines" role="table" aria-label=label>
-            <div class="line visually-hidden" role="row">{device_columns(by)}</div>
+            <div class="line visually-hidden" role="row">{device_columns(by, phone)}</div>
             {rows}
         </div>
     }
@@ -147,7 +152,7 @@ fn device_group(
     )
 }
 
-fn device_row(line: DeviceLine, by: DevicesBy, travels: bool) -> AnyView {
+fn device_row(line: DeviceLine, by: DevicesBy, travels: bool, phone: RwSignal<bool>) -> AnyView {
     let live = expect_context::<crate::Live>();
     let DeviceLine {
         device,
@@ -156,6 +161,7 @@ fn device_row(line: DeviceLine, by: DevicesBy, travels: bool) -> AnyView {
         entities,
     } = line;
     let id = device.id.to_string();
+    let device_id = device.id.clone();
     // Said only in a home that has Home Assistant, so a native home's rows are as they were.
     let side = {
         let protocol = device.protocol.to_string();
@@ -198,13 +204,14 @@ fn device_row(line: DeviceLine, by: DevicesBy, travels: bool) -> AnyView {
                 <span class="cell room" role="cell">{area.unwrap_or_else(|| "—".to_owned())}</span>
             })}
             {(by != DevicesBy::Make).then(|| view! {
-                <span class="cell" role="cell">{device.manufacturer.clone().unwrap_or_default()}</span>
+                <span class="cell make" role="cell">{device.manufacturer.clone().unwrap_or_default()}</span>
             })}
-            <span class="cell" role="cell">{device.model.clone().unwrap_or_default()}</span>
+            <span class="cell model" role="cell">{device.model.clone().unwrap_or_default()}</span>
             <span class="cell battery" role="cell">
                 {move || battery.get().unwrap_or_else(|| "—".to_owned())}
             </span>
             <span class="cell number" role="cell">{entities}</span>
+            {move || phone.get().then(|| super::glance::cell(live, device_id.clone()))}
         </div>
     }
     .into_any()
@@ -249,7 +256,7 @@ pub fn EntityTable(filter: RwSignal<String>) -> impl IntoView {
                 let message = if any.get() {
                     "Nothing matches that."
                 } else {
-                    "No devices yet. Extensions bring them in; the demo extension provides a few."
+                    "No devices yet. Devices are added through extensions; the Demo extension provides examples."
                 };
                 return view! { <p class="empty">{message}</p> }.into_any();
             }

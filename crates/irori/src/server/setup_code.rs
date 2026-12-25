@@ -23,7 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Deserialize;
 
-use super::auth::{Client, Trier};
+use super::client::Client;
 use super::trail::Trail;
 use super::{AppState, refused};
 use crate::config::People;
@@ -83,7 +83,7 @@ impl SetupCode {
                 match fs::remove_file(&self.path) {
                     Ok(()) => tracing::info!("the home has its owner: the setup code is gone"),
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(err) => tracing::error!(%err, "couldn't remove the setup code"),
+                    Err(err) => tracing::error!(%err, "could not remove the setup code"),
                 }
                 *held = Held::Owned;
                 return None;
@@ -98,7 +98,7 @@ impl SetupCode {
             None => {
                 let code = make();
                 if let Err(err) = write_private(&self.path, &code) {
-                    tracing::error!(%err, path = %self.path.display(), "couldn't write the setup code");
+                    tracing::error!(%err, path = %self.path.display(), "could not write the setup code");
                 }
                 code
             }
@@ -121,9 +121,9 @@ impl SetupCode {
         match fs::remove_file(&self.path) {
             Ok(()) => tracing::warn!(
                 path = %self.path.display(),
-                "found a setup code this home didn't make: making a new one"
+                "found a setup code this home did not make: making a new one"
             ),
-            Err(err) => tracing::error!(%err, "couldn't remove a setup code found at start"),
+            Err(err) => tracing::error!(%err, "could not remove a setup code found at start"),
         }
     }
 
@@ -307,7 +307,7 @@ pub struct Typed {
 /// with guesses.
 pub async fn enter(
     State(state): State<AppState>,
-    Extension(Client(from)): Extension<Client>,
+    Extension(from): Extension<Client>,
     Extension(trail): Extension<Trail>,
     Json(typed): Json<Typed>,
 ) -> Response {
@@ -318,7 +318,7 @@ pub async fn enter(
             "this home already has an owner; sign in instead".to_owned(),
         );
     }
-    let trier: Trier = (None, from);
+    let trier = from.trier("", None);
     if let Err(wait) = state.0.auth.try_now(&trier) {
         // Not written down: a row per try while waiting is the flood the wait is for.
         return refused(
@@ -333,7 +333,7 @@ pub async fn enter(
         trail.detail("wrong setup code");
         return refused(
             StatusCode::FORBIDDEN,
-            "that isn't the setup code: look again where Irori was started".to_owned(),
+            "incorrect setup code: check the output where Irori was started".to_owned(),
         );
     }
     state.0.auth.got_in(&trier);

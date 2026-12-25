@@ -92,6 +92,15 @@ impl Rule {
         if self.triggers.is_empty() {
             return Err(inv("a rule needs at least one trigger"));
         }
+        if self
+            .triggers
+            .iter()
+            .any(|trigger| matches!(trigger, Trigger::Called {}))
+        {
+            return Err(inv(
+                "a rule can't be called from another flow; only a flow can have a `called` trigger",
+            ));
+        }
         if self.triggers.len() > MAX_TRIGGERS {
             return Err(inv(format!(
                 "a rule can have at most {MAX_TRIGGERS} triggers"
@@ -221,6 +230,9 @@ pub enum Trigger {
         data: Option<BTreeMap<AttributeKey, EventDatum>>,
     },
     Startup {},
+    /// Started by a `run` step of another flow, with the inputs the flow declares
+    /// (`docs/specs/flows.md` §2.2). Only a flow marked callable has one; a rule can't be called.
+    Called {},
 }
 
 impl Trigger {
@@ -280,7 +292,7 @@ impl Trigger {
                 Ok(())
             }
             Self::Event { data, .. } => check_event_data(data.as_ref()),
-            Self::Startup {} => Ok(()),
+            Self::Startup {} | Self::Called {} => Ok(()),
         }
     }
 }
@@ -677,6 +689,18 @@ impl RuleService {
         }
     }
 
+    /// Whether this service takes a `code`: a lock's and an alarm panel's. A flow names it from
+    /// `secrets.toml` (`docs/specs/flows.md` §2.2.1); a rule can't carry one yet.
+    pub fn takes_code(self) -> bool {
+        matches!(
+            self,
+            Self::Named(name) if matches!(
+                name.kind(),
+                irori_types::EntityKind::Lock | irori_types::EntityKind::AlarmControlPanel
+            ) && name.takes_data()
+        )
+    }
+
     pub fn validate_data(self, data: Option<&CallData>) -> Result<(), InvariantError> {
         if data.is_some() && !self.takes_data() {
             return Err(inv(format!("{self} does not take data")));
@@ -685,7 +709,7 @@ impl RuleService {
             // `docs/specs/automations.md` §B6.7: a code belongs in `secrets.toml`, and a rule
             // file is something people put in git.
             return Err(inv(format!(
-                "{self} can't carry a `code` yet: a rule file is no place to keep one"
+                "{self} cannot carry a `code` yet: a rule file is no place to keep one"
             )));
         }
         self.service(data).map(|_| ())
@@ -796,12 +820,12 @@ impl std::str::FromStr for RuleService {
     type Err = InvariantError;
 
     fn from_str(text: &str) -> Result<Self, InvariantError> {
-        let unknown = || inv(format!("there's no service `{text}`"));
+        let unknown = || inv(format!("there is no service `{text}`"));
         let (domain, action) = text.split_once('.').ok_or_else(unknown)?;
         let kind = irori_types::EntityKind::from_domain(domain).ok_or_else(unknown)?;
         Self::of(kind, action).ok_or_else(|| {
             if action == TOGGLE {
-                inv(format!("a {kind} can't be toggled"))
+                inv(format!("a {kind} cannot be toggled"))
             } else {
                 unknown()
             }
@@ -1087,11 +1111,18 @@ impl CompactDuration {
     }
 }
 
+impl std::str::FromStr for CompactDuration {
+    type Err = InvariantError;
+    fn from_str(text: &str) -> Result<Self, InvariantError> {
+        parse_millis(text)?;
+        Ok(Self(text.to_owned()))
+    }
+}
+
 impl TryFrom<&str> for CompactDuration {
     type Error = InvariantError;
     fn try_from(text: &str) -> Result<Self, InvariantError> {
-        parse_millis(text)?;
-        Ok(Self(text.to_owned()))
+        text.parse()
     }
 }
 
@@ -1390,12 +1421,19 @@ impl JsonSchema for ExprString {
     }
 }
 
-impl TryFrom<&str> for ExprString {
-    type Error = InvariantError;
-    fn try_from(text: &str) -> Result<Self, InvariantError> {
+impl std::str::FromStr for ExprString {
+    type Err = InvariantError;
+    fn from_str(text: &str) -> Result<Self, InvariantError> {
         let expr = Self(text.to_owned());
         expr.validate()?;
         Ok(expr)
+    }
+}
+
+impl TryFrom<&str> for ExprString {
+    type Error = InvariantError;
+    fn try_from(text: &str) -> Result<Self, InvariantError> {
+        text.parse()
     }
 }
 

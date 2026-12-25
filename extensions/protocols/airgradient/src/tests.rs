@@ -9,12 +9,14 @@ use irori_protocol::{
     AvailabilityTarget, Health, IncomingCall, ProtocolError, ServiceError, ServiceErrorCode,
 };
 use irori_types::{
-    Availability, Context, ContextId, DeviceDescription, EntityDescription, Origin, SensorValue,
-    Service, ServiceCall, State, UniqueId,
+    Availability, Capabilities, Context, ContextId, DeviceDescription, EntityCategory,
+    EntityDescription, NumberSetValue, Origin, SelectOption, SensorValue, Service, ServiceCall,
+    State, StateReport, UniqueId,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
+use crate::discover::Announcement;
 use crate::fake;
 use crate::measures::SENSORS;
 use crate::monitor::Target;
@@ -62,6 +64,16 @@ async fn world(targets: Vec<Target>) -> World {
 }
 
 async fn world_polling(targets: Vec<Target>, poll: Duration) -> World {
+    world_finding(targets, poll, None).await
+}
+
+/// A world that also looks for monitors: what is sent on `found` stands in for mDNS, and a
+/// monitor found is asked on the port it announced, as only a test does.
+async fn world_finding(
+    targets: Vec<Target>,
+    poll: Duration,
+    found: Option<mpsc::Receiver<Announcement>>,
+) -> World {
     let (ctx, host) = irori_protocol::host::connect();
     let log = Arc::new(Mutex::new(Log::default()));
     let recorded = Arc::clone(&log);
@@ -99,6 +111,8 @@ async fn world_polling(targets: Vec<Target>, poll: Duration) -> World {
                 | host::Op::SetUnmodeled(_)
                 | host::Op::SuggestLayout(_)
                 | host::Op::SetActionOpen(_, _)
+                | host::Op::Ask(..)
+                | host::Op::Place(..)
                 | host::Op::SetAvailableActions(_)
                 | host::Op::SetNetworks(_) => {}
                 host::Op::Load(_, reply) => {
@@ -110,7 +124,7 @@ async fn world_polling(targets: Vec<Target>, poll: Duration) -> World {
             }
         }
     });
-    let drive = tokio::spawn(drive(poll, ctx, targets));
+    let drive = tokio::spawn(drive(poll, ctx, targets, found, None));
     World {
         calls: host.calls,
         reports: host.reports,
@@ -172,9 +186,50 @@ impl World {
         }
     }
 
+    /// Collects reports until one for `id` passes `check`, and gives it back.
+    async fn until_report(&self, id: &str, check: impl Fn(&StateReport) -> bool) -> StateReport {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(report) = self
+                .reports
+                .drain()
+                .into_iter()
+                .find(|report| report.unique_id.as_str() == id && check(report))
+            {
+                return report;
+            }
+            tokio::select! {
+                _ = self.reports.ready() => {}
+                _ = tokio::time::sleep_until(deadline) => panic!("{id} never reported as wanted"),
+            }
+        }
+    }
+
+    /// Sends a command, as the core would, and gives back its answer.
+    async fn call(&self, id: &str, service: Service) -> Result<(), ServiceError> {
+        let (incoming, answer) = irori_protocol::host::incoming_call(ServiceCall {
+            unique_id: UniqueId::try_from(id.to_owned()).expect("id"),
+            service,
+            context: context(),
+        });
+        self.calls.send(incoming).await.expect("running");
+        tokio::time::timeout(Duration::from_secs(10), answer)
+            .await
+            .expect("in time")
+            .expect("sent")
+    }
+
     async fn shutdown(self) {
         self.drive.abort();
         let _ = self.drive.await;
+    }
+}
+
+fn context() -> Context {
+    Context {
+        id: ContextId::try_from("01K5B2Q9A1B2C3D4E5F6G7H8J9").expect("context"),
+        parent_id: None,
+        origin: Origin::System,
     }
 }
 
@@ -193,7 +248,7 @@ fn id(serial: &str, suffix: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_monitor_is_described_and_read_and_only_ever_asked_for_its_readings() {
+async fn a_monitor_is_described_and_read_and_only_ever_asked_with_gets() {
     let fake = fake::start(fake::indoor(FIRST)).await;
     let world = world(vec![fake.target()]).await;
 
@@ -230,13 +285,14 @@ async fn a_monitor_is_described_and_read_and_only_ever_asked_for_its_readings() 
         .until_state(&id(FIRST, "co2"), |state| number(state) == 701.0)
         .await;
 
-    // Read-only: the readings are the only thing a monitor is ever asked for.
+    // With no command, a monitor is only ever asked for its readings and its settings. This one
+    // gives no settings, and is read all the same.
     let requests = fake.requests();
     assert!(requests.len() >= 2);
     assert!(
         requests
             .iter()
-            .all(|line| line == "GET /measures/current HTTP/1.1"),
+            .all(|line| line == "GET /measures/current HTTP/1.1" || line == "GET /config HTTP/1.1"),
         "{requests:?}"
     );
     world.shutdown().await;
@@ -343,7 +399,7 @@ async fn a_monitor_that_stops_answering_goes_unavailable_and_comes_back() {
             log.availability.last() == Some(&(FIRST.to_owned(), Availability::Unavailable))
                 && log.health.last()
                     == Some(&Health::Degraded(
-                        "1 AirGradient monitor isn't answering".to_owned(),
+                        "1 AirGradient monitor is not responding".to_owned(),
                     ))
         })
         .await;
@@ -607,25 +663,393 @@ async fn with_no_monitors_listed_health_says_what_to_do() {
 }
 
 #[tokio::test]
-async fn a_command_is_refused() {
+async fn a_command_to_a_reading_is_refused() {
     let world = world(Vec::new()).await;
-    let (incoming, answer) = irori_protocol::host::incoming_call(ServiceCall {
-        unique_id: UniqueId::try_from(id(FIRST, "co2")).expect("id"),
-        service: Service::ButtonPress,
-        context: Context {
-            id: ContextId::try_from("01K5B2Q9A1B2C3D4E5F6G7H8J9").expect("context"),
-            parent_id: None,
-            origin: Origin::System,
-        },
-    });
-    world.calls.send(incoming).await.expect("running");
-    let reply: Result<(), ServiceError> = tokio::time::timeout(Duration::from_secs(5), answer)
+    let error = world
+        .call(&id(FIRST, "co2"), Service::ButtonPress)
         .await
-        .expect("in time")
-        .expect("sent");
-    let error = reply.expect_err("refused");
+        .expect_err("refused");
     assert_eq!(error.code, ServiceErrorCode::Failed);
-    assert!(error.message.contains("only reads"), "{}", error.message);
+    assert!(
+        error.message.contains("only the monitor's settings"),
+        "{}",
+        error.message
+    );
+    world.shutdown().await;
+}
+
+const SETTING_IDS: [&str; 4] = [
+    "led_bar_mode",
+    "led_bar_brightness",
+    "display_brightness",
+    "post_data",
+];
+
+/// A monitor that gives its settings, read until they are all reported.
+async fn with_settings() -> (fake::Fake, World) {
+    let fake = fake::start(fake::indoor(FIRST)).await;
+    fake.config(Some(fake::settings()));
+    let world = world(vec![fake.target()]).await;
+    let ids: Vec<String> = SETTING_IDS.iter().map(|suffix| id(FIRST, suffix)).collect();
+    let wanted: Vec<&str> = ids.iter().map(String::as_str).collect();
+    world.states(&wanted).await;
+    (fake, world)
+}
+
+fn select(option: &str) -> Service {
+    Service::SelectSelectOption(SelectOption {
+        option: option.to_owned(),
+    })
+}
+
+fn set(value: f64) -> Service {
+    Service::NumberSetValue(NumberSetValue { value })
+}
+
+#[tokio::test]
+async fn a_monitors_settings_are_shown_as_it_gives_them() {
+    let fake = fake::start(fake::indoor(FIRST)).await;
+    fake.config(Some(fake::settings()));
+    let world = world(vec![fake.target()]).await;
+    let ids: Vec<String> = SETTING_IDS.iter().map(|suffix| id(FIRST, suffix)).collect();
+    let wanted: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let states = world.states(&wanted).await;
+    assert!(
+        matches!(&states[&ids[0]], Some(State::Select(select)) if select.option == "co2"),
+        "{states:?}"
+    );
+    assert!(matches!(&states[&ids[1]], Some(State::Number(number)) if number.value == 50.0));
+    assert!(matches!(&states[&ids[2]], Some(State::Number(number)) if number.value == 70.0));
+    assert!(matches!(&states[&ids[3]], Some(State::Switch(switch)) if switch.on));
+    {
+        let log = world.log.lock().expect("log");
+        let settings: Vec<&EntityDescription> = log
+            .entities
+            .iter()
+            .filter(|entity| ids.iter().any(|id| id == entity.unique_id.as_str()))
+            .collect();
+        assert_eq!(settings.len(), 4);
+        for entity in settings {
+            assert_eq!(entity.entity_category, Some(EntityCategory::Config));
+            assert!(matches!(
+                entity.capabilities,
+                Capabilities::Select(_) | Capabilities::Number(_) | Capabilities::Switch(_)
+            ));
+        }
+    }
+    // A setting changed elsewhere (on the monitor, or in AirGradient's dashboard) is shown at the
+    // next reading.
+    fake.set_config("ledBarMode", json!("pm"));
+    world
+        .until_state(
+            &ids[0],
+            |state| matches!(state, Some(State::Select(select)) if select.option == "pm"),
+        )
+        .await;
+    assert!(fake.puts().is_empty(), "nothing is sent unasked");
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_outdoor_monitor_has_only_the_posting_setting() {
+    let mut measures = fake::indoor(FIRST);
+    measures["model"] = json!("O-1PST");
+    let fake = fake::start(measures).await;
+    fake.config(Some(fake::settings()));
+    let world = world(vec![fake.target()]).await;
+    world.states(&[&id(FIRST, "post_data")]).await;
+    // Another reading and its settings, to be sure nothing else comes later.
+    let asked = fake.requests().len();
+    while fake.requests().len() < asked + 4 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let log = world.log.lock().expect("log");
+    let ids = log.entity_ids();
+    for suffix in ["led_bar_mode", "led_bar_brightness", "display_brightness"] {
+        assert!(!ids.contains(&id(FIRST, suffix).as_str()), "{suffix}");
+    }
+}
+
+#[tokio::test]
+async fn a_change_is_sent_alone_and_what_the_monitor_gives_back_is_shown() {
+    let (fake, world) = with_settings().await;
+    let brightness = id(FIRST, "led_bar_brightness");
+    world.call(&brightness, set(30.0)).await.expect("taken");
+    assert_eq!(fake.puts(), [r#"{"ledBarBrightness":30}"#]);
+    let report = world
+        .until_report(&brightness, |report| report.caused_by.is_some())
+        .await;
+    assert_eq!(report.caused_by, Some(context().id));
+    assert!(matches!(&report.state, Some(State::Number(number)) if number.value == 30.0));
+
+    world
+        .call(&id(FIRST, "post_data"), Service::SwitchTurnOff)
+        .await
+        .expect("taken");
+    world
+        .call(&id(FIRST, "led_bar_mode"), select("off"))
+        .await
+        .expect("taken");
+    assert_eq!(
+        fake.puts()[1..],
+        [
+            r#"{"postDataToAirGradient":false}"#,
+            r#"{"ledBarMode":"off"}"#
+        ]
+    );
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_change_the_monitor_doesnt_keep_shows_what_it_kept() {
+    let (fake, world) = with_settings().await;
+    fake.ignore_changes();
+    let display = id(FIRST, "display_brightness");
+    world.call(&display, set(10.0)).await.expect("taken");
+    let report = world
+        .until_report(&display, |report| report.caused_by.is_some())
+        .await;
+    assert!(
+        matches!(&report.state, Some(State::Number(number)) if number.value == 70.0),
+        "the value the monitor gives, never the one asked for: {report:?}"
+    );
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_monitor_that_takes_its_settings_from_the_cloud_is_sent_nothing() {
+    let (fake, world) = with_settings().await;
+    fake.set_config("configurationControl", json!("cloud"));
+    // The next reading of its settings says so.
+    let asked = fake.requests().len();
+    while fake.requests().len() < asked + 2 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let error = world
+        .call(&id(FIRST, "led_bar_mode"), select("pm"))
+        .await
+        .expect_err("refused");
+    assert_eq!(error.code, ServiceErrorCode::Failed);
+    assert!(error.message.contains("cloud"), "{}", error.message);
+    assert!(fake.puts().is_empty());
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_change_the_monitor_turns_down_fails_in_its_own_words() {
+    let (fake, world) = with_settings().await;
+    fake.refuse(Some(("400 Bad Request", "Made-up: that can't be set now")));
+    let error = world
+        .call(&id(FIRST, "post_data"), Service::SwitchTurnOn)
+        .await
+        .expect_err("refused");
+    assert_eq!(error.code, ServiceErrorCode::Failed);
+    assert!(
+        error.message.contains("Made-up: that can't be set now"),
+        "{}",
+        error.message
+    );
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_change_that_gets_no_answer_is_unavailable_and_never_sent_again() {
+    let (fake, world) = with_settings().await;
+    fake.gone(true);
+    let error = world
+        .call(&id(FIRST, "led_bar_brightness"), set(20.0))
+        .await
+        .expect_err("unanswered");
+    assert_eq!(error.code, ServiceErrorCode::Unavailable);
+    // Several polls later it has still been sent once.
+    tokio::time::sleep(POLL * 4).await;
+    let sent = fake
+        .requests()
+        .iter()
+        .filter(|line| line.starts_with("PUT "))
+        .count();
+    assert_eq!(sent, 1);
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_undocumented_value_or_a_setting_that_isnt_there_is_never_sent() {
+    let (fake, world) = with_settings().await;
+    let refused = [
+        (id(FIRST, "led_bar_mode"), select("rainbow")),
+        (id(FIRST, "display_brightness"), set(250.0)),
+        (id(FIRST, "post_data"), select("on")),
+        (id(SECOND, "post_data"), Service::SwitchTurnOn),
+    ];
+    for (unique_id, service) in refused {
+        let error = world.call(&unique_id, service).await.expect_err("refused");
+        assert_eq!(error.code, ServiceErrorCode::Failed, "{unique_id}");
+    }
+    assert!(fake.puts().is_empty(), "{:?}", fake.puts());
+    world.shutdown().await;
+}
+
+/// An announcement for the fake monitor `fake`, as instance `name`.
+fn announced(name: &str, fake: &fake::Fake, serial: Option<&str>) -> Announcement {
+    Announcement::new(
+        &format!("airgradient_{name}._airgradient._tcp.local."),
+        [fake.address.ip()].into_iter(),
+        fake.address.port(),
+        serial,
+    )
+    .expect("an announcement")
+}
+
+fn asked(fake: &fake::Fake) -> usize {
+    fake.requests().len()
+}
+
+#[tokio::test]
+async fn a_monitor_found_on_the_network_is_read_without_being_listed() {
+    let fake = fake::start(fake::indoor(FIRST)).await;
+    let (found, finding) = mpsc::channel(4);
+    let world = world_finding(Vec::new(), POLL, Some(finding)).await;
+    world.until("health", |log| !log.health.is_empty()).await;
+    assert_eq!(
+        world.log.lock().expect("log").health,
+        [Health::Running],
+        "looking, with nothing found yet, is nothing to fix"
+    );
+    found
+        .send(announced("a", &fake, Some(FIRST)))
+        .await
+        .expect("running");
+    world
+        .until_state(&id(FIRST, "co2"), |state| number(state) == 612.0)
+        .await;
+    assert_eq!(world.log.lock().expect("log").devices.len(), 1);
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_monitor_a_known_host_reads_is_left_to_it_until_it_stops_answering_there() {
+    // The same monitor at its known address and at the address it announces.
+    let known = fake::start(fake::indoor(FIRST)).await;
+    let announcing = fake::start(fake::indoor(FIRST)).await;
+    let (found, finding) = mpsc::channel(4);
+    let world = world_finding(vec![known.target()], POLL, Some(finding)).await;
+    world.states(&[&id(FIRST, "co2")]).await;
+    found
+        .send(announced("a", &announcing, Some(FIRST)))
+        .await
+        .expect("running");
+    tokio::time::sleep(POLL * 4).await;
+    assert_eq!(asked(&announcing), 0, "read through its known host only");
+
+    // The known host stops answering: the address announced earlier takes over without needing a
+    // second announcement, and it is still the one device, back as soon as it is read there.
+    known.gone(true);
+    world
+        .until("unavailable", |log| {
+            log.availability.iter().any(|(device, availability)| {
+                device == FIRST && *availability == Availability::Unavailable
+            })
+        })
+        .await;
+    world
+        .until("available again", |log| {
+            log.availability
+                .last()
+                .map(|(_, availability)| *availability)
+                == Some(Availability::Available)
+        })
+        .await;
+    assert!(asked(&announcing) > 0);
+    assert_eq!(world.log.lock().expect("log").devices.len(), 1);
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_monitor_that_moves_is_followed_as_the_same_device() {
+    let before = fake::start(fake::indoor(FIRST)).await;
+    let after = fake::start(fake::indoor(FIRST)).await;
+    let (found, finding) = mpsc::channel(4);
+    let world = world_finding(Vec::new(), POLL, Some(finding)).await;
+    found
+        .send(announced("a", &before, Some(FIRST)))
+        .await
+        .expect("running");
+    world.states(&[&id(FIRST, "co2")]).await;
+    // Announced again at a new address: asked there from its next reading on.
+    found
+        .send(announced("a", &after, Some(FIRST)))
+        .await
+        .expect("running");
+    after.set("rco2", json!(733));
+    world
+        .until_state(&id(FIRST, "co2"), |state| number(state) == 733.0)
+        .await;
+    let left = asked(&before);
+    tokio::time::sleep(POLL * 3).await;
+    assert_eq!(asked(&before), left, "the old address isn't asked any more");
+    let log = world.log.lock().expect("log");
+    assert_eq!(log.devices.len(), 1);
+    assert!(
+        log.availability.is_empty(),
+        "never unavailable: {:?}",
+        log.availability
+    );
+    each_sensor_described_once(&log);
+}
+
+#[tokio::test]
+async fn an_announced_address_off_the_local_network_is_never_asked() {
+    let (found, finding) = mpsc::channel(4);
+    let world = world_finding(Vec::new(), POLL, Some(finding)).await;
+    // A documentation address stands in for any public one.
+    let announcement = Announcement::new(
+        "airgradient_x._airgradient._tcp.local.",
+        ["192.0.2.10".parse().expect("an address")].into_iter(),
+        80,
+        Some(FIRST),
+    )
+    .expect("an announcement");
+    found.send(announcement).await.expect("running");
+    tokio::time::sleep(POLL * 4).await;
+    let log = world.log.lock().expect("log");
+    assert_eq!(
+        log.health.last(),
+        Some(&Health::Running),
+        "nothing was added to ask"
+    );
+    assert!(log.devices.is_empty());
+}
+
+#[tokio::test]
+async fn monitors_found_on_the_network_are_bounded() {
+    let (found, finding) = mpsc::channel(4);
+    let world = world_finding(Vec::new(), POLL, Some(finding)).await;
+    // Nothing listens on port 9 here: each one found never answers.
+    for last in 2..=(crate::settings::MAX_HOSTS as u8 + 10) {
+        let announcement = Announcement::new(
+            &format!("airgradient_{last}._airgradient._tcp.local."),
+            [std::net::IpAddr::from([127, 0, 0, last])].into_iter(),
+            9,
+            None,
+        )
+        .expect("an announcement");
+        found.send(announcement).await.expect("running");
+    }
+    let most = format!(
+        "{} AirGradient monitors are not responding",
+        crate::settings::MAX_HOSTS
+    );
+    world
+        .until("every one read is silent", |log| {
+            log.health.last() == Some(&Health::Degraded(most.clone()))
+        })
+        .await;
+    tokio::time::sleep(POLL * 3).await;
+    assert_eq!(
+        world.log.lock().expect("log").health.last(),
+        Some(&Health::Degraded(most))
+    );
     world.shutdown().await;
 }
 

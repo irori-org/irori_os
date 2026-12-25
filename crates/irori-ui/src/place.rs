@@ -181,8 +181,8 @@ pub fn PlacePicker(
                 Ok(places) => {
                     if places.is_empty() {
                         trouble.set(Some(format!(
-                            "Nothing was found for \"{asked}\". Try a town, or drop the pin \
-                             by hand."
+                            "No results for \"{asked}\". Search for a town, or place the pin \
+                             manually."
                         )));
                     }
                     found.set(places);
@@ -341,8 +341,8 @@ pub fn PlacePicker(
 
             <p class="muted small place-hint">
                 {if editable {
-                    "Click the map to put the pin down, or drag the pin to the exact spot. \
-                     Only the coordinates are kept, and only in this home's own files."
+                    "Click the map to place the pin, or drag the pin to the exact location. Only \
+                     the coordinates are stored, in this home's files."
                 } else {
                     "Where this home is. Only an owner can move it."
                 }}

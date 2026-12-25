@@ -36,7 +36,7 @@ impl Place {
     /// `time_zone` is an IANA name; `coordinates` are latitude and longitude in degrees.
     pub fn new(time_zone: &str, coordinates: Option<(f64, f64)>) -> Result<Self, String> {
         let zone = TimeZone::get(time_zone)
-            .map_err(|_| format!("{time_zone:?} isn't a time zone Irori knows"))?;
+            .map_err(|_| format!("{time_zone:?} is not a time zone Irori knows"))?;
         Ok(Self {
             name: time_zone.to_owned(),
             zone,
@@ -344,7 +344,7 @@ pub fn in_sun_window(
     let today = |event: SunEvent, offset_ms: i64| -> Result<Timestamp, String> {
         sun_today(place, event, now)?
             .map(|at| shifted(at, offset_ms))
-            .ok_or_else(|| format!("there's no {} at home today", sun_word(event)))
+            .ok_or_else(|| format!("there is no {} at home today", sun_word(event)))
     };
     Ok(match (after, before) {
         (Some(after), Some(before)) => {
@@ -441,7 +441,7 @@ mod tests {
         assert!(zone_exists("Europe/Brussels"));
         assert!(!zone_exists("Europe/Atlantis"));
         let why = Place::new("Europe/Atlantis", None).unwrap_err();
-        assert!(why.contains("isn't a time zone"), "{why}");
+        assert!(why.contains("is not a time zone"), "{why}");
     }
 
     #[test]

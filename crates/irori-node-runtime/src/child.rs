@@ -66,7 +66,7 @@ pub fn spawn(mut command: Command, style: LogStyle) -> Result<Spawned, String> {
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| format!("couldn't start {}: {e}", style.name))?;
+        .map_err(|e| format!("could not start {}: {e}", style.name))?;
     let stdout = child.stdout.take().expect("piped above");
     let stderr = child.stderr.take().expect("piped above");
     let last_error = Arc::new(Mutex::new(None));

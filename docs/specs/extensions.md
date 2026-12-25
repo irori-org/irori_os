@@ -29,7 +29,7 @@ crate in-process through the `Protocol` trait. From the UI they look the same.
 flowchart LR
     manifest["irori-extension.toml"] --> info["[extension]<br/>id · name · version · irori"]
     manifest --> contributes["[contributes]"]
-    manifest --> permissions["[permissions]<br/>lan · bluetooth · network · serial · host_fs · host_shell · api"]
+    manifest --> permissions["[permissions]<br/>lan · bluetooth · network · serial · host_fs · host_shell · expose · api"]
     contributes --> protocol["protocol"]
     contributes --> automation["automation"]
     contributes --> app["app"]
@@ -173,6 +173,9 @@ which format it reads, and Irori converts down (`irori_types::format`):
 | 26 | `camera` |
 | 27 | Cameras' `live`, `qualities`, `pan_tilt`, `zoom` and `presets`, and their state's `presets` (an older reader gets cameras without them) |
 | 28 | `image`, `notify`, `remote`, `weather`, `calendar`, `todo` |
+| 29 | Water heaters' modes of their own, beside Home Assistant's (`manual_heating`); an older reader isn't sent a water heater that has one, nor a state in one |
+| 30 | `description` and `table` on entities (an older reader gets entities without them) |
+| 31 | To-do lists' `update` and `remove`, and their state's `items`; a calendar state's `next` (an older reader gets both kinds without them) |
 
 A reader of an older format isn't sent entities of newer kinds at all (nor their states, history
 or changes), and is sent the others without the newer fields or values. Every change to what an
@@ -191,8 +194,8 @@ One list per contribution kind, written as TOML arrays of tables (`[[contributes
 | Kind | Status | What it is |
 |---|---|---|
 | `protocol` | **Phase 1**, specified below and in [protocols.md](protocols.md) | Brings in devices and entities — MQTT, ESPHome, Zigbee, Matter, or a vendor API |
-| `dashboard` | Reserved for Phase 2c (ROADMAP §6.4) | A pre-built view that binds to matching devices |
-| `card` | Reserved for Phase 2c | A visualization used inside dashboards |
+| `dashboard` | Reserved. Dashboards themselves are specified in [dashboards.md](dashboards.md); an extension can't ship one yet | A dashboard packaged with an extension |
+| `card` | Reserved | A visualization used inside dashboards |
 | `app` | **Specified** in [automations.md](automations.md) §B1, §B3 | A page of its own in the sidebar, served from the package |
 | `automation` | **Specified** in [automations.md](automations.md) §B1, §B2 | An automation engine. The core does not ship one; engines are installed as extensions |
 
@@ -205,9 +208,11 @@ One list per contribution kind, written as TOML arrays of tables (`[[contributes
 | `run` | `{ command = <package path>, args = [<string>…] }` | external only | How the core starts it. Built-in extensions leave it out |
 | `unpairs` | bool | no | Removing one of its devices takes it off the protocol's network too ([protocols.md](protocols.md) §5.1) |
 | `answer_within_seconds` | integer 1–120 | no | How long the core waits for its answer to a service call, for devices that take a while (a car that has to wake first). Default 10 ([protocols.md](protocols.md) §7.3) |
+| `missing_hint` | string (1–300) | no | What to check when a device isn't found. Shown on its "+ Add device" screen with a button that opens its settings |
 | `answers` | list of extension ids, no repeats | no | The extensions that may ask it questions about what it bridges, e.g. `["automations"]` ([protocols.md](protocols.md) §5.5). Nobody else may. Needs `irori = ">=1.9.0"`: an older core refuses the field |
 | `tidies_up` | bool | no | Removing it first asks it to undo what it changed outside Irori; an error keeps it installed unless the owner uninstalls it anyway ([protocols.md](protocols.md) §5.6). Needs `irori = ">=1.9.0"`: an older core refuses the field |
-| `actions` | list of `{ id, label, seconds?, place?, ways?, answer_within_seconds? }` | no | Buttons on its "+ Add device" screen, or on the network map with `place = "network"`. `ways = [{ id, label, hint?, fields?, settings? }]` makes it a form: a choice of way, the settings that way changes, and lines of text (`fields = [{ id, label, hint?, placeholder? }]`); `answer_within_seconds` (1–300) is how long the core waits for the answer ([protocols.md](protocols.md) §5.1) |
+| `history` | bool | no | It can lend the history the system it bridges kept before Irori did, and is asked for it ([protocols.md](protocols.md) §5.7) |
+| `actions` | list of `{ id, label, seconds?, place?, ways?, answer_within_seconds?, on_open? }` | no | Buttons on its "+ Add device" screen, or on the network map with `place = "network"`. `ways = [{ id, label, hint?, fields?, settings? }]` makes it a form: a choice of way, the settings that way changes, and lines of text (`fields = [{ id, label, hint?, placeholder? }]`); `answer_within_seconds` (1–300) is how long the core waits for the answer ([protocols.md](protocols.md) §5.1); `on_open = true` runs a plain action once each time its "+ Add device" screen opens, with no button (a search) |
 
 **At most one protocol per extension** in this version (D25). The protocol's id is the
 extension id.
@@ -244,6 +249,7 @@ increase on update needs approval again (D23).
 | `serial` | list of `/dev/…` paths, no repeats | These serial or USB devices, e.g. `/dev/ttyUSB0` |
 | `host_fs` | list of paths, no repeats | These files and folders. `$CONFIG` and `$DATA` (optionally `/sub/path`) are Irori's own folders; any absolute path (`/`, `/home/pi`) is outside them |
 | `host_shell` | bool | Running commands on the machine |
+| `expose` | bool | Making Irori reachable from the internet. The core runs such an extension only while an owner has a password (below) |
 | `api` | list of scopes, no repeats | Irori API access beyond its own devices: `registry:read`, `states:read`, `events:read`, `services:call`, `history:read` ([automations.md](automations.md) §B2) |
 
 **No permission is needed** for what every protocol extension does: creating and updating its own
@@ -259,6 +265,16 @@ the prompt says it in plain words with the rest.
 **Full access.** `host_shell = true`, or any `host_fs` path outside `$CONFIG` and `$DATA`, means
 the extension can do anything on the machine. The UI and CLI must say that in those words, and
 only the owner can approve it. A terminal app is honest about what it is instead of hiding it.
+
+**Reachable from the internet.** `expose = true` is a promise from the extension and a rule for
+the core, which enforces it. While no owner of the home has a password, the core does not start the
+extension's program: its status is `waiting`, with the reason. When the last such password goes, the
+core stops the program and everything it started, as if the extension were turned off. The program gets
+`IRORI_URL`, Irori's address on this machine (`http://127.0.0.1:8480`). While one runs, the server
+believes the visitor's address in Cloudflare's headers, from a request that comes from this machine
+([config.md](config.md) §3.5). Irori 1.10.0 is the first that knows `expose`, so a manifest that has it
+says `irori = ">=1.10.0"`. A built-in extension cannot have it: there is no program to hold back.
+A package from a URL that has it is installed only after an approval, as one with full access is.
 
 **Enforcement.** API scopes are enforced on every engine request over the wire
 ([automations.md](automations.md) §B2) and by the shell's bridge for app pages (§B4). `lan`, `bluetooth`,

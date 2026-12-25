@@ -30,6 +30,8 @@ struct Notes {
     client: Option<std::net::IpAddr>,
     /// What the row is called when the handler knows better than the table.
     action: Option<&'static str>,
+    /// The row is written: by a handler whose work outlives its request.
+    recorded: bool,
 }
 
 impl Trail {
@@ -101,6 +103,7 @@ pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("PATCH", "/api/users/{id}", Now("person_changed")),
     ("DELETE", "/api/users/{id}", Now("person_removed")),
     ("PUT", "/api/place", Later("place_changed")),
+    ("POST", "/api/terminal", Now("terminal_opened")),
     ("POST", "/api/command", Later("command")),
     ("POST", "/api/tokens", Now("token_made")),
     ("DELETE", "/api/tokens/{id}", Now("token_revoked")),
@@ -113,12 +116,20 @@ pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("PATCH", "/api/floors/{id}", Later("floor_changed")),
     ("DELETE", "/api/floors/{id}", Later("floor_removed")),
     ("PUT", "/api/floorplan", Later("floorplan_saved")),
+    ("POST", "/api/dashboards", Later("dashboard_started")),
+    ("PUT", "/api/dashboards/{id}", Later("dashboard_saved")),
+    ("PATCH", "/api/dashboards/{id}", Later("dashboard_renamed")),
+    ("DELETE", "/api/dashboards/{id}", Later("dashboard_deleted")),
+    ("POST", "/api/dashboards/{id}/versions/{version}/restore", Later("dashboard_restored")),
+    ("DELETE", "/api/dashboards/{id}/draft", Later("dashboard_draft_discarded")),
     ("POST", "/api/devices/add", Later("devices_added")),
     ("PATCH", "/api/devices/{id}", Later("device_changed")),
     ("DELETE", "/api/devices/{id}", Later("device_removed")),
+    ("POST", "/api/devices/{id}/handover", Later("device_handed_over")),
     ("PATCH", "/api/entities/{id}", Later("entity_changed")),
     ("PUT", "/api/extensions/{id}/secrets", Later("extension_secret_given")),
     ("POST", "/api/extensions/{id}/layout", Later("layout_brought_over")),
+    ("POST", "/api/extensions/{id}/history", Later("statistics_imported")),
     ("POST", "/api/extensions/{id}/settings", Later("extension_settings_changed")),
     ("POST", "/api/extensions/{id}/actions/{action_id}", Later("extension_action_started")),
     ("DELETE", "/api/extensions/{id}/actions/{action_id}", Later("extension_action_stopped")),
@@ -140,6 +151,8 @@ pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("POST", "/api/assistant/pull", Later("assistant_changed")),
     ("POST", "/api/assistant/forget", Later("assistant_changed")),
     ("POST", "/api/assistant/install", Later("assistant_changed")),
+    ("POST", "/api/assistant/claude/check", Quiet),
+    ("POST", "/api/assistant/claude/install", Later("assistant_changed")),
     ("POST", "/api/assistant/uninstall", Later("assistant_changed")),
     ("POST", "/api/assistant/load", Later("assistant_changed")),
     ("POST", "/api/assistant/unload", Later("assistant_changed")),
@@ -196,6 +209,9 @@ fn outcome_of(status: StatusCode) -> Outcome {
 /// Somebody who is nobody leaves a row only for signing in and for setting the home up: the
 /// rest is anyone on the network knocking, and a log that wrote it down would be a way to
 /// push out what matters.
+///
+/// A handler whose work goes on when the page closes calls this itself, from that work: the
+/// guard's own call never comes then, and does nothing when it does.
 pub async fn record(
     audit: &Audit,
     trail: &Trail,
@@ -204,7 +220,13 @@ pub async fn record(
     path: &str,
     status: StatusCode,
 ) {
-    let said = trail.notes().action;
+    let said = {
+        let mut notes = trail.notes();
+        if std::mem::replace(&mut notes.recorded, true) {
+            return;
+        }
+        notes.action
+    };
     let log = match find(method, pattern) {
         Some(Log::Quiet) => match said {
             Some(action) => Log::Row(action),
@@ -229,6 +251,7 @@ pub async fn record(
             context_id: notes.context_id.take(),
             client: notes.client.take(),
             action: notes.action.take(),
+            recorded: true,
         }
     };
     let actor = notes.actor.unwrap_or(AuditActor::Nobody);
@@ -273,7 +296,11 @@ mod tests {
     /// an address somebody adds shows up here without anyone remembering to say so.
     fn routed() -> std::collections::BTreeSet<(String, String)> {
         let mut found = std::collections::BTreeSet::new();
-        for source in [include_str!("../server.rs"), include_str!("backups.rs")] {
+        for source in [
+            include_str!("../server.rs"),
+            include_str!("backups.rs"),
+            include_str!("dashboards.rs"),
+        ] {
             for after in source.split(".route(").skip(1) {
                 let Some(after) = after.trim_start().strip_prefix('"') else {
                     continue;
@@ -347,7 +374,7 @@ mod tests {
             .collect();
         assert!(
             forgotten.is_empty(),
-            "these addresses change something and ACTIONS doesn't say what they leave in the \
+            "these addresses change something and ACTIONS does not say what they leave in the \
              activity log: {forgotten:?}"
         );
         let gone: Vec<_> = ACTIONS

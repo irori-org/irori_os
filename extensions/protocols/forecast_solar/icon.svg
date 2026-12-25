@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Solar forecast">
+  <!-- Drawn for Irori: the sun over a solar panel. Not Forecast.Solar's logo. -->
+  <circle cx="17" cy="6.5" r="3.5" fill="#F5B301"/>
+  <path fill="#2B5C8A" d="M6.2 10h11.6a1 1 0 0 1 .97.76L21 19.8a1 1 0 0 1-.97 1.2H3.97A1 1 0 0 1 3 19.8l2.23-9.04A1 1 0 0 1 6.2 10Z"/>
+  <path fill="none" stroke="#FFFFFF" stroke-width="1.1" d="M4.2 15.4h15.6M10 10l-1.2 11M14 10l1.2 11"/>
+</svg>

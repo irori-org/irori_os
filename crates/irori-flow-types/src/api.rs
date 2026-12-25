@@ -77,10 +77,46 @@ pub struct FlowSummary {
     /// Nodes by kind, for the row's little picture.
     pub triggers: usize,
     pub nodes: usize,
-    /// The Home Assistant automation it was brought over from, by its `entity_id`: its twin,
-    /// which Home Assistant goes on running. Absent for a flow made in Irori.
+    /// The Home Assistant automation or script it was brought over from, by its `entity_id`: its
+    /// twin, which stays in Home Assistant. Absent for a flow made in Irori.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_assistant: Option<String>,
+    /// What it takes when another flow runs it; absent for a flow that isn't callable. The
+    /// editor offers these to a `run` step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callable: Option<crate::Callable>,
+    /// The names of Home Assistant's automations, switched on there, that act on a device this
+    /// flow acts on too. Said to an owner only, and only in a home with Home Assistant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_controlled_by: Vec<String>,
+}
+
+/// Home Assistant's automations by name, as the start of a sentence: `The Home Assistant
+/// automation “A”`, or `The Home Assistant automations “A”, “B” and 3 more`. At most `most` are
+/// named and the rest are counted.
+pub fn automations_named<S: AsRef<str>>(names: &[S], most: usize) -> String {
+    let quoted: Vec<String> = names
+        .iter()
+        .take(most)
+        .map(|name| format!("“{}”", name.as_ref()))
+        .collect();
+    let more = names.len().saturating_sub(most);
+    let list = match (quoted.as_slice(), more) {
+        ([one], 0) => return format!("The Home Assistant automation {one}"),
+        ([rest @ .., last], 0) => format!("{} and {last}", rest.join(", ")),
+        (all, more) => format!("{} and {more} more", all.join(", ")),
+    };
+    format!("The Home Assistant automations {list}")
+}
+
+impl FlowSummary {
+    /// The Home Assistant automation the flow takes over from when it is turned on: none for
+    /// one brought over from a script, which nothing but a flow that runs it starts.
+    pub fn automation_twin(&self) -> Option<&String> {
+        self.home_assistant
+            .as_ref()
+            .filter(|twin| twin.starts_with("automation."))
+    }
 }
 
 /// A run in a list: enough to pick it.
@@ -185,6 +221,10 @@ pub struct TestRequest {
     /// Values to pretend, for a dry run: `{ "sensor.lux": 20 }`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub overrides: std::collections::BTreeMap<EntityId, serde_json::Value>,
+    /// For a callable flow's `called` trigger: its inputs, by name. One left out takes its
+    /// default.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub inputs: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// What `backtest` answers.
@@ -249,5 +289,26 @@ impl RunRecord {
             summary,
             test: self.test,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_automation_is_named_up_to_a_few() {
+        assert_eq!(
+            automations_named(&["A"], 3),
+            "The Home Assistant automation “A”"
+        );
+        assert_eq!(
+            automations_named(&["A", "B", "C"], 3),
+            "The Home Assistant automations “A”, “B” and “C”"
+        );
+        assert_eq!(
+            automations_named(&["A", "B", "C", "D", "E"], 3),
+            "The Home Assistant automations “A”, “B”, “C” and 2 more"
+        );
     }
 }

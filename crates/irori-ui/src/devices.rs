@@ -14,8 +14,10 @@ use leptos_router::components::A;
 
 use crate::api::Home;
 
-mod builder;
+pub(crate) mod builder;
 mod controls;
+pub(crate) use controls::moment::when;
+mod glance;
 mod grouping;
 mod tables;
 mod updates;
@@ -208,7 +210,7 @@ pub fn Devices() -> impl IntoView {
             (waiting > 0 && !adding.get()).then(|| view! {
                 <p class="nudge">
                     {format!(
-                        "{waiting} device{} found that Irori can't use yet. ",
+                        "{waiting} device{} found that Irori cannot use yet. ",
                         if waiting == 1 { "" } else { "s" },
                     )}
                     <button type="button" class="quiet-button" on:click=move |_| adding.set(true)>
@@ -245,7 +247,12 @@ pub fn Devices() -> impl IntoView {
         // Helpers are redrawn when a helper changes and not with every reading in the home, so
         // a text being typed into one isn't taken away by a sensor across the house.
         {move || match showing.get() {
-            Showing::Devices => view! { <tables::DeviceTable filter=filter /> }.into_any(),
+            Showing::Devices => view! {
+                <tables::DeviceTable filter=filter />
+                // Kept for a person to deal with, like what's found: the owner's.
+                {move || owner().then(|| view! { <crate::gone::GoneDevices /> })}
+            }
+            .into_any(),
             Showing::Entities => view! { <tables::EntityTable filter=filter /> }.into_any(),
             Showing::Helpers => view! {
                 {move || expect_context::<HelperTrouble>().0.get().map(|why| view! {
@@ -451,7 +458,7 @@ pub(crate) fn helper_bits(entity: &Entity) -> Option<HelperBits> {
                 </svg>
             </button>
             <span class="remove-ask" inert=move || (!asking.get()).then_some("")>
-                <span class="muted small">"Flows that read it will find it gone."</span>
+                <span class="muted small">"Flows that read it will no longer find it."</span>
                 <button type="button" class="danger small-button" on:click=remove>"Remove"</button>
                 <button type="button" class="quiet-button" on:click=move |_| asking.set(false)>
                     "Keep"
@@ -473,11 +480,10 @@ pub(crate) fn no_helpers() -> AnyView {
         <section class="card">
             <h2>"No helpers yet"</h2>
             <p class="muted">
-                "A helper is a value Irori keeps itself rather than a device reporting it: a "
-                "switch for \"guests are over\", a number for how bright the evening should "
-                "be, a button for \"movie time\". It stays as it was left through restarts, "
-                "and flows read it, set it and start from it like anything else in the "
-                "home. Make one with \"+ Add helper\" above."
+                "A helper is a value stored by Irori instead of reported by a device: a switch "
+                "for \"guests are over\", a number for evening brightness, a button for \"movie "
+                "time\". It keeps its value across restarts. Flows can read it, set it and start "
+                "from it. Create one with \"+ Add helper\" above."
             </p>
         </section>
     }
@@ -628,9 +634,8 @@ fn AddDevice() -> impl IntoView {
                 <section class="add-device add-step">
                     <div class="add-intro">
                         <p class="muted">
-                            "Irori doesn't talk to devices itself: each kind of device arrives "
-                            "through an extension. Pick the one your device speaks to see what it "
-                            "has found."
+                            "Irori connects to devices through extensions. Select the extension "
+                            "for your device's protocol to see the devices it found."
                         </p>
                         <A href="/extensions" attr:class="quiet-button">"Manage extensions"</A>
                     </div>
@@ -770,6 +775,7 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
         })
     };
     let open_now = move || closing.with(|closing| !closing.is_empty());
+    let missing = move || extension.with(|e| e.as_ref().is_some_and(|e| e.missing_hint.is_some()));
     let unpairs = move || extension.with(|e| e.as_ref().is_some_and(|e| e.unpairs));
     // The found device being unpaired, while its window is up.
     let unpairing = RwSignal::new(None::<crate::api::HeldDevice>);
@@ -779,6 +785,33 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
     // nearby, as SwitchBot does over Bluetooth: known once the catalog answers, and asked again
     // whenever the extension restarts, which is what saving its settings does.
     let account = RwSignal::new(true);
+    // An action the protocol wants run when this page opens (ECHONET Lite's search): once, as
+    // soon as the protocol says it's usable.
+    {
+        let id = id.clone();
+        let fired = StoredValue::new(false);
+        Effect::new(move |_| {
+            if fired.get_value() {
+                return;
+            }
+            let Some(action_id) = extension.with(|e| {
+                e.as_ref().and_then(|e| {
+                    e.actions
+                        .iter()
+                        .find(|a| a.on_open && e.available_actions.contains(&a.id))
+                        .map(|a| a.id.clone())
+                })
+            }) else {
+                return;
+            };
+            fired.set_value(true);
+            let id = id.clone();
+            spawn_local(async move {
+                // Nothing to show if it fails: the button is still there to press.
+                let _ = crate::api::trigger_action(&id, &action_id).await;
+            });
+        });
+    }
     let cloud_class =
         move || extension.with(|e| e.as_ref().is_some_and(|e| is_cloud(&e.iot_class)));
     let restarts = Memo::new(move |_| {
@@ -939,7 +972,7 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
                 });
             }
             if !failed.is_empty() {
-                trouble.set(Some(format!("Couldn't add {}", failed.join("; "))));
+                trouble.set(Some(format!("Could not add {}", failed.join("; "))));
             }
         });
     };
@@ -976,7 +1009,7 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
                     );
                     crate::refresh(live);
                 }
-                Err(why) => trouble.set(Some(format!("Couldn't add them: {why}"))),
+                Err(why) => trouble.set(Some(format!("Could not add the devices: {why}"))),
             }
             busy.update(|busy| busy.retain(|id| !ids.contains(id)));
         });
@@ -1099,7 +1132,25 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
                     </span>
                 </div>
                 <crate::layout_offer::LayoutOffer extension=id.clone() />
+                <crate::history_offer::HistoryOffer extension=id.clone() />
                 <crate::waiting::WaitingFor extension=id.clone() />
+                {
+                    let id = id.clone();
+                    move || {
+                        let hint = extension.with(|e| e.as_ref().and_then(|e| e.missing_hint.clone()))?;
+                        Some(view! {
+                            <div class="missing-hint">
+                                <p class="muted small">{hint}</p>
+                                <A
+                                    href=format!("/extensions?settings={id}")
+                                    attr:class="quiet-button"
+                                >
+                                    "Open settings"
+                                </A>
+                            </div>
+                        })
+                    }
+                }
                 {move || {
                     let nothing = drawn.with(Vec::is_empty) && {
                         let waiting = extension.with(|e| e.as_ref().is_some_and(|e| !e.waiting.is_empty()));
@@ -1124,11 +1175,14 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
                                 </p>
                                 <p class="muted small">
                                     {if cloud() {
-                                        "Devices in the account show up here once it answers. "
+                                        "Devices in the account appear here when it responds. "
                                     } else if nearby() {
-                                        "Anything it hears nearby shows up here within a few seconds. "
+                                        "Devices found nearby appear here within a few seconds. "
+                                    } else if missing() {
+                                        // Its own note, below, says what to check.
+                                        ""
                                     } else {
-                                        "Anything it finds shows up here within a few seconds of joining. "
+                                        "Devices appear here a few seconds after they join. "
                                     }}
                                     "Devices already in your home are listed below."
                                 </p>
@@ -1236,7 +1290,7 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
                                                 class="quiet-button unpair-one"
                                                 disabled=move || is_busy.get() || is_leaving.get()
                                                 aria-label=format!("Unpair {name}")
-                                                title="Take it off the network without adding it"
+                                                title="Remove it from the network without adding it"
                                                 on:click=unpair_one
                                             >
                                                 "Unpair"
@@ -1275,7 +1329,7 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
                     }}
                 </h4>
                 {move || here.with(Vec::is_empty).then(|| view! {
-                    <p class="muted small">"Nothing yet. Add a device above and it moves down here."</p>
+                    <p class="muted small">"No devices yet. Devices added above are listed here."</p>
                 })}
                 <ul class="device-cards">
                     <For
@@ -1407,11 +1461,11 @@ fn ProtocolActions(
     let trouble = RwSignal::new(None::<String>);
     let live = expect_context::<crate::Live>();
 
-    // The network map's buttons are on the map, not here.
+    // The network map's buttons are on the map, not here; one run on opening has no button.
     let actions: Vec<_> = extension
         .actions
         .iter()
-        .filter(|action| action.place != irori_types::ActionPlace::Network)
+        .filter(|action| action.place != irori_types::ActionPlace::Network && !action.on_open)
         .cloned()
         .collect();
     if actions.is_empty() {
@@ -1429,10 +1483,10 @@ fn ProtocolActions(
             .join(", ");
         let why = match extension.state.as_str() {
             "needs_setup" => "It needs a setting filled in first".to_owned(),
-            "running" => format!("{} is still getting ready", extension.name),
-            other => format!("It's {}", other.replace('_', " ")),
+            "running" => format!("{} is still starting", extension.name),
+            other => format!("It is {}", other.replace('_', " ")),
         };
-        view! { <p class="muted small">{format!("{why} — \"{names}\" appears here once it can be used.")}</p> }
+        view! { <p class="muted small">{format!("{why}. \"{names}\" appears here when it is available.")}</p> }
     });
 
     // The time, for the countdown: read a few times a second, and only while this is drawn.
@@ -1570,7 +1624,7 @@ fn ProtocolActions(
                                             trouble.set(None);
                                             if !confirmed(live, &id, &action_id, !closing_it).await {
                                                 trouble.set(Some(format!(
-                                                    "{asked_of} hasn't said it {} yet. It may still do so.",
+                                                    "{asked_of} has not yet confirmed that it {}. Confirmation can be delayed.",
                                                     if closing_it { "closed" } else { "opened" },
                                                 )));
                                             }
@@ -1939,7 +1993,7 @@ fn ActionForm(
             </button>
             {move || trouble.get().map(|why| view! { <p class="why">{why}</p> })}
             {move || done.get().then(|| view! {
-                <p class="muted small" role="status">"Done. It's listed under what was found."</p>
+                <p class="muted small" role="status">"Done. It is listed under the found devices."</p>
             })}
         </form>
     }

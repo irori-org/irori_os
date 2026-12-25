@@ -45,10 +45,10 @@ but the contract in Part B is shaped so that it can do all of them.
    merges in one picture. A node reads as a sentence with the live value next to it
    ("Hallway lux below 30 — now 42"), not as a form.
 2. **Freeform, with semantics you can reason about.** What keeps a canvas from becoming Node-RED
-   spaghetti is not the drawing but the rules underneath: graphs are acyclic; one trigger firing
-   is one **run**, and every path it takes shares its id; merging parallel paths is explicit (a
-   **join**); variables are checked to be set on every path that reads them; an unavailable
-   sensor never counts as a value. Where nodes sit on the canvas is not part of the definition.
+   spaghetti is not the drawing but the rules underneath: a loop needs a way out and every run
+   has a step limit; one trigger firing is one **run**, and every path it takes shares its id;
+   merging parallel paths is explicit (a **join**); variables are checked to be set on every
+   path that reads them; an unavailable sensor never counts as a value. Where nodes sit on the canvas is not part of the definition.
 3. **You can't save a broken automation.** Every edit is checked against the real home — the
    entity exists, it's the right kind, it can do what's asked, the expression type-checks — and
    problems are pinned to the node, in words. A draft with problems is kept but not armed.
@@ -138,7 +138,7 @@ instead:
 
 | Message | Scope | Answer (`value`) |
 |---|---|---|
-| `get_registry { id }` | `registry:read` | `{ entities: [Entity], timezone: bool, location: bool, place?: { time_zone?, latitude?, longitude? } }`. The flags say whether the home has each; `place` is what `home.toml` holds, left out when it holds nothing. A change to it is a `registry_changed`. |
+| `get_registry { id }` | `registry:read` | `{ entities: [Entity], timezone: bool, location: bool, place?: { time_zone?, latitude?, longitude? }, copies?: [{ protocol, unique_id, device_id }] }`. The flags say whether the home has each; `place` is what `home.toml` holds, left out when it holds nothing. A change to it is a `registry_changed`. `copies` are the entities of devices that are a second way to another device ([protocols.md](protocols.md) §6.1) or were handed over, in the home or not: each by its extension and `unique_id`, with the device that is the same hardware. Left out when there are none, and by a core older than the field |
 | `get_states { id }` | `states:read` | `[EntityState]` |
 | `get_history { id, entities: [EntityId], since: Timestamp }` | `history:read` | `{ "<entity_id>": [EntityState] }`, oldest first |
 | `subscribe { id, states: bool, registry: bool }` | `events:read` | `null`. Afterwards the core pushes the events asked for |
@@ -163,7 +163,7 @@ engine that awaits an answer while changes pour in still gets it. A request unan
 fails with an error.
 
 A request outside the extension's declared scopes is answered with an error naming the missing
-scope, e.g. `this extension didn't ask for services:call`. **Scopes are enforced here**, on every
+scope, e.g. `this extension did not request services:call`. **Scopes are enforced here**, on every
 request.
 
 `call_service` takes what a person's command takes: `command`, one of the entity's kind's
@@ -205,7 +205,7 @@ For each running extension with an `app` contribution, the core:
   extension's process as `app_request` (an engine's, or a protocol's: both answer their own
   page), and returns `{ "value": … }` or an error status with `{ "error": "…" }`.
   30 s timeout (a backtest can take a moment). `503` if the process isn't running. `has_engine`
-  in the list says there is a process that answers: an engine, or a protocol built for Irori 1.9.0 or later (`irori = ">=1.9.0"`), the first whose toolkit hands a protocol its page's questions. An older protocol's page is answered `503` at once rather than waiting out the timeout. The field keeps its name from when only engines could. A regular user
+  in the list says there is a process that answers: an engine, or a protocol built for Irori 1.10.0 or later (`irori = ">=1.10.0"`), the first whose toolkit hands a protocol its page's questions. An older protocol's page is answered `503` at once rather than waiting out the timeout. The field keeps its name from when only engines could. A regular user
   may ask only an extension with `users = true` that the home trusts with it; to any other it
   answers `404`, as if it had no page. A flow saved, turned on or off, deleted or brought back, or
   tested for real, by anyone, is written to the activity log;
@@ -248,7 +248,7 @@ Page → shell: `{ irori: 1, id, op, args }`. Shell → page: `{ irori: 1, id, v
 |---|---|---|
 | `hello` | — | Answers `{ theme, path }` |
 | `rpc` `{ method, params }` | an engine or a protocol | `POST /api/apps/<id>/rpc` |
-| `registry` | `registry:read` | Entities, devices and areas as the shell has them |
+| `registry` | `registry:read` | Entities, devices and areas as the shell has them, and each extension's name by its id (`extensions`) |
 | `states` | `states:read` | Current states |
 | `history` `{ entity_id }` | `history:read` | The last day of one entity's changes |
 | `add_devices` `{ protocol, entities }` | the owner | Devices the page needs that `protocol` found and is holding, by the entities of theirs it uses. The shell names them in its own window, which the page can't draw over or answer for, and adds them only if the owner says yes (`POST /api/devices/add` with `entities`, [api.md](api.md) §3). Answers `{ added }`, or an error when the owner said no. Nothing is asked when none of them is held |
@@ -301,7 +301,9 @@ Done so far: 1 (triggers, checks and waits take any kind by its value), 2 (a cal
 kind's service, with that service's own fields, read off the `ServiceCall` schema), 3 (a state
 trigger on an `event` fires on every report), 4 (triggers, checks, waits and expressions read
 an entity's other values by name), 5 for temperatures, and 6 (the editor's pickers and the
-call form are drawn from what each entity offers). Still to do: 5 for other units, and 7. Until 7, a call can't carry a `code`.
+call form are drawn from what each entity offers), and 7 (a flow names a code kept in
+`secrets.toml`; [flows.md](flows.md) §2.2.1). Still to do: 5 for other units. A rule still can't
+carry a `code`.
 
 1. **Read entities by value, not by kind.** The engine and its page once parsed entities with
    `irori-types`' closed enums and refused what they didn't know. They read what every entity
@@ -338,7 +340,8 @@ call form are drawn from what each entity offers). Still to do: 5 for other unit
    the templates' kind lists).
 7. **Keep secrets out of what it writes.** A lock's or an alarm's code travels with the call
    (`lock.unlock {code}`). It must come from `secrets.toml` rather than sit in a flow file, and
-   it must not be copied into traces.
+   it must not be copied into traces. A flow names it as `{ "secret": "front_door" }`
+   ([flows.md](flows.md) §2.2.1).
 8. **Skip what it doesn't understand** instead of failing. With 1–7 done, its `entity_format` can
    follow Irori's own.
 
@@ -349,4 +352,4 @@ call form are drawn from what each entity offers). Still to do: 5 for other unit
 | What a flow is, how it runs, its traces | [flows.md](flows.md) |
 | Push instead of polling for pages | The shell pushes. A page hears `changed` (§B4) |
 | Signing, approving permissions at install | C26 |
-| Engines receiving bus events from protocols | later; [rules.md](rules.md) open question 3 |
+| Engines receiving bus events from protocols | not planned; use a state trigger on a button's `event.*` entity (the only kind that fires on every report, including the same value again), or on a camera's detection binary sensor with `to: true` (fires when it turns on) ([rules.md](rules.md) open question 3) |

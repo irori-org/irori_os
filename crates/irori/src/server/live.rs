@@ -21,8 +21,10 @@ use tokio::sync::{mpsc, watch};
 use super::auth::Actor;
 use super::{AppState, refused};
 
-/// How often an extension's connection is asked if it is still there.
-const PING_EVERY: Duration = Duration::from_secs(30);
+/// How often a socket is asked if it is still there. Cloudflare, which a page outside the home
+/// comes through, closes one that says nothing for 100 seconds, and a quiet home has nothing to
+/// say for longer than that.
+pub(super) const PING_EVERY: Duration = Duration::from_secs(30);
 /// How long an extension may say nothing, pongs included, before the link is given up.
 const QUIET_FOR: Duration = Duration::from_secs(40);
 
@@ -54,6 +56,11 @@ impl Sockets {
         seats.retain(|seat| !seat.close.is_closed());
         seats.push(Seat { kind, close });
         closed
+    }
+
+    /// A socket that closes when this sign-in ends.
+    pub(super) fn open_for_session(&self, hash: String, user: UserId) -> watch::Receiver<bool> {
+        self.open(SeatKind::Session { hash, user })
     }
 
     pub(super) fn close_token(&self, id: &TokenId) {
@@ -144,6 +151,13 @@ async fn seat_kind(state: &AppState, who: &Actor, headers: &HeaderMap) -> SeatKi
 /// file has no event.
 const PEOPLE_EVERY: Duration = Duration::from_secs(3);
 
+/// When to ping next. The first is due a while after the socket opens, not at once.
+pub(super) fn pings() -> tokio::time::Interval {
+    let mut pings = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    pings
+}
+
 async fn push(
     mut socket: WebSocket,
     state: AppState,
@@ -163,11 +177,23 @@ async fn push(
     }
     let mut people = tokio::time::interval(PEOPLE_EVERY);
     people.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut ping = pings();
     loop {
         tokio::select! {
             biased;
             changed = closed.changed() => {
                 if changed.is_err() || *closed.borrow() {
+                    break;
+                }
+            }
+            _ = ping.tick() => {
+                if socket.send(Message::Ping(Default::default())).await.is_err() {
+                    break;
+                }
+            }
+            // The page says nothing here. Read all the same: its pongs are, and so is its leaving.
+            incoming = socket.recv() => {
+                if matches!(incoming, None | Some(Err(_)) | Some(Ok(Message::Close(_)))) {
                     break;
                 }
             }
@@ -273,14 +299,14 @@ async fn send_snapshot(
     reach: &irori_core::Reach,
 ) -> Result<(), ()> {
     let home = serde_json::to_value(super::snapshot(state, reach)).map_err(|error| {
-        tracing::error!(%error, "couldn't write the home as JSON");
+        tracing::error!(%error, "could not write the home as JSON");
     })?;
     send(socket, &LiveMessage::Snapshot { home }).await
 }
 
 async fn send(socket: &mut WebSocket, message: &LiveMessage) -> Result<(), ()> {
     let text = serde_json::to_string(message).map_err(|error| {
-        tracing::error!(%error, "couldn't write a live message");
+        tracing::error!(%error, "could not write a live message");
     })?;
     socket
         .send(Message::Text(text.into()))
@@ -291,7 +317,7 @@ async fn send(socket: &mut WebSocket, message: &LiveMessage) -> Result<(), ()> {
 /// A browser sends `Origin`. Its host has to be this server's, so another website cannot
 /// open the socket. A program sends no `Origin`, and that is still welcome. `null` is a
 /// browser hiding its page, which is not this one.
-fn same_server(headers: &HeaderMap) -> Result<(), Box<Response>> {
+pub(super) fn same_server(headers: &HeaderMap) -> Result<(), Box<Response>> {
     let Some(value) = headers.get(header::ORIGIN) else {
         return Ok(());
     };
@@ -412,11 +438,11 @@ async fn read_extension(
                                 tracing::warn!(
                                     extension = %id,
                                     %error,
-                                    "an extension sent a frame that isn't one of its messages"
+                                    "an extension sent a frame that is not one of its messages"
                                 );
                                 let _ = halt.try_send(Some(CloseFrame {
                                     code: 1008,
-                                    reason: "that frame isn't one of an extension's messages"
+                                    reason: "the frame is not a valid extension message"
                                         .to_owned()
                                         .into(),
                                 }));
@@ -455,10 +481,7 @@ async fn write_extension(
     mut closed: watch::Receiver<bool>,
     id: ExtensionId,
 ) {
-    let mut ping = tokio::time::interval(PING_EVERY);
-    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // The first tick is ready immediately. The link just opened; ask again later.
-    ping.tick().await;
+    let mut ping = pings();
     loop {
         tokio::select! {
             biased;
@@ -477,7 +500,7 @@ async fn write_extension(
                 match step {
                     Outgoing::Message(Some(message)) => {
                         let Ok(text) = serde_json::to_string(&message) else {
-                            tracing::warn!(extension = %id, "couldn't write a message to the extension");
+                            tracing::warn!(extension = %id, "could not write a message to the extension");
                             break;
                         };
                         if write.send(Message::Text(text.into())).await.is_err() {
@@ -506,6 +529,382 @@ async fn next_outgoing(
         message = to_socket.recv() => Outgoing::Message(message),
         _ = ping.tick() => Outgoing::Ping,
     }
+}
+
+/// The quality `/api/entities/{id}/live` asks for: `?quality=high`, else low.
+fn asked_quality(query: Option<&str>) -> Result<irori_types::LiveQuality, String> {
+    let asked = query
+        .unwrap_or_default()
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("quality="));
+    match asked {
+        None | Some("low") => Ok(irori_types::LiveQuality::Low),
+        Some("high") => Ok(irori_types::LiveQuality::High),
+        Some(other) => Err(format!("the quality is `low` or `high`, not `{other}`")),
+    }
+}
+
+/// The page's first word on a camera's socket: the codecs it can play.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Watching {
+    accepts: Vec<String>,
+}
+
+/// What a camera's socket says in text, between the video in binary.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CameraWord {
+    /// What the video is, before its init segment.
+    Playing { mime: String },
+    /// The stream is over, and why.
+    Ended { reason: String },
+    /// On a talk: the camera is listening, so what's sent now comes out of its speaker.
+    Listening,
+}
+
+/// How long the page has to say what it can play.
+const ACCEPTS_WITHIN: Duration = Duration::from_secs(10);
+
+/// A camera, live (`docs/specs/api.md`, `docs/specs/protocols.md` §5.3): the page says what it
+/// can play, then gets `playing` with the video's type, the init segment and the video as binary
+/// frames, and `ended` with why when it stops.
+///
+/// The same doors as `/api/ws`: a browser only from Irori's own page, and the socket closes when
+/// the sign-in that opened it ends or the person no longer has the camera's room.
+pub async fn camera(
+    // Checked after what's wanted, so a plain request is told what's wrong with it first.
+    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Extension(who): Extension<Actor>,
+    axum::extract::Path(id): axum::extract::Path<irori_types::EntityId>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Response {
+    if let Err(response) = same_server(&headers) {
+        return *response;
+    }
+    let quality = match asked_quality(query.as_deref()) {
+        Ok(quality) => quality,
+        Err(why) => return refused(StatusCode::BAD_REQUEST, why),
+    };
+    if id.kind() != irori_types::EntityKind::Camera {
+        return refused(StatusCode::NOT_FOUND, format!("`{id}` is not a camera"));
+    }
+    let reach = who.reach(&state.0.core);
+    if state.0.core.seen(&reach).state(&id).is_none() {
+        return refused(StatusCode::NOT_FOUND, format!("there is no camera `{id}`"));
+    }
+    // whole-home: a camera this person sees, checked just above
+    let live = state.0.core.entity(&id).is_some_and(|entity| {
+        matches!(
+            &entity.capabilities,
+            irori_types::Capabilities::Camera(camera)
+                if camera.live && camera.qualities.contains(&quality)
+        )
+    });
+    if !live {
+        return refused(
+            StatusCode::CONFLICT,
+            format!(
+                "`{id}` cannot be watched live in {} quality",
+                quality.as_str()
+            ),
+        );
+    }
+    let ws = match ws {
+        Ok(ws) => ws,
+        Err(rejection) => return axum::response::IntoResponse::into_response(rejection),
+    };
+    let seat = seat_kind(&state, &who, &headers).await;
+    let signed_in = matches!(seat, SeatKind::Session { .. });
+    let closed = state.0.sockets.open(seat);
+    ws.max_message_size(CAMERA_MESSAGE_MOST)
+        .max_frame_size(CAMERA_MESSAGE_MOST)
+        .on_upgrade(move |socket| watch_camera(socket, state, closed, who, signed_in, id, quality))
+}
+
+/// The most a page may send in one message on a camera's sockets. A watcher sends one short list
+/// of what it can play, and a talker chunks of sound of
+/// [`irori_protocol::talk::MAX_TALK_CHUNK`] at most, so anything bigger is refused before it's
+/// held in memory, rather than read in full and then turned down.
+const CAMERA_MESSAGE_MOST: usize = 16 * 1024;
+const _: () = assert!(irori_protocol::talk::MAX_TALK_CHUNK < CAMERA_MESSAGE_MOST);
+
+async fn watch_camera(
+    mut socket: WebSocket,
+    state: AppState,
+    mut closed: watch::Receiver<bool>,
+    who: Actor,
+    signed_in: bool,
+    id: irori_types::EntityId,
+    quality: irori_types::LiveQuality,
+) {
+    let accepts = match tokio::time::timeout(ACCEPTS_WITHIN, socket.recv()).await {
+        Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str::<Watching>(&text) {
+            Ok(watching) => watching.accepts,
+            Err(error) => {
+                let _ = say_ended(
+                    &mut socket,
+                    format!("could not read what you can play: {error}"),
+                )
+                .await;
+                return;
+            }
+        },
+        _ => return,
+    };
+    let mut chunks = match state.0.core.watch_live(&id, quality, accepts) {
+        Ok(chunks) => chunks,
+        Err(error) => {
+            let _ = say_ended(&mut socket, error.to_string()).await;
+            return;
+        }
+    };
+    let mut people = tokio::time::interval(PEOPLE_EVERY);
+    people.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut ping = pings();
+    let reason = loop {
+        tokio::select! {
+            biased;
+            changed = closed.changed() => {
+                if changed.is_err() || *closed.borrow() {
+                    break None;
+                }
+            }
+            _ = ping.tick() => {
+                if socket.send(Message::Ping(Default::default())).await.is_err() {
+                    break None;
+                }
+            }
+            _ = people.tick() => {
+                if signed_in && !still_the_same_person(&state, &who).await {
+                    break None;
+                }
+                // The camera moved out of their rooms, or out of the home.
+                let reach = who.reach(&state.0.core);
+                if state.0.core.seen(&reach).state(&id).is_none() {
+                    break Some("the camera is not yours to watch any more".to_owned());
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break None,
+                    Some(Ok(_)) => {}
+                }
+            }
+            chunk = chunks.recv() => {
+                let sent = match chunk {
+                    Some(irori_protocol::LiveChunk::Init { mime, data }) => {
+                        match send_word(&mut socket, &CameraWord::Playing { mime }).await {
+                            Ok(()) => socket.send(Message::Binary(data)).await.map_err(|_| ()),
+                            Err(()) => Err(()),
+                        }
+                    }
+                    Some(irori_protocol::LiveChunk::Fragment { data, .. }) => {
+                        socket.send(Message::Binary(data)).await.map_err(|_| ())
+                    }
+                    Some(irori_protocol::LiveChunk::End { error }) => {
+                        break Some(error.unwrap_or_else(|| "the stream ended".to_owned()));
+                    }
+                    None => break Some("the stream ended".to_owned()),
+                };
+                if sent.is_err() {
+                    break None;
+                }
+            }
+        }
+    };
+    if let Some(reason) = reason {
+        let _ = say_ended(&mut socket, reason).await;
+    } else {
+        let _ = socket.send(Message::Close(None)).await;
+    }
+}
+
+/// How long a talk may go without sound before it's ended: a page holding the button sends
+/// sound all the time, silence included, so a gap means the page has gone.
+const TALK_QUIET: Duration = Duration::from_secs(3);
+
+/// The longest one talk may last.
+const TALK_LONGEST: Duration = Duration::from_secs(10 * 60);
+
+/// Talking through a camera (`docs/specs/api.md`, `docs/specs/protocols.md` §5.4): the page
+/// sends its microphone as binary frames, 16-bit little-endian PCM at 8 kHz, one channel, from
+/// the moment it's told `listening` until it lets go. `ended` says why it stopped.
+///
+/// The same doors as watching it live, and the same as a command: a browser only from Irori's
+/// own page, a camera in the person's rooms, and closed when either stops being so. One person
+/// at a time per camera; a second is told someone else is talking, in `ended`.
+pub async fn talk(
+    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Extension(who): Extension<Actor>,
+    Extension(trail): Extension<super::trail::Trail>,
+    axum::extract::Path(id): axum::extract::Path<irori_types::EntityId>,
+) -> Response {
+    if let Err(response) = same_server(&headers) {
+        return *response;
+    }
+    if id.kind() != irori_types::EntityKind::Camera {
+        return refused(StatusCode::NOT_FOUND, format!("`{id}` is not a camera"));
+    }
+    let reach = who.reach(&state.0.core);
+    if state.0.core.seen(&reach).state(&id).is_none() {
+        return refused(StatusCode::NOT_FOUND, format!("there is no camera `{id}`"));
+    }
+    // whole-home: a camera this person sees, checked just above
+    let speaks = state.0.core.entity(&id).is_some_and(|entity| {
+        matches!(
+            &entity.capabilities,
+            irori_types::Capabilities::Camera(camera) if camera.talk
+        )
+    });
+    if !speaks {
+        return refused(
+            StatusCode::CONFLICT,
+            format!("`{id}` has no speaker to talk through"),
+        );
+    }
+    let ws = match ws {
+        Ok(ws) => ws,
+        Err(rejection) => return axum::response::IntoResponse::into_response(rejection),
+    };
+    // Taken before the upgrade; when it can't be, the socket still opens and says why in its
+    // `ended`, since a browser isn't told why a socket was refused.
+    let talking = state
+        .0
+        .core
+        .talk(&id)
+        .await
+        .map_err(|error| error.to_string());
+    if let Err(why) = &talking {
+        // The socket opens to say so, and it isn't written down as a talk.
+        trail.outcome(irori_types::Outcome::Failed);
+        trail.detail(why.clone());
+    }
+    let seat = seat_kind(&state, &who, &headers).await;
+    let signed_in = matches!(seat, SeatKind::Session { .. });
+    let closed = state.0.sockets.open(seat);
+    ws.max_message_size(CAMERA_MESSAGE_MOST)
+        .max_frame_size(CAMERA_MESSAGE_MOST)
+        .on_upgrade(move |mut socket| async move {
+            match talking {
+                Ok(talking) => {
+                    talk_through(socket, state, closed, who, signed_in, id, talking).await
+                }
+                Err(why) => {
+                    let _ = say_ended(&mut socket, why).await;
+                }
+            }
+        })
+}
+
+async fn talk_through(
+    mut socket: WebSocket,
+    state: AppState,
+    mut closed: watch::Receiver<bool>,
+    who: Actor,
+    signed_in: bool,
+    id: irori_types::EntityId,
+    mut talking: irori_core::Talking,
+) {
+    let mut people = tokio::time::interval(PEOPLE_EVERY);
+    people.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let started = tokio::time::Instant::now();
+    let longest = tokio::time::sleep_until(started + TALK_LONGEST);
+    tokio::pin!(longest);
+    let mut listening = false;
+    // Until the camera listens, the wait is the camera's; then it's the page's to keep talking.
+    let mut quiet_until = started + irori_core::TALK_START_TIMEOUT;
+    let reason = loop {
+        tokio::select! {
+            biased;
+            changed = closed.changed() => {
+                if changed.is_err() || *closed.borrow() {
+                    break None;
+                }
+            }
+            _ = people.tick() => {
+                if signed_in && !still_the_same_person(&state, &who).await {
+                    break None;
+                }
+                let reach = who.reach(&state.0.core);
+                if state.0.core.seen(&reach).state(&id).is_none() {
+                    break Some("the camera is not yours to talk through any more".to_owned());
+                }
+            }
+            () = &mut longest => break Some("a talk can last ten minutes at most".to_owned()),
+            () = tokio::time::sleep_until(quiet_until) => {
+                break Some(if listening {
+                    "nothing was said for a few seconds".to_owned()
+                } else {
+                    "the camera did not start listening in time".to_owned()
+                });
+            }
+            word = talking.words.recv() => match word {
+                Some(irori_protocol::TalkWord::Ready) if !listening => {
+                    listening = true;
+                    quiet_until = tokio::time::Instant::now() + TALK_QUIET;
+                    if send_word(&mut socket, &CameraWord::Listening).await.is_err() {
+                        break None;
+                    }
+                }
+                Some(irori_protocol::TalkWord::Ready) => {}
+                Some(irori_protocol::TalkWord::End { error }) => {
+                    break Some(error.unwrap_or_else(|| "the camera stopped listening".to_owned()));
+                }
+                None => break Some("the camera stopped listening".to_owned()),
+            },
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Binary(chunk))) => {
+                    // Sound from before the camera listens has nowhere to go.
+                    if !listening {
+                        continue;
+                    }
+                    if let Err(why) = irori_protocol::talk::check(&chunk) {
+                        break Some(why);
+                    }
+                    quiet_until = tokio::time::Instant::now() + TALK_QUIET;
+                    // A camera that hasn't kept up loses this bit, rather than everything after
+                    // it arriving late.
+                    if let Err(mpsc::error::TrySendError::Closed(_)) =
+                        talking.audio.try_send(chunk.to_vec())
+                    {
+                        break Some("the camera stopped listening".to_owned());
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break None,
+                Some(Ok(_)) => {}
+            },
+        }
+    };
+    drop(talking);
+    if let Some(reason) = reason {
+        let _ = say_ended(&mut socket, reason).await;
+    } else {
+        let _ = socket.send(Message::Close(None)).await;
+    }
+}
+
+async fn send_word(socket: &mut WebSocket, word: &CameraWord) -> Result<(), ()> {
+    let text = serde_json::to_string(word).map_err(|_| ())?;
+    socket
+        .send(Message::Text(text.into()))
+        .await
+        .map_err(|_| ())
+}
+
+async fn say_ended(socket: &mut WebSocket, reason: String) -> Result<(), ()> {
+    send_word(socket, &CameraWord::Ended { reason }).await?;
+    socket
+        .send(Message::Close(Some(CloseFrame {
+            code: axum::extract::ws::close_code::NORMAL,
+            reason: "".into(),
+        })))
+        .await
+        .map_err(|_| ())
 }
 
 #[cfg(test)]
@@ -589,7 +988,7 @@ mod tests {
                 &nobody,
             ),
             None,
-            "a change to a thing that isn't theirs is not sent"
+            "a change to a thing that is not theirs is not sent"
         );
         assert_eq!(
             frame(
@@ -686,372 +1085,4 @@ mod tests {
         assert!(other.has_changed().expect("open"));
         assert!(*other.borrow());
     }
-}
-
-/// The quality `/api/entities/{id}/live` asks for: `?quality=high`, else low.
-fn asked_quality(query: Option<&str>) -> Result<irori_types::LiveQuality, String> {
-    let asked = query
-        .unwrap_or_default()
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("quality="));
-    match asked {
-        None | Some("low") => Ok(irori_types::LiveQuality::Low),
-        Some("high") => Ok(irori_types::LiveQuality::High),
-        Some(other) => Err(format!("the quality is `low` or `high`, not `{other}`")),
-    }
-}
-
-/// The page's first word on a camera's socket: the codecs it can play.
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Watching {
-    accepts: Vec<String>,
-}
-
-/// What a camera's socket says in text, between the video in binary.
-#[derive(Debug, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-enum CameraWord {
-    /// What the video is, before its init segment.
-    Playing { mime: String },
-    /// The stream is over, and why.
-    Ended { reason: String },
-    /// On a talk: the camera is listening, so what's sent now comes out of its speaker.
-    Listening,
-}
-
-/// How long the page has to say what it can play.
-const ACCEPTS_WITHIN: Duration = Duration::from_secs(10);
-
-/// A camera, live (`docs/specs/api.md`, `docs/specs/protocols.md` §5.3): the page says what it
-/// can play, then gets `playing` with the video's type, the init segment and the video as binary
-/// frames, and `ended` with why when it stops.
-///
-/// The same doors as `/api/ws`: a browser only from Irori's own page, and the socket closes when
-/// the sign-in that opened it ends or the person no longer has the camera's room.
-pub async fn camera(
-    // Checked after what's wanted, so a plain request is told what's wrong with it first.
-    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Extension(who): Extension<Actor>,
-    axum::extract::Path(id): axum::extract::Path<irori_types::EntityId>,
-    axum::extract::RawQuery(query): axum::extract::RawQuery,
-) -> Response {
-    if let Err(response) = same_server(&headers) {
-        return *response;
-    }
-    let quality = match asked_quality(query.as_deref()) {
-        Ok(quality) => quality,
-        Err(why) => return refused(StatusCode::BAD_REQUEST, why),
-    };
-    if id.kind() != irori_types::EntityKind::Camera {
-        return refused(StatusCode::NOT_FOUND, format!("`{id}` isn't a camera"));
-    }
-    let reach = who.reach(&state.0.core);
-    if state.0.core.seen(&reach).state(&id).is_none() {
-        return refused(StatusCode::NOT_FOUND, format!("there's no camera `{id}`"));
-    }
-    let live = state.0.core.entity(&id).is_some_and(|entity| {
-        matches!(
-            &entity.capabilities,
-            irori_types::Capabilities::Camera(camera)
-                if camera.live && camera.qualities.contains(&quality)
-        )
-    });
-    if !live {
-        return refused(
-            StatusCode::CONFLICT,
-            format!(
-                "`{id}` can't be watched live in {} quality",
-                quality.as_str()
-            ),
-        );
-    }
-    let ws = match ws {
-        Ok(ws) => ws,
-        Err(rejection) => return axum::response::IntoResponse::into_response(rejection),
-    };
-    let seat = seat_kind(&state, &who, &headers).await;
-    let signed_in = matches!(seat, SeatKind::Session { .. });
-    let closed = state.0.sockets.open(seat);
-    ws.max_message_size(CAMERA_MESSAGE_MOST)
-        .max_frame_size(CAMERA_MESSAGE_MOST)
-        .on_upgrade(move |socket| watch_camera(socket, state, closed, who, signed_in, id, quality))
-}
-
-/// The most a page may send in one message on a camera's sockets. A watcher sends one short list
-/// of what it can play, and a talker chunks of sound of
-/// [`irori_protocol::talk::MAX_TALK_CHUNK`] at most, so anything bigger is refused before it's
-/// held in memory, rather than read in full and then turned down.
-const CAMERA_MESSAGE_MOST: usize = 16 * 1024;
-const _: () = assert!(irori_protocol::talk::MAX_TALK_CHUNK < CAMERA_MESSAGE_MOST);
-
-async fn watch_camera(
-    mut socket: WebSocket,
-    state: AppState,
-    mut closed: watch::Receiver<bool>,
-    who: Actor,
-    signed_in: bool,
-    id: irori_types::EntityId,
-    quality: irori_types::LiveQuality,
-) {
-    let accepts = match tokio::time::timeout(ACCEPTS_WITHIN, socket.recv()).await {
-        Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str::<Watching>(&text) {
-            Ok(watching) => watching.accepts,
-            Err(error) => {
-                let _ = say_ended(
-                    &mut socket,
-                    format!("couldn't read what you can play: {error}"),
-                )
-                .await;
-                return;
-            }
-        },
-        _ => return,
-    };
-    let mut chunks = match state.0.core.watch_live(&id, quality, accepts) {
-        Ok(chunks) => chunks,
-        Err(error) => {
-            let _ = say_ended(&mut socket, error.to_string()).await;
-            return;
-        }
-    };
-    let mut people = tokio::time::interval(PEOPLE_EVERY);
-    people.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let reason = loop {
-        tokio::select! {
-            biased;
-            changed = closed.changed() => {
-                if changed.is_err() || *closed.borrow() {
-                    break None;
-                }
-            }
-            _ = people.tick() => {
-                if signed_in && !still_the_same_person(&state, &who).await {
-                    break None;
-                }
-                // The camera moved out of their rooms, or out of the home.
-                let reach = who.reach(&state.0.core);
-                if state.0.core.seen(&reach).state(&id).is_none() {
-                    break Some("the camera isn't yours to watch any more".to_owned());
-                }
-            }
-            incoming = socket.recv() => {
-                match incoming {
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break None,
-                    Some(Ok(_)) => {}
-                }
-            }
-            chunk = chunks.recv() => {
-                let sent = match chunk {
-                    Some(irori_protocol::LiveChunk::Init { mime, data }) => {
-                        match send_word(&mut socket, &CameraWord::Playing { mime }).await {
-                            Ok(()) => socket.send(Message::Binary(data)).await.map_err(|_| ()),
-                            Err(()) => Err(()),
-                        }
-                    }
-                    Some(irori_protocol::LiveChunk::Fragment { data, .. }) => {
-                        socket.send(Message::Binary(data)).await.map_err(|_| ())
-                    }
-                    Some(irori_protocol::LiveChunk::End { error }) => {
-                        break Some(error.unwrap_or_else(|| "the stream ended".to_owned()));
-                    }
-                    None => break Some("the stream ended".to_owned()),
-                };
-                if sent.is_err() {
-                    break None;
-                }
-            }
-        }
-    };
-    if let Some(reason) = reason {
-        let _ = say_ended(&mut socket, reason).await;
-    } else {
-        let _ = socket.send(Message::Close(None)).await;
-    }
-}
-
-/// How long a talk may go without sound before it's ended: a page holding the button sends
-/// sound all the time, silence included, so a gap means the page has gone.
-const TALK_QUIET: Duration = Duration::from_secs(3);
-
-/// The longest one talk may last.
-const TALK_LONGEST: Duration = Duration::from_secs(10 * 60);
-
-/// Talking through a camera (`docs/specs/api.md`, `docs/specs/protocols.md` §5.4): the page
-/// sends its microphone as binary frames, 16-bit little-endian PCM at 8 kHz, one channel, from
-/// the moment it's told `listening` until it lets go. `ended` says why it stopped.
-///
-/// The same doors as watching it live, and the same as a command: a browser only from Irori's
-/// own page, a camera in the person's rooms, and closed when either stops being so. One person
-/// at a time per camera; a second is told someone else is talking, in `ended`.
-pub async fn talk(
-    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Extension(who): Extension<Actor>,
-    Extension(trail): Extension<super::trail::Trail>,
-    axum::extract::Path(id): axum::extract::Path<irori_types::EntityId>,
-) -> Response {
-    if let Err(response) = same_server(&headers) {
-        return *response;
-    }
-    if id.kind() != irori_types::EntityKind::Camera {
-        return refused(StatusCode::NOT_FOUND, format!("`{id}` isn't a camera"));
-    }
-    let reach = who.reach(&state.0.core);
-    if state.0.core.seen(&reach).state(&id).is_none() {
-        return refused(StatusCode::NOT_FOUND, format!("there's no camera `{id}`"));
-    }
-    let speaks = state.0.core.entity(&id).is_some_and(|entity| {
-        matches!(
-            &entity.capabilities,
-            irori_types::Capabilities::Camera(camera) if camera.talk
-        )
-    });
-    if !speaks {
-        return refused(
-            StatusCode::CONFLICT,
-            format!("`{id}` has no speaker to talk through"),
-        );
-    }
-    let ws = match ws {
-        Ok(ws) => ws,
-        Err(rejection) => return axum::response::IntoResponse::into_response(rejection),
-    };
-    // Taken before the upgrade; when it can't be, the socket still opens and says why in its
-    // `ended`, since a browser isn't told why a socket was refused.
-    let talking = state
-        .0
-        .core
-        .talk(&id)
-        .await
-        .map_err(|error| error.to_string());
-    if let Err(why) = &talking {
-        // The socket opens to say so, and it isn't written down as a talk.
-        trail.outcome(irori_types::Outcome::Failed);
-        trail.detail(why.clone());
-    }
-    let seat = seat_kind(&state, &who, &headers).await;
-    let signed_in = matches!(seat, SeatKind::Session { .. });
-    let closed = state.0.sockets.open(seat);
-    ws.max_message_size(CAMERA_MESSAGE_MOST)
-        .max_frame_size(CAMERA_MESSAGE_MOST)
-        .on_upgrade(move |mut socket| async move {
-            match talking {
-                Ok(talking) => {
-                    talk_through(socket, state, closed, who, signed_in, id, talking).await
-                }
-                Err(why) => {
-                    let _ = say_ended(&mut socket, why).await;
-                }
-            }
-        })
-}
-
-async fn talk_through(
-    mut socket: WebSocket,
-    state: AppState,
-    mut closed: watch::Receiver<bool>,
-    who: Actor,
-    signed_in: bool,
-    id: irori_types::EntityId,
-    mut talking: irori_core::Talking,
-) {
-    let mut people = tokio::time::interval(PEOPLE_EVERY);
-    people.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let started = tokio::time::Instant::now();
-    let longest = tokio::time::sleep_until(started + TALK_LONGEST);
-    tokio::pin!(longest);
-    let mut listening = false;
-    // Until the camera listens, the wait is the camera's; then it's the page's to keep talking.
-    let mut quiet_until = started + irori_core::TALK_START_TIMEOUT;
-    let reason = loop {
-        tokio::select! {
-            biased;
-            changed = closed.changed() => {
-                if changed.is_err() || *closed.borrow() {
-                    break None;
-                }
-            }
-            _ = people.tick() => {
-                if signed_in && !still_the_same_person(&state, &who).await {
-                    break None;
-                }
-                let reach = who.reach(&state.0.core);
-                if state.0.core.seen(&reach).state(&id).is_none() {
-                    break Some("the camera isn't yours to talk through any more".to_owned());
-                }
-            }
-            () = &mut longest => break Some("a talk can last ten minutes at most".to_owned()),
-            () = tokio::time::sleep_until(quiet_until) => {
-                break Some(if listening {
-                    "nothing was said for a few seconds".to_owned()
-                } else {
-                    "the camera didn't start listening in time".to_owned()
-                });
-            }
-            word = talking.words.recv() => match word {
-                Some(irori_protocol::TalkWord::Ready) if !listening => {
-                    listening = true;
-                    quiet_until = tokio::time::Instant::now() + TALK_QUIET;
-                    if send_word(&mut socket, &CameraWord::Listening).await.is_err() {
-                        break None;
-                    }
-                }
-                Some(irori_protocol::TalkWord::Ready) => {}
-                Some(irori_protocol::TalkWord::End { error }) => {
-                    break Some(error.unwrap_or_else(|| "the camera stopped listening".to_owned()));
-                }
-                None => break Some("the camera stopped listening".to_owned()),
-            },
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Binary(chunk))) => {
-                    // Sound from before the camera listens has nowhere to go.
-                    if !listening {
-                        continue;
-                    }
-                    if let Err(why) = irori_protocol::talk::check(&chunk) {
-                        break Some(why);
-                    }
-                    quiet_until = tokio::time::Instant::now() + TALK_QUIET;
-                    // A camera that hasn't kept up loses this bit, rather than everything after
-                    // it arriving late.
-                    if let Err(mpsc::error::TrySendError::Closed(_)) =
-                        talking.audio.try_send(chunk.to_vec())
-                    {
-                        break Some("the camera stopped listening".to_owned());
-                    }
-                }
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break None,
-                Some(Ok(_)) => {}
-            },
-        }
-    };
-    drop(talking);
-    if let Some(reason) = reason {
-        let _ = say_ended(&mut socket, reason).await;
-    } else {
-        let _ = socket.send(Message::Close(None)).await;
-    }
-}
-
-async fn send_word(socket: &mut WebSocket, word: &CameraWord) -> Result<(), ()> {
-    let text = serde_json::to_string(word).map_err(|_| ())?;
-    socket
-        .send(Message::Text(text.into()))
-        .await
-        .map_err(|_| ())
-}
-
-async fn say_ended(socket: &mut WebSocket, reason: String) -> Result<(), ()> {
-    send_word(socket, &CameraWord::Ended { reason }).await?;
-    socket
-        .send(Message::Close(Some(CloseFrame {
-            code: axum::extract::ws::close_code::NORMAL,
-            reason: "".into(),
-        })))
-        .await
-        .map_err(|_| ())
 }

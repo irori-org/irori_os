@@ -34,6 +34,9 @@ pub fn describe(
     };
     let has = |bit: u32| flags & bit != 0;
     Ok(EntityDescription {
+        room_of: None,
+        table: None,
+        description: None,
         unique_id: entity_id(device, EntityKind::MediaPlayer, entity.key)?,
         name: Some(Name::try_from(entity.name.as_str())?),
         device_unique_id: Some(device.clone()),
@@ -110,7 +113,7 @@ pub fn command(key: u32, service: &Service) -> Result<MediaPlayerCommandRequest,
             ..Default::default()
         },
         service => {
-            return Err(format!("an ESPHome player can't do `{}`", service.name()));
+            return Err(format!("an ESPHome player cannot do `{}`", service.name()));
         }
     })
 }

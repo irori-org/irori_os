@@ -12,7 +12,8 @@ use std::time::Duration;
 use esphome_client::EspHomeClient;
 use esphome_client::error::ClientError;
 use esphome_client::types::{
-    EspHomeMessage, ListEntitiesRequest, PingResponse, SubscribeStatesRequest,
+    BluetoothLeRawAdvertisement, EspHomeMessage, ListEntitiesRequest, PingResponse,
+    SubscribeBluetoothLeAdvertisementsRequest, SubscribeStatesRequest,
 };
 use irori_protocol::types::WaterHeaterMode;
 use irori_protocol::types::units::{Conversion, TemperatureUnit};
@@ -24,6 +25,7 @@ use irori_protocol::{IncomingCall, ServiceError};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::bluetooth::{self, Wanted};
 use crate::map;
 use crate::settings::Key;
 
@@ -72,6 +74,19 @@ pub enum Event {
         device: UniqueId,
         why: String,
     },
+    /// The device is one of the Bluetooth proxies the owner named, and is listening for
+    /// adverts now (`docs/specs/protocols.md` §5.7).
+    Proxy {
+        connection: Connection,
+        device: UniqueId,
+        proxy: bluetooth::Proxy,
+    },
+    /// Adverts a proxy heard, as it sent them.
+    Adverts {
+        connection: Connection,
+        device: UniqueId,
+        adverts: Vec<BluetoothLeRawAdvertisement>,
+    },
     /// Couldn't connect at all, and this device was never introduced. Logged, not registered:
     /// there's nothing to show yet.
     Unreachable { connection: Connection, why: String },
@@ -105,6 +120,7 @@ const CAUSED_BY_WINDOW: Duration = Duration::from_secs(10);
 pub async fn run(
     connection: Connection,
     key: Option<Key>,
+    wanted: Wanted,
     events: mpsc::Sender<Event>,
     mut calls: mpsc::Receiver<IncomingCall>,
 ) {
@@ -122,6 +138,7 @@ pub async fn run(
         let ended = session(
             connection,
             key.as_ref(),
+            &wanted,
             &events,
             &mut calls,
             &mut known,
@@ -178,7 +195,7 @@ pub async fn run(
                     // The protocol is stopping, or this connection has been replaced.
                     None => return refuse_pending(&mut calls, address).await,
                     Some(incoming) => {
-                        let why = format!("{address} isn't connected right now");
+                        let why = format!("{address} is not connected");
                         incoming.reply(Err(ServiceError::unavailable(why)));
                     }
                 },
@@ -235,9 +252,9 @@ fn opening_failed(address: SocketAddr, keyed: bool, error: ClientError) -> Openi
         // The device refused the handshake, which with a pre-shared key means the key is wrong.
         (ClientError::Connection(ConnectionError::NoiseHandshake { .. }), true)
         | (ClientError::Authentication { .. }, true) => {
-            Opening::Locked("the encryption key doesn't match the one on the device".to_owned())
+            Opening::Locked("the encryption key does not match the one on the device".to_owned())
         }
-        _ => Opening::Failed(format!("can't connect to {address}: {error}")),
+        _ => Opening::Failed(format!("cannot connect to {address}: {error}")),
     }
 }
 
@@ -246,6 +263,7 @@ fn opening_failed(address: SocketAddr, keyed: bool, error: ClientError) -> Openi
 async fn session(
     connection: Connection,
     key: Option<&Key>,
+    wanted: &Wanted,
     events: &mpsc::Sender<Event>,
     calls: &mut mpsc::Receiver<IncomingCall>,
     known: &mut Option<UniqueId>,
@@ -287,7 +305,7 @@ async fn session(
             Ok(Err(Opening::Failed(why))) => return Err(why),
             Err(_) => {
                 return Err(format!(
-                    "{address} didn't answer as an ESPHome device within {}s",
+                    "{address} did not respond as an ESPHome device within {}s",
                     SETUP_TIMEOUT.as_secs()
                 ));
             }
@@ -332,6 +350,7 @@ async fn session(
     );
     *known = Some(device_unique_id.clone());
     *connected = true;
+    let proxy_name = description.name.as_str().to_owned();
     let sent = events
         .send(Event::Arrived {
             connection,
@@ -347,7 +366,41 @@ async fn session(
     client
         .try_write(SubscribeStatesRequest {})
         .await
-        .map_err(|e| format!("can't subscribe to state from {address}: {e}"))?;
+        .map_err(|e| format!("cannot subscribe to state from {address}: {e}"))?;
+
+    // One of the Bluetooth proxies the owner named: listen to what it hears. Subscribing takes
+    // its adverts from whoever had them (Home Assistant), which is why only named ones are.
+    if wanted.wants(&device.name, &device.mac_address) {
+        if device.bluetooth_proxy_feature_flags & bluetooth::RAW_ADVERTISEMENTS == 0 {
+            tracing::warn!(device = %device_unique_id, name = %proxy_name,
+                "listed in bluetooth_proxies but does not support raw Bluetooth advertisements; \
+                 requires `bluetooth_proxy:` in its configuration (raw advertisements: ESPHome 2025.8 or later)");
+        } else {
+            client
+                .try_write(SubscribeBluetoothLeAdvertisementsRequest {
+                    flags: bluetooth::SUBSCRIBE_RAW,
+                })
+                .await
+                .map_err(|e| {
+                    format!("failed to subscribe to Bluetooth advertisements from {address}: {e}")
+                })?;
+            tracing::info!(device = %device_unique_id, name = %proxy_name,
+                "subscribed to Bluetooth advertisements from this proxy");
+            let proxy = Event::Proxy {
+                connection,
+                device: device_unique_id.clone(),
+                proxy: bluetooth::Proxy {
+                    name: proxy_name,
+                    host: irori_protocol::types::host_name(&format!("{}.local", device.name))
+                        .filter(|_| !device.name.is_empty()),
+                    online: true,
+                },
+            };
+            if events.send(proxy).await.is_err() {
+                return Ok(Ended::Stopping);
+            }
+        }
+    }
 
     // Which entity a command is still waiting on, so the state it produces can be traced back
     // to whoever asked for it.
@@ -370,11 +423,23 @@ async fn session(
                 match message {
                     EspHomeMessage::PingRequest(_) => {
                         client.try_write(PingResponse {}).await
-                            .map_err(|e| format!("can't answer {address}'s ping: {e}"))?;
+                            .map_err(|e| format!("cannot answer {address}'s ping: {e}"))?;
                     }
                     EspHomeMessage::DisconnectRequest(_) => {
                         // A polite goodbye, e.g. the device is rebooting after an update.
-                        return Ok(Ended::Disconnected(format!("{address} said goodbye")));
+                        return Ok(Ended::Disconnected(format!("{address} closed the connection")));
+                    }
+                    EspHomeMessage::BluetoothLeRawAdvertisementsResponse(batch) => {
+                        // Adverts come again and again; when the run loop is behind, a batch
+                        // is dropped rather than held up behind.
+                        let event = Event::Adverts {
+                            connection,
+                            device: device_unique_id.clone(),
+                            adverts: batch.advertisements,
+                        };
+                        if let Err(mpsc::error::TrySendError::Closed(_)) = events.try_send(event) {
+                            return Ok(Ended::Stopping);
+                        }
                     }
                     message => {
                         if let Some(report) = report(&message, &by_key, &mut learned, &mut commanded) {
@@ -398,12 +463,12 @@ async fn session(
             _ = quiet.tick() => {
                 if asked {
                     return Ok(Ended::Disconnected(format!(
-                        "{address} stopped answering (no reply to a ping in {}s)",
+                        "{address} stopped responding (no reply to a ping in {}s)",
                         PING_AFTER.as_secs()
                     )));
                 }
                 client.try_write(esphome_client::types::PingRequest {}).await
-                    .map_err(|e| format!("can't ask {address} whether it's still there: {e}"))?;
+                    .map_err(|e| format!("cannot check whether {address} is still connected: {e}"))?;
                 asked = true;
             }
         }
@@ -418,7 +483,7 @@ async fn handshake(
     client
         .try_write(esphome_client::types::DeviceInfoRequest {})
         .await
-        .map_err(|e| format!("can't ask the device who it is: {e}"))?;
+        .map_err(|e| format!("cannot ask the device who it is: {e}"))?;
     loop {
         let message = client
             .try_read()
@@ -430,7 +495,7 @@ async fn handshake(
                 client
                     .try_write(PingResponse {})
                     .await
-                    .map_err(|e| format!("can't answer a ping: {e}"))?;
+                    .map_err(|e| format!("cannot answer a ping: {e}"))?;
             }
             EspHomeMessage::DisconnectRequest(_) => {
                 return Err("the device hung up during the handshake".to_owned());
@@ -483,7 +548,7 @@ async fn list_entities(
     client
         .try_write(ListEntitiesRequest {})
         .await
-        .map_err(|e| format!("can't ask the device what it has: {e}"))?;
+        .map_err(|e| format!("cannot ask the device what it has: {e}"))?;
 
     let mut entities = Vec::new();
     let mut unmodeled = Vec::new();
@@ -671,7 +736,7 @@ async fn list_entities(
                 client
                     .try_write(PingResponse {})
                     .await
-                    .map_err(|e| format!("can't answer a ping: {e}"))?;
+                    .map_err(|e| format!("cannot answer a ping: {e}"))?;
                 continue;
             }
             // Between the request and `Done` a device sends nothing but entity listings, so
@@ -690,7 +755,7 @@ async fn list_entities(
             // One unusable entity (an empty name, say) shouldn't cost us the whole device, and
             // shouldn't vanish either: it's listed on the device with why.
             (_, platform, name, Err(e)) => {
-                tracing::warn!(device = %device, error = %e, "couldn't use an entity");
+                tracing::warn!(device = %device, error = %e, "could not use an entity");
                 if let Ok(platform) = irori_protocol::types::ObjectId::try_from(platform) {
                     unmodeled.push(Unmodeled {
                         device_unique_id: Some(device.clone()),
@@ -750,7 +815,9 @@ fn report(
             if let Some(State::WaterHeater(heater)) = &state
                 && heater.operation_mode != WaterHeaterMode::Off
             {
-                known.heater_last_on.insert(s.key, heater.operation_mode);
+                known
+                    .heater_last_on
+                    .insert(s.key, heater.operation_mode.clone());
             }
             (s.key, state)
         }
@@ -852,7 +919,7 @@ async fn command(
         // The core only sends calls for entities this device described, so this means the
         // device was reflashed between the two.
         let why = format!(
-            "`{}` isn't on this device any more",
+            "`{}` is not on this device any more",
             incoming.call.unique_id
         );
         incoming.reply(Err(ServiceError::unavailable(why)));
@@ -865,7 +932,7 @@ async fn command(
     // guard, against a device reflashed in between.
     if capabilities.get(&key).map(Capabilities::kind) != Some(kind) {
         incoming.reply(Err(ServiceError::failed(format!(
-            "this entity isn't a {kind} on the device"
+            "this entity is not a {kind} on the device"
         ))));
         return;
     }
@@ -889,19 +956,22 @@ async fn command(
         },
         EntityKind::Date => match map::moment::date_command(key, service) {
             Some(request) => write(client, request).await,
-            None => Err("that isn't a day it can be set to".to_owned()),
+            None => Err("that is not a day it can be set to".to_owned()),
         },
         EntityKind::Time => match map::moment::time_command(key, service) {
             Some(request) => write(client, request).await,
-            None => Err("that isn't a time it can be set to".to_owned()),
+            None => Err("that is not a time it can be set to".to_owned()),
         },
         EntityKind::Datetime => match map::moment::datetime_command(key, service) {
             Some(request) => write(client, request).await,
-            None => Err("that isn't a moment it can hold: it counts from 1970 to 2106".to_owned()),
+            None => Err("that is not a moment it can hold: it counts from 1970 to 2106".to_owned()),
         },
         EntityKind::AlarmControlPanel => match map::alarm_control_panel::command(key, service) {
             Some(request) => write(client, request).await,
-            None => Err(format!("`{}` isn't something a panel does", service.name())),
+            None => Err(format!(
+                "`{}` is not something a panel does",
+                service.name()
+            )),
         },
         EntityKind::Update => write(client, map::update::command(key, service)).await,
         EntityKind::Fan => {
@@ -927,7 +997,7 @@ async fn command(
                 _ => None,
             };
             let on_mode =
-                caps.and_then(|caps| caps.mode_to_turn_on(known.heater_last_on.get(&key).copied()));
+                caps.and_then(|caps| caps.mode_to_turn_on(known.heater_last_on.get(&key).cloned()));
             let unit = known.units.temperature_of(key);
             write(
                 client,
@@ -965,7 +1035,7 @@ async fn command(
             incoming.reply(Ok(()));
         }
         Err(why) => incoming.reply(Err(ServiceError::unavailable(format!(
-            "couldn't send the command: {why}"
+            "could not send the command: {why}"
         )))),
     }
 }
@@ -1038,7 +1108,13 @@ mod tests {
         let (events_tx, mut events) = mpsc::channel(64);
         let (_calls_tx, calls_rx) = mpsc::channel(8);
         let key = key.map(|key| key.parse().expect("a valid key"));
-        let task = tokio::spawn(run(Connection { id: 1, address }, key, events_tx, calls_rx));
+        let task = tokio::spawn(run(
+            Connection { id: 1, address },
+            key,
+            Wanted::default(),
+            events_tx,
+            calls_rx,
+        ));
         let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("the task said something")
@@ -1071,10 +1147,10 @@ mod tests {
         let Event::Locked { why, .. } = event else {
             panic!("expected locked, got {event:?}");
         };
-        assert!(why.contains("doesn't match"), "{why}");
+        assert!(why.contains("does not match"), "{why}");
         assert!(
             stopped,
-            "the task should stop rather than retry a key that can't work"
+            "the task should stop rather than retry a key that cannot work"
         );
     }
 
@@ -1086,7 +1162,13 @@ mod tests {
         let (events_tx, mut events) = mpsc::channel(64);
         let (calls_tx, calls_rx) = mpsc::channel(8);
         let connection = Connection { id: 1, address };
-        let task = tokio::spawn(run(connection, None, events_tx, calls_rx));
+        let task = tokio::spawn(run(
+            connection,
+            None,
+            Wanted::default(),
+            events_tx,
+            calls_rx,
+        ));
 
         // What it has. The fake device also offers a camera, which Irori has no kind for.
         let Some(Event::Arrived {
@@ -1261,6 +1343,58 @@ mod tests {
             .expect("it stops without panicking");
     }
 
+    /// A board the owner named as a Bluetooth proxy is listened through, and what it hears comes
+    /// back as adverts; one nobody named isn't touched, so Home Assistant keeps it.
+    #[tokio::test]
+    async fn a_named_proxy_is_listened_through_and_an_unnamed_one_left_alone() {
+        let (address, asked) = fake_device::start().await;
+        let (events_tx, mut events) = mpsc::channel(64);
+        let (_calls_tx, calls_rx) = mpsc::channel(8);
+        let wanted = Wanted::new(&["fake".to_owned()]);
+        let task = tokio::spawn(run(
+            Connection { id: 1, address },
+            None,
+            wanted,
+            events_tx,
+            calls_rx,
+        ));
+        let mut proxy = None;
+        let mut heard = None;
+        while proxy.is_none() || heard.is_none() {
+            match events.recv().await.expect("the device task is running") {
+                Event::Proxy { proxy: said, .. } => proxy = Some(said),
+                Event::Adverts { adverts, .. } => heard = Some(adverts),
+                _ => {}
+            }
+        }
+        let proxy = proxy.expect("said");
+        assert_eq!(proxy.name, "Fake device");
+        assert_eq!(proxy.host.as_deref(), Some("fake.local"));
+        let heard = heard.expect("heard");
+        assert_eq!(heard[0].address, fake_device::HEARD);
+        assert_eq!(
+            asked.lock().expect("not poisoned").bluetooth,
+            [bluetooth::SUBSCRIBE_RAW]
+        );
+        task.abort();
+
+        let (address, asked) = fake_device::start().await;
+        let (events_tx, mut events) = mpsc::channel(64);
+        let (_calls_tx, calls_rx) = mpsc::channel(8);
+        let task = tokio::spawn(run(
+            Connection { id: 2, address },
+            None,
+            Wanted::new(&["kitchen-proxy".to_owned()]),
+            events_tx,
+            calls_rx,
+        ));
+        assert!(matches!(events.recv().await, Some(Event::Arrived { .. })));
+        // Its states come next; a subscription would have been sent before them.
+        let _ = tokio::time::timeout(Duration::from_millis(200), events.recv()).await;
+        assert!(asked.lock().expect("not poisoned").bluetooth.is_empty());
+        task.abort();
+    }
+
     /// A command for a device that isn't answering is refused with a reason. Dropping it would
     /// reach the caller as "the protocol dropped the call", which says nothing useful.
     #[tokio::test]
@@ -1270,7 +1404,13 @@ mod tests {
         let (events_tx, mut events) = mpsc::channel(8);
         let (calls_tx, calls_rx) = mpsc::channel(8);
         let connection = Connection { id: 1, address };
-        let task = tokio::spawn(run(connection, None, events_tx, calls_rx));
+        let task = tokio::spawn(run(
+            connection,
+            None,
+            Wanted::default(),
+            events_tx,
+            calls_rx,
+        ));
 
         match events.recv().await {
             Some(Event::Unreachable { connection: at, .. }) => assert_eq!(at.address, address),
@@ -1284,7 +1424,7 @@ mod tests {
             .expect("the call is answered rather than left hanging")
             .expect("the call is answered rather than dropped");
         let Err(error) = answered else {
-            panic!("a device that isn't there can't have done it");
+            panic!("a device that is not there cannot have done it");
         };
         assert_eq!(error.code, irori_protocol::ServiceErrorCode::Unavailable);
 

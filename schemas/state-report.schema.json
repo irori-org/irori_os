@@ -1465,6 +1465,17 @@
               "type": "string",
               "const": "calendar"
             },
+            "next": {
+              "description": "While an event is on, the next one to start. Absent when none is on (then `event` is the\nnext one), when there is none, and when the calendar doesn't say.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CalendarEvent"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "on": {
               "description": "An event is on now.",
               "type": "boolean"
@@ -1479,6 +1490,17 @@
         {
           "type": "object",
           "properties": {
+            "items": {
+              "description": "Its items, in its own order, done ones included. Absent for a list that only says how\nmany are left.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "$ref": "#/$defs/TodoItem"
+              },
+              "maxItems": 200
+            },
             "kind": {
               "type": "string",
               "const": "todo"
@@ -1523,6 +1545,33 @@
       "format": "date-time",
       "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$"
     },
+    "TodoItem": {
+      "description": "One item of a list.",
+      "type": "object",
+      "properties": {
+        "done": {
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Which one it is, for as long as it's on the list. Two items can say the same.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        },
+        "text": {
+          "description": "What it says.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text",
+        "done"
+      ]
+    },
     "UniqueId": {
       "description": "Stable id assigned by the protocol (e.g. a Zigbee IEEE address). Unique within the protocol.",
       "type": "string",
@@ -1559,17 +1608,10 @@
       ]
     },
     "WaterHeaterMode": {
-      "description": "Home Assistant's operation modes.",
+      "description": "One of Home Assistant's modes (off, eco, electric, gas, heat_pump, high_demand, performance), or a device-specific mode: lowercase letters, digits and `_`, starting with a letter.",
       "type": "string",
-      "enum": [
-        "off",
-        "eco",
-        "electric",
-        "gas",
-        "heat_pump",
-        "high_demand",
-        "performance"
-      ]
+      "maxLength": 48,
+      "pattern": "^[a-z][a-z0-9_]*$"
     },
     "WeatherCondition": {
       "description": "The weather's condition. Home Assistant's, in its spelling.",

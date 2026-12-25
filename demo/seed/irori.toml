@@ -1,0 +1,3 @@
+# The recording should not depend on the internet, or show a release's notes.
+[updates]
+check = false

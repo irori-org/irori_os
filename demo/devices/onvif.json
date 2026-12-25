@@ -1,0 +1,125 @@
+{
+  "devices": [
+    {
+      "manufacturer": "Reolink",
+      "model": "Reolink Duo 2V PoE",
+      "name": "Driveway camera",
+      "serial_number": "00000000000000",
+      "sw_version": "v3.0.0.0000_00000000",
+      "unique_id": "00000000-0000-4000-8000-000000000001"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "kind": "camera",
+        "live": true,
+        "motion_detection": false,
+        "on_off": false,
+        "pan_tilt": true,
+        "presets": true,
+        "qualities": [
+          "low",
+          "high"
+        ]
+      },
+      "device_unique_id": "00000000-0000-4000-8000-000000000001",
+      "unique_id": "camera:00000000-0000-4000-8000-000000000001"
+    },
+    {
+      "capabilities": {
+        "device_class": "motion",
+        "kind": "binary_sensor"
+      },
+      "device_unique_id": "00000000-0000-4000-8000-000000000001",
+      "name": "Motion",
+      "unique_id": "motion:00000000-0000-4000-8000-000000000001"
+    },
+    {
+      "capabilities": {
+        "device_class": "occupancy",
+        "kind": "binary_sensor"
+      },
+      "device_unique_id": "00000000-0000-4000-8000-000000000001",
+      "name": "Person",
+      "unique_id": "person:00000000-0000-4000-8000-000000000001"
+    }
+  ],
+  "networks": [
+    {
+      "detail": "ONVIF cameras, wired and on Wi-Fi",
+      "links": [
+        {
+          "detail": "It did not say how it is connected",
+          "from": "camera-00000000-0000-4000-8000-000000000001",
+          "medium": "wifi",
+          "to": "wifi"
+        },
+        {
+          "from": "wifi",
+          "medium": "ip",
+          "to": "irori"
+        }
+      ],
+      "name": "ONVIF Cameras",
+      "nodes": [
+        {
+          "id": "irori",
+          "name": "Irori",
+          "role": "controller"
+        },
+        {
+          "detail": "Reolink Duo 2V PoE",
+          "device_unique_id": "00000000-0000-4000-8000-000000000001",
+          "id": "camera-00000000-0000-4000-8000-000000000001",
+          "medium": "wifi",
+          "name": "Reolink Duo 2V PoE",
+          "role": "device"
+        },
+        {
+          "detail": "The home's Wi-Fi",
+          "id": "wifi",
+          "medium": "wifi",
+          "name": "Wi-Fi",
+          "role": "access_point"
+        }
+      ]
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "kind": "camera",
+        "presets": [
+          {
+            "id": "1",
+            "name": "Driveway"
+          },
+          {
+            "id": "2",
+            "name": "Gate"
+          }
+        ],
+        "state": "idle"
+      },
+      "unique_id": "camera:00000000-0000-4000-8000-000000000001"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "binary_sensor",
+        "on": false
+      },
+      "unique_id": "motion:00000000-0000-4000-8000-000000000001"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "binary_sensor",
+        "on": false
+      },
+      "unique_id": "person:00000000-0000-4000-8000-000000000001"
+    }
+  ]
+}

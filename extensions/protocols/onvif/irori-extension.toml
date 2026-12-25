@@ -1,7 +1,7 @@
 [extension]
 id = "onvif"
 name = "ONVIF Cameras"
-version = "0.1.0"
+version = "0.1.1"
 # 1.6.0 is the first core that plays live video and asks for a username with a password.
 irori = ">=1.6.0"
 description = "IP cameras on your network, over ONVIF and RTSP, with extras for Reolink."

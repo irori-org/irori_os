@@ -14,12 +14,12 @@ use crate::model::{Bolt, Reading};
 /// SwitchBot's company id (Woan Technology).
 pub const COMPANY: u16 = 2409;
 /// The Bot's and the oldest Curtain's company id.
-const COMPANY_OLD: u16 = 89;
+pub const COMPANY_OLD: u16 = 89;
 /// The ultrasonic Humidifier's.
-const COMPANY_HUMIDIFIER: u16 = 741;
+pub const COMPANY_HUMIDIFIER: u16 = 741;
 /// SwitchBot's service data, and an older one.
 pub const SERVICE: &str = "0000fd3d-0000-1000-8000-00805f9b34fb";
-const SERVICE_OLD: &str = "00000d00-0000-1000-8000-00805f9b34fb";
+pub const SERVICE_OLD: &str = "00000d00-0000-1000-8000-00805f9b34fb";
 
 /// One advert as the radio hands it over: manufacturer and service data merged per device.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

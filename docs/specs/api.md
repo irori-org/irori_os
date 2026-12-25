@@ -127,8 +127,8 @@ it needs and no others.
 | `events:read`, with the two reads above | `GET /api/ws` |
 
 Anything else — users, extensions, the floorplan's edits, restart, the assistant, tokens, the
-activity log (`GET /api/audit`) — answers `403` to a token. The message names the limit: `this token doesn't include
-states:read`, or `a token can't change how the home is set up`.
+activity log (`GET /api/audit`) — answers `403` to a token. The message names the limit: `this token does not include
+states:read`, or `a token cannot change the home's configuration`.
 
 A service call made with a token is recorded as `origin.type = "api"` and that token's id
 (`docs/specs/entities.md` §6). A call from the page stays `user`.
@@ -153,6 +153,12 @@ notice beside the System row (issue #97).
 `GET /api/home` is the picture the page shows: devices, entities, states, extensions,
 areas, floors, held devices, the floorplan when one has been drawn, and `installs`: the updates
 waiting their turn to install, each with its `entity_id` and how many are `ahead` of it.
+
+For the owner it also has `gone`, left out while it's empty: the devices their own extension said
+were gone without anyone removing them, kept with their names, rooms and history
+([config.md](config.md) §3.2). Each is `{ "id", "name", "protocol", "removed", "expires",
+"entities" }`: when it went, when it is forgotten unless it comes back first, and how many
+entities it had. `DELETE /api/devices/<id>` on one of them forgets it for good now.
 
 `POST /api/devices/add` is `{ "protocol": "<extension id>" }`, for an owner: it adds every device
 that extension has found and is holding (the `held` list; "Add all"), or, with
@@ -180,6 +186,44 @@ the extensions that reach it too, and a copy that was added before its twin was 
 `duplicate_of`. Both are left out when they don't apply, so a home where no extension names
 connections is served exactly as before.
 
+`GET /api/devices/<id>/handover`, for an owner, says what handing that device over to the other
+way of reaching it would do ([config.md](config.md) §3.11). It changes nothing: cancelling is not
+sending. It answers for a copy that is in the home with its twin (`duplicate_of`), handing over to
+the twin, and for a device another one was handed over to, handing back; otherwise `404`. The
+answer is `{ "from": side, "to": side, "back", "name", "area"?, "entities": [{ "from", "to",
+"name", "to_name" }], "left_behind": [{ "id", "name" }], "automations": [uses], "helpers": [uses],
+"blocked"? }`, where a side is `{ "id", "name", "through" }` (`through`: the extension's name) and
+`uses` is `{ "id", "name", "entities" }`.
+
+Entities are paired one to one, never by guessing. A pair must be the same kind and the same class
+(a temperature with a temperature, or neither with a class), with readings of the same type
+(number or text) in the same unit. The same standing (a diagnostic with a diagnostic) settles it
+first, and the same name where several are still alike. Any left unpaired are in `left_behind`.
+
+`blocked` says why it can't be done now, in words for the page:
+
+- the device being handed over to can't be reached: its extension isn't running, or, handing over,
+  an entity that would stand for one of this device's is unavailable;
+- an automation, a helper or a door or window on the floorplan names an entity in `left_behind`;
+- the Automations extension is installed but can't be asked which automations name the device;
+- handing over, an automation would have an error once rewritten that it doesn't have now
+  (`flows.validate`).
+
+`POST /api/devices/<id>/handover` with `{ "to": "<device id>" }` does it, answering with the plan
+it carried out. `to` must be the device the plan names, or nothing is done (`409`); a blocked
+plan is `409` with the reason. One handover is carried out at a time. Handing back, the device
+handed back to is first added back to the home. Then the automations are rewritten, through the
+Automations extension (`flows.get` and `flows.save`, so each is a new version of the flow that can
+be restored), then the helpers in `extensions/helpers.toml`, then the home in one edit of the
+config files. An automation the extension refuses stops it there with `502`, naming the
+automations already changed; trying again picks up where it stopped. An automation edited by
+someone else between its rewrite being read and saved loses that edit; the earlier version can be
+restored. Every whole mention of an entity is rewritten, in fields and in
+expressions (`num('sensor.x')`), never part of a longer id. Nothing is sent to either extension's
+devices or to what is behind a bridge: Home Assistant is never written to. It is written in the
+activity log as `device_handed_over`, with the device as its target and the one it went to as its
+detail.
+
 An extension that proposes floors and rooms ([protocols.md](protocols.md) §6.9) carries them in
 `GET /api/home` as `suggested_layout`: `{ "floors"?: [{ "name", "level"? }], "areas"?: [{ "name",
 "floor"? }] }`, holding only the ones the home doesn't have by those names (trimmed, ignoring
@@ -198,6 +242,26 @@ answers both lists empty and writes nothing; an extension that isn't installed i
 whose `suggested_area` names a new room land in it at once. It is written in the activity log as
 `layout_brought_over`, with the extension as its target and what was made ("2 rooms, 1 floor") as
 its detail.
+
+`GET /api/extensions/<id>/history` is, for an owner, the sensors whose hourly statistics from before
+Irori the extension can bring over ([protocols.md](protocols.md) §5.7):
+`{ "entities": [{ "entity_id", "name", "device_id"?, "device_class"?, "state_class", "unit"?,
+"since"? }…], "kept_days"? }`. `since` is where Irori's own hours of the sensor begin, absent when it
+has none, and `kept_days` is `summary_days` from `[recorder]`, absent when hours are kept for good.
+The list has the sensors in the home that measure or count and come through that extension, and
+those of a device handed over from it. It is empty for an extension that keeps no history.
+
+`POST /api/extensions/<id>/history` with `{ "entity_id" }` keeps that sensor's hours as Irori's own
+and answers `{ "entity_id", "hours", "since"? }`: how many were added, and where Irori's begin now.
+It reads back from where Irori's own begin, newest first, until two years have nothing in them, 20
+years at most, and never past `summary_days`. An hour Irori has already is never replaced. It can
+take a minute or more, so it takes one sensor at a time. `404` when the extension isn't installed
+or has no statistics of the entity. `422` when a device handed over was a measurement where it came
+from and is a counter now, or the reverse: averages can't be kept as amounts, and the list leaves
+such a sensor out. `502` when the system behind it couldn't be read, or the hours
+couldn't be written, or Irori is stopping; the message says how many hours were imported before that. Those are kept, and
+asking again goes on from there. It is written in the activity log as `statistics_imported`, with
+the sensor as its target and the number of hours as its detail.
 
 `GET /api/network` is every running protocol's network map ([protocols.md](protocols.md) §6.8):
 `{ "networks": [{ "extension", "name"?, "detail"?, "scanned_at"?, "nodes", "links" }…] }`, by
@@ -255,6 +319,11 @@ start. The device page hatches them on the chart and says them over the history.
 command (the `parent_id` of a state change that answered it) to who sent it, when the activity
 log has the command: the owner and a person with the whole home are told the name, a person with
 some rooms is told their own and "someone" for the rest (`docs/specs/access.md` §3.1).
+`borrowed`, `{ "from", "until" }`, says the changes before `until` were read from the system the
+entity's protocol bridges (`from` names the extension), for this answer only: Irori wasn't
+recording the entity yet, and keeps no copy (`docs/specs/protocols.md` §5.7). The summary,
+`{ "entity", "points", "borrowed"? }`, says the same of its hours. Both leave it out when every
+change is Irori's own.
 
 `GET /api/audit` is the activity log, for an owner (a token gets `403`):
 `{ "entries": [AuditEntry…], "older"? }`, newest first. The query narrows it: `user` (an id; what
@@ -270,11 +339,30 @@ the pages that limit what they can do (`automations.md` §B1, `access.md` §4.1)
 the page, not for a token. A regular user's question is answered only by such an extension,
 as the person who asked, and is `404` for any other.
 
+### The terminal
+
+The page's terminal is a shell on the Irori machine. Only an owner who is signed in with a
+password can use it. An access token cannot.
+
+- `POST /api/terminal` with `{ "password": "…" }` gives `{ "ticket": "…" }`. The ticket works one
+  time, for 30 seconds, for the same sign-in. A wrong password counts toward the same lockout as a
+  wrong password at sign-in. The activity log records the request, not the password.
+- `GET /api/terminal/ws` is a WebSocket. An `Origin` header of this server is necessary. The first
+  text frame is `{ "ticket", "cols", "rows" }`. After that, the page sends keys as binary frames
+  and a new size as `{ "cols", "rows" }`. Irori sends the output as binary frames, and
+  `{ "error" }` or `{ "exit" }` as text frames.
+
+Both refuse with `403` where `[server] terminal` does not permit it ([config.md](config.md) §3.5).
+The shell stops when the window closes, when the sign-in ends, when the person is no longer an
+owner, or after 30 minutes with no input and no output. At most three can be open. Irori does not
+record what you type or what the shell prints.
+
 ## 4. The websocket
 
 `GET /api/ws` upgrades. The cookie or the bearer token is checked on the upgrade, the same
 way as any other request. A rejected upgrade is a normal HTTP error. There is no
-auth-required round trip after the socket opens, and the client sends nothing.
+auth-required round trip after the socket opens, and the client sends nothing. Irori sends a
+ping every 30 seconds, so a proxy in between does not close a quiet socket.
 
 When the request carries `Origin`, that origin's host and port have to be this server's
 `Host`. A page on another site is refused. A program that sends no `Origin` still connects.

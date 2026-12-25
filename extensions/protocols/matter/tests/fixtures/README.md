@@ -6,6 +6,8 @@ reachable, and every attribute it read, keyed `endpoint/cluster/attribute`. `src
 
 - `lab_*.json`: the dev lab's emulated devices (`dev/lab/matter/device.mjs`), commissioned onto a
   matter-server 1.4.0 and dumped with `get_nodes`.
+  `lab_button.json` is the one dump taken from the `node_added` event the server sent as it
+  commissioned the device, which carries the same node.
 - `tapo_p110m.json`: a Tapo P110M plug, dumped the same way and cut down to its Basic
   Information and its plug's endpoint. Its serial number and unique id are made up.
 - Every other file is from Home Assistant's Matter integration tests

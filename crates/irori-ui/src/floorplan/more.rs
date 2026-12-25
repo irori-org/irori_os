@@ -65,6 +65,7 @@ pub(super) fn More(
             aria-label=said
             style=format!("left:{x}px;top:{y}px")
             on:mousedown=|event: ev::MouseEvent| event.stop_propagation()
+            on:pointerdown=|event: ev::PointerEvent| event.stop_propagation()
             on:click=|event: ev::MouseEvent| event.stop_propagation()
             on:wheel=|event: ev::WheelEvent| event.stop_propagation()
             on:keydown=move |event: ev::KeyboardEvent| {
@@ -413,12 +414,13 @@ pub(super) fn Peek(
                 format!("left:{x}px;top:{y}px")
             }
             on:mousedown=|event: ev::MouseEvent| event.stop_propagation()
+            on:pointerdown=|event: ev::PointerEvent| event.stop_propagation()
             on:click=|event: ev::MouseEvent| event.stop_propagation()
         >
             <button
                 type="button"
                 class="peek-picture"
-                aria-label=format!("{name} is ringing — see who's there")
+                aria-label=format!("{name} is ringing: open the camera")
                 on:click=move |_| on_open.run(())
             >
                 <img
@@ -450,6 +452,8 @@ mod tests {
 
     fn entity(id: &str, category: Option<EntityCategory>) -> Entity {
         Entity {
+            table: None,
+            description: None,
             id: id.parse().expect("a valid entity id"),
             protocol: "demo".parse().expect("a valid protocol id"),
             unique_id: id.replace('.', "-").parse().expect("a valid unique id"),

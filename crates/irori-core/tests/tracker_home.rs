@@ -67,6 +67,9 @@ impl Protocol for Car {
         })
         .await?;
         ctx.describe_entity(EntityDescription {
+            room_of: None,
+            table: None,
+            description: None,
             unique_id: uid("car-location"),
             name: None,
             device_unique_id: Some(uid("car")),

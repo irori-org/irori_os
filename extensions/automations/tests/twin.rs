@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use irori_engine_automations::store::Store;
 use irori_engine_automations::{Service, serve};
+use irori_protocol::engine::Caller;
 use irori_protocol::{FromExt, ToExt};
 use irori_types::{
     Capabilities, Entity, EntityId, EntityState, LightCapabilities, LightState, Name, State,
@@ -27,12 +28,27 @@ struct Ha {
     held: Vec<String>,
     refuse: bool,
     asked: Vec<String>,
+    /// What each automation acts on, by its `entity_id`: a name and `unique_id`s. `None` is an
+    /// extension older than the question (issue #224). Asking for it is counted apart.
+    acting: Option<BTreeMap<String, (String, Vec<String>)>>,
+    acting_asked: usize,
+    /// More said of an automation: `beside` and `within`.
+    wider: BTreeMap<String, Value>,
+    /// Automations whose setup does not come in time.
+    unread: Vec<String>,
+    /// No Home Assistant extension in this home.
+    absent: bool,
+    /// More of the home's entities, and which are copies, as the core says them.
+    entities: Vec<Value>,
+    copies: Value,
 }
 
 type Shared = Arc<Mutex<Ha>>;
 
 fn light() -> (Entity, EntityState) {
     let entity = Entity {
+        table: None,
+        description: None,
         id: EntityId::try_from(LIGHT).expect("an id"),
         protocol: "homeassistant".parse().expect("valid"),
         unique_id: UniqueId::try_from("r-hall").expect("valid"),
@@ -72,7 +88,34 @@ fn light() -> (Entity, EntityState) {
 
 /// The Home Assistant extension's answer to `method`, as it would give it.
 fn answer(ha: &mut Ha, method: &str, params: &Value) -> Result<Value, String> {
+    if method == "automations.acting" {
+        ha.acting_asked += 1;
+        let Some(acting) = &ha.acting else {
+            return Err(format!("this extension does not answer `{method}`"));
+        };
+        let on = acting
+            .iter()
+            .filter(|(id, _)| ha.on.get(*id) == Some(&true) && !ha.unread.contains(*id))
+            .map(|(id, (name, acts_on))| {
+                let mut one = json!({ "entity_id": id, "name": name, "acts_on": acts_on });
+                for (key, more) in ha
+                    .wider
+                    .get(id)
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                {
+                    one[key] = more.clone();
+                }
+                one
+            })
+            .collect::<Vec<_>>();
+        return Ok(json!({ "automations": on, "unread": ha.unread }));
+    }
     ha.asked.push(method.to_owned());
+    if ha.absent {
+        return Err("`homeassistant` is not running".to_owned());
+    }
     let entity_id = params["entity_id"].as_str().unwrap_or("").to_owned();
     match method {
         "automations.list" => Ok(json!({ "automations": [], "entities": {} })),
@@ -80,7 +123,7 @@ fn answer(ha: &mut Ha, method: &str, params: &Value) -> Result<Value, String> {
             "twins": ha.held.iter().map(|e| json!({ "entity_id": e, "name": e })).collect::<Vec<_>>()
         })),
         "twin.hand_over" if ha.refuse => {
-            Err("Home Assistant didn't switch it off: locked".to_owned())
+            Err("Home Assistant did not switch it off: locked".to_owned())
         }
         "twin.hand_over" => {
             if ha.on.get(&entity_id) == Some(&true) {
@@ -139,9 +182,21 @@ async fn fake_core(
                     FromExt::GetStates { id } => {
                         ToExt::Answer { id, value: Some(json!([state])), error: None }
                     }
-                    FromExt::GetRegistry { id } => ToExt::Answer {
+                    FromExt::GetRegistry { id } => {
+                        let ha = ha.lock().expect("ha");
+                        let mut home =
+                            json!({ "entities": [entity], "timezone": true, "location": true });
+                        if let Some(all) = home["entities"].as_array_mut() {
+                            all.extend(ha.entities.iter().cloned());
+                        }
+                        if !ha.copies.is_null() {
+                            home["copies"] = ha.copies.clone();
+                        }
+                        ToExt::Answer { id, value: Some(home), error: None }
+                    }
+                    FromExt::GetReach { id, .. } => ToExt::Answer {
                         id,
-                        value: Some(json!({ "entities": [entity], "timezone": true, "location": true })),
+                        value: Some(json!({ "here": true, "name": "Ana", "owner": false })),
                         error: None,
                     },
                     FromExt::GetHistory { id, .. } => {
@@ -179,6 +234,15 @@ struct Page {
 
 impl Page {
     async fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.ask_as(None, method, params).await
+    }
+
+    async fn ask_as(
+        &mut self,
+        caller: Option<Caller>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
         self.next += 1;
         let id = self.next;
         self.asks
@@ -186,7 +250,7 @@ impl Page {
                 id,
                 method: method.to_owned(),
                 params,
-                caller: None,
+                caller,
                 from: None,
             })
             .expect("the core");
@@ -288,7 +352,7 @@ async fn hands_over_and_back() {
     page.ask("flows.save", json!({ "flow": flow(true) }))
         .await
         .expect("saved");
-    assert!(!enabled(dir.path()), "a save doesn't turn it on");
+    assert!(!enabled(dir.path()), "a save does not turn it on");
     assert!(ha.lock().expect("ha").asked.is_empty());
 
     // Home Assistant refuses: the flow stays off, and the page hears why.
@@ -425,4 +489,331 @@ async fn already_off() {
     .await
     .expect("turned off");
     assert!(!ha.lock().expect("ha").on[TWIN]);
+}
+
+/// Another of the home's entities: its device, the extension it comes through and its
+/// `unique_id` there.
+fn also(id: &str, protocol: &str, unique_id: &str, device: &str) -> Value {
+    let mut entity = json!(light().0);
+    entity["id"] = json!(id);
+    entity["protocol"] = json!(protocol);
+    entity["unique_id"] = json!(unique_id);
+    entity["device_id"] = json!(device);
+    entity
+}
+
+/// A flow made in Irori that starts on the hall light and turns `entity` off.
+fn mine(id: &str, entity: &str) -> Value {
+    json!({
+        "id": id,
+        "name": id,
+        "enabled": false,
+        "nodes": {
+            "t": { "type": "trigger", "trigger": { "type": "state", "entity": LIGHT, "to": true } },
+            "off": { "type": "call", "service": "light.turn_off", "entity": entity },
+        },
+        "wires": [["t", "off"]],
+    })
+}
+
+/// A home where `automation.hall_light` acts on a lamp with two lights on one device, and
+/// `automation.porch` on a lamp Irori reaches itself.
+fn acted_on() -> Shared {
+    let ha = Shared::default();
+    {
+        let mut ha = ha.lock().expect("ha");
+        ha.entities = vec![
+            also("light.lamp", "homeassistant", "r-lamp", "ha_lamp"),
+            also("light.lamp_ring", "homeassistant", "r-ring", "ha_lamp"),
+            also("light.porch", "esphome", "porch-light", "esphome_porch"),
+            also("light.other", "homeassistant", "r-other", "ha_other"),
+            also("light.plug", "homeassistant", "r-plug", "ha_plug"),
+            also("light.evening", "homeassistant", "r-evening", "ha_evening"),
+        ];
+        // It also switches a plug by an entity that is hidden there, and a lamp of this group.
+        ha.wider.insert(
+            "automation.porch".to_owned(),
+            json!({ "beside": ["r-plug"], "within": ["r-evening"] }),
+        );
+        // Home Assistant's own copy of the porch lamp is not in the home.
+        ha.copies = json!([
+            { "protocol": "homeassistant", "unique_id": "r-porch", "device_id": "esphome_porch" },
+        ]);
+        ha.on.insert(TWIN.to_owned(), true);
+        ha.on.insert("automation.porch".to_owned(), true);
+        ha.on.insert("automation.off".to_owned(), false);
+        let acts = |name: &str, on: &[&str]| {
+            (
+                name.to_owned(),
+                on.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>(),
+            )
+        };
+        ha.acting = Some(BTreeMap::from([
+            (
+                TWIN.to_owned(),
+                acts("Lights at night", &["r-hall", "r-lamp"]),
+            ),
+            (
+                "automation.porch".to_owned(),
+                acts("Porch at dusk", &["r-porch"]),
+            ),
+            (
+                "automation.off".to_owned(),
+                acts("Switched off", &["r-lamp", "r-other"]),
+            ),
+        ]));
+    }
+    ha
+}
+
+/// Which flows the list warns about, each with the automations it names.
+async fn warned(page: &mut Page) -> BTreeMap<String, Value> {
+    let listed = page.ask("flows.list", json!({})).await.expect("a list");
+    listed["flows"]
+        .as_array()
+        .expect("flows")
+        .iter()
+        .filter(|flow| flow.get("also_controlled_by").is_some())
+        .map(|flow| {
+            (
+                flow["id"].as_str().expect("an id").to_owned(),
+                flow["also_controlled_by"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// Asks for the list until it warns about `expected`: what Home Assistant's automations act on is
+/// read beside the answers.
+async fn until_warned(page: &mut Page, expected: &[(&str, &[&str])]) {
+    let expected: BTreeMap<String, Value> = expected
+        .iter()
+        .map(|(id, names)| ((*id).to_owned(), json!(names)))
+        .collect();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let found = warned(page).await;
+        if found == expected {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{found:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The messages of the warnings on a flow, checked as the page does while it is drawn.
+async fn said(page: &mut Page, caller: Option<Caller>, flow: Value) -> Vec<String> {
+    let problems = page
+        .ask_as(caller, "flows.validate", json!({ "flow": flow }))
+        .await
+        .expect("checked");
+    problems
+        .as_array()
+        .expect("problems")
+        .iter()
+        .map(|problem| {
+            assert_eq!(problem["severity"], "warning", "{problem}");
+            assert_eq!(problem["node"], "off", "{problem}");
+            problem["message"].as_str().expect("a message").to_owned()
+        })
+        .collect()
+}
+
+/// Issue #224: a flow made in Irori that acts on a device one of Home Assistant's automations
+/// acts on is warned about, naming the automation.
+#[tokio::test]
+async fn a_flow_on_a_device_home_assistant_also_controls_is_warned_about() {
+    tokio::task::LocalSet::new().run_until(warns()).await;
+}
+
+async fn warns() {
+    let dir = tempfile::tempdir().expect("a dir");
+    let flows = dir.path().join("flows");
+    std::fs::create_dir_all(&flows).expect("mkdir");
+    for (id, entity) in [
+        ("lamp", "light.lamp"),
+        ("porch", "light.porch"),
+        // Started by a light an automation acts on, acting on one that none does.
+        ("other", "light.other"),
+    ] {
+        std::fs::write(
+            flows.join(format!("{id}.json")),
+            mine(id, entity).to_string(),
+        )
+        .expect("wrote");
+    }
+    // Brought over and off: Home Assistant runs it, so there is nothing to warn about.
+    std::fs::write(flows.join("hall_light.json"), flow(false).to_string()).expect("wrote");
+    let ha = acted_on();
+    let mut page = started(dir.path(), &ha).await;
+
+    until_warned(
+        &mut page,
+        &[
+            ("lamp", &["Lights at night"]),
+            // Through the copy Home Assistant has of a device Irori reaches itself.
+            ("porch", &["Porch at dusk"]),
+        ],
+    )
+    .await;
+
+    // On the step that acts, naming the automation and what it controls.
+    assert_eq!(
+        said(&mut page, None, mine("new", "light.lamp")).await,
+        [
+            "The Home Assistant automation “Lights at night” also controls `light.lamp`. Irori and \
+          Home Assistant can send it conflicting commands."
+        ]
+    );
+    assert_eq!(
+        said(&mut page, None, mine("new", "light.lamp_ring")).await,
+        [
+            "The Home Assistant automation “Lights at night” also controls `light.lamp`, on the \
+          same device as `light.lamp_ring`. Their commands can conflict if both control the same \
+          part of the device."
+        ]
+    );
+    assert_eq!(
+        said(&mut page, None, mine("new", "light.porch")).await,
+        [
+            "The Home Assistant automation “Porch at dusk” also controls the device of \
+          `light.porch`. Their commands can conflict if both control the same part of the device."
+        ]
+    );
+    assert!(
+        said(&mut page, None, mine("new", "light.other"))
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        said(&mut page, None, mine("new", "light.plug")).await,
+        [
+            "The Home Assistant automation “Porch at dusk” also controls the device of \
+          `light.plug`. Their commands can conflict if both control the same part of the device."
+        ]
+    );
+    assert_eq!(
+        said(&mut page, None, mine("new", "light.evening")).await,
+        [
+            "The Home Assistant automation “Porch at dusk” also controls a device in \
+          `light.evening`. Irori and Home Assistant can send it conflicting commands."
+        ]
+    );
+    // A regular user is not told what the rest of the home has.
+    let ana = Caller {
+        user: Some("ana".parse().expect("a user")),
+        owner: false,
+    };
+    assert!(
+        said(&mut page, Some(ana.clone()), mine("anas", "light.lamp"))
+            .await
+            .is_empty()
+    );
+    // Nor in the list, on a flow of their own that the owner is warned about.
+    page.ask_as(
+        Some(ana.clone()),
+        "flows.save",
+        json!({ "flow": mine("anas", "light.lamp") }),
+    )
+    .await
+    .expect("saved");
+    let theirs = page
+        .ask_as(Some(ana), "flows.list", json!({}))
+        .await
+        .expect("a list");
+    let theirs = theirs["flows"]
+        .as_array()
+        .expect("flows")
+        .iter()
+        .find(|flow| flow["id"] == "anas")
+        .expect("the flow");
+    assert!(theirs.get("also_controlled_by").is_none(), "{theirs}");
+    assert_eq!(
+        warned(&mut page).await.get("anas"),
+        Some(&json!(["Lights at night"]))
+    );
+    page.ask("flows.delete", json!({ "id": "anas" }))
+        .await
+        .expect("deleted");
+
+    // Only warned about: the flow can be turned on, and nothing in Home Assistant is switched.
+    page.ask("flows.enable", json!({ "id": "lamp", "enabled": true }))
+        .await
+        .expect("turned on");
+    let detail = page
+        .ask("flows.get", json!({ "id": "lamp" }))
+        .await
+        .expect("the flow");
+    assert_eq!(detail["state"], "armed", "{detail}");
+    assert_eq!(detail["problems"].as_array().map(Vec::len), Some(1));
+    assert!(ha.lock().expect("ha").on[TWIN]);
+    assert!(ha.lock().expect("ha").asked.is_empty());
+
+    // Asked for once, not at every question.
+    assert_eq!(ha.lock().expect("ha").acting_asked, 1);
+
+    // Irori runs that automation's flow now, and switched it off there: no warning, nor on the
+    // flow brought over from it.
+    page.ask(
+        "flows.enable",
+        json!({ "id": "hall_light", "enabled": true, "hand_over": true }),
+    )
+    .await
+    .expect("turned on");
+    assert_eq!(
+        warned(&mut page).await.into_keys().collect::<Vec<_>>(),
+        ["porch"]
+    );
+    // Given back: Home Assistant runs it again. It says nothing of the other one this time, and
+    // what was known of that one stays.
+    ha.lock().expect("ha").unread = vec!["automation.porch".to_owned()];
+    page.ask(
+        "flows.enable",
+        json!({ "id": "hall_light", "enabled": false }),
+    )
+    .await
+    .expect("turned off");
+    until_warned(
+        &mut page,
+        &[
+            ("lamp", &["Lights at night"]),
+            ("porch", &["Porch at dusk"]),
+        ],
+    )
+    .await;
+}
+
+/// A home without the Home Assistant extension is not asked the question, and one whose
+/// extension is older than it is answered as before.
+#[tokio::test]
+async fn without_an_answer_nothing_is_warned_about() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for absent in [true, false] {
+                let dir = tempfile::tempdir().expect("a dir");
+                std::fs::create_dir_all(dir.path().join("flows")).expect("mkdir");
+                std::fs::write(
+                    dir.path().join("flows/lamp.json"),
+                    mine("lamp", "light.lamp").to_string(),
+                )
+                .expect("wrote");
+                let ha = acted_on();
+                {
+                    let mut ha = ha.lock().expect("ha");
+                    ha.absent = absent;
+                    ha.acting = None;
+                }
+                let mut page = started(dir.path(), &ha).await;
+                for _ in 0..5 {
+                    assert!(warned(&mut page).await.is_empty());
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                assert_eq!(
+                    ha.lock().expect("ha").acting_asked,
+                    usize::from(!absent),
+                    "asked once at most, and never without the extension"
+                );
+            }
+        })
+        .await;
 }

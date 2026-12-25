@@ -2,8 +2,9 @@
 //! holidays. Home Assistant's `calendar`.
 //!
 //! Its value is whether an event is on now. It also says the event that is on, or the next one,
-//! in the home's own time: a day, and a time of day unless it lasts all day. Reading a calendar's
-//! other events, and adding to it, are not here yet.
+//! in the home's own time: a day, and a time of day unless it lasts all day. While an event is
+//! on, a calendar that knows says which one comes next. Reading a calendar's other events, and
+//! adding to it, are not here yet.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,10 @@ pub struct CalendarState {
     /// The event that is on, or the next one. Absent when it has none coming.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<CalendarEvent>,
+    /// While an event is on, the next one to start. Absent when none is on (then `event` is the
+    /// next one), when there is none, and when the calendar doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Box<CalendarEvent>>,
 }
 
 /// One event, in the home's own time.
@@ -61,14 +66,9 @@ impl CalendarEvent {
     pub fn all_day(&self) -> bool {
         self.start_time.is_none()
     }
-}
 
-impl CalendarState {
-    /// Deserialization runs this; call it yourself when building one in code.
-    pub fn validate(&self) -> Result<(), InvariantError> {
-        let Some(event) = &self.event else {
-            return Ok(());
-        };
+    fn validate(&self) -> Result<(), InvariantError> {
+        let event = self;
         if event.summary.chars().count() > SUMMARY_MOST {
             return Err(InvariantError(format!(
                 "an event's summary is at most {SUMMARY_MOST} characters"
@@ -93,21 +93,74 @@ impl CalendarState {
     }
 }
 
+impl CalendarState {
+    /// Deserialization runs this; call it yourself when building one in code.
+    pub fn validate(&self) -> Result<(), InvariantError> {
+        if self.next.is_some() && !(self.on && self.event.is_some()) {
+            return Err(InvariantError(
+                "a calendar has a `next` event only while `event` is on".into(),
+            ));
+        }
+        for event in [self.event.as_ref(), self.next.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            event.validate()?;
+        }
+        Ok(())
+    }
+
+    /// The next event to start, whether or not one is on now.
+    pub fn upcoming(&self) -> Option<&CalendarEvent> {
+        if self.on {
+            self.next.as_deref()
+        } else {
+            self.event.as_ref()
+        }
+    }
+}
+
+/// `2026-11-20 09:00`, or `2026-11-20` for an event that lasts all day.
+fn moment(day: CivilDate, time: Option<ClockTime>) -> Typed {
+    Typed::Text(match time {
+        Some(time) => format!("{day} {}", &time.to_string()[..5]),
+        None => day.to_string(),
+    })
+}
+
 pub(crate) fn primary(state: &CalendarState) -> Typed {
     Typed::Bool(state.on)
 }
 
-/// The event's summary, for rules: `text('calendar.bins', 'event') == 'Recycling'`.
+/// What rules read by name. `event`, `start`, `end` and `location` are of the event on now, or
+/// the next one; `next_event` and `next_start` are always of the next one to start:
+/// `text('calendar.bins', 'event') == 'Recycling'`.
 pub(crate) fn fields() -> Vec<Field> {
-    vec![Field::text("event")]
+    [
+        "event",
+        "start",
+        "end",
+        "location",
+        "next_event",
+        "next_start",
+    ]
+    .map(Field::text)
+    .into()
 }
 
 pub(crate) fn field(state: &CalendarState, name: &str) -> Option<Typed> {
+    let event = state.event.as_ref();
     match name {
-        "event" => state
-            .event
-            .as_ref()
+        "event" => event.map(|event| Typed::Text(event.summary.clone())),
+        "start" => event.map(|event| moment(event.start, event.start_time)),
+        "end" => event.map(|event| moment(event.end, event.end_time)),
+        "location" => event.and_then(|event| event.location.clone().map(Typed::Text)),
+        "next_event" => state
+            .upcoming()
             .map(|event| Typed::Text(event.summary.clone())),
+        "next_start" => state
+            .upcoming()
+            .map(|event| moment(event.start, event.start_time)),
         _ => None,
     }
 }
@@ -123,6 +176,9 @@ pub(crate) fn with_primary(
     Some(CalendarState {
         on: *on,
         event: previous.and_then(|previous| previous.event.clone()),
+        next: previous
+            .filter(|_| *on)
+            .and_then(|previous| previous.next.clone()),
     })
 }
 
@@ -147,6 +203,7 @@ mod tests {
         let state = CalendarState {
             on: false,
             event: Some(bins()),
+            next: None,
         };
         assert!(state.validate().is_ok());
         assert!(bins().all_day());
@@ -164,10 +221,44 @@ mod tests {
         let state = |event| CalendarState {
             on: true,
             event: Some(event),
+            next: None,
         };
         assert!(state(backwards).validate().is_err());
         let mut half = bins();
         half.start_time = ClockTime::new(9, 0, 0);
         assert!(state(half).validate().is_err());
+    }
+
+    #[test]
+    fn the_next_event_is_there_to_read_while_another_is_on() {
+        let dentist = CalendarEvent {
+            summary: "Dentist".into(),
+            start_time: ClockTime::new(9, 0, 0),
+            end_time: ClockTime::new(9, 30, 0),
+            ..bins()
+        };
+        let text = |text: &str| Some(Typed::Text(text.into()));
+        let mut state = CalendarState {
+            on: true,
+            event: Some(bins()),
+            next: Some(Box::new(dentist)),
+        };
+        assert!(state.validate().is_ok());
+        assert_eq!(field(&state, "start"), text("2026-11-20"));
+        assert_eq!(field(&state, "end"), text("2026-11-21"));
+        assert_eq!(field(&state, "location"), None);
+        assert_eq!(field(&state, "next_event"), text("Dentist"));
+        assert_eq!(field(&state, "next_start"), text("2026-11-20 09:00"));
+
+        // Nothing on: the event it says is the next one.
+        state.on = false;
+        assert!(state.validate().is_err());
+        state.next = None;
+        assert!(state.validate().is_ok());
+        assert_eq!(field(&state, "next_event"), text("Recycling"));
+
+        // One that doesn't say what comes next.
+        state.on = true;
+        assert_eq!(field(&state, "next_event"), None);
     }
 }

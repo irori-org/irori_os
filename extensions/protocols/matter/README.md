@@ -41,9 +41,16 @@ many homes. [Why not `rs-matter`](#why-wrap-a-server-instead-of-rs-matter) is be
     diagnostics, as in Home Assistant.
   - Each device's make, model, firmware and hardware versions, and serial number.
   - Occupancy, door contact, water leak, freeze and rain: binary sensors.
+  - Buttons on remotes and wall switches (the Switch cluster): an `event` entity each, which
+    reports every press as it happens, so a flow can start from it. What a button reports
+    follows what it says it can do, in Home Assistant's words: `initial_press` and
+    `short_release`; `long_press` and `long_release`; `multi_press_1`, `multi_press_2`… for one
+    that counts presses in a row (said once, by the count, not press by press); or
+    `switch_latched` for a latching switch. A press isn't kept as a state to read back: the
+    server sends it once, as an event.
   - A bridge's devices (a Hue bridge, an IKEA hub) as devices of their own, reached through the
     bridge.
-- **Lists what it doesn't read yet** on the device: buttons, valves and smoke alarms appear
+- **Lists what it doesn't read yet** on the device: valves and smoke alarms appear
   under "not supported yet" rather than vanishing.
 - **Says who asked.** The state a command causes is reported as that command's result, so an
   automation's run and the activity log show what it changed.
@@ -62,12 +69,12 @@ many homes. [Why not `rs-matter`](#why-wrap-a-server-instead-of-rs-matter) is be
 code is the 11 digits (dashes and spaces are fine) or the text of a QR code (`MT:…`). A typo is
 caught at once: the last digit is a check digit.
 
-- **It's set up in another app** (the common case). Share it from there, which gives a fresh
+- **It is set up in another app** (the common case). Share it from there, which gives a fresh
   code good for about 15 minutes. It stays in that app too:
   - Google Home: the device → Settings → Linked Matter apps & services → Link apps & services.
   - Apple Home: the device → Settings → Turn On Pairing Mode.
   - Home Assistant: the device → Share device.
-- **It's new, or reset**: the code printed on it or its box. The form also shows Bluetooth, the
+- **It is new, or reset**: the code printed on it or its box. The form also shows Bluetooth, the
   Wi-Fi network and the Thread network, the same settings as behind the gear icon, so they can be
   set right there. Each is a section that folds away once it's set:
   - A wired device, or one already on the network, needs neither.
@@ -205,7 +212,7 @@ and what it is: `…-1-light`, `…-1-temperature`.
 
 ## What it doesn't do yet
 
-- Buttons (their presses are events), valves and smoke alarms: listed, not read.
+- Valves and smoke alarms: listed, not read.
 - Thermostat presets and fan modes beyond the fan's own, a thermostat's humidity, lock users and
   PIN management, and schedules.
 - Running a Thread border router. Thread devices need one already in the home.

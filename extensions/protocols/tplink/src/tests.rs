@@ -100,6 +100,8 @@ async fn world_with(settings: Settings, budget: Duration) -> World {
                 host::Op::SetUnmodeled(_)
                 | host::Op::SuggestLayout(_)
                 | host::Op::SetActionOpen(_, _)
+                | host::Op::Ask(..)
+                | host::Op::Place(..)
                 | host::Op::SetAvailableActions(_)
                 | host::Op::SetNetworks(_) => {}
                 host::Op::Load(_, reply) => {
@@ -610,7 +612,7 @@ async fn a_plug_that_cant_be_reached_is_an_error_and_nothing_is_reported() {
     let error = reply.expect_err("unreachable");
     assert_eq!(error.code, ServiceErrorCode::Unavailable);
     assert!(
-        error.message.contains("can't be reached"),
+        error.message.contains("cannot be reached"),
         "{}",
         error.message
     );
@@ -737,7 +739,7 @@ async fn a_refused_account_is_shown_and_not_retried_at_once() {
     world
         .until("the refusal", |log| {
             log.waiting.last().is_some_and(|waiting| {
-                waiting.len() == 1 && waiting[0].reason.contains("doesn't accept")
+                waiting.len() == 1 && waiting[0].reason.contains("does not accept")
             })
         })
         .await;

@@ -6,6 +6,8 @@ mod audit;
 mod backup;
 mod banner;
 mod build_info;
+#[cfg(feature = "assist")]
+mod claude;
 mod cli;
 mod config;
 mod db;
@@ -241,6 +243,7 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
                 None
             };
             server::serve_cookies_over_tls(tls);
+            server::allow_terminal(store.irori().server.terminal.unwrap_or_default());
             banner::print(address, tls);
             if !address.ip().is_loopback() {
                 tracing::warn!(
@@ -292,6 +295,7 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
             let installed = packages::packages_dir(&data);
             core.trust_with_people_if(move |id| packages::is_official_install(&installed, id));
             core.use_config_dir(config.clone());
+            core.use_local_url(cli_origin(address, tls));
             // Before the extensions, so a device that arrives in the first second already has
             // the name and the room its owner gave it, rather than appearing under its old name
             // and moving a moment later.
@@ -320,6 +324,13 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
                 irori_protocol::builtin::<system_device::IroriDevice>()
                     .map_err(anyhow::Error::msg)?,
             ];
+            // The home as it was when Irori last ran, before any extension can describe it
+            // again: a device whose extension is slow to start, or that is offline, is listed
+            // and named in flows straight away, unavailable with its last value (issue #92).
+            // After the settings, so a device a person removed meanwhile stays out.
+            core.restore_home(builtins.iter().filter_map(|builtin| {
+                irori_types::ProtocolId::try_from(builtin.manifest.extension.id.as_str()).ok()
+            }));
             let host = ExtensionHost::start_with_packages(
                 &core,
                 builtins,
@@ -337,7 +348,7 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
             // and one guessing can't make another wait.
             let state = server::AppState::new(
                 db,
-                core,
+                core.clone(),
                 settings,
                 host.clone(),
                 history,
@@ -347,23 +358,30 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
                 restarting.clone(),
             );
             state.setup_code_at_start(new_home).await;
+            let stopping = state.stopping();
+            let told_to_stop = async move {
+                shutdown_signal(restart).await;
+                stopping.store(true, Ordering::SeqCst);
+            };
             let app =
                 server::router(state).into_make_service_with_connect_info::<tls::ClientAddr>();
             let served = match tls_config {
                 Some(config) => {
                     axum::serve(tls::TlsListener::new(listener, config)?, app)
-                        .with_graceful_shutdown(shutdown_signal(restart))
+                        .with_graceful_shutdown(told_to_stop)
                         .await
                 }
                 None => {
                     axum::serve(listener, app)
-                        .with_graceful_shutdown(shutdown_signal(restart))
+                        .with_graceful_shutdown(told_to_stop)
                         .await
                 }
             }
             .context("server error");
             // Give every extension its chance to stop cleanly, even if the server failed.
             host.shutdown().await;
+            // What the home keeps of itself waits a moment to be written; write it now.
+            core.flush_known();
             if restarting.load(Ordering::SeqCst) {
                 // Never returns: the current image is replaced by a fresh `irori serve`. Only a
                 // failed exec comes back here. `exec` does not drop `cli_url`, so the file stays
@@ -388,7 +406,7 @@ impl Drop for CliUrlGuard {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                tracing::warn!(path = %self.path.display(), %error, "couldn't remove cli.url")
+                tracing::warn!(path = %self.path.display(), %error, "could not remove cli.url")
             }
         }
     }
@@ -410,7 +428,7 @@ fn write_cli_url(data: &std::path::Path, address: SocketAddr, tls: bool) {
     let path = data.join("cli.url");
     let body = format!("{}\n", cli_origin(address, tls));
     if let Err(error) = std::fs::write(&path, body) {
-        tracing::warn!(path = %path.display(), %error, "couldn't write cli.url");
+        tracing::warn!(path = %path.display(), %error, "could not write cli.url");
     }
 }
 
@@ -576,7 +594,7 @@ async fn shutdown_signal(restart: Arc<Notify>) {
 #[cfg(unix)]
 fn restart_process(bind: SocketAddr, carry_bind: bool) -> anyhow::Result<()> {
     use std::os::unix::process::CommandExt;
-    let current = self_update::exe().context("can't find what to restart")?;
+    let current = self_update::exe().context("cannot find what to restart")?;
     let mut command = std::process::Command::new(current);
     command.args(restart_args());
     if carry_bind {
@@ -692,6 +710,7 @@ mod tests {
             data: Some(PathBuf::from("state")),
             allow_unauthenticated_lan: Some(true),
             tls: Some(true),
+            terminal: None,
             log_level: Some(irori_config::LogLevel::Debug),
         };
         let config = std::path::Path::new("/etc/irori");

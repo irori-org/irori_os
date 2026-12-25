@@ -279,7 +279,7 @@ fn state_holds(
     let reads = vec![read.clone()];
     let Some(state) = snapshot.states.get(entity) else {
         return Outcome {
-            result: Err(format!("{entity} isn't in the home")),
+            result: Err(format!("{entity} is not in the home")),
             reads,
         };
     };
@@ -339,7 +339,7 @@ fn to_json(value: Value, source: &str) -> Result<serde_json::Value, String> {
         Value::Float(f) if f.fract() == 0.0 && f.abs() < 9e15 => serde_json::json!(f as i64),
         Value::Float(f) => serde_json::Number::from_f64(f)
             .map(serde_json::Value::Number)
-            .ok_or_else(|| format!("`{source}` isn't a finite number"))?,
+            .ok_or_else(|| format!("`{source}` is not a finite number"))?,
         Value::String(s) => serde_json::Value::String(s.as_ref().clone()),
         Value::Null => serde_json::Value::Null,
         other => return Err(format!("`{source}` gave {other:?}, not a plain value")),
@@ -407,7 +407,7 @@ fn read_field(
 ) -> Result<Value, String> {
     match state.field(field) {
         None => Err(format!(
-            "{function}({id:?}, {field:?}): the entity hasn't said its {field}"
+            "{function}({id:?}, {field:?}): the entity has not said its {field}"
         )),
         Some(value) if value.shape() != shape => Err(format!(
             "{function}({id:?}, {field:?}): {field} is {}",
@@ -524,7 +524,7 @@ fn bind(context: &mut Context, snapshot: &Snapshot, reads: &Reads, place: Option
         State::Light(light) => light
             .brightness
             .map(|b| Value::Float(f64::from(b)))
-            .ok_or_else(|| format!("brightness({id:?}): the light hasn't said its brightness")),
+            .ok_or_else(|| format!("brightness({id:?}): the light has not said its brightness")),
         _ => Err(format!("brightness({id:?}): entity is not a light")),
     });
     context.add_function(
@@ -590,7 +590,7 @@ fn bind(context: &mut Context, snapshot: &Snapshot, reads: &Reads, place: Option
             crate::expr::VAR_FN,
             move |ftx: &FunctionContext, name: Arc<String>| match vars.get(name.as_str()) {
                 Some(value) => Ok(from_json(value)),
-                None => fail(ftx, format!("var({name:?}) hasn't been set on this path")),
+                None => fail(ftx, format!("var({name:?}) has not been set on this path")),
             },
         );
     }
@@ -744,7 +744,7 @@ mod tests {
             outcome
                 .result
                 .unwrap_err()
-                .contains("hasn't said its position")
+                .contains("has not said its position")
         );
 
         let condition: Condition = serde_json::from_value(serde_json::json!({
@@ -768,7 +768,12 @@ mod tests {
         .unwrap();
         let calendar: State = serde_json::from_value(serde_json::json!({
             "kind": "calendar", "on": true,
-            "event": { "summary": "Bins out", "start": "2026-11-19", "end": "2026-11-20" }
+            "event": { "summary": "Bins out", "start": "2026-11-19", "end": "2026-11-20" },
+            "next": {
+                "summary": "Dentist",
+                "start": "2026-11-20", "start_time": "09:00:00",
+                "end": "2026-11-20", "end_time": "09:30:00"
+            }
         }))
         .unwrap();
         let todo: State =
@@ -788,6 +793,12 @@ mod tests {
             ("num('weather.home', 'temperature') < 10", true),
             ("on('calendar.home')", true),
             ("text('calendar.home', 'event') == 'Bins out'", true),
+            ("text('calendar.home', 'start') == '2026-11-19'", true),
+            ("text('calendar.home', 'next_event') == 'Dentist'", true),
+            (
+                "text('calendar.home', 'next_start') == '2026-11-20 09:00'",
+                true,
+            ),
             ("num('todo.shopping') > 2", true),
         ] {
             assert_eq!(eval.boolean(source, &home).result, Ok(expected), "{source}");

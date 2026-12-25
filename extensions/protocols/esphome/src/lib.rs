@@ -10,6 +10,9 @@
 //! (`docs/specs/protocols.md` §6.6), where the UI offers to take the key, and a new key
 //! restarts the protocol.
 
+mod bluetooth;
+#[cfg(test)]
+mod demo;
 #[cfg(test)]
 mod fake_device;
 mod map;
@@ -26,7 +29,7 @@ use irori_protocol::types::{
     SensorValue, State, UniqueId, Unmodeled, Waiting,
 };
 use irori_protocol::{
-    AvailabilityTarget, Health, IncomingCall, Protocol, ProtocolContext, ProtocolError,
+    AvailabilityTarget, Health, Incoming, IncomingCall, Protocol, ProtocolContext, ProtocolError,
     ServiceError,
 };
 
@@ -114,6 +117,9 @@ struct Devices {
     /// Devices that need a key before they can be used, by MAC. Not retried in this run: the
     /// settings can't change without the protocol being restarted.
     waiting: BTreeMap<Mac, Waiting>,
+    /// The Bluetooth proxies the owner named, and what they hear.
+    wanted: bluetooth::Wanted,
+    ears: bluetooth::Ears,
 }
 
 /// What a device says about itself on the network, before anyone connects to it.
@@ -153,7 +159,16 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
     let (events_tx, mut events) = mpsc::channel(EVENT_QUEUE);
     let (discovered, listener) = discovery()?;
     let mut discovered = discovered;
-    let mut devices = Devices::default();
+    let mut devices = Devices {
+        wanted: bluetooth::Wanted::new(&settings.bluetooth_proxies),
+        ..Devices::default()
+    };
+    if !devices.wanted.is_empty() {
+        tracing::info!(
+            proxies = settings.bluetooth_proxies.len(),
+            "Bluetooth proxies named"
+        );
+    }
     if !settings.keys.is_empty() {
         tracing::info!(keys = settings.keys.len(), "encryption keys configured");
     }
@@ -166,10 +181,20 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
 
     let outcome = loop {
         tokio::select! {
-            call = ctx.next_call() => {
-                let Some(incoming) = call else { break Ok(()) };
-                route(incoming, &devices.nodes).await;
-            }
+            incoming = ctx.next() => match incoming {
+                None => break Ok(()),
+                Some(Incoming::Call(incoming)) => route(incoming, &devices.nodes).await,
+                // Another extension asking what the Bluetooth proxies heard (§5.7).
+                Some(Incoming::Ask(ask)) => {
+                    let answer = if ask.method == bluetooth::ADVERTS {
+                        devices.ears.answer(&ask.params, std::time::Instant::now())
+                    } else {
+                        Err(format!("ESPHome does not support `{}`", ask.method))
+                    };
+                    ask.reply(answer);
+                }
+                Some(other) => refuse(other),
+            },
             found = discovered.recv() => {
                 match found {
                     Some(Ok(announced)) => {
@@ -231,6 +256,24 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
     outcome
 }
 
+/// Answers what this protocol doesn't do. The core sends none of these to it: it has no
+/// actions, pictures, video or talk, and doesn't unpair or tidy up.
+fn refuse(incoming: Incoming) {
+    const NO: &str = "Not supported by ESPHome";
+    match incoming {
+        Incoming::Call(call) => call.reply(Err(ServiceError::unavailable(NO))),
+        Incoming::Action(action) => action.reply(Err(NO.into())),
+        Incoming::Unpair(unpair) => unpair.reply(Err(NO.into())),
+        Incoming::Picture(picture) => picture.reply(Err(NO.into())),
+        Incoming::Page(page) => page.answer(Err(NO.into())),
+        Incoming::Live(live) => live.feed.end(Some(NO.into())),
+        Incoming::Talk(talk) => talk.line.end(Some(NO.into())),
+        Incoming::Ask(ask) => ask.reply(Err(NO.into())),
+        Incoming::History(history) => history.reply(Err(NO.into())),
+        Incoming::Removing(removing) => removing.reply(Ok(())),
+    }
+}
+
 /// Starts talking to a device that announced itself — unless it needs a key it doesn't have, in
 /// which case it's listed as waiting instead.
 fn arrive(
@@ -256,12 +299,12 @@ fn arrive(
     if announced.encrypted {
         let Some(mac) = &announced.mac else {
             tracing::warn!(%address, name = %announced.name,
-                "skipping: it wants an encrypted connection but didn't announce its MAC address, so there's nothing to attach a key to");
+                "skipping: it wants an encrypted connection but did not announce its MAC address, so there is nothing to attach a key to");
             return;
         };
         let why = match settings.keys.get(mac).map(|given| &given.0) {
             Some(Ok(key)) => return connect(address, Some(key.clone()), devices, events),
-            Some(Err(bad)) => format!("the key it was given can't be used: {bad}"),
+            Some(Err(bad)) => format!("the key it was given cannot be used: {bad}"),
             None => "it wants an encryption key".to_owned(),
         };
         tracing::info!(%address, device = %mac, name = %announced.name, %why,
@@ -288,7 +331,13 @@ fn connect(
         address,
     };
     let (commands, commands_rx) = mpsc::channel(COMMAND_QUEUE);
-    let handle = tokio::spawn(node::run(connection, key, events.clone(), commands_rx));
+    let handle = tokio::spawn(node::run(
+        connection,
+        key,
+        devices.wanted.clone(),
+        events.clone(),
+        commands_rx,
+    ));
     devices.tasks.insert(
         address,
         Task {
@@ -313,7 +362,7 @@ async fn stop(tasks: Vec<tokio::task::JoinHandle<()>>) {
         }
     };
     if tokio::time::timeout(STOP_GRACE, finish).await.is_err() {
-        tracing::debug!("some device connections didn't stop in time; dropping them");
+        tracing::debug!("some device connections did not stop in time; dropping them");
         for abort in aborts {
             abort.abort();
         }
@@ -327,7 +376,7 @@ async fn route(incoming: IncomingCall, nodes: &BTreeMap<UniqueId, Node>) {
         .find(|(_, node)| node.entities.contains(&incoming.call.unique_id));
     let Some((device, node)) = owner else {
         let why = format!(
-            "`{}` belongs to a device Irori isn't connected to right now",
+            "`{}` belongs to a device Irori is not connected to right now",
             incoming.call.unique_id
         );
         incoming.reply(Err(ServiceError::unavailable(why)));
@@ -337,7 +386,7 @@ async fn route(incoming: IncomingCall, nodes: &BTreeMap<UniqueId, Node>) {
     // seconds before the core gives up, and a light that switches itself on when a device
     // reconnects half an hour later is worse than one that didn't switch at all.
     if !node.online {
-        let why = format!("`{device}` isn't connected right now");
+        let why = format!("`{device}` is not connected right now");
         incoming.reply(Err(ServiceError::unavailable(why)));
         return;
     }
@@ -425,7 +474,7 @@ async fn apply(
                     .filter(|id| !described.contains(id))
                 {
                     if let Err(e) = ctx.remove_entity(gone.clone()).await {
-                        tracing::warn!(entity = %gone, error = %e, "couldn't remove an entity");
+                        tracing::warn!(entity = %gone, error = %e, "could not remove an entity");
                     }
                 }
                 // The same device answering from a new address: the old connection is stopped,
@@ -545,6 +594,7 @@ async fn apply(
             }
             tracing::info!(%device, %why, "lost an ESPHome device");
             node.online = false;
+            devices.ears.gone(&device);
             // Its entities stay, showing their last value, marked unavailable.
             ctx.set_availability(
                 AvailabilityTarget::Device(device),
@@ -570,8 +620,32 @@ async fn apply(
                     }
                 }
                 None => tracing::warn!(%address, %why,
-                    "an ESPHome device is locked, and didn't announce a MAC address to attach a \
+                    "an ESPHome device is locked, and did not announce a MAC address to attach a \
                      key to"),
+            }
+        }
+        node::Event::Proxy {
+            connection,
+            device,
+            proxy,
+        } => {
+            if current(devices, connection) {
+                devices.ears.proxy(device, proxy);
+            }
+        }
+        node::Event::Adverts {
+            connection,
+            device,
+            adverts,
+        } => {
+            if !current(devices, connection) {
+                return Ok(());
+            }
+            let now = std::time::Instant::now();
+            for advert in adverts {
+                devices
+                    .ears
+                    .hear(&device, advert.address, advert.rssi, &advert.data, now);
             }
         }
         node::Event::Unreachable { connection, why } => {
@@ -585,7 +659,7 @@ async fn apply(
             // One entry per address, whatever the number of attempts, so the count is of
             // devices rather than tries.
             if devices.unreachable.insert(address, why.clone()).is_none() {
-                tracing::warn!(%address, %why, "can't reach an ESPHome device");
+                tracing::warn!(%address, %why, "cannot reach an ESPHome device");
             }
         }
     }
@@ -603,6 +677,7 @@ fn members(devices: &Devices) -> Vec<network::Member> {
             model: node.model.clone(),
             online: node.online,
             rssi: node.rssi.filter(|_| node.online),
+            proxy: devices.ears.host(device),
         })
         .collect()
 }
@@ -652,7 +727,7 @@ type Discovered = mpsc::Receiver<Result<Announced, String>>;
 fn discovery() -> Result<(Discovered, tokio::task::JoinHandle<()>), ProtocolError> {
     let found = esphome_client::discovery::Client::default()
         .discover()
-        .map_err(|e| ProtocolError::new(format!("can't listen for ESPHome devices: {e}")))?;
+        .map_err(|e| ProtocolError::new(format!("cannot listen for ESPHome devices: {e}")))?;
     let (tx, rx) = mpsc::channel(EVENT_QUEUE);
     let listener = tokio::spawn(async move {
         let mut found = found;
@@ -813,7 +888,7 @@ mod tests {
         );
         let waiting = devices.waiting.values().next().expect("waiting");
         assert!(
-            waiting.reason.contains("can't be used"),
+            waiting.reason.contains("cannot be used"),
             "{}",
             waiting.reason
         );
@@ -853,7 +928,7 @@ mod tests {
         apply(
             node::Event::Locked {
                 connection,
-                why: "the encryption key doesn't match the one on the device".to_owned(),
+                why: "the encryption key does not match the one on the device".to_owned(),
             },
             &ctx,
             &mut devices,
@@ -865,7 +940,7 @@ mod tests {
         let waiting = devices.waiting.values().next().expect("waiting");
         assert_eq!(waiting.name.as_str(), "Garage door");
         assert!(
-            waiting.reason.contains("doesn't match"),
+            waiting.reason.contains("does not match"),
             "{}",
             waiting.reason
         );
@@ -896,6 +971,8 @@ mod tests {
                     | irori_protocol::host::Op::SuggestLayout(_)
                     | irori_protocol::host::Op::SetNetworks(_)
                     | irori_protocol::host::Op::SetActionOpen(_, _)
+                    | irori_protocol::host::Op::Ask(..)
+                    | irori_protocol::host::Op::Place(..)
                     | irori_protocol::host::Op::SetAvailableActions(_) => {}
                     irori_protocol::host::Op::Load(_, reply) => {
                         let _ = reply.send(Ok(None));
@@ -1026,6 +1103,8 @@ mod tests {
                     | irori_protocol::host::Op::SuggestLayout(_)
                     | irori_protocol::host::Op::SetNetworks(_)
                     | irori_protocol::host::Op::SetActionOpen(_, _)
+                    | irori_protocol::host::Op::Ask(..)
+                    | irori_protocol::host::Op::Place(..)
                     | irori_protocol::host::Op::SetAvailableActions(_) => {}
                     irori_protocol::host::Op::Load(_, reply) => {
                         let _ = reply.send(Ok(None));
@@ -1088,7 +1167,7 @@ mod tests {
         assert!(devices.nodes[&second].online, "the new one is connected");
         assert!(
             !devices.nodes[&first].online,
-            "the old one is no longer reachable at an address that isn't its own"
+            "the old one is no longer reachable at an address that is not its own"
         );
 
         // And it won't take commands, which would otherwise reach the wrong device.
@@ -1145,6 +1224,8 @@ mod tests {
                     | irori_protocol::host::Op::SuggestLayout(_)
                     | irori_protocol::host::Op::SetNetworks(_)
                     | irori_protocol::host::Op::SetActionOpen(_, _)
+                    | irori_protocol::host::Op::Ask(..)
+                    | irori_protocol::host::Op::Place(..)
                     | irori_protocol::host::Op::SetAvailableActions(_) => {}
                     irori_protocol::host::Op::Load(_, reply) => {
                         let _ = reply.send(Ok(None));
@@ -1197,7 +1278,7 @@ mod tests {
             .expect("a stale arrival is ignored, not an error");
         assert!(
             devices.nodes.is_empty(),
-            "the replaced connection doesn't get to introduce anything"
+            "the replaced connection does not get to introduce anything"
         );
 
         apply(arrival(new), &ctx, &mut devices)

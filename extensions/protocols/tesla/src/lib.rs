@@ -332,6 +332,9 @@ impl World {
             Incoming::Live(live) => live.feed.end(Some("Tesla has no cameras here".into())),
             Incoming::Talk(talk) => talk.line.end(Some("Tesla has no cameras here".into())),
             Incoming::Ask(ask) => ask.reply(Err("Tesla answers no other extension".into())),
+            Incoming::History(history) => {
+                history.reply(Err("Tesla lends no history".into()));
+            }
             Incoming::Removing(removing) => removing.reply(Ok(())),
         }
     }

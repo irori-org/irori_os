@@ -104,9 +104,6 @@ pub(crate) fn control(
         }
         Capabilities::Weather(_) => weather::weather_reading(value),
         Capabilities::Calendar(_) => calendar::calendar_reading(value),
-        Capabilities::Todo(capabilities) => {
-            todo::todo_control(entity, *capabilities, value, offline, controls)
-        }
         // These three are drawn once and follow a state that changes (`kept`); here the
         // state is whatever it was when this was called.
         Capabilities::Cover(_)
@@ -115,7 +112,8 @@ pub(crate) fn control(
         | Capabilities::AlarmControlPanel(_)
         | Capabilities::Vacuum(_)
         | Capabilities::LawnMower(_)
-        | Capabilities::Timer(_) => kept(
+        | Capabilities::Timer(_)
+        | Capabilities::Todo(_) => kept(
             entity,
             Signal::stored(state.cloned()),
             Signal::stored(offline),
@@ -203,6 +201,13 @@ pub(crate) fn kept(
             controls,
         )),
         Capabilities::Timer(_) => Some(timer::timer_control(entity, value, offline, controls)),
+        Capabilities::Todo(capabilities) => Some(todo::todo_control(
+            entity,
+            *capabilities,
+            value,
+            offline,
+            controls,
+        )),
         Capabilities::LawnMower(capabilities) => Some(lawn_mower::mower_control(
             entity,
             *capabilities,
@@ -237,7 +242,6 @@ pub(crate) fn kept(
         | Capabilities::Remote(_)
         | Capabilities::Weather(_)
         | Capabilities::Calendar(_)
-        | Capabilities::Todo(_)
         | Capabilities::Light(_)
         | Capabilities::Switch(_)
         | Capabilities::Sensor(_)
@@ -318,7 +322,7 @@ pub(crate) fn knob(
     on: Option<bool>,
     offline: bool,
     controls: Controls,
-) -> impl IntoView {
+) -> impl IntoView + use<> {
     let entity_id = entity.id.clone();
     let busy = {
         let entity_id = entity_id.clone();

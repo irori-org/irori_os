@@ -19,6 +19,8 @@ pub mod settings;
 mod sign;
 
 #[cfg(test)]
+mod demo;
+#[cfg(test)]
 mod fake;
 #[cfg(test)]
 mod tests;
@@ -62,12 +64,18 @@ impl Protocol for SwitchBot {
             }
             None => None,
         };
-        let radio = settings.bluetooth.then(|| {
+        // This machine's radio, and the ESPHome Bluetooth proxies: either, both, or neither.
+        let radio = (settings.bluetooth || settings.bluetooth_proxies).then(|| {
             let (radio, heard) = mpsc::channel(256);
-            tokio::spawn(ble::keep_listening(
-                usize::from(settings.bluetooth_adapter),
-                radio,
-            ));
+            if settings.bluetooth {
+                tokio::spawn(ble::keep_listening(
+                    usize::from(settings.bluetooth_adapter),
+                    radio.clone(),
+                ));
+            }
+            if settings.bluetooth_proxies {
+                tokio::spawn(ble::proxies::keep_asking(ctx.asker(), radio));
+            }
             heard
         });
         drive(settings, ctx, cloud, radio, Timing::REAL).await
@@ -94,6 +102,8 @@ pub(crate) struct Timing {
     /// in range can broadcast an advert, so what keeps a home safe is checked where it can't be
     /// faked.
     pub confirm: Duration,
+    /// How often the quiet are forgotten and the network map is redrawn if it changed.
+    pub redraw: Duration,
     /// The time, in seconds since 1970. Tests fix it, so a test run near midnight UTC paces
     /// like one at noon.
     pub now: fn() -> u64,
@@ -108,6 +118,7 @@ impl Timing {
         refused: Duration::from_secs(3600),
         heard: Duration::from_secs(600),
         confirm: Duration::from_secs(600),
+        redraw: Duration::from_secs(10),
         now: unix_now,
     };
 }
@@ -190,6 +201,9 @@ struct Known {
     last_read: Option<Instant>,
     /// When it was last heard over Bluetooth (Unix seconds), to the hour.
     heard_at: Option<u64>,
+    /// When the advert whose reading was last taken in was sent. A proxy's answer can arrive
+    /// after a newer advert from this machine's radio; its older reading is then left out.
+    advert_at: Option<Instant>,
     /// What its last advert said about its bolt, door, contact and leak.
     advert_said: Reading,
     /// The cloud contradicted its adverts on those: they're left out, and the cloud polled as if
@@ -209,6 +223,7 @@ impl Known {
             available: true,
             last_read: None,
             heard_at: None,
+            advert_at: None,
             advert_said: Reading::default(),
             distrusted: false,
         }
@@ -227,7 +242,11 @@ enum Trouble {
     Unreachable(String),
 }
 
-/// The last Bluetooth advert from a device.
+/// What hears a device: this machine's radio (`None`), or an ESPHome Bluetooth proxy, by its id
+/// in ESPHome.
+type Via = Option<String>;
+
+/// The last Bluetooth advert from a device, through one radio.
 #[derive(Debug, Clone, Copy)]
 struct Ear {
     at: Instant,
@@ -292,8 +311,12 @@ struct World {
     /// every call; a crash loses at most a minute of counting.
     ledger_dirty: bool,
     radio: RadioState,
-    /// The devices heard over Bluetooth, and when last.
-    ears: BTreeMap<String, Ear>,
+    /// The devices heard over Bluetooth, and when last, by what heard them.
+    ears: BTreeMap<String, BTreeMap<Via, Ear>>,
+    /// The ESPHome Bluetooth proxies, as ESPHome last said.
+    proxies: Vec<ble::Proxy>,
+    /// Whether the settings let ESPHome Bluetooth proxies be used.
+    use_proxies: bool,
     /// Something on the map changed since it was last drawn.
     map_dirty: bool,
     /// Devices heard nearby that the account doesn't list, each logged once.
@@ -350,12 +373,14 @@ pub(crate) async fn drive(
         reported: None,
         readings_dirty: false,
         ledger_dirty: false,
-        radio: if radio.is_some() {
+        use_proxies: settings.bluetooth_proxies,
+        radio: if radio.is_some() && settings.bluetooth {
             RadioState::Listening
         } else {
             RadioState::Off
         },
         ears: BTreeMap::new(),
+        proxies: Vec::new(),
         map_dirty: false,
         strangers: std::collections::BTreeSet::new(),
         impostors: BTreeSet::new(),
@@ -371,7 +396,7 @@ pub(crate) async fn drive(
     let mut next_poll = Instant::now() + timing.min_gap;
     let mut save = tokio::time::interval(Duration::from_secs(60));
     save.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut redraw = tokio::time::interval(Duration::from_secs(10));
+    let mut redraw = tokio::time::interval(world.timing.redraw);
     redraw.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
@@ -430,7 +455,12 @@ pub(crate) async fn drive(
             },
             event = next_radio(&mut radio) => match event {
                 Some(ble::Radio::Listening) => world.listening(),
-                Some(ble::Radio::Advert(advert)) => world.hear(&advert).await,
+                Some(ble::Radio::Advert(advert)) => world.hear(&advert, None, Instant::now()).await,
+                Some(ble::Radio::Proxied { advert, proxy, age }) => {
+                    let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+                    world.hear(&advert, Some(proxy), at).await;
+                }
+                Some(ble::Radio::Proxies(proxies)) => world.proxies(proxies),
                 Some(ble::Radio::Failed(why)) => world.deaf(why),
                 None => radio = None,
             },
@@ -441,6 +471,31 @@ pub(crate) async fn drive(
     }
     world.save().await;
     Ok(())
+}
+
+/// Why no device can be reached, and what to do about it, with no account, no radio of this
+/// machine's and no proxy online. `known` is whether ESPHome has named proxies, all offline.
+fn no_source(radio: &RadioState, use_proxies: bool, known: bool) -> String {
+    if use_proxies && known {
+        const OFFLINE: &str = "The ESPHome Bluetooth proxies are offline. Check their power and Wi-Fi, and that the ESPHome extension is running.";
+        return match radio {
+            RadioState::Failed(why) => format!("Bluetooth is not working ({why}). {OFFLINE}"),
+            _ => OFFLINE.into(),
+        };
+    }
+    let proxies = if use_proxies {
+        "list a Bluetooth proxy in the ESPHome extension's settings (requires the ESPHome extension)"
+    } else {
+        "turn on \"Use ESPHome Bluetooth proxies\" and list a Bluetooth proxy in the ESPHome extension's settings (requires the ESPHome extension)"
+    };
+    match radio {
+        RadioState::Failed(why) => format!(
+            "Bluetooth is not working ({why}). To reach your devices another way, enter the SwitchBot token and secret key to use SwitchBot's cloud, or {proxies}."
+        ),
+        _ => format!(
+            "No device source is configured. Enter the SwitchBot token and secret key to use SwitchBot's cloud, enable Bluetooth, or {proxies}."
+        ),
+    }
 }
 
 impl World {
@@ -566,27 +621,39 @@ impl World {
             heard: self
                 .ears
                 .get(&known.listed.id)
-                .filter(|ear| ear.at.elapsed() < self.timing.heard)
-                .map(|ear| ear.rssi),
+                .into_iter()
+                .flatten()
+                .filter(|(_, ear)| ear.at.elapsed() < self.timing.heard)
+                .map(|(via, ear)| (via.as_deref(), ear.rssi))
+                .collect(),
         });
-        let map = network::draw(devices, self.cloud.is_some());
+        let map = network::draw(devices, self.cloud.is_some(), &self.proxies);
         self.ctx.set_networks(vec![map]).await;
         self.map_dirty = false;
     }
 
     fn heard_lately(&self, id: &str) -> bool {
-        self.ears
-            .get(id)
-            .is_some_and(|ear| ear.at.elapsed() < self.timing.heard)
+        self.ears.get(id).is_some_and(|ears| {
+            ears.values()
+                .any(|ear| ear.at.elapsed() < self.timing.heard)
+        })
     }
 
-    /// Every ten seconds: forgets devices quiet for too long (one only Bluetooth knows goes
+    /// Every `timing.redraw`: forgets devices quiet for too long (one only Bluetooth knows goes
     /// unavailable, one the account lists is polled again), and draws the map if it changed.
     async fn redraw(&mut self) {
+        let heard = self.timing.heard;
+        for ears in self.ears.values_mut() {
+            let before = ears.len();
+            ears.retain(|_, ear| ear.at.elapsed() < heard);
+            if ears.len() != before {
+                self.map_dirty = true;
+            }
+        }
         let quiet: Vec<String> = self
             .ears
             .iter()
-            .filter(|(_, ear)| ear.at.elapsed() >= self.timing.heard)
+            .filter(|(_, ears)| ears.is_empty())
             .map(|(id, _)| id.clone())
             .collect();
         for id in quiet {
@@ -614,6 +681,25 @@ impl World {
         if self.map_dirty {
             self.draw().await;
         }
+    }
+
+    /// The ESPHome Bluetooth proxies there are now.
+    fn proxies(&mut self, proxies: Vec<ble::Proxy>) {
+        if proxies != self.proxies {
+            for proxy in &proxies {
+                let was = self.proxies.iter().find(|p| p.device == proxy.device);
+                if proxy.online && !was.is_some_and(|was| was.online) {
+                    tracing::info!(proxy = %proxy.name, "receiving advertisements through an ESPHome Bluetooth proxy");
+                }
+            }
+            self.proxies = proxies;
+            self.map_dirty = true;
+        }
+    }
+
+    /// Whether an ESPHome Bluetooth proxy is listening for this extension.
+    fn proxied(&self) -> bool {
+        self.proxies.iter().any(|proxy| proxy.online)
     }
 
     /// Bluetooth is scanning, after starting or after trouble.
@@ -662,7 +748,12 @@ impl World {
 
     /// Takes in a Bluetooth advert: a device the account lists, or with no account, any
     /// SwitchBot device nearby (the core keeps a new one aside until someone adds it).
-    async fn hear(&mut self, advert: &ble::Advert) {
+    /// `via` is the proxy that heard it, by its id in ESPHome; `None` for this machine's radio.
+    /// `at` is when the advert was sent: now for this machine's radio, earlier for a proxy's.
+    async fn hear(&mut self, advert: &ble::Advert, via: Via, at: Instant) {
+        if at.elapsed() >= self.timing.heard {
+            return; // a proxy kept it for longer than a device counts as nearby
+        }
         let Some(mac) = advert.mac() else {
             return;
         };
@@ -685,7 +776,9 @@ impl World {
         let Some(heard) = ble::parse(advert, hint.as_deref()) else {
             return;
         };
-        self.radio = RadioState::Listening;
+        if via.is_none() {
+            self.radio = RadioState::Listening;
+        }
         if !self.devices.contains_key(&mac) {
             // With an account, only its devices: a neighbour's SwitchBot is the neighbour's. Said
             // once per device, so one whose Bluetooth address isn't its cloud id can be spotted.
@@ -693,10 +786,10 @@ impl World {
                 if noted(
                     &mut self.strangers,
                     &mac,
-                    "SwitchBot devices the account doesn't list",
+                    "SwitchBot devices the account does not list",
                 ) {
                     tracing::info!(
-                        "heard a SwitchBot {} ({mac}) over Bluetooth that the account doesn't list; leaving it be",
+                        "heard a SwitchBot {} ({mac}) over Bluetooth that the account does not list; leaving it be",
                         crate::model::readable(heard.device_type)
                     );
                 }
@@ -737,16 +830,24 @@ impl World {
             }
         }
         let ear = Ear {
-            at: Instant::now(),
+            at,
             rssi: heard.rssi,
         };
         let quality = |ear: &Ear| {
             ear.rssi
                 .map(|dbm| irori_types::LinkQuality::from_rssi(i64::from(dbm)))
         };
-        match self.ears.insert(mac.clone(), ear) {
-            Some(before) if quality(&before) == quality(&ear) => {}
-            _ => self.map_dirty = true,
+        let ears = self.ears.entry(mac.clone()).or_default();
+        match ears.get(&via) {
+            // An answer can repeat what this ear already heard later.
+            Some(before) if before.at > at => {}
+            Some(before) if quality(before) == quality(&ear) => {
+                ears.insert(via, ear);
+            }
+            _ => {
+                ears.insert(via, ear);
+                self.map_dirty = true;
+            }
         }
         let Some(mut known) = self.devices.remove(&mac) else {
             return;
@@ -759,6 +860,13 @@ impl World {
             known.heard_at = Some(now);
             self.readings_dirty = true;
         }
+        if known.advert_at.is_some_and(|newest| newest > at) {
+            // Older than the reading already taken in: still heard, but its reading is stale.
+            self.devices.insert(mac.clone(), known);
+            self.set_available(&mac, true).await;
+            return;
+        }
+        known.advert_at = Some(at);
         let before = known.reading.clone();
         let mut said = heard.reading;
         known.advert_said = guarded(&said);
@@ -888,7 +996,7 @@ impl World {
             connections: Vec::new(),
         };
         if self.ctx.describe_device(device).await.is_err() {
-            tracing::warn!("a SwitchBot device couldn't be added");
+            tracing::warn!("a SwitchBot device could not be added");
             return Err(());
         }
         known.version = known.reading.version.clone();
@@ -899,6 +1007,9 @@ impl World {
                 continue;
             }
             let description = EntityDescription {
+                room_of: None,
+                table: None,
+                description: None,
                 unique_id: entity_id(&known.listed.id, entity.key)?,
                 name: entity.name.and_then(|name| Name::try_from(name).ok()),
                 device_unique_id: Some(device_id.clone()),
@@ -907,7 +1018,7 @@ impl World {
                 entity_category: entity.category,
             };
             if self.ctx.describe_entity(description).await.is_err() {
-                tracing::warn!("a SwitchBot entity couldn't be added");
+                tracing::warn!("a SwitchBot entity could not be added");
             }
         }
         for stale in known.described.difference(&keys) {
@@ -1232,7 +1343,7 @@ impl World {
                             ServiceError::unavailable(error.describe())
                         }
                         CloudError::Unauthorized => ServiceError::unavailable(
-                            "SwitchBot isn't taking calls: the token is wrong, or the day's calls are used up",
+                            "SwitchBot is not taking calls: the token is wrong, or the day's calls are used up",
                         ),
                         _ => ServiceError::failed(error.describe()),
                     };
@@ -1261,11 +1372,11 @@ impl World {
             // Bluetooth alone is a way to work; it's only trouble when Bluetooth isn't working.
             Some(Trouble::NoAccount) => match &self.radio {
                 RadioState::Listening => Health::Running,
-                RadioState::Off => Health::Degraded(
-                    "Add the SwitchBot token and secret key in this extension's settings, or turn on Bluetooth, to see your devices.".into(),
-                ),
-                RadioState::Failed(why) => Health::Degraded(format!(
-                    "Bluetooth isn't working ({why}). Add the SwitchBot token and secret key in this extension's settings to reach your devices through SwitchBot's cloud."
+                _ if self.proxied() => Health::Running,
+                radio => Health::Degraded(no_source(
+                    radio,
+                    self.use_proxies,
+                    !self.proxies.is_empty(),
                 )),
             },
             Some(Trouble::Refused) => Health::Degraded(
@@ -1275,15 +1386,15 @@ impl World {
                 "SwitchBot's calls for today are used up (another app on the account, such as Home Assistant, may share them). Readings resume after midnight UTC.".into(),
             ),
             Some(Trouble::Unreachable(why)) => {
-                Health::Degraded(format!("Can't reach SwitchBot's cloud: {why}."))
+                Health::Degraded(format!("Cannot reach SwitchBot's cloud: {why}."))
             }
             None => match hubs.as_slice() {
                 [] => Health::Running,
                 [hub] => Health::Degraded(format!(
-                    "The hub {hub} is offline, so the devices it reaches can't be read. Check its power and Wi-Fi."
+                    "The hub {hub} is offline, so the devices it reaches cannot be read. Check its power and Wi-Fi."
                 )),
                 _ => Health::Degraded(format!(
-                    "{} SwitchBot hubs are offline, so the devices they reach can't be read. Check their power and Wi-Fi.",
+                    "{} SwitchBot hubs are offline, so the devices they reach cannot be read. Check their power and Wi-Fi.",
                     hubs.len()
                 )),
             },

@@ -35,6 +35,9 @@ async fn sleepy(mut ctx: ProtocolContext, device: &str) -> Result<(), ProtocolEr
     })
     .await?;
     ctx.describe_entity(EntityDescription {
+        room_of: None,
+        table: None,
+        description: None,
         unique_id: uid(device),
         name: None,
         device_unique_id: Some(uid(device)),

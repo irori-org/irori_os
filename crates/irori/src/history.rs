@@ -219,6 +219,30 @@ impl History {
         off_the_runtime(move || recorder.summaries(&entity_id, since))
     }
 
+    /// Keeps hourly summaries a bridge kept from before Irori as this entity's own, and says how
+    /// many were added. See [`irori_recorder::Recorder::keep_hours`].
+    pub fn keep_hours(
+        &self,
+        entity_id: &EntityId,
+        class: StateClass,
+        hours: Vec<irori_recorder::SummaryPoint>,
+    ) -> Result<usize, String> {
+        let recorder = self.recorder.clone();
+        let entity_id = entity_id.clone();
+        off_the_runtime(move || recorder.keep_hours(&entity_id, class, hours))
+    }
+
+    /// Keeps what a device that stepped aside recorded, while another stood for it, as the
+    /// other's: for when the first leaves for good (its extension is uninstalled). Each of its
+    /// entities that had one standing for it gives that one its history from the handover's
+    /// span (`docs/specs/config.md` §3.11).
+    pub fn keep_handed_over(&self, handover: &irori_types::Handover) {
+        for (from, to) in &handover.entities {
+            self.recorder
+                .hand_over(from, to, handover.since, handover.at);
+        }
+    }
+
     /// Drops everything recorded for an entity: it has left the home, and a device removed from
     /// the home takes its history with it (`docs/specs/config.md` §3.2). Were it added again, its
     /// table starts from then.
@@ -259,8 +283,22 @@ impl irori_core::HistorySource for History {
         off_the_runtime(move || recorder.since(&entity_id, since))
     }
 
+    fn began(&self, entity_id: &EntityId, hourly: bool) -> Option<Timestamp> {
+        let recorder = self.recorder.clone();
+        let entity_id = entity_id.clone();
+        off_the_runtime(move || recorder.began(&entity_id, hourly))
+    }
+
     fn forget(&self, entity_id: &EntityId) {
         self.recorder.forget(entity_id);
+    }
+
+    /// A button's press row isn't a state it was in: a button has none to come back to.
+    fn last(&self, entity_id: &EntityId) -> Option<EntityState> {
+        let recorder = self.recorder.clone();
+        let entity_id = entity_id.clone();
+        off_the_runtime(move || recorder.last(&entity_id))
+            .filter(|state| !state.attributes.keys().any(|key| key.as_str() == PRESSED))
     }
 }
 
@@ -278,7 +316,7 @@ fn off_the_runtime<T>(work: impl FnOnce() -> T) -> T {
 
 /// The statistic class of a sensor that measures or counts. Anything else is kept as raw
 /// changes only.
-fn class_of(entity: &Entity) -> Option<StateClass> {
+pub(crate) fn class_of(entity: &Entity) -> Option<StateClass> {
     match &entity.capabilities {
         Capabilities::Sensor(sensor) => match sensor.state_class {
             Some(
@@ -386,7 +424,15 @@ pub async fn record(core: Core, history: History, mut events: broadcast::Receive
                     history.notice(&entity.id, class);
                 }
             }
-            Ok(Event::EntityRemoved { entity_id }) => history.forget(&entity_id),
+            // Not one whose history is kept (a handed-over device's, or one its protocol took
+            // away on its own), nor one that is back in the home already (a broker clearing a
+            // config and publishing it again).
+            Ok(Event::EntityRemoved { entity_id })
+                if !core.keeps_history(&entity_id) && core.entity(&entity_id).is_none() =>
+            {
+                history.forget(&entity_id);
+            }
+            Ok(Event::EntityRemoved { .. }) => {}
             // A button has no state to keep, so each press is kept as a row of its own: when,
             // and who asked (its context). Pages draw its day from these.
             Ok(Event::ServiceCalled {
@@ -427,6 +473,16 @@ mod tests {
 
     fn now() -> Timestamp {
         Timestamp::from_jiff(jiff::Timestamp::now())
+    }
+
+    /// The core tells Irori's own history was cut by its length: the recorder's cut and the
+    /// most a joined answer holds must be the same number.
+    #[test]
+    fn the_recorder_cuts_where_borrowed_history_does() {
+        assert_eq!(
+            irori_recorder::MAX_RETURNED,
+            irori_protocol::history::MAX_PAST_CHANGES
+        );
     }
 
     fn later(base: Timestamp, millis: i64) -> Timestamp {

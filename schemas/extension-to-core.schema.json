@@ -412,6 +412,43 @@
       ]
     },
     {
+      "description": "The answer to `past_history` (`docs/specs/protocols.md` §5.7): the changes, or the hours\nwhen hours were asked for, oldest first; or why there's none. Empty lists when the\nsystem kept nothing for that stretch.",
+      "type": "object",
+      "properties": {
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PastChange"
+          }
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hours": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PastHour"
+          }
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "past_history_result"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ]
+    },
+    {
       "description": "A live stream's init segment (`docs/specs/protocols.md` §5.3), base64.",
       "type": "object",
       "properties": {
@@ -2183,6 +2220,14 @@
             "kind": {
               "type": "string",
               "const": "todo"
+            },
+            "remove": {
+              "description": "Its items can be removed.",
+              "type": "boolean"
+            },
+            "update": {
+              "description": "Its items can be ticked off, put back and renamed. Left out when it's not so, as `remove`\nis: a core from before format 31 refuses a list that names either.",
+              "type": "boolean"
             }
           },
           "additionalProperties": false,
@@ -2403,6 +2448,15 @@
           "description": "What it can do. `capabilities.kind` is the entity's kind.",
           "$ref": "#/$defs/Capabilities"
         },
+        "description": {
+          "description": "What it is or does, in a sentence or two, for a page to show beside its name: what a\nsetting changes, or how a reading is counted. 1 to 300 characters.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 300,
+          "minLength": 1
+        },
         "device_unique_id": {
           "description": "The `unique_id` of the device it belongs to. The device must be described first.",
           "anyOf": [
@@ -2436,11 +2490,33 @@
             }
           ]
         },
+        "room_of": {
+          "description": "For an entity with no device: another entity whose room it is in, and keeps following.\nA helper that shows a switch as a light is in the switch's room\n(`docs/specs/protocols.md` §6.2).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntityId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "suggested_object_id": {
           "description": "What to call it after the `.` in its entity id, when it's new. Otherwise the core derives\none from the names.",
           "anyOf": [
             {
               "$ref": "#/$defs/ObjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "table": {
+          "description": "Where it sits in a table of its device's entities. A page draws the entities that share\na table's title as one grid instead of a row each.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableCell"
             },
             {
               "type": "null"
@@ -3108,6 +3184,68 @@
         "opening",
         "closed",
         "closing"
+      ]
+    },
+    "PastChange": {
+      "description": "One change the bridged system recorded: when, and what the entity was then.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "When it changed.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "availability": {
+          "description": "`unavailable` when the system had lost the device then.",
+          "$ref": "#/$defs/Availability"
+        },
+        "state": {
+          "description": "The value, as the entity's kind has it; `null` when the system didn't know it. While\n`unavailable`, the last value the system had.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/State"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "at"
+      ]
+    },
+    "PastHour": {
+      "description": "One hour of a sensor that measures or counts, as the bridged system summarized it: the\naverage for a measurement, how much a counter changed for one that counts.",
+      "type": "object",
+      "properties": {
+        "max": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "min": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "start": {
+          "description": "The start of the hour.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "value": {
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "value"
       ]
     },
     "Playback": {
@@ -4374,6 +4512,17 @@
               "type": "string",
               "const": "calendar"
             },
+            "next": {
+              "description": "While an event is on, the next one to start. Absent when none is on (then `event` is the\nnext one), when there is none, and when the calendar doesn't say.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CalendarEvent"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "on": {
               "description": "An event is on now.",
               "type": "boolean"
@@ -4388,6 +4537,17 @@
         {
           "type": "object",
           "properties": {
+            "items": {
+              "description": "Its items, in its own order, done ones included. Absent for a list that only says how\nmany are left.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "$ref": "#/$defs/TodoItem"
+              },
+              "maxItems": 200
+            },
             "kind": {
               "type": "string",
               "const": "todo"
@@ -4527,6 +4687,33 @@
         "switch"
       ]
     },
+    "TableCell": {
+      "description": "A place in a table of a device's entities: its title, and the row and column the entity's\nvalue is in. Each 1 to 60 characters. Rows and columns are drawn in the order their entities\ncome.",
+      "type": "object",
+      "properties": {
+        "column": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1
+        },
+        "row": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "row",
+        "column"
+      ]
+    },
     "TextMode": {
       "type": "string",
       "enum": [
@@ -4558,6 +4745,33 @@
       "type": "string",
       "format": "date-time",
       "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$"
+    },
+    "TodoItem": {
+      "description": "One item of a list.",
+      "type": "object",
+      "properties": {
+        "done": {
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Which one it is, for as long as it's on the list. Two items can say the same.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        },
+        "text": {
+          "description": "What it says.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text",
+        "done"
+      ]
     },
     "TrackerSource": {
       "oneOf": [
@@ -4798,17 +5012,10 @@
       ]
     },
     "WaterHeaterMode": {
-      "description": "Home Assistant's operation modes.",
+      "description": "One of Home Assistant's modes (off, eco, electric, gas, heat_pump, high_demand, performance), or a device-specific mode: lowercase letters, digits and `_`, starting with a letter.",
       "type": "string",
-      "enum": [
-        "off",
-        "eco",
-        "electric",
-        "gas",
-        "heat_pump",
-        "high_demand",
-        "performance"
-      ]
+      "maxLength": 48,
+      "pattern": "^[a-z][a-z0-9_]*$"
     },
     "WeatherCondition": {
       "description": "The weather's condition. Home Assistant's, in its spelling.",

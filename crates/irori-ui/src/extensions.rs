@@ -19,6 +19,27 @@ pub fn Extensions() -> impl IntoView {
     let filter = RwSignal::new("all".to_owned());
     // Which extension's settings form is open, if any — at most one at a time.
     let settings_open = RwSignal::new(None::<String>);
+    // `/extensions?settings=echonet` opens that extension's settings once the catalog is in: the
+    // "+ Add device" screen's way here when a device isn't found.
+    {
+        let asked =
+            leptos_router::hooks::use_query_map().with_untracked(|query| query.get("settings"));
+        let done = StoredValue::new(asked.is_none());
+        Effect::new(move |_| {
+            if done.get_value() {
+                return;
+            }
+            let Some(asked) = asked.clone() else { return };
+            if catalog.with(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| entry.id == asked && entry.config_schema.is_some())
+            }) {
+                done.set_value(true);
+                settings_open.set(Some(asked));
+            }
+        });
+    }
     // And which one's log window, same rule.
     let log_open = RwSignal::new(None::<String>);
     // An extension with full access to the machine doesn't install on the first click. This is
@@ -147,11 +168,10 @@ pub fn Extensions() -> impl IntoView {
             <h1>"Extensions"</h1>
         </div>
         <p class="lede">
-            "Irori itself doesn't talk to devices or run automations. Those arrive as "
-            "extensions: official ones live in this repo and are not compiled into the core. "
-            "Install downloads (or, in a checkout, builds) a package; uninstall deletes it "
-            "and anything it brought in. Building takes a few minutes, and leaving this page "
-            "doesn't stop it."
+            "Device support and automations are provided by extensions. Official extensions are "
+            "in this repository and are not compiled into the core. Install downloads a package, "
+            "or builds it in a checkout. Uninstall deletes the package and everything it added. "
+            "A build takes a few minutes and continues if you leave this page."
         </p>
         {move || trouble.get().map(|why| {
             // An Uninstall refused because the extension couldn't undo what it changed outside
@@ -297,7 +317,7 @@ pub fn Extensions() -> impl IntoView {
                         {entry.full_access.then(|| view! {
                             <p class="ext-access">
                                 "Full access to this machine: it can download and run other "
-                                "programs, the same as a terminal."
+                                "programs, like a terminal."
                             </p>
                         })}
                         {entry.reason.clone().map(|why| view! {
@@ -576,7 +596,7 @@ fn card(
                             type="button"
                             class="add ext-btn"
                             disabled=move || is_busy.get()
-                            title="Replaces this version with the newer one. Its devices, settings and data stay."
+                            title="Replaces this version with the newer one. Its devices, settings and data are kept."
                             on:click=move |_| {
                                 if full_access {
                                     confirm_install.set(Some(id.clone()));
@@ -623,12 +643,12 @@ fn card(
                             type="button"
                             class="ext-settings-btn ext-log-btn"
                             class:troubled=troubled
-                            aria-label=move || if label() { "Log — it has errors" } else { "Log" }
+                            aria-label=move || if label() { "Log (contains errors)" } else { "Log" }
                             title=move || {
                                 if title() {
-                                    "Something went wrong: read what this extension said"
+                                    "An error occurred: open this extension's log"
                                 } else {
-                                    "What this extension has said for itself"
+                                    "This extension's log"
                                 }
                             }
                             on:click=move |_| log_open.set(Some(id_log.clone()))
@@ -872,7 +892,7 @@ fn unplaced_unmodeled(id: &str) -> Option<String> {
         platforms.dedup();
         (!platforms.is_empty()).then(|| {
             format!(
-                "Also found {}, which Irori doesn't support yet.",
+                "Also found {}, which Irori does not support yet.",
                 platforms.join(", ")
             )
         })

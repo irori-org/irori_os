@@ -4,6 +4,17 @@
   "description": "One flow, as stored in `flows/<id>.json`.",
   "type": "object",
   "properties": {
+    "callable": {
+      "description": "Other flows may run this one from a `run` step, giving it these inputs. It then has one\n`called` trigger, where such a run starts. Part of the version.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Callable"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "description": {
       "anyOf": [
         {
@@ -29,7 +40,7 @@
       }
     },
     "home_assistant": {
-      "description": "The Home Assistant automation this flow was brought over from: its twin, which goes on\nrunning in Home Assistant until the owner says otherwise. Absent for a flow made in\nIrori. Not part of the version.",
+      "description": "The Home Assistant automation this flow was brought over from: its twin, which goes on\nrunning in Home Assistant until the owner says otherwise. Or the script, which only runs\nwhen something runs it, there as here. Absent for a flow made in Irori. Not part of the\nversion.",
       "anyOf": [
         {
           "$ref": "#/$defs/HomeAssistantTwin"
@@ -103,10 +114,13 @@
   ],
   "$defs": {
     "Amount": {
-      "description": "One setting of a call: fixed, or worked out when the call runs.",
+      "description": "One setting of a call: fixed, worked out when the call runs, or a code named here and read\nfrom `secrets.toml` when the call runs.",
       "anyOf": [
         {
           "$ref": "#/$defs/Worked"
+        },
+        {
+          "$ref": "#/$defs/Secret"
         },
         true
       ]
@@ -117,6 +131,24 @@
         "available",
         "unavailable"
       ]
+    },
+    "Callable": {
+      "description": "What a flow that other flows may run takes from them (`docs/specs/flows.md` §2.1).",
+      "type": "object",
+      "properties": {
+        "inputs": {
+          "description": "By name: each read in the called flow with `var('name')`, as a `set` value is.",
+          "type": "object",
+          "additionalProperties": false,
+          "maxProperties": 16,
+          "patternProperties": {
+            "^[a-z0-9]+(_[a-z0-9]+)*$": {
+              "$ref": "#/$defs/Input"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "CivilTime": {
       "description": "Civil time of day, HH:MM or HH:MM:SS.",
@@ -556,8 +588,17 @@
         "$ref": "#/$defs/Amount"
       }
     },
+    "Given": {
+      "description": "An input a `run` step gives: written down (text, a number, or true/false), or worked out\nfrom an expression when the step runs (`{ \"expr\": \"var('room')\" }`).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Worked"
+        },
+        true
+      ]
+    },
     "HomeAssistantTwin": {
-      "description": "Which Home Assistant automation a flow was brought over from.",
+      "description": "Which Home Assistant automation or script a flow was brought over from.",
       "type": "object",
       "properties": {
         "entity_id": {
@@ -577,6 +618,41 @@
       "required": [
         "entity_id",
         "id"
+      ]
+    },
+    "Input": {
+      "description": "One input: its kind alone (`\"text\"`), which every caller has to give, or its kind with a\nvalue used when a caller leaves it out (`{ \"type\": \"number\", \"default\": 3 }`).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InputKind"
+        },
+        {
+          "$ref": "#/$defs/InputSpec"
+        }
+      ]
+    },
+    "InputKind": {
+      "description": "What kind of value an input is.",
+      "type": "string",
+      "enum": [
+        "text",
+        "number",
+        "bool"
+      ]
+    },
+    "InputSpec": {
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "Used when a caller leaves the input out. Without it, every caller has to give it."
+        },
+        "type": {
+          "$ref": "#/$defs/InputKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
       ]
     },
     "JoinMode": {
@@ -870,6 +946,46 @@
           "required": [
             "type"
           ]
+        },
+        {
+          "description": "Runs another flow, one marked callable, and waits for it: `out` when it ends, or\n`error` if it ended in an error or couldn't run.",
+          "type": "object",
+          "properties": {
+            "flow": {
+              "$ref": "#/$defs/RuleId"
+            },
+            "inputs": {
+              "description": "The called flow's inputs, by name. One left out takes its default.",
+              "type": "object",
+              "additionalProperties": false,
+              "maxProperties": 16,
+              "patternProperties": {
+                "^[a-z0-9]+(_[a-z0-9]+)*$": {
+                  "$ref": "#/$defs/Given"
+                }
+              }
+            },
+            "repeat": {
+              "description": "Runs the flow again, round after round: a number of times, or until a condition\nholds. Without it, the flow runs once.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Repeat"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "run"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "flow"
+          ]
         }
       ]
     },
@@ -879,6 +995,45 @@
       "maxLength": 64,
       "minLength": 1,
       "pattern": "^[a-z0-9]+(_[a-z0-9]+)*$"
+    },
+    "Repeat": {
+      "description": "How a `run` step repeats. Each round starts when the one before ends without an error; a\nround that ends in an error ends the repeat by `error`. In the step's inputs and `until`,\n`var('round')` is the round: the one starting, or the one that just ended.",
+      "anyOf": [
+        {
+          "description": "This many rounds, 1–100.",
+          "type": "object",
+          "properties": {
+            "times": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1
+            }
+          },
+          "required": [
+            "times"
+          ]
+        },
+        {
+          "description": "Until `until` holds, checked in this flow after each round; an error if it still doesn't\nafter `at_most` rounds (1–100).",
+          "type": "object",
+          "properties": {
+            "at_most": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1
+            },
+            "until": {
+              "$ref": "#/$defs/Condition"
+            }
+          },
+          "required": [
+            "until",
+            "at_most"
+          ]
+        }
+      ]
     },
     "RuleId": {
       "description": "Format of a slug (rule id): lowercase letters a-z and digits, in words separated by single `_`. 1-64 characters.",
@@ -982,6 +1137,9 @@
         "timer.pause",
         "timer.start",
         "todo.add_item",
+        "todo.remove_completed_items",
+        "todo.remove_item",
+        "todo.update_item",
         "update.check",
         "update.clear_skipped",
         "update.install",
@@ -1003,6 +1161,19 @@
         "water_heater.toggle",
         "water_heater.turn_off",
         "water_heater.turn_on"
+      ]
+    },
+    "Secret": {
+      "description": "A code named here and kept in `secrets.toml`, under `[automations.codes]`, so it never sits\nin the flow's file, its versions or its traces (`docs/specs/flows.md` §2.2.1).",
+      "type": "object",
+      "properties": {
+        "secret": {
+          "$ref": "#/$defs/ObjectId"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "secret"
       ]
     },
     "StopReason": {
@@ -1205,6 +1376,20 @@
             "type": {
               "type": "string",
               "const": "startup"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Started by a `run` step of another flow, with the inputs the flow declares\n(`docs/specs/flows.md` §2.2). Only a flow marked callable has one; a rule can't be called.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "called"
             }
           },
           "additionalProperties": false,

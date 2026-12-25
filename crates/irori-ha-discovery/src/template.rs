@@ -102,7 +102,7 @@ impl ValueTemplate {
             )),
             Self::JsonPath(path) => {
                 let root: serde_json::Value = serde_json::from_slice(payload)
-                    .map_err(|e| format!("payload isn't JSON: {e}"))?;
+                    .map_err(|e| format!("payload is not JSON: {e}"))?;
                 let mut current = &root;
                 for key in path {
                     current = current
@@ -127,7 +127,7 @@ impl ValueTemplate {
                     .unwrap_or_default())
             }
             Self::Unsupported(text) => Err(format!(
-                "`{text}` isn't a supported value_template (only {{ value_json.foo }} forms are)"
+                "`{text}` is not a supported value_template (only {{ value_json.foo }} forms are)"
             )),
         }
     }
@@ -136,7 +136,7 @@ impl ValueTemplate {
 /// What's at `path` in a JSON body, `None` if it isn't there.
 fn at(payload: &[u8], path: &[String]) -> Result<Option<serde_json::Value>, String> {
     let root: serde_json::Value =
-        serde_json::from_slice(payload).map_err(|e| format!("payload isn't JSON: {e}"))?;
+        serde_json::from_slice(payload).map_err(|e| format!("payload is not JSON: {e}"))?;
     let mut current = &root;
     for key in path {
         match current.get(key) {
@@ -268,7 +268,7 @@ impl CommandTemplate {
         };
         let refuse = || {
             format!(
-                "its template {template:?} is more than the {variable}, which Irori can't render"
+                "its template {template:?} is more than the {variable}, which Irori cannot render"
             )
         };
         if template.contains("{%") || template.matches("{{").count() != 1 {
@@ -374,7 +374,7 @@ mod tests {
         assert_eq!(
             reading.extract(br#"{"fan_mode": "auto"}"#),
             Ok(serde_json::Value::Null),
-            "a mode that isn't a speed"
+            "a mode that is not a speed"
         );
         let command = CommandTemplate::parse(
             Some("{{ {0:'off', 1:'low', 2:'medium', 3:'high'}[value] | default('') }}"),

@@ -1,14 +1,19 @@
 [extension]
 id = "automations"
 name = "Automations"
-version = "0.10.1"
+version = "0.14.1"
 irori = ">=1.9.0"
 # 1.9.0 passes its questions on to the Home Assistant extension (`ask_extension`), and its page
 # can ask the shell to add devices (`add_devices`); an older core doesn't know the message and would
 # drop this extension's link at it. 1.5.0 has people with rooms (`users = true` below, `get_reach`, who is asking). 1.4.0 has the
 # `update` kind, and entity format 17 with it.
-description = "Build automations as flows on a canvas, watch them run, and see why one didn't."
+description = "Build automations as flows on a canvas, follow their runs, and see why a flow did not run."
 icon = "icon.svg"
+# Format 31 adds a list's items and a calendar's next event; the engine reads a calendar's `event`,
+# `start`, `end`, `location`, `next_event` and `next_start` as fields. Format 30 adds what an
+# entity is and the table it belongs in, which the engine doesn't read.
+# Format 29 lets a water heater name modes of its own (an ECHONET Lite heater's `auto`,
+# `manual_heating`, `manual_no_heating`); the engine reads its mode as text, as before.
 # Format 28 adds remotes and calendars, whose value is whether they're on; the weather, whose value
 # is its condition (`sunny`, `rainy`…); to-do lists, whose value is how many items are left; and
 # images and notify targets, which have no value. Format 27 adds what a camera can do live, which
@@ -27,7 +32,7 @@ icon = "icon.svg"
 # whose value is their playback (`off`, `idle`, `playing`, `paused`, `buffering`, `standby`).
 # This format also includes every kind added before; the engine reads those by the same primary
 # value.
-entity_format = 28
+entity_format = 31
 
 [[contributes.automation]]
 run = { command = "bin/irori-ext-automations" }

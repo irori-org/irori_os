@@ -1,0 +1,22 @@
+[extension]
+id = "cloudflared"
+name = "Cloudflare Tunnel"
+version = "0.1.0"
+irori = ">=1.10.0"
+# 1.10.0 is the first core with the `expose` permission. An older one would open the tunnel with
+# no owner password, and would take every visitor for a person at the Irori machine.
+description = "Open Irori from the internet through a Cloudflare Tunnel, with your own Cloudflare account and domain. No open port on the router, and an https certificate that phones trust. Starts only after an owner of the home has a password."
+config_schema = "config.schema.json"
+icon = "icon.svg"
+
+# What it brings is one device that says whether the tunnel is connected, and the public address.
+[[contributes.protocol]]
+iot_class = "cloud_push"
+entity_kinds = ["binary_sensor", "sensor"]
+run = { command = "bin/irori-ext-cloudflared" }
+
+# It downloads Cloudflare's `cloudflared` the first time it starts and runs it: full access to
+# this machine. `expose` is what it's for: the core runs it only while an owner has a password.
+[permissions]
+host_shell = true
+expose = true

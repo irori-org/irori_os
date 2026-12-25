@@ -219,6 +219,9 @@ mod tests {
         let outlook = usage.outlook(NOV_10);
         for entity in entities("USD") {
             let description = irori_types::EntityDescription {
+                room_of: None,
+                table: None,
+                description: None,
                 unique_id: entity::id(ACCOUNT_DEVICE, entity.key).expect("an id"),
                 name: irori_types::Name::try_from(entity.name.as_str()).ok(),
                 device_unique_id: None,

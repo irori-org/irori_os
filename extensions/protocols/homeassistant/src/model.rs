@@ -109,6 +109,9 @@ pub struct HaArea {
     pub name: String,
     #[serde(default)]
     pub floor_id: Option<String>,
+    /// The labels put on it in Home Assistant: an action may name one.
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -132,6 +135,9 @@ pub struct HaDevice {
     pub area_id: Option<String>,
     #[serde(default)]
     pub via_device_id: Option<String>,
+    /// The device this one is a part of (a relay's channel), since Home Assistant 2026.9.
+    #[serde(default)]
+    pub parent_device_id: Option<String>,
     /// `[["mac", "aa:bb:…"], ["zigbee", "00:11:…"]]`.
     #[serde(default)]
     pub connections: Vec<(String, String)>,
@@ -143,6 +149,9 @@ pub struct HaDevice {
     /// `service` for an online service Home Assistant lists as a device (the weather, a calendar).
     #[serde(default)]
     pub entry_type: Option<String>,
+    /// The labels put on it in Home Assistant: an action may name one.
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 /// The integrations whose devices are Home Assistant itself rather than anything in the home:
@@ -182,6 +191,9 @@ pub struct HaEntity {
     pub original_name: Option<String>,
     #[serde(default)]
     pub has_entity_name: bool,
+    /// The labels put on it in Home Assistant: an action may name one.
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 /// Everything read from Home Assistant in one go.
@@ -193,6 +205,9 @@ pub struct Registry {
     pub entities: Vec<HaEntity>,
     /// Each entity's state and attributes, by `entity_id`.
     pub states: HashMap<String, HaState>,
+    /// The devices each older device was split into, by the older one's id. Home Assistant
+    /// 2026.8 made one device per integration, and automations may still name the older id.
+    pub splits: HashMap<String, Vec<String>>,
 }
 
 /// One entity's state as Home Assistant keeps it: `s` and `a` in a compact state.
@@ -219,6 +234,16 @@ pub fn list<T: serde::de::DeserializeOwned>(value: &Value) -> Vec<T> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// `config/device_registry/list_composite_splits`' answer: `{ older id: { "split_ids": […] } }`.
+pub fn splits(value: &Value) -> HashMap<String, Vec<String>> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(older, split)| (older.clone(), list(&split["split_ids"])))
+        .collect()
 }
 
 /// `get_states`' answer, by `entity_id`.
@@ -513,7 +538,7 @@ pub fn plan_keeping(
             unique_id,
             name: home,
             reason: format!(
-                "{over} more entities qualify than the {MAX_ENTITIES} this extension brings over. Leave some integrations or areas out in its settings."
+                "{over} more entities match than the {MAX_ENTITIES} this extension can import. Exclude some integrations or areas in its settings."
             ),
             secret: None,
             link: None,
@@ -638,6 +663,9 @@ fn describe_entity(
         return None;
     }
     let description = EntityDescription {
+        room_of: None,
+        table: None,
+        description: None,
         unique_id,
         name: label,
         device_unique_id,
@@ -976,14 +1004,15 @@ pub fn capabilities(domain: &str, a: &Map<String, Value>) -> Result<Capabilities
             let listed = text_list(a.get("operation_list"));
             let modes: Vec<&str> = listed
                 .iter()
-                .filter_map(|mode| irori_types::WaterHeaterMode::parse(mode).map(|m| m.as_str()))
+                .filter(|mode| irori_types::WaterHeaterMode::parse(mode).is_some())
+                .map(String::as_str)
                 .collect();
             if modes.is_empty() {
                 return Err(Some(if listed.is_empty() {
-                    "it doesn't say which modes it has".to_owned()
+                    "it does not say which modes it has".to_owned()
                 } else {
                     format!(
-                        "its modes ({}) aren't ones Irori's water heaters have",
+                        "its modes ({}) are not supported by Irori's water heaters",
                         listed.join(", ")
                     )
                 }));
@@ -1056,7 +1085,7 @@ pub fn capabilities(domain: &str, a: &Map<String, Value>) -> Result<Capabilities
         "input_button" => json!({ "kind": "button" }),
         other => {
             return Err(irori_has(other).then(|| {
-                "Irori has this kind of entity, but the Home Assistant extension doesn't bring it over yet".to_owned()
+                "Irori supports this kind of entity, but the Home Assistant extension does not import it yet".to_owned()
             }));
         }
     };
@@ -1077,7 +1106,9 @@ pub fn capabilities(domain: &str, a: &Map<String, Value>) -> Result<Capabilities
                     return Ok(caps);
                 }
             }
-            Err(Some(format!("Irori couldn't read what it can do: {first}")))
+            Err(Some(format!(
+                "Irori could not read its capabilities: {first}"
+            )))
         }
     }
 }
@@ -1448,7 +1479,7 @@ pub fn reading(caps: &Capabilities, s: &str, a: &Map<String, Value>) -> Reading 
     match serde_json::from_value::<State>(value) {
         Ok(state) => Reading::Value(Some(state)),
         Err(why) => {
-            tracing::debug!(%why, state = s, "a value Irori doesn't take");
+            tracing::debug!(%why, state = s, "a value Irori does not take");
             Reading::Value(None)
         }
     }
@@ -1466,7 +1497,7 @@ pub fn command(
     let full = service.name().as_str();
     let (kind, action) = full
         .split_once('.')
-        .ok_or_else(|| ServiceError::failed(format!("`{full}` isn't a service")))?;
+        .ok_or_else(|| ServiceError::failed(format!("`{full}` is not a service")))?;
     // The service is of the kind Irori knows the entity as; Home Assistant's own domain is the
     // entity's (a helper's `input_boolean` for a switch's `turn_on`).
     let domain = bridged.domain();
@@ -1474,7 +1505,7 @@ pub fn command(
         .is_ok_and(|named| named == kind);
     if !is_kind || !carried(domain) {
         return Err(ServiceError::failed(format!(
-            "`{full}` isn't for {}",
+            "`{full}` is not for {}",
             bridged.entity_id
         )));
     }
@@ -1540,7 +1571,7 @@ pub fn command(
         // The core answers these itself, with a `set_value` (`docs/specs/protocols.md` §7.1).
         ("number", "increment" | "decrement") => {
             return Err(ServiceError::failed(format!(
-                "`{full}` isn't sent to a protocol"
+                "`{full}` is not sent to a protocol"
             )));
         }
         (_, action) => action,
@@ -1616,6 +1647,7 @@ mod tests {
                 entity("e6", "light.loose", None),
             ],
             states: HashMap::new(),
+            splits: HashMap::new(),
         };
         registry.entities[1].original_name = Some("Temperature".into());
         for (entity_id, state, a) in [
@@ -2016,6 +2048,9 @@ mod tests {
     fn bridged(entity_id: &str, caps: Capabilities) -> Bridged {
         Bridged {
             description: EntityDescription {
+                room_of: None,
+                table: None,
+                description: None,
                 unique_id: UniqueId::try_from("x").expect("id"),
                 name: name("X"),
                 device_unique_id: None,

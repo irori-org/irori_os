@@ -32,6 +32,9 @@ pub fn describe(
         convert(decimal(entity.max_value)),
     );
     Ok(EntityDescription {
+        room_of: None,
+        table: None,
+        description: None,
         unique_id: entity_id(device, EntityKind::Number, entity.key)?,
         name: Some(Name::try_from(entity.name.as_str())?),
         device_unique_id: Some(device.clone()),

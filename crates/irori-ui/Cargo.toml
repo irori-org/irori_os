@@ -19,7 +19,7 @@ console_error_panic_hook = "0.1.7"
 gloo-net = { version = "0.7.0", default-features = false, features = ["http", "json", "websocket"] }
 # `StreamExt` for the live socket. Already in the bundle through gloo-net; named here so this
 # crate can use it.
-futures-util = { version = "0.3.32", default-features = false, features = ["std"] }
+futures-util = { version = "0.3.32", default-features = false, features = ["std", "sink"] }
 gloo-timers = { version = "0.3.0", features = ["futures"] }
 leptos = { version = "0.8.20", features = ["csr"] }
 leptos_router = { version = "0.8.15", default-features = false }
@@ -53,6 +53,10 @@ web-sys = { version = "0.3", features = [
     # Extensions' pages (app_frame.rs): the frame, its messages, the address bar, and the
     # shell's tokens as they compute.
     "HtmlIFrameElement",
+    "Document",
+    "DomParser",
+    "SupportedType",
+    "Node",
     "MessageEvent",
     "History",
     "CssStyleDeclaration",
@@ -61,6 +65,9 @@ web-sys = { version = "0.3", features = [
     "ReadableStreamDefaultReader",
     "HtmlElement",
     "KeyboardEvent",
+    # Text pasted into the terminal (terminal.rs).
+    "ClipboardEvent",
+    "Selection",
     # The map (map.rs): a pin dragged, and the map zoomed with the wheel.
     "PointerEvent",
     # A picture of a floorplan handed to the assistant (assistant.rs): the file chosen, and
@@ -73,6 +80,8 @@ web-sys = { version = "0.3", features = [
 # Already in the bundle transitively (leptos uses it); this is only so the copy button can await
 # the promise the clipboard API returns — no size cost of its own.
 wasm-bindgen-futures = "0.4.78"
+vt100 = "0.16"
+futures-channel = { version = "0.3.34", default-features = false, features = ["std"] }
 
 [profile.release]
 # Download size is the budget that matters here (ROADMAP §4.3).

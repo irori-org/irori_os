@@ -9,16 +9,32 @@ use leptos::task::spawn_local;
 
 use crate::time::ago;
 use crate::widgets::{HandOverAllWarning, HandOverWarning, Toggle};
-use crate::{Route, api, go};
+use crate::{Route, api, go, ha_report};
 
 fn status(summary: &FlowSummary) -> impl IntoView + use<> {
     let (class, text) = match (&summary.armed, summary.active_runs) {
         (Armed::Armed, n) if n > 0 => ("chip live", format!("running ×{n}")),
         (Armed::Armed, _) => ("chip ok", "on".to_owned()),
         (Armed::Disabled, _) => ("chip", "off".to_owned()),
-        (Armed::Unarmed { .. }, _) => ("chip error", "can't run".to_owned()),
+        (Armed::Unarmed { .. }, _) => ("chip error", "cannot run".to_owned()),
     };
     view! { <span class=class><span class="dot"></span>{text}</span> }
+}
+
+/// The warning on a flow that acts on a device some of Home Assistant's automations act on too
+/// (issue #224), naming them.
+fn also_controlled(names: &[String]) -> Option<String> {
+    /// How many are named on a card; the editor names more.
+    const NAMED: usize = 3;
+    let verb = match names.len() {
+        0 => return None,
+        1 => "controls",
+        _ => "control",
+    };
+    let who = irori_flow_types::api::automations_named(names, NAMED);
+    Some(format!(
+        "{who} also {verb} a device that this flow controls."
+    ))
 }
 
 /// Notes under flows, by flow id: what turning one on or off said.
@@ -53,19 +69,19 @@ fn turned_off_note(done: &serde_json::Value) -> String {
     api::still_waiting(done).map_or_else(
         || {
             if api::left_alone(done) {
-                "Turned off. Irori hadn't switched off its Home Assistant automation, so it's left as it is there.".to_owned()
+                "Turned off. Irori had not turned off its Home Assistant automation, so it is not changed.".to_owned()
             } else {
                 "Turned off. Home Assistant runs its automation again.".to_owned()
             }
         },
-        |why| format!("Turned off. Home Assistant's automation will be switched back on as soon as it can be: {why}"),
+        |why| format!("Turned off. Home Assistant's automation will be turned on again when possible: {why}"),
     )
 }
 
 /// What turning a flow with a twin on said.
 fn turned_on_note(done: &serde_json::Value) -> String {
     if done["already_off"] == true {
-        "Turned on. Its automation was already off in Home Assistant, so it was left as it was."
+        "Turned on. Its automation was already off in Home Assistant, so it was not changed."
             .to_owned()
     } else {
         "Turned on. Its automation is switched off in Home Assistant while this runs.".to_owned()
@@ -92,6 +108,7 @@ pub fn List() -> impl IntoView {
         results: RwSignal::new(BTreeMap::new()),
         note: RwSignal::new(None),
         adding_all: RwSignal::new(None),
+        checks: RwSignal::new(BTreeMap::new()),
     };
     // A run finishing, or a flow file edited by hand, shows without reloading.
     let alive = StoredValue::new(true);
@@ -125,8 +142,8 @@ pub fn List() -> impl IntoView {
                 <button class="btn primary" on:click=move |_| go(Route::New)>"New flow"</button>
             </div>
             <p class="muted">
-                "Flows start when something happens, check what they need to, and act. "
-                "Open one to see its runs lit up on the canvas, and why it didn't run when it didn't."
+                "A flow starts on an event, checks conditions and runs actions. Open a flow to "
+                "see its runs on the canvas and the reasons why it did not run."
             </p>
             {move || beside().then(|| view! {
                 <AddFromHomeAssistant panel=home_assistant brought=Callback::new(move |()| {
@@ -145,7 +162,7 @@ pub fn List() -> impl IntoView {
                     view! {
                         {(!problems.is_empty()).then(|| view! {
                             <div class="problems-box">
-                                <strong>"Some flow files can't be read. "</strong>
+                                <strong>"Some flow files cannot be read. "</strong>
                                 "The last good version of each keeps running."
                                 <ul>
                                     {problems.into_iter().map(|p| view! {
@@ -160,9 +177,9 @@ pub fn List() -> impl IntoView {
                                     <p><strong>"No flows yet."</strong></p>
                                     <p class="muted">
                                         {if beside_home_assistant {
-                                            "A flow is a picture of what should happen: a trigger, the checks it needs, and what to do. Make one, or add Home Assistant's automations to try them in Irori."
+                                            "A flow is a diagram of a trigger, its conditions and its actions. Create a flow, or import Home Assistant's automations to test them in Irori."
                                         } else {
-                                            "A flow is a picture of what should happen: a trigger, the checks it needs, and what to do."
+                                            "A flow is a diagram of a trigger, its conditions and its actions."
                                         }}
                                     </p>
                                     <p><button class="btn primary" on:click=move |_| go(Route::New)>"Make the first one"</button></p>
@@ -174,7 +191,7 @@ pub fn List() -> impl IntoView {
                             let (irori, home_assistant): (Vec<_>, Vec<_>) = found
                                 .flows
                                 .into_iter()
-                                .partition(|flow| flow.home_assistant.is_none() || flow.enabled);
+                                .partition(|flow| flow.automation_twin().is_none() || flow.enabled);
                             view! {
                                 <RunByIrori flows=irori shared=shared />
                                 <RunByHomeAssistant flows=home_assistant shared=shared />
@@ -201,7 +218,7 @@ pub fn List() -> impl IntoView {
 fn RunByIrori(flows: Vec<FlowSummary>, shared: Shared) -> impl IntoView {
     let twinned: Vec<String> = flows
         .iter()
-        .filter(|flow| flow.home_assistant.is_some())
+        .filter(|flow| flow.automation_twin().is_some())
         .map(|flow| flow.id.to_string())
         .collect();
     let give_all_back = move |_| {
@@ -224,36 +241,36 @@ fn RunByIrori(flows: Vec<FlowSummary>, shared: Shared) -> impl IntoView {
             }
             let note = if failed.is_empty() && waiting.is_empty() {
                 Ok(format!(
-                    "Gave {} back to Home Assistant, which runs them again.",
+                    "Returned {} to Home Assistant, which runs them again.",
                     ids.len()
                 ))
             } else if failed.is_empty() {
                 Ok(format!(
-                    "Turned off in Irori. Home Assistant will switch some back on as soon as it can: {}",
+                    "Turned off in Irori. Some automations will be turned on again in Home Assistant when possible: {}",
                     waiting.join("; ")
                 ))
             } else {
-                Err(format!("Some weren't given back: {}", failed.join("; ")))
+                Err(format!("Some were not given back: {}", failed.join("; ")))
             };
             let _ = shared.all_progress.try_set(None);
             let _ = shared.all_said.try_set(Some(note));
             shared.reread();
         });
     };
-    let some_twinned = !flows.iter().all(|flow| flow.home_assistant.is_none());
+    let some_twinned = flows.iter().any(|flow| flow.automation_twin().is_some());
     view! {
         <div class="row list-head">
             <h2 class="grow">"Run by Irori"</h2>
             {some_twinned.then(|| view! {
                 <button class="btn" disabled=move || shared.all_progress.get().is_some()
-                    title="Turns off every flow brought over from Home Assistant, and switches its automation back on there"
+                    title="Turns off every flow imported from Home Assistant, and turns its automation on again there"
                     on:click=give_all_back>
                     "Give all back to Home Assistant"
                 </button>
             })}
         </div>
         {if flows.is_empty() {
-            view! { <p class="muted">"None yet. Make a flow, or turn on one Home Assistant runs."</p> }.into_any()
+            view! { <p class="muted">"None yet. Create a flow, or turn on a flow that Home Assistant runs."</p> }.into_any()
         } else {
             view! {
                 <div class="cards">
@@ -271,7 +288,7 @@ fn RunByHomeAssistant(flows: Vec<FlowSummary>, shared: Shared) -> impl IntoView 
     let ids: Vec<String> = flows.iter().map(|flow| flow.id.to_string()).collect();
     let automations: Vec<String> = flows
         .iter()
-        .filter_map(|flow| flow.home_assistant.clone())
+        .filter_map(|flow| flow.automation_twin().cloned())
         .collect();
     let count = flows.len();
     let run_all = move |()| {
@@ -295,7 +312,7 @@ fn RunByHomeAssistant(flows: Vec<FlowSummary>, shared: Shared) -> impl IntoView 
             }
             let note = if failed.is_empty() {
                 Ok(format!(
-                    "Irori runs {moved} more. Their automations are switched off in Home Assistant while they run."
+                    "Irori now runs {moved} more. Their automations are turned off in Home Assistant while they run."
                 ))
             } else {
                 Err(format!(
@@ -338,15 +355,17 @@ fn RunByHomeAssistant(flows: Vec<FlowSummary>, shared: Shared) -> impl IntoView 
         {if flows.is_empty() {
             view! {
                 <p class="muted">
-                    "Nothing. Add Home Assistant's automations with “+ Add from Home Assistant”: "
-                    "each arrives here, still run by Home Assistant, until you turn it on in Irori."
+                    "None. Import Home Assistant's automations with “+ Add from Home Assistant”. "
+                    "Each one is listed here and run by Home Assistant until you turn it on in "
+                    "Irori."
                 </p>
             }.into_any()
         } else {
             view! {
                 <p class="muted">
-                    "Brought over from Home Assistant, and still run by Home Assistant. Turning one "
-                    "on runs it in Irori and switches Home Assistant's off, after asking you."
+                    "Imported from Home Assistant and still run by Home Assistant. Turning one on "
+                    "runs it in Irori and turns off the Home Assistant automation, after "
+                    "confirmation."
                 </p>
                 <div class="cards">
                     {flows.into_iter().map(|flow| view! { <FlowCard flow=flow shared=shared /> }).collect_view()}
@@ -372,7 +391,7 @@ fn FlowCard(flow: FlowSummary, shared: Shared) -> impl IntoView {
     let warned = id.clone();
     let told = id.clone();
     let enabled = flow.enabled;
-    let twin = flow.home_assistant.clone();
+    let twin = flow.automation_twin().cloned();
     let twinned = twin.is_some();
     let last = flow
         .last_run
@@ -388,8 +407,9 @@ fn FlowCard(flow: FlowSummary, shared: Shared) -> impl IntoView {
                 }
             )
         })
-        .unwrap_or_else(|| "hasn't run yet".into());
+        .unwrap_or_else(|| "has not run yet".into());
     let misses = flow.near_misses;
+    let also = also_controlled(&flow.also_controlled_by);
     let problems = flow.problems;
     let reason = match &flow.armed {
         Armed::Unarmed { reason } => Some(reason.clone()),
@@ -401,10 +421,12 @@ fn FlowCard(flow: FlowSummary, shared: Shared) -> impl IntoView {
             <div class="row">
                 <span class="name">{flow.name.to_string()}</span>
                 {status(&flow)}
-                {flow.home_assistant.as_ref().map(|twin| view! {
-                    <span class="chip" title=format!(
-                        "Brought over from Home Assistant's {twin}. While this flow is on, Irori keeps that one switched off in Home Assistant."
-                    )>
+                {flow.home_assistant.as_ref().map(|from| view! {
+                    <span class="chip" title=if twinned {
+                        format!("Imported from Home Assistant's {from}. While this flow is on, Irori keeps that automation turned off in Home Assistant.")
+                    } else {
+                        format!("Imported from Home Assistant's {from}. Other flows run it. The script in Home Assistant is not changed.")
+                    }>
                         "From Home Assistant"
                     </span>
                 })}
@@ -446,11 +468,12 @@ fn FlowCard(flow: FlowSummary, shared: Shared) -> impl IntoView {
                     if flow.triggers == 1 { "" } else { "s" }, flow.nodes)}
                 {reason.map(|r| view! { <div style="color: var(--error)">{r}</div> })}
             </div>
+            {also.map(|said| view! { <div class="problem warning" role="note">{said}</div> })}
             {move || (confirming.get().as_deref() == Some(warned.as_str())).then(|| {
                 let id = warned.clone();
                 let automation = twin.clone().unwrap_or_default();
                 view! {
-                    <HandOverWarning automation=automation busy=handing
+                    <HandOverWarning flow=warned.clone() automation=automation busy=handing
                         confirm=Callback::new(move |()| {
                             let id = id.clone();
                             handing.set(true);
@@ -473,7 +496,7 @@ fn FlowCard(flow: FlowSummary, shared: Shared) -> impl IntoView {
     }
 }
 
-/// What the "Add from Home Assistant" window shows: whether it's open, the automations it found,
+/// What the "Add from Home Assistant" window shows: whether it's open, what it found,
 /// what adding each one said (by `entity_id`), what Restore or Forget said, and how far "Add
 /// all" got.
 #[derive(Clone, Copy)]
@@ -483,7 +506,10 @@ struct HaPanel {
     results: RwSignal<BTreeMap<String, Result<api::BroughtOver, String>>>,
     /// What Restore or Forget said, kept after the list is read again without that one.
     note: RwSignal<Option<Result<String, String>>>,
+    /// "Add all" or "Check all" underway: what it is doing.
     adding_all: RwSignal<Option<String>>,
+    /// What "Check all" found.
+    checks: ha_report::Checks,
 }
 
 impl HaPanel {
@@ -496,13 +522,14 @@ impl HaPanel {
 
     fn show(self) {
         self.results.set(BTreeMap::new());
+        self.checks.set(BTreeMap::new());
         self.note.set(None);
         self.open.set(true);
         self.load();
     }
 }
 
-/// Home Assistant's own automations, in a window over the list, as the shell's "+ Add device"
+/// Home Assistant's own automations and scripts, in a window over the list, as the shell's "+ Add device"
 /// lists what extensions found: add one, or all. Each is added as a flow that's off, under
 /// "Run by Home Assistant": Home Assistant keeps running its own until the owner turns the
 /// flow on. Below them, what Irori switched off there (issue #199), with Restore and Forget.
@@ -514,11 +541,24 @@ fn AddFromHomeAssistant(panel: HaPanel, brought: Callback<()>) -> impl IntoView 
         results,
         note,
         adding_all,
+        checks,
     } = panel;
     let close = move || {
         if adding_all.get_untracked().is_none() {
             open.set(false);
         }
+    };
+    // Checks each in turn. Nothing is written, in Irori or in Home Assistant.
+    let check_all = move |ids: Vec<String>| {
+        checks.set(BTreeMap::new());
+        spawn_local(async move {
+            for (n, entity_id) in ids.iter().enumerate() {
+                let _ = adding_all.try_set(Some(format!("Checking {} of {}…", n + 1, ids.len())));
+                let answer = api::check(entity_id).await;
+                let _ = checks.try_update(|all| all.insert(entity_id.clone(), answer));
+            }
+            let _ = adding_all.try_set(None);
+        });
     };
     let add_all = move |ids: Vec<String>| {
         spawn_local(async move {
@@ -568,6 +608,19 @@ fn AddFromHomeAssistant(panel: HaPanel, brought: Callback<()>) -> impl IntoView 
             panel.load();
         });
     };
+    let rows = move |found: Vec<api::HaAutomation>| {
+        view! {
+            <div class="cards ha-rows">
+                {found.into_iter().map(|one| view! {
+                    <HaRow automation=one results=results checks=checks busy_all=adding_all
+                        brought=Callback::new(move |()| {
+                            brought.run(());
+                            panel.load();
+                        }) />
+                }).collect_view()}
+            </div>
+        }
+    };
     view! {
         {move || open.get().then(|| view! {
             <leptos::portal::Portal>
@@ -590,12 +643,18 @@ fn AddFromHomeAssistant(panel: HaPanel, brought: Callback<()>) -> impl IntoView 
                         </div>
                         <div class="json-body">
                             <p class="muted">
-                                "Each is added as a flow that's off, under “Run by Home Assistant”: "
+                                "Each is added as a flow that is off, under “Run by Home Assistant”: "
                                 "Home Assistant keeps running its own. Only when you turn the flow on "
                                 "does Irori run it and switch Home Assistant's off, after asking you. "
-                                "If it uses devices that aren't in your home yet, Irori asks to add "
-                                "them too. If anything in one can't be done by a flow yet, it isn't "
-                                "added, and you're told why."
+                                "If it uses devices that are not in your home yet, Irori asks to add "
+                                "them too. If anything in one cannot be done by a flow yet, it is not "
+                                "added, and you are told why."
+                            </p>
+                            <p class="muted">
+                                "A script is added as a flow that other flows run. The scripts an "
+                                "automation runs are added with it. A flow made from a script is on, "
+                                "but it does nothing until another flow runs it or you test it. "
+                                "The script in Home Assistant is not changed."
                             </p>
                             {move || match found.get() {
                                 None => view! { <p class="muted">"Asking Home Assistant…"</p> }.into_any(),
@@ -604,23 +663,40 @@ fn AddFromHomeAssistant(panel: HaPanel, brought: Callback<()>) -> impl IntoView 
                                     let off = all.switched_off;
                                     // What "Add all" adds: every one that can be read and isn't
                                     // here yet, nor refused already.
-                                    let addable: Vec<String> = all
-                                        .automations
-                                        .iter()
+                                    // Scripts first, as automations run them.
+                                    let everything = || all.scripts.iter().chain(&all.automations);
+                                    let addable: Vec<String> = everything()
                                         .filter(|automation| automation.flow.is_none() && automation.readable)
                                         .map(|automation| automation.entity_id.clone())
                                         .filter(|entity_id| results.with_untracked(|tried| !tried.contains_key(entity_id)))
                                         .collect();
                                     let count = addable.len();
                                     let total = all.automations.len();
+                                    let scripts = all.scripts.len();
+                                    let every: Vec<String> = everything()
+                                        .map(|automation| automation.entity_id.clone())
+                                        .collect();
                                     view! {
                                         <div class="row ha-window-bar">
                                             <span class="muted grow">
                                                 {move || adding_all.get().unwrap_or_else(|| {
-                                                    format!("{total} automation{} in Home Assistant",
+                                                    let and_scripts = match scripts {
+                                                        0 => String::new(),
+                                                        1 => " and 1 script".to_owned(),
+                                                        n => format!(" and {n} scripts"),
+                                                    };
+                                                    format!("{total} automation{}{and_scripts} in Home Assistant",
                                                         if total == 1 { "" } else { "s" })
                                                 })}
                                             </span>
+                                            {(total + scripts > 0).then(|| view! {
+                                                <button class="btn"
+                                                    title="Checks how each automation and script would be added, without adding anything"
+                                                    disabled=move || adding_all.get().is_some()
+                                                    on:click=move |_| check_all(every.clone())>
+                                                    "Check all"
+                                                </button>
+                                            })}
                                             {(count > 0).then(|| view! {
                                                 <button class="btn primary"
                                                     disabled=move || adding_all.get().is_some()
@@ -629,22 +705,16 @@ fn AddFromHomeAssistant(panel: HaPanel, brought: Callback<()>) -> impl IntoView 
                                                 </button>
                                             })}
                                         </div>
+                                        <ha_report::CheckReport checks=checks />
                                         {if all.automations.is_empty() {
                                             view! { <p class="muted">"Home Assistant has no automations."</p> }.into_any()
                                         } else {
-                                            view! {
-                                                <div class="cards ha-rows">
-                                                    {all.automations.into_iter().map(|automation| view! {
-                                                        <HaRow automation=automation results=results
-                                                            busy_all=adding_all
-                                                            brought=Callback::new(move |()| {
-                                                                brought.run(());
-                                                                panel.load();
-                                                            }) />
-                                                    }).collect_view()}
-                                                </div>
-                                            }.into_any()
+                                            rows(all.automations).into_any()
                                         }}
+                                        {(!all.scripts.is_empty()).then(|| view! {
+                                            <h3>"Scripts"</h3>
+                                            {rows(all.scripts)}
+                                        })}
                                         {move || note.get().map(|said| match said {
                                             Ok(said) => view! { <p class="meta">{said}</p> }.into_any(),
                                             Err(why) => view! { <div class="problems-box">{why}</div> }.into_any(),
@@ -666,11 +736,12 @@ fn AddFromHomeAssistant(panel: HaPanel, brought: Callback<()>) -> impl IntoView 
     }
 }
 
-/// One of Home Assistant's automations, and what bringing it over did.
+/// One of Home Assistant's automations or scripts, and what bringing it over did.
 #[component]
 fn HaRow(
     automation: api::HaAutomation,
     results: RwSignal<BTreeMap<String, Result<api::BroughtOver, String>>>,
+    checks: ha_report::Checks,
     /// "Add all" underway: one at a time.
     busy_all: RwSignal<Option<String>>,
     brought: Callback<()>,
@@ -680,6 +751,17 @@ fn HaRow(
     let result = {
         let entity_id = entity_id.clone();
         move || results.with(|all| all.get(&entity_id).cloned())
+    };
+    let checked = {
+        let entity_id = entity_id.clone();
+        move || {
+            let tried = results.with(|all| all.contains_key(&entity_id));
+            if tried {
+                None
+            } else {
+                checks.with(|all| all.get(&entity_id).cloned())
+            }
+        }
     };
     let bring = move |_| {
         let entity_id = entity_id.clone();
@@ -694,10 +776,12 @@ fn HaRow(
             }
         });
     };
-    let state = if automation.on {
-        "on in Home Assistant"
-    } else {
-        "off in Home Assistant"
+    let is_script = automation.entity_id.starts_with("script.");
+    let state = match (is_script, automation.on) {
+        (true, true) => Some("running in Home Assistant"),
+        (true, false) => None,
+        (false, true) => Some("on in Home Assistant"),
+        (false, false) => Some("off in Home Assistant"),
     };
     let action = match (&automation.flow, automation.readable) {
         (Some(flow), _) => {
@@ -708,9 +792,15 @@ fn HaRow(
             }
             .into_any()
         }
+        (None, false) if is_script => view! {
+            <span class="muted" title="Home Assistant did not say which configuration belongs to this script. Open this window again to retry.">
+                "Cannot be read now"
+            </span>
+        }
+        .into_any(),
         (None, false) => view! {
-            <span class="muted" title="Home Assistant keeps no setup of an automation written in YAML without an id">
-                "Can't be read: written in YAML without an id"
+            <span class="muted" title="Home Assistant stores no configuration for an automation defined in YAML without an ID">
+                "Cannot be read: written in YAML without an id"
             </span>
         }
         .into_any(),
@@ -725,16 +815,20 @@ fn HaRow(
         <div class="flow-card">
             <div class="row">
                 <span class="name grow">{automation.name.clone()}</span>
-                <span class="chip">{state}</span>
+                {state.map(|state| view! { <span class="chip">{state}</span> })}
                 {action}
             </div>
             <div class="meta mono">{automation.entity_id.clone()}</div>
+            // What a check found, until Add says more.
+            {move || checked().map(|checked| view! {
+                <ha_report::CheckedRow checked=checked />
+            })}
             {move || result().map(|answer| match answer {
                 Err(why) => view! { <div class="problems-box">{why}</div> }.into_any(),
                 Ok(done) if !done.untranslatable.is_empty() => view! {
                     <div class="problems-box">
-                        <strong>"It can't be added yet. "</strong>
-                        "Home Assistant keeps running it. What a flow can't do yet:"
+                        <strong>"It cannot be added yet. "</strong>
+                        "Home Assistant continues to run it. Not supported in flows yet:"
                         <ul>
                             {done.untranslatable.into_iter().map(|why| view! { <li>{why}</li> }).collect_view()}
                         </ul>
@@ -745,13 +839,27 @@ fn HaRow(
                     let open = flow.clone();
                     view! {
                         <p class="meta">
-                            {if done.already { "Added before, as " } else { "Added, switched off, as " }}
+                            {match (done.already, is_script) {
+                                (true, _) => "Added before, as ",
+                                (false, true) => "Added as ",
+                                (false, false) => "Added, switched off, as ",
+                            }}
                             <a href="#" on:click=move |e| {
                                 e.prevent_default();
                                 go(Route::Flow(open.clone()));
                             }>{flow}</a>
-                            ". Home Assistant keeps running its own until you turn the flow on."
+                            {if is_script {
+                                ". Other flows can run it."
+                            } else {
+                                ". Home Assistant continues to run its automation until you turn the flow on."
+                            }}
                         </p>
+                        {(!done.scripts.is_empty()).then(|| view! {
+                            <div class="meta ha-checked">
+                                {format!("Added with the scripts it runs: {}.", done.scripts.join(", "))}
+                            </div>
+                        })}
+                        <ha_report::Notes notes=done.notes />
                     }.into_any()
                 }
             })}
@@ -774,8 +882,8 @@ fn SwitchedOffList(
             <p>
                 <strong>"Switched off in Home Assistant by Irori. "</strong>
                 <span class="muted">
-                    "Each stays off while its flow runs in Irori, and while Irori is stopped. "
-                    "Restore turns the flow off and switches the automation back on."
+                    "Each stays off while its flow runs in Irori and while Irori is stopped. "
+                    "Restore turns the flow off and turns the automation on again."
                 </span>
             </p>
             {off.into_iter().map(|twin| {
@@ -787,7 +895,7 @@ fn SwitchedOffList(
                         let answer = if restore {
                             api::ha_restore(&entity_id).await.map(|done| api::still_waiting(&done).map_or_else(
                                 || "Switched back on in Home Assistant.".to_owned(),
-                                |why| format!("Its flow is off; Home Assistant will switch it back on as soon as it can: {why}"),
+                                |why| format!("Its flow is off. It will be turned on again in Home Assistant when possible: {why}"),
                             ))
                         } else {
                             api::ha_forget(&entity_id).await.map(|_| "Taken off the list.".to_owned())
@@ -817,7 +925,7 @@ fn SwitchedOffList(
                         <button class="btn" disabled=move || busy.get()
                             on:click=move |_| act(restoring.clone(), true)>"Restore"</button>
                         <button class="btn" disabled=move || busy.get()
-                            title="Only takes it off this list. For one you switched back on in Home Assistant yourself."
+                            title="Removes it from this list only. Use this for an automation that was turned on again manually in Home Assistant."
                             on:click=move |_| forget(forgetting.clone(), false)>"Forget"</button>
                     </div>
                 }

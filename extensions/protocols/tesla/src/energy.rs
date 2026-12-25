@@ -353,6 +353,9 @@ mod tests {
         for entity in entities(&site(), &reading) {
             assert!(keys.insert(entity.key), "{} twice", entity.key);
             let description = irori_types::EntityDescription {
+                room_of: None,
+                table: None,
+                description: None,
                 unique_id: entity::id("2252000000000001", entity.key).expect("an id"),
                 name: irori_types::Name::try_from(entity.name.as_str()).ok(),
                 device_unique_id: None,

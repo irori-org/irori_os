@@ -1,0 +1,258 @@
+# The demo home as it is drawn. Made up: it is nobody's house.
+
+[[floors.ground.walls]]
+from = [0, 0]
+to = [1400, 0]
+thickness = 20
+
+[[floors.ground.walls.openings]]
+kind = "door"
+at = 300
+width = 160
+sensor = "binary_sensor.living_room_door_contact"
+
+[[floors.ground.walls.openings]]
+kind = "door"
+at = 750
+width = 140
+sensor = "binary_sensor.dining_room_door_1_contact"
+
+[[floors.ground.walls.openings]]
+kind = "window"
+at = 1150
+width = 160
+
+[[floors.ground.walls]]
+from = [1400, 0]
+to = [1400, 800]
+thickness = 20
+
+[[floors.ground.walls.openings]]
+kind = "window"
+at = 225
+width = 120
+
+[[floors.ground.walls]]
+from = [1400, 800]
+to = [350, 800]
+thickness = 20
+
+[[floors.ground.walls.openings]]
+kind = "door"
+at = 400
+width = 300
+hinge = "overhead"
+side = "right"
+sensor = "cover.garage_door"
+
+[[floors.ground.walls.openings]]
+kind = "door"
+at = 925
+width = 100
+side = "right"
+sensor = "binary_sensor.foyer_door_lock_door"
+
+[[floors.ground.walls]]
+from = [350, 800]
+to = [350, 450]
+thickness = 20
+
+[[floors.ground.walls]]
+from = [350, 450]
+to = [0, 450]
+thickness = 20
+
+[[floors.ground.walls.openings]]
+kind = "window"
+at = 175
+width = 140
+
+[[floors.ground.walls]]
+from = [0, 450]
+to = [0, 0]
+thickness = 20
+
+[[floors.ground.walls.openings]]
+kind = "window"
+at = 225
+width = 160
+
+[[floors.ground.walls]]
+from = [350, 450]
+to = [1400, 450]
+thickness = 10
+
+[[floors.ground.walls.openings]]
+kind = "door"
+at = 125
+width = 100
+
+[[floors.ground.walls.openings]]
+kind = "door"
+at = 800
+width = 90
+
+[[floors.ground.walls]]
+from = [600, 0]
+to = [600, 450]
+thickness = 10
+
+[[floors.ground.walls.openings]]
+kind = "door"
+at = 225
+width = 160
+
+[[floors.ground.walls]]
+from = [900, 0]
+to = [900, 450]
+thickness = 10
+
+[[floors.ground.walls.openings]]
+kind = "door"
+at = 225
+width = 140
+sensor = "binary_sensor.dining_room_door_2_contact"
+
+[[floors.ground.walls]]
+from = [600, 450]
+to = [600, 800]
+thickness = 10
+
+[[floors.ground.walls.openings]]
+kind = "door"
+at = 175
+width = 90
+
+[[floors.ground.areas]]
+area = "living_room"
+points = [[0, 0], [600, 0], [600, 450], [0, 450]]
+tint = "sand"
+
+[[floors.ground.areas]]
+area = "dining_room"
+points = [[600, 0], [900, 0], [900, 450], [600, 450]]
+tint = "moss"
+
+[[floors.ground.areas]]
+area = "kitchen"
+points = [[900, 0], [1400, 0], [1400, 450], [900, 450]]
+tint = "sky"
+
+[[floors.ground.areas]]
+area = "foyer"
+points = [[350, 450], [600, 450], [600, 800], [350, 800]]
+tint = "plum"
+
+[[floors.ground.areas]]
+area = "garage"
+points = [[600, 450], [1400, 450], [1400, 800], [600, 800]]
+tint = "stone"
+
+# From the other extensions.
+[[floors.ground.devices]]
+device = "cast_00000000000000000000000000000001"
+at = [1310, 235]
+
+[[floors.ground.devices]]
+device = "homeassistant_pendant"
+at = [750, 130]
+
+[[floors.ground.devices]]
+device = "switchbot_aabbccddee03"
+at = [60, 225]
+
+[[floors.ground.devices]]
+device = "switchbot_aabbccddee04"
+at = [430, 150]
+
+[[floors.ground.devices]]
+device = "demo_living_room_ceiling_light"
+at = [300, 130]
+
+[[floors.ground.devices]]
+device = "demo_living_room_lamp"
+at = [70, 70]
+
+[[floors.ground.devices]]
+device = "demo_living_room_wall_light"
+at = [520, 70]
+
+[[floors.ground.devices]]
+device = "demo_living_room_tv"
+at = [140, 340]
+
+[[floors.ground.devices]]
+device = "demo_living_room_climate"
+at = [490, 380]
+
+[[floors.ground.devices]]
+device = "demo_living_room_camera"
+at = [330, 390]
+
+[[floors.ground.devices]]
+device = "demo_dining_room_presence"
+at = [840, 70]
+
+[[floors.ground.devices]]
+device = "demo_dining_room_vibration"
+at = [750, 330]
+
+[[floors.ground.devices]]
+device = "demo_kitchen_ceiling_light"
+at = [1150, 130]
+
+[[floors.ground.devices]]
+device = "demo_kitchen_thermostat"
+at = [1020, 380]
+
+[[floors.ground.devices]]
+device = "demo_fridge_plug"
+at = [1300, 70]
+
+[[floors.ground.devices]]
+device = "demo_dishwasher_plug"
+at = [1310, 340]
+
+[[floors.ground.devices]]
+device = "demo_kitchen_smoke"
+at = [970, 70]
+
+[[floors.ground.devices]]
+device = "demo_foyer_ceiling_light"
+at = [475, 550]
+
+[[floors.ground.devices]]
+device = "demo_foyer_lock"
+at = [560, 740]
+
+[[floors.ground.devices]]
+device = "demo_foyer_movement"
+at = [400, 740]
+
+[[floors.ground.devices]]
+device = "demo_garage_ceiling_light"
+at = [1000, 540]
+
+[[floors.ground.devices]]
+device = "demo_garage_door"
+at = [1000, 710]
+
+[[floors.ground.devices]]
+device = "demo_garage_camera"
+at = [1330, 520]
+
+[[floors.ground.devices]]
+device = "demo_approach_doorbell"
+at = [400, 870]
+
+[[floors.ground.devices]]
+device = "demo_outdoor_lights"
+at = [560, 870]
+
+[[floors.ground.devices]]
+device = "demo_garden_climate"
+at = [450, -90]
+
+[[floors.ground.devices]]
+device = "demo_garden_light"
+at = [1000, -90]

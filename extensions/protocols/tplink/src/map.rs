@@ -147,6 +147,9 @@ fn readings(
 
 fn sensor(device: &UniqueId, key: &str, kind: &SensorKind) -> Result<EntityDescription, String> {
     Ok(EntityDescription {
+        room_of: None,
+        table: None,
+        description: None,
         unique_id: id(format!("{key}-{}", kind.suffix))?,
         name: Some(name(kind.name)?),
         device_unique_id: Some(device.clone()),
@@ -164,6 +167,9 @@ fn sensor(device: &UniqueId, key: &str, kind: &SensorKind) -> Result<EntityDescr
 
 fn relay(device: &UniqueId, key: &str) -> Result<EntityDescription, String> {
     Ok(EntityDescription {
+        room_of: None,
+        table: None,
+        description: None,
         unique_id: id(format!("{key}-switch"))?,
         // The device's main feature: it takes the device's name.
         name: None,
@@ -201,6 +207,9 @@ pub fn describe(mac: &str, snapshot: &Snapshot) -> Result<Described, String> {
     }
     if snapshot.led.is_some() {
         entities.push(EntityDescription {
+            room_of: None,
+            table: None,
+            description: None,
             unique_id: id(format!("{mac}-led"))?,
             name: Some(name("LED")?),
             device_unique_id: Some(parent.clone()),

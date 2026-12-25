@@ -1,0 +1,230 @@
+{
+  "devices": [
+    {
+      "manufacturer": "Bambu Lab",
+      "name": "Bambu Lab printer 0001",
+      "serial_number": "00DEMO0000000001",
+      "unique_id": "00DEMO0000000001"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "options": [
+          "idle",
+          "preparing",
+          "printing",
+          "paused",
+          "finished",
+          "failed"
+        ],
+        "value_type": "text"
+      },
+      "device_unique_id": "00DEMO0000000001",
+      "unique_id": "00DEMO0000000001-state"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "%",
+        "value_type": "number"
+      },
+      "device_unique_id": "00DEMO0000000001",
+      "name": "Progress",
+      "unique_id": "00DEMO0000000001-progress"
+    },
+    {
+      "capabilities": {
+        "device_class": "duration",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "min",
+        "value_type": "number"
+      },
+      "device_unique_id": "00DEMO0000000001",
+      "name": "Remaining time",
+      "unique_id": "00DEMO0000000001-remaining"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "state_class": "measurement",
+        "value_type": "number"
+      },
+      "device_unique_id": "00DEMO0000000001",
+      "name": "Layer",
+      "unique_id": "00DEMO0000000001-layer"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "state_class": "measurement",
+        "value_type": "number"
+      },
+      "device_unique_id": "00DEMO0000000001",
+      "name": "Total layers",
+      "unique_id": "00DEMO0000000001-layers"
+    },
+    {
+      "capabilities": {
+        "device_class": "temperature",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "°C",
+        "value_type": "number"
+      },
+      "device_unique_id": "00DEMO0000000001",
+      "name": "Nozzle temperature",
+      "unique_id": "00DEMO0000000001-nozzle"
+    },
+    {
+      "capabilities": {
+        "device_class": "temperature",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "°C",
+        "value_type": "number"
+      },
+      "device_unique_id": "00DEMO0000000001",
+      "name": "Bed temperature",
+      "unique_id": "00DEMO0000000001-bed"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "value_type": "text"
+      },
+      "device_unique_id": "00DEMO0000000001",
+      "name": "Filament unit 1 slot 1",
+      "unique_id": "00DEMO0000000001-unit0-slot0"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "value_type": "text"
+      },
+      "device_unique_id": "00DEMO0000000001",
+      "name": "Filament unit 1 slot 2",
+      "unique_id": "00DEMO0000000001-unit0-slot1"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "value_type": "text"
+      },
+      "device_unique_id": "00DEMO0000000001",
+      "name": "Filament unit 1 slot 3",
+      "unique_id": "00DEMO0000000001-unit0-slot2"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "value_type": "text"
+      },
+      "device_unique_id": "00DEMO0000000001",
+      "name": "Filament unit 1 slot 4",
+      "unique_id": "00DEMO0000000001-unit0-slot3"
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 60.0
+      },
+      "unique_id": "00DEMO0000000001-bed"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 48.0
+      },
+      "unique_id": "00DEMO0000000001-layer"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 120.0
+      },
+      "unique_id": "00DEMO0000000001-layers"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 219.5
+      },
+      "unique_id": "00DEMO0000000001-nozzle"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 40.0
+      },
+      "unique_id": "00DEMO0000000001-progress"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 75.0
+      },
+      "unique_id": "00DEMO0000000001-remaining"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": "printing"
+      },
+      "unique_id": "00DEMO0000000001-state"
+    },
+    {
+      "attributes": {
+        "color": "#C2552D",
+        "remaining_percent": 80
+      },
+      "state": {
+        "kind": "sensor",
+        "value": "PLA"
+      },
+      "unique_id": "00DEMO0000000001-unit0-slot0"
+    },
+    {
+      "attributes": {
+        "color": "#FFFFFF",
+        "remaining_percent": 35
+      },
+      "state": {
+        "kind": "sensor",
+        "value": "PETG"
+      },
+      "unique_id": "00DEMO0000000001-unit0-slot1"
+    },
+    {
+      "attributes": {
+        "color": "#2B2622",
+        "remaining_percent": 60
+      },
+      "state": {
+        "kind": "sensor",
+        "value": "PLA"
+      },
+      "unique_id": "00DEMO0000000001-unit0-slot2"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": "empty"
+      },
+      "unique_id": "00DEMO0000000001-unit0-slot3"
+    }
+  ]
+}

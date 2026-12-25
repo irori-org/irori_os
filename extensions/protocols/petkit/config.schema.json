@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "daily_calls": {
+      "title": "Calls a day",
+      "description": "Maximum PetKit API calls per day. PetKit publishes no limit. Other clients on the same\naccount, such as Home Assistant, make their own calls. Each device reading uses one call.",
+      "type": "integer",
+      "format": "uint32",
+      "default": 3000,
+      "maximum": 20000,
+      "minimum": 200
+    },
+    "email": {
+      "title": "Email",
+      "description": "Email address of the PetKit account. Signing in can end the session of another client\nthat uses the same account, such as Home Assistant. To avoid this, use a second PetKit\naccount with the devices shared to it.",
+      "type": "string",
+      "default": ""
+    },
+    "password": {
+      "title": "Password",
+      "description": "Password of the PetKit account.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Secret"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "region": {
+      "title": "Country or region",
+      "description": "Country or region where the account was registered, as listed in the PetKit app, for\nexample `JP`, `US` or `DE`. Determines which PetKit server holds the account.",
+      "type": "string",
+      "default": ""
+    },
+    "time_zone": {
+      "title": "Time zone",
+      "description": "Time zone of the home, for example `Asia/Tokyo`. PetKit counts daily feed totals in this\ntime zone.",
+      "type": "string",
+      "default": ""
+    }
+  },
+  "$defs": {
+    "Secret": {
+      "type": "string",
+      "writeOnly": true
+    }
+  }
+}

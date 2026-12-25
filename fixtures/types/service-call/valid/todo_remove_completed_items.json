@@ -1,0 +1,11 @@
+{
+  "service": "todo.remove_completed_items",
+  "unique_id": "todo_shopping",
+  "context": {
+    "id": "01K5B2Q9A1B2C3D4E5F6G7H8J9",
+    "origin": {
+      "type": "user",
+      "user_id": "nico"
+    }
+  }
+}

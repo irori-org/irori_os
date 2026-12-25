@@ -9,4 +9,6 @@ pub mod engine;
 pub mod sim;
 pub mod validate;
 
-pub use engine::{Arm, CountingIds, Effect, Engine, IdGen, ulid};
+pub use engine::{
+    Arm, CountingIds, Effect, Engine, IdGen, LATE_AT_MOST, SETTLE_AT_MOST, SavedRun, ulid,
+};

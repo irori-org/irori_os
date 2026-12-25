@@ -2070,6 +2070,70 @@
           "data"
         ]
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "service": {
+            "const": "todo.update_item"
+          }
+        },
+        "required": [
+          "service"
+        ]
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/TodoUpdateItem"
+          }
+        },
+        "required": [
+          "data"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "service": {
+            "const": "todo.remove_item"
+          }
+        },
+        "required": [
+          "service"
+        ]
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/TodoRemoveItem"
+          }
+        },
+        "required": [
+          "data"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "service": {
+            "const": "todo.remove_completed_items"
+          }
+        },
+        "required": [
+          "service"
+        ]
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "maxProperties": 0
+          }
+        }
+      }
     }
   ],
   "required": [
@@ -2891,7 +2955,10 @@
         "remote.turn_on",
         "remote.turn_off",
         "remote.send_command",
-        "todo.add_item"
+        "todo.add_item",
+        "todo.update_item",
+        "todo.remove_item",
+        "todo.remove_completed_items"
       ]
     },
     "SetHumidity": {
@@ -3057,6 +3124,66 @@
         "item"
       ]
     },
+    "TodoRemoveItem": {
+      "description": "What `todo.remove_item` removes.",
+      "type": "object",
+      "properties": {
+        "item": {
+          "description": "Which item: its id, or what it says.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "item"
+      ]
+    },
+    "TodoStatus": {
+      "description": "Whether an item is done, in Home Assistant's words.",
+      "type": "string",
+      "enum": [
+        "needs_action",
+        "completed"
+      ]
+    },
+    "TodoUpdateItem": {
+      "description": "What `todo.update_item` changes.",
+      "type": "object",
+      "properties": {
+        "item": {
+          "description": "Which item: its id, or what it says.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        },
+        "rename": {
+          "description": "What it says from now on.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 255,
+          "minLength": 1
+        },
+        "status": {
+          "description": "`completed` ticks it off, `needs_action` puts it back.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TodoStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "item"
+      ]
+    },
     "TokenId": {
       "description": "Format of a slug (token id): lowercase letters a-z and digits, in words separated by single `_`. 1-64 characters.",
       "type": "string",
@@ -3122,17 +3249,10 @@
       ]
     },
     "WaterHeaterMode": {
-      "description": "Home Assistant's operation modes.",
+      "description": "One of Home Assistant's modes (off, eco, electric, gas, heat_pump, high_demand, performance), or a device-specific mode: lowercase letters, digits and `_`, starting with a letter.",
       "type": "string",
-      "enum": [
-        "off",
-        "eco",
-        "electric",
-        "gas",
-        "heat_pump",
-        "high_demand",
-        "performance"
-      ]
+      "maxLength": 48,
+      "pattern": "^[a-z][a-z0-9_]*$"
     },
     "WaterHeaterOperationMode": {
       "description": "Data for `water_heater.set_operation_mode`.",
