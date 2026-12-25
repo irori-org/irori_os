@@ -1483,7 +1483,8 @@ fn ProtocolActions(
             .join(", ");
         let why = match extension.state.as_str() {
             "needs_setup" => "It needs a setting filled in first".to_owned(),
-            "running" => format!("{} is still starting", extension.name),
+            // Still starting, or in no need of them: a sign-in while it is signed in.
+            "running" => "Not available now".to_owned(),
             other => format!("It is {}", other.replace('_', " ")),
         };
         view! { <p class="muted small">{format!("{why}. \"{names}\" appears here when it is available.")}</p> }

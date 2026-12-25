@@ -1015,7 +1015,7 @@ fn live_ended(error: &Failure) -> &'static str {
         "disabled" => "The camera is turned off in the Eufy app",
         "unreachable" => "The camera could not be reached",
         "signed_out" => "Irori was signed out of Eufy",
-        "limit" => "Live video stopped to save the camera's battery. Open it again to continue",
+        "limit" => "the time limit saves the camera's battery. Select Try again to continue",
         "ended" => "The camera stopped sending video",
         _ => "The camera did not start live video. Try again",
     }

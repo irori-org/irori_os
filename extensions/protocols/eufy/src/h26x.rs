@@ -408,10 +408,7 @@ mod tests {
     fn broken_parameter_sets_are_refused_not_a_crash() {
         assert_eq!(Parameters::find(Codec::H264, &H264[..12]), None);
         for length in 0..60 {
-            assert_eq!(
-                Hevc::read(&[0x42; 60][..length]).is_some_and(|_| length < 13),
-                false
-            );
+            assert!(length >= 13 || Hevc::read(&[0x42; 60][..length]).is_none());
         }
         assert_eq!(unescape(&[0, 0, 3, 0, 0, 3, 3, 1]), [0, 0, 0, 0, 3, 1]);
     }

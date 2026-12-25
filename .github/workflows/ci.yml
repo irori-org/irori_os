@@ -103,6 +103,9 @@ jobs:
       # They ask the rules the build compiled, so they come after it.
       - name: Run the browser demo's tests
         run: node --test demo/fake.test.mjs demo/assistant/worker.test.mjs
+      # The script that talks to the Eufy library, against a stand-in for the library.
+      - name: Run the Eufy bridge's tests
+        run: node --test extensions/protocols/eufy/bridge/bridge.test.mjs
 
       - name: Check the page download is under 5 MB
         run: |

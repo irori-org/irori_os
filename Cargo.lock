@@ -5621,6 +5621,7 @@ dependencies = [
  "irori-protocol-cast",
  "irori-protocol-cloudflared",
  "irori-protocol-echonet",
+ "irori-protocol-eufy",
  "irori-protocol-forecast-solar",
  "irori-protocol-homeassistant",
  "irori-protocol-ical",

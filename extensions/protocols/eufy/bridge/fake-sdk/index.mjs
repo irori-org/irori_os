@@ -88,6 +88,16 @@ const CLIPS = {
 /** Every clip has a keyframe each 15 frames. */
 const GROUP = 15;
 
+/** Whether an access unit is one: a browser refuses an ordinary frame that is called a keyframe. */
+function isKeyframe(unit, codec) {
+  for (let at = 0; at + 3 < unit.length; at++) {
+    if (unit[at] !== 0 || unit[at + 1] !== 0 || unit[at + 2] !== 1) continue;
+    const kind = codec === "h264" ? unit[at + 3] & 0x1f : (unit[at + 3] >> 1) & 0x3f;
+    if (codec === "h264" ? kind === 5 : kind === 19 || kind === 20) return true;
+  }
+  return false;
+}
+
 let behaviour = { open_ms: 300, clips: ["big", "small"], mode: "ok" };
 
 class FakeStream extends EventEmitter {
@@ -112,7 +122,7 @@ class FakeStream extends EventEmitter {
     this.emit("video", {
       data: which.units[index],
       codec: which.codec,
-      keyframe: index % GROUP === 0,
+      keyframe: isKeyframe(which.units[index], which.codec),
       width: which.width,
       height: which.height,
     });

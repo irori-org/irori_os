@@ -307,6 +307,8 @@ async function live({ stream, sn, limit_ms: limit }) {
       budgetGraceMs: 1_000,
       signal: entry.abort.signal,
     });
+    // Before anything can stop it: an "error" event that nobody listens for ends the process.
+    handle.on("error", (error) => endLive(stream, failure(error)));
     if (streams.get(stream) !== entry) {
       // Stopped while it was opening.
       handle.stop();
@@ -332,7 +334,6 @@ async function live({ stream, sn, limit_ms: limit }) {
       head.writeDoubleBE(performance.now(), 9);
       frame(VIDEO_FRAME, head, video.data);
     });
-    handle.on("error", (error) => endLive(stream, failure(error)));
     handle.on("stop", () => endLive(stream, { code: "ended", detail: "" }));
   } catch (error) {
     endLive(stream, failure(error));

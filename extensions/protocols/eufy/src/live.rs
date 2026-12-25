@@ -123,11 +123,11 @@ pub enum Over {
     Because(String),
 }
 
+/// Follows "The video stopped: " on the page.
 fn limit_reached(limit: Duration) -> String {
     let minutes = limit.as_secs().div_ceil(60);
     format!(
-        "Live video stopped after {minutes} minute{} to save the camera's battery. Open it again \
-         to continue",
+        "the limit of {minutes} minute{} saves the camera's battery. Select Try again to continue",
         if minutes == 1 { "" } else { "s" }
     )
 }
@@ -431,10 +431,7 @@ mod tests {
         let Some(Over::Because(why)) = watch.over(start + LIMIT) else {
             panic!("over");
         };
-        assert!(
-            why.starts_with("Live video stopped after 2 minutes"),
-            "{why}"
-        );
+        assert!(why.starts_with("the limit of 2 minutes saves"), "{why}");
     }
 
     #[test]

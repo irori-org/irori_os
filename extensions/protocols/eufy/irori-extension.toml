@@ -24,7 +24,7 @@ answer_within_seconds = 60
 [[contributes.protocol.actions.ways]]
 id = "code"
 label = "Eufy sent a code"
-hint = "Eufy sends the code to the email address or phone number of the account. A code expires after a few minutes. If it has expired, close this and select Sign in to get a new one."
+hint = "Eufy sends the code to the email address or phone number of the account. A code expires after a few minutes. If it has expired, select Sign in to get a new one."
 fields = [{ id = "code", label = "Verification code", hint = "6 digits.", placeholder = "123456" }]
 
 [[contributes.protocol.actions]]

@@ -628,7 +628,7 @@ async fn two_pages_share_one_stream_and_both_stop_at_the_limit() {
     script.say.send(script.video(stream)).await.expect("said");
     for chunks in [&mut first, &mut second] {
         let why = end_of(chunks).await.expect("why");
-        assert!(why.contains("to save the camera's battery"), "{why}");
+        assert!(why.contains("saves the camera's battery"), "{why}");
     }
     assert_eq!(script.next().await, Request::Stop { stream });
     script.nothing().await;
