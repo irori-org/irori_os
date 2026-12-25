@@ -22,7 +22,6 @@ jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -31,7 +30,7 @@ tracing-subscriber.workspace = true
 dbus.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
+sha2.workspace = true
 
 [[bin]]
 name = "irori-ext-ecoflow"

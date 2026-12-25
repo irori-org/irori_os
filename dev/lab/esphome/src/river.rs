@@ -1,9 +1,8 @@
 //! A made-up River 3 near one of the lab's Bluetooth proxies: the station's side of the login,
-//! readings that move, and settings that take what they're told. It works out keys with a made-up
-//! key table (`--key-table <file>` writes it), so no real station or key is involved.
+//! readings that move, and settings that take what they're told.
 //!
-//! The codec is the EcoFlow extension's own source, so this shows that the processes work
-//! together, not that the codec is right.
+//! The codec and the key table are the EcoFlow extension's own, so this shows that the processes
+//! work together, not that the codec is right.
 
 // Each side uses its half of the codec.
 #[allow(dead_code)]
@@ -30,12 +29,9 @@ const WRITE: u32 = 10;
 const NOTIFY: u32 = 20;
 const CCCD: u32 = 21;
 
-/// The made-up key table, as the extension's own tests make it.
-pub fn key_table() -> Vec<u8> {
-    (0..65_280_usize)
-        .map(|at| (at * 7 + (at >> 8) * 13 + 5) as u8)
-        .collect()
-}
+/// The key table of the extension.
+const KEY_TABLE: &[u8] =
+    include_bytes!("../../../../extensions/protocols/ecoflow/src/login_key.bin");
 
 #[derive(Default)]
 pub struct River {
@@ -186,7 +182,7 @@ impl River {
         let first = *shared.first_chunk().expect("long enough");
         answer.extend(Cipher::new(first, iv).encrypt(&plain));
         let at = 0x21 * 0x10 + 4 * 0x100;
-        let mut key = key_table()[at..at + 16].to_vec();
+        let mut key = KEY_TABLE[at..at + 16].to_vec();
         key.extend(&plain[..16]);
         self.cipher = Some(Cipher::new(Md5::digest(key).into(), iv));
         pieces(&Frame::encode(FrameKind::Login, &answer))

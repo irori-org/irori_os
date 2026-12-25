@@ -10,6 +10,11 @@ EcoFlow publishes no Bluetooth API. The protocol was worked out by the authors o
 from them; the packet layout, the login steps and the field numbers are. EcoFlow can change any of
 it with a firmware update.
 
+Logging in needs a table of 65,280 bytes that every known power station shares
+(`src/login_key.bin`). It comes from EcoFlow's app and was published by `ef-ble-reverse`. It is
+EcoFlow's data, included so that Irori can work with power stations people own; Irori's licence
+does not cover it.
+
 ## Before you connect
 
 - **A power station accepts one Bluetooth connection at a time.** While Irori is connected, the
@@ -25,18 +30,7 @@ it with a firmware update.
    `active: true` under `bluetooth_proxy:`, which is ESPHome's default.
 2. **User ID.** The number of your EcoFlow account, not its email address. The setup form of
    `ha-ef-ble` in Home Assistant can look it up from your EcoFlow sign-in, and shows it.
-3. **Key table.** Logging in needs a table of 65,280 bytes that comes from EcoFlow's app. Irori
-   does not include it, because it is not Irori's to distribute. The script `util/login_key_gen.py`
-   of `ef-ble-reverse` writes it to `login_key.bin`. Copy that file to the folder `ecoflow` in
-   Irori's configuration directory:
-
-   ```
-   <configuration directory>/ecoflow/login_key.bin
-   ```
-
-   Irori looks for it every 30 seconds, so no restart is needed. The status of the extension shows
-   the full path while the file is missing.
-4. **Settings:**
+3. **Settings:**
 
    ```toml
    [ecoflow]

@@ -17,5 +17,3 @@ run = { command = "bin/irori-ext-ecoflow" }
 bluetooth = true
 # Only the time zone of the home: a power station asks for the time.
 api = ["registry:read"]
-# The key table of the EcoFlow login, which the owner puts there (README.md).
-host_fs = ["$CONFIG/ecoflow"]

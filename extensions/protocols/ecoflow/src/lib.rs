@@ -28,7 +28,6 @@ mod fake;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,8 +63,7 @@ impl Protocol for EcoFlow {
     const ICON: Option<&'static str> = Some(include_str!("../icon.svg"));
 
     async fn run(settings: Settings, ctx: ProtocolContext) -> Result<(), ProtocolError> {
-        let config = std::env::var_os("IRORI_CONFIG_DIR").map(PathBuf::from);
-        drive(settings, ctx, config, Timing::REAL).await
+        drive(settings, ctx, KeyTable::ECOFLOW, Timing::REAL).await
     }
 }
 
@@ -158,11 +156,9 @@ struct Known {
 struct World {
     ctx: ProtocolContext,
     settings: Settings,
-    config: Option<PathBuf>,
+    table: KeyTable,
     timing: Timing,
     began: Instant,
-    /// Why no login is possible.
-    no_login: Option<String>,
     stations: BTreeMap<Serial, Known>,
     /// Stations heard and not listed.
     found: BTreeSet<Serial>,
@@ -177,7 +173,7 @@ struct World {
 pub(crate) async fn drive(
     settings: Settings,
     ctx: ProtocolContext,
-    config: Option<PathBuf>,
+    table: KeyTable,
     timing: Timing,
 ) -> Result<(), ProtocolError> {
     let (said, mut hears) = mpsc::channel(64);
@@ -206,10 +202,9 @@ pub(crate) async fn drive(
     let mut world = World {
         ctx,
         settings,
-        config,
+        table,
         timing,
         began: Instant::now(),
-        no_login: None,
         stations: BTreeMap::new(),
         found: BTreeSet::new(),
         proxies: Vec::new(),
@@ -218,6 +213,7 @@ pub(crate) async fn drive(
         health: None,
         said,
     };
+    world.start_stations().await;
     let mut check = tokio::time::interval(timing.check);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -228,8 +224,8 @@ pub(crate) async fn drive(
             }
             Some((serial, said)) = hears.recv() => world.hear(&serial, said).await,
             Some(news) = heard.recv() => world.listen(news).await,
-            // The first tick is now.
-            _ = check.tick() => world.start_stations().await,
+            // Stations not heard for a while are reported below.
+            _ = check.tick() => {}
         }
         world.report_health().await;
     }
@@ -257,35 +253,11 @@ async fn ask_proxies(asker: Asker, air: mpsc::Sender<Air>, timing: Timing) {
 }
 
 impl World {
-    /// Starts a task for each station listed, once there's all a login needs. The key table may
-    /// be put in place later, so this is tried again.
+    /// Starts a task for each station listed, when there's an account to log in with.
     async fn start_stations(&mut self) {
         let Some(user) = self.settings.user_id.clone() else {
             return;
         };
-        if !self.stations.is_empty() || self.settings.stations.is_empty() {
-            return;
-        }
-        let table = match &self.config {
-            Some(config) => {
-                let file = key::path(config);
-                tokio::task::spawn_blocking(move || KeyTable::read(&file))
-                    .await
-                    .unwrap_or_else(|error| Err(error.to_string()))
-            }
-            None => Err("Irori did not provide its configuration directory".to_owned()),
-        };
-        let table = match table {
-            Ok(table) => table,
-            Err(why) => {
-                self.no_login = Some(why);
-                return;
-            }
-        };
-        if !table.known {
-            tracing::warn!("the key table is not the one known power stations use");
-        }
-        self.no_login = None;
         self.began = Instant::now();
         let zone = self
             .ctx
@@ -295,7 +267,10 @@ impl World {
             .and_then(|home| home.time_zone)
             .and_then(|zone| TimeZone::get(zone.as_str()).ok())
             .unwrap_or(TimeZone::UTC);
-        let login = Arc::new(Login { table, user });
+        let login = Arc::new(Login {
+            table: self.table,
+            user,
+        });
         for serial in self.settings.stations.clone() {
             let (routes, routes_rx) = watch::channel(Vec::new());
             let (commands, commands_rx) = mpsc::channel(COMMANDS);
@@ -604,9 +579,6 @@ impl World {
                 "Add the serial number of a power station to Power stations in the settings"
                     .to_owned(),
             );
-        }
-        if let Some(why) = &self.no_login {
-            return Some(why.clone());
         }
         let missing = |known: &Known| match &known.standing {
             Standing::Connected => None,

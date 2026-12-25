@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use crate::fake::{Fake, SERIAL, USER};
+use crate::key::KeyTable;
 use crate::wire::{float, whole};
-use crate::{Timing, drive, key};
+use crate::{Timing, drive};
 
 const QUICK: Timing = Timing {
     poll: Duration::from_millis(20),
@@ -50,7 +51,6 @@ struct World {
     log: Arc<Mutex<Log>>,
     stop: watch::Sender<bool>,
     drive: tokio::task::JoinHandle<Result<(), ProtocolError>>,
-    config: tempfile::TempDir,
 }
 
 fn settings(more: Value) -> Value {
@@ -62,14 +62,7 @@ fn settings(more: Value) -> Value {
     settings
 }
 
-/// `table` is what's in the key table's place.
-fn world(fake: Fake, settings: Value, table: Option<Vec<u8>>) -> World {
-    let config = tempfile::tempdir().expect("a folder");
-    let file = key::path(config.path());
-    std::fs::create_dir_all(file.parent().expect("a folder")).expect("made");
-    if let Some(table) = table {
-        std::fs::write(&file, table).expect("written");
-    }
+fn world(fake: Fake, settings: Value, table: KeyTable) -> World {
     let (ctx, host) = host::connect();
     let log = Arc::new(Mutex::new(Log::default()));
     let (recorded, asked) = (Arc::clone(&log), fake.clone());
@@ -112,7 +105,6 @@ fn world(fake: Fake, settings: Value, table: Option<Vec<u8>>) -> World {
         }
     });
     let settings = serde_json::from_value(settings).expect("valid settings");
-    let folder = config.path().to_owned();
     World {
         fake,
         calls: host.calls,
@@ -120,13 +112,12 @@ fn world(fake: Fake, settings: Value, table: Option<Vec<u8>>) -> World {
         kept: Mutex::new(Vec::new()),
         log,
         stop: host.stop,
-        drive: tokio::spawn(drive(settings, ctx, Some(folder), QUICK)),
-        config,
+        drive: tokio::spawn(drive(settings, ctx, table, QUICK)),
     }
 }
 
 fn normal() -> World {
-    world(Fake::new(), settings(json!({})), Some(key::made_up()))
+    world(Fake::new(), settings(json!({})), KeyTable::ECOFLOW)
 }
 
 fn watts(value: f64) -> State {
@@ -313,7 +304,7 @@ async fn a_refused_account_is_not_tried_again() {
     let world = world(
         Fake::new(),
         settings(json!({ "user_id": "42" })),
-        Some(key::made_up()),
+        KeyTable::ECOFLOW,
     );
     world.unhealthy("does not accept the user ID").await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -336,7 +327,7 @@ async fn a_refused_account_is_not_tried_again() {
 async fn a_station_that_refuses_for_now_is_tried_again() {
     let fake = Fake::new();
     fake.with(|state| state.refuses = Some(7));
-    let world = world(fake, settings(json!({})), Some(key::made_up()));
+    let world = world(fake, settings(json!({})), KeyTable::ECOFLOW);
     world.unhealthy("maximum number of users").await;
     world.fake.with(|state| state.refuses = None);
     world.reported("battery", &watts(73.0)).await;
@@ -348,7 +339,7 @@ async fn a_station_not_listed_is_shown_and_left_alone() {
     let world = world(
         Fake::new(),
         settings(json!({ "stations": [] })),
-        Some(key::made_up()),
+        KeyTable::ECOFLOW,
     );
     world
         .until(
@@ -365,7 +356,7 @@ async fn without_an_account_nothing_is_asked() {
     let world = world(
         Fake::new(),
         json!({ "stations": [SERIAL], "bluetooth": false }),
-        Some(key::made_up()),
+        KeyTable::ECOFLOW,
     );
     world.unhealthy("Enter the user ID").await;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -373,19 +364,10 @@ async fn without_an_account_nothing_is_asked() {
 }
 
 #[tokio::test]
-async fn a_key_table_put_in_place_later_is_used() {
-    let world = world(Fake::new(), settings(json!({})), None);
-    world.unhealthy("Key table not found").await;
-    assert_eq!(world.fake.with(|state| state.connections), 0);
-    std::fs::write(key::path(world.config.path()), key::made_up()).expect("written");
-    world.reported("battery", &watts(73.0)).await;
-}
-
-#[tokio::test]
 async fn an_esphome_that_cannot_connect_is_said_to_be() {
     let fake = Fake::new();
     fake.with(|state| state.connects = false);
-    let world = world(fake, settings(json!({})), Some(key::made_up()));
+    let world = world(fake, settings(json!({})), KeyTable::ECOFLOW);
     world.unhealthy("Update the ESPHome extension").await;
     assert_eq!(world.fake.with(|state| state.connections), 0);
 }
@@ -425,8 +407,7 @@ async fn an_esphome_that_does_not_answer_holds_nothing_up() {
 #[tokio::test]
 async fn stopping_during_a_login_closes_the_connection() {
     // The station can't read a login made with another key table, so it doesn't answer.
-    let other = Some(vec![0; key::SIZE]);
-    let world = world(Fake::new(), settings(json!({})), other);
+    let world = world(Fake::new(), settings(json!({})), KeyTable::WRONG);
     for _ in 0..1000 {
         if world.fake.with(|state| state.connections) == 1 {
             break;
@@ -446,11 +427,7 @@ async fn stopping_during_a_login_closes_the_connection() {
 async fn only_so_many_stations_are_shown_as_found() {
     let fake = Fake::new();
     fake.with(|state| state.others = (0..100).map(|n| format!("R651TEST{n:08}")).collect());
-    let world = world(
-        fake,
-        settings(json!({ "stations": [] })),
-        Some(key::made_up()),
-    );
+    let world = world(fake, settings(json!({ "stations": [] })), KeyTable::ECOFLOW);
     world
         .until("full", |log| log.waiting.len() == crate::MAX_FOUND)
         .await;

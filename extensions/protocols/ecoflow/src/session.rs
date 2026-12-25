@@ -85,7 +85,7 @@ impl std::fmt::Display for LoginError {
         match self {
             LoginError::Link(why) => f.write_str(why),
             LoginError::Key => {
-                f.write_str("it does not respond to the login; the key table may be wrong")
+                f.write_str("it does not respond to the login; its firmware may use a login that Irori does not support")
             }
             LoginError::Refused(refusal) => refusal.fmt(f),
         }
@@ -148,7 +148,7 @@ impl Session {
     /// Logs in to `serial` over `link`, which is closed when that fails.
     pub async fn open(
         mut link: Link,
-        table: &KeyTable,
+        table: KeyTable,
         user: &UserId,
         serial: &Serial,
     ) -> Result<Self, LoginError> {
@@ -240,7 +240,7 @@ impl Session {
 }
 
 /// Agrees on the key of the connection.
-async fn exchange(link: &mut Link, table: &KeyTable) -> Result<Cipher, String> {
+async fn exchange(link: &mut Link, table: KeyTable) -> Result<Cipher, String> {
     let mut random = [0; 20];
     getrandom::fill(&mut random).map_err(|error| format!("no random numbers: {error}"))?;
     let pair = Pair::new(random).ok_or("no random numbers")?;

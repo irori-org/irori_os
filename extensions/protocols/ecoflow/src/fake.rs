@@ -11,7 +11,7 @@ use md5::{Digest as _, Md5};
 use serde_json::{Value, json};
 
 use crate::curve::Pair;
-use crate::key::{KeyTable, made_up};
+use crate::key::KeyTable;
 use crate::link::PROFILES;
 use crate::wire::{
     APP, APP_SETTINGS, Cipher, Frame, FrameKind, Frames, MAIN, Packet, RADIO, float, whole,
@@ -283,8 +283,9 @@ impl Open {
                 let mut answer = vec![0x02];
                 answer.extend(Cipher::new(first, iv).encrypt(&plain));
                 self.send(&Frame::encode(FrameKind::Login, &answer));
-                let table = KeyTable::of(made_up());
-                let key = table.session_key(seed, random).expect("in the table");
+                let key = KeyTable::ECOFLOW
+                    .session_key(seed, random)
+                    .expect("in the table");
                 self.cipher = Some(Cipher::new(key, iv));
             }
             other => panic!("login step {other}"),

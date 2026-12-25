@@ -99,7 +99,7 @@ impl Station {
             let trying = route.clone();
             let opening = async move {
                 let link = Link::open(&route, &asker).await.map_err(LoginError::Link)?;
-                let session = Session::open(link, &login.table, &login.user, &serial).await?;
+                let session = Session::open(link, login.table, &login.user, &serial).await?;
                 Ok((session, route))
             };
             let why = match self.refusing(opening).await {

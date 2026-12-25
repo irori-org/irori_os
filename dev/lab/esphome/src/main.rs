@@ -9,7 +9,6 @@
 //!
 //! `--loopback` runs it on this machine instead: the boards listen on 127.0.0.1 and are announced
 //! on the loopback interface only, so nothing on the home's network hears of them.
-//! `--key-table <file>` writes the key table the EcoFlow extension needs for the made-up River 3.
 
 mod frame;
 mod river;
@@ -191,13 +190,6 @@ fn heard(board: &Board, river: &River) -> EspHomeMessage {
 #[tokio::main]
 async fn main() {
     let loopback = std::env::args().any(|arg| arg == "--loopback");
-    if let Some(file) = std::env::args()
-        .skip_while(|arg| arg != "--key-table")
-        .nth(1)
-    {
-        std::fs::write(&file, river::key_table()).expect("the key table is written");
-        println!("made-up EcoFlow key table written to {file}");
-    }
     let ip = if loopback {
         Ipv4Addr::LOCALHOST
     } else {
