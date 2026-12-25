@@ -301,6 +301,16 @@ pub(crate) mod tests {
         assert!(problems.is_empty(), "{problems:#?}");
     }
 
+    /// The list opens when Irori enforces the network, file and device access an extension
+    /// declares (ROADMAP C26). The change that finishes that removes this test.
+    #[test]
+    fn the_shipped_list_is_empty_until_access_is_enforced() {
+        assert!(
+            parse(LIST).0.is_empty(),
+            "extensions/community.toml does not accept entries yet: see CONTRIBUTING.md"
+        );
+    }
+
     #[test]
     fn a_bad_entry_does_not_hide_the_others() {
         for (from, to, said) in [

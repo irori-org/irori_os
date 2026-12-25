@@ -121,8 +121,9 @@ xtask/         repository automation (`cargo xtask …`)
 ## Listing an extension from another author
 
 [extensions/community.toml](extensions/community.toml) lists extensions that are not official, for
-the Extensions page to show. **It does not accept entries yet:** whether it opens before
-permissions are enforced and packages are signed (ROADMAP C26) is not decided (#245). Until then, an extension is installed by its address.
+the Extensions page to show. **It does not accept entries yet:** it opens when Irori enforces
+the network, file and device access that an extension declares (part of ROADMAP C26), and a test fails
+if an entry is added before that. Until then, an extension is installed by its address.
 
 When it opens, a pull request adds or changes one entry and nothing else. The fields are in
 [docs/specs/extensions.md](docs/specs/extensions.md) §3.1. To try the entry first, start Irori with

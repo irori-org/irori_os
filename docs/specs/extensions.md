@@ -95,8 +95,8 @@ entry is added by a pull request and reviewed (CONTRIBUTING.md says what is chec
 page shows the list in a section of its own, "From other authors", and each card names the author.
 The list is built into the binary, so an entry reaches a home with the next release of Irori.
 
-**The list is empty.** Whether it opens before permissions are enforced and packages are signed
-(ROADMAP C26) is not decided yet (#245). While it is empty, and no extension from another author is installed, the section is not shown.
+**The list is empty until Irori enforces the network, file and device access that an extension
+declares** (part of ROADMAP C26), and a test keeps it so. While it is empty, and no extension from another author is installed, the section is not shown.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
