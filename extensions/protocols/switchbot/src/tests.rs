@@ -1513,6 +1513,30 @@ async fn a_lock_bluetooth_did_not_reach_is_commanded_through_the_cloud_once() {
     }
 }
 
+/// A command that only the cloud can carry out waits for the one before it, which is still trying
+/// Bluetooth: they arrive in the order they were given.
+#[tokio::test]
+async fn a_command_through_the_cloud_waits_for_the_one_over_bluetooth() {
+    let fake = home().await;
+    let (world, _lock, _radio) = near_the_lock(Some(&fake), Trouble::Silent, true).await;
+    let main = format!("{LOCK}:main");
+    let (locked, opened) = tokio::join!(
+        world.ask(&main, Service::LockLock(LockCode::default())),
+        world.ask(&main, Service::LockOpen(LockCode::default())),
+    );
+    locked.expect("SwitchBot took it");
+    opened.expect("SwitchBot took it");
+    let sent: Vec<_> = fake
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/commands"))
+        .map(|request| request.body["command"].clone())
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], "lock");
+    world.shutdown().await;
+}
+
 /// A command the lock may have carried out isn't sent again by any way.
 #[tokio::test]
 async fn a_lock_that_did_not_confirm_is_not_commanded_again() {

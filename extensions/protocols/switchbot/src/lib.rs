@@ -1656,6 +1656,10 @@ impl World {
             call.reply(Err(ServiceError::unavailable(why)));
             return;
         }
+        let queue = match direct {
+            None => self.nearby.queue(id, known.family),
+            Some(_) => None,
+        };
         let cloud = self.cloud.clone();
         let done = self.done.clone();
         let id = id.to_owned();
@@ -1666,6 +1670,15 @@ impl World {
             let mut why_not_direct = None;
             // Held to the end, so two commands to one device are carried out in order.
             let mut _turn = None;
+            if let Some(queue) = queue {
+                match queue.take(started + LAST_START).await {
+                    Ok(turn) => _turn = Some(turn),
+                    Err(error) => {
+                        call.reply(Err(error));
+                        return;
+                    }
+                }
+            }
             if let Some(direct) = direct {
                 match direct.carry_out(timing, cloud.is_some()).await {
                     nearby::Outcome::Done(follow) => {

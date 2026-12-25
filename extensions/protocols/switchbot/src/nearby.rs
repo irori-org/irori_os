@@ -23,9 +23,23 @@ const FOLLOW_FOR: Duration = Duration::from_secs(12);
 
 /// One device's turns: a command waits for the one before it.
 #[derive(Debug, Default)]
-struct Turns {
+pub struct Turns {
     now: Arc<tokio::sync::Mutex<()>>,
     waiting: AtomicUsize,
+}
+
+impl Turns {
+    /// Waits for this command's turn, until `by`.
+    pub async fn take(&self, by: Instant) -> Result<OwnedMutexGuard<()>, ServiceError> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let turn = tokio::time::timeout_at(by, Arc::clone(&self.now).lock_owned()).await;
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        turn.map_err(|_| {
+            ServiceError::unavailable(
+                "The device is still carrying out an earlier command. Try again.",
+            )
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -103,20 +117,29 @@ impl Nearby {
             }
             _ => return None,
         };
-        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         Some(Direct {
             connector,
             mac: device.id.clone(),
             order,
-            turns: Arc::clone(turns.entry(device.id.clone()).or_default()),
+            turns: self.turns(&device.id),
         })
+    }
+
+    fn turns(&self, id: &str) -> Arc<Turns> {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(turns.entry(id.to_owned()).or_default())
+    }
+
+    /// The turns a command through the cloud waits for, when others to the same device can go
+    /// over Bluetooth: without them the later one could arrive first.
+    pub fn queue(&self, id: &str, family: Family) -> Option<Arc<Turns>> {
+        (self.connector.is_some() && over_bluetooth(family)).then(|| self.turns(id))
     }
 
     /// Why a device can't be commanded with no account, and what to do about it.
     pub fn why_not(&self, device: &Listed, family: Family, near: bool) -> String {
         const CLOUD: &str = "enter the SwitchBot token and secret key in the extension's settings";
-        let direct = matches!(family, Family::Lock { .. } | Family::Bot | Family::Curtain);
-        if !direct {
+        if !over_bluetooth(family) {
             return format!("Irori controls this device through SwitchBot's cloud: {CLOUD}");
         }
         if self.connector.is_none() {
@@ -144,6 +167,11 @@ impl Nearby {
     }
 }
 
+/// Whether Irori knows any command of these devices over Bluetooth.
+fn over_bluetooth(family: Family) -> bool {
+    matches!(family, Family::Lock { .. } | Family::Bot | Family::Curtain)
+}
+
 impl Direct {
     /// Carries the command out. `cloud` is whether the cloud can be tried after it.
     pub async fn carry_out(self, timing: Timing, cloud: bool) -> Outcome {
@@ -153,13 +181,9 @@ impl Direct {
             } else {
                 timing.connect_only
             };
-        self.turns.waiting.fetch_add(1, Ordering::SeqCst);
-        let turn = tokio::time::timeout_at(send_by, Arc::clone(&self.turns.now).lock_owned()).await;
-        self.turns.waiting.fetch_sub(1, Ordering::SeqCst);
-        let Ok(turn) = turn else {
-            return Outcome::Failed(ServiceError::unavailable(
-                "The device is still carrying out an earlier command. Try again.",
-            ));
+        let turn = match self.turns.take(send_by).await {
+            Ok(turn) => turn,
+            Err(error) => return Outcome::Failed(error),
         };
         let limits = Limits {
             send_by,
