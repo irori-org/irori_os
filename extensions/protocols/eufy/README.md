@@ -118,8 +118,9 @@ node --test extensions/protocols/eufy/bridge/bridge.test.mjs
 
 ## Not yet
 
-- **Not tried with a real account, a real camera or the real library.** All of this was built
-  against the stand-in, from the library's published source.
+- **Not tried with a real account or a real camera.** All of this was built against the stand-in.
+  The real library was only loaded, with no internet access, to check that it has everything the
+  script uses.
 - Live video of the Solar Wall Light Cam S120: the library has an open report that it does not
   start ([ha-eufy-sdk-bridge#223](https://github.com/mega-yfue/ha-eufy-sdk-bridge/issues/223)).
 - Sound in live video, talking through the camera, and a choice of video quality.
