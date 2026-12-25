@@ -15,6 +15,7 @@ mod bluetooth;
 mod demo;
 #[cfg(test)]
 mod fake_device;
+mod gatt;
 mod map;
 mod network;
 mod node;
@@ -29,8 +30,8 @@ use irori_protocol::types::{
     SensorValue, State, UniqueId, Unmodeled, Waiting,
 };
 use irori_protocol::{
-    AvailabilityTarget, Health, Incoming, IncomingCall, Protocol, ProtocolContext, ProtocolError,
-    ServiceError,
+    AvailabilityTarget, Health, Incoming, IncomingAsk, IncomingCall, Protocol, ProtocolContext,
+    ProtocolError, ServiceError,
 };
 
 use crate::settings::{Mac, Settings};
@@ -60,6 +61,9 @@ const EVENT_QUEUE: usize = 256;
 /// times out in the core anyway (10 s).
 const COMMAND_QUEUE: usize = 8;
 
+/// Questions about Bluetooth connections waiting for one board.
+const JOB_QUEUE: usize = 32;
+
 /// How long to let device tasks finish after being told to stop. The contract allows 5 s.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
@@ -71,6 +75,7 @@ struct Task {
     /// now — even when the replacement is at the same address.
     connection: node::Connection,
     commands: mpsc::Sender<IncomingCall>,
+    jobs: mpsc::Sender<gatt::Job>,
     /// Kept so shutdown can stop it, rather than leaving it running detached with a socket open.
     handle: tokio::task::JoinHandle<()>,
 }
@@ -82,6 +87,8 @@ struct Node {
     /// connection, and anything the old one says afterwards is ignored.
     connection: node::Connection,
     commands: mpsc::Sender<IncomingCall>,
+    /// What other extensions ask of the Bluetooth devices near it.
+    jobs: mpsc::Sender<gatt::Job>,
     /// Its entities, so calls can be routed and so a device that comes back with fewer entities
     /// can have the old ones removed.
     entities: Vec<UniqueId>,
@@ -120,6 +127,8 @@ struct Devices {
     /// The Bluetooth proxies the owner named, and what they hear.
     wanted: bluetooth::Wanted,
     ears: bluetooth::Ears,
+    /// Bluetooth connections asked for so far, to name each one.
+    links: u64,
 }
 
 /// What a device says about itself on the network, before anyone connects to it.
@@ -182,15 +191,8 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
             incoming = ctx.next() => match incoming {
                 None => break Ok(()),
                 Some(Incoming::Call(incoming)) => route(incoming, &devices.nodes).await,
-                // Another extension asking what the Bluetooth proxies heard (§5.7).
-                Some(Incoming::Ask(ask)) => {
-                    let answer = if ask.method == bluetooth::ADVERTS {
-                        devices.ears.answer(&ask.params, std::time::Instant::now())
-                    } else {
-                        Err(format!("ESPHome does not support `{}`", ask.method))
-                    };
-                    ask.reply(answer);
-                }
+                // Another extension asking something of the Bluetooth proxies (§5.7).
+                Some(Incoming::Ask(ask)) => bluetooth_ask(ask, &mut devices),
                 Some(other) => refuse(other),
             },
             found = discovered.recv() => {
@@ -252,6 +254,66 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
     devices.nodes.clear();
     stop(handles).await;
     outcome
+}
+
+/// Answers what the proxies heard, and hands a question about a connection to the board it goes
+/// through, which answers it when it can.
+fn bluetooth_ask(ask: IncomingAsk, devices: &mut Devices) {
+    let now = std::time::Instant::now();
+    let (proxy, job) = match ask.method.as_str() {
+        bluetooth::ADVERTS => {
+            let answer = devices.ears.answer(&ask.params, now);
+            return ask.reply(answer);
+        }
+        gatt::CONNECT => {
+            let route = serde_json::from_value::<gatt::Connect>(ask.params.clone())
+                .map_err(|e| format!("invalid `{}` parameters: {e}", gatt::CONNECT))
+                .and_then(|asked| {
+                    devices
+                        .ears
+                        .route(&asked.address, asked.proxy.as_deref(), now)
+                });
+            let route = match route {
+                Ok(route) => route,
+                Err(why) => return ask.reply(Err(why)),
+            };
+            devices.links += 1;
+            let id = gatt::connection_id(&route.proxy, devices.ears.run(), devices.links);
+            let job = gatt::Job::Connect {
+                id,
+                address: route.address,
+                address_type: route.address_type,
+                ask,
+            };
+            (route.proxy.to_string(), job)
+        }
+        gatt::WRITE | gatt::READ | gatt::NOTIFICATIONS | gatt::DISCONNECT => {
+            match gatt::proxy_of(&ask.params).map(str::to_owned) {
+                Ok(proxy) => (proxy, gatt::Job::Use(ask)),
+                Err(why) => return ask.reply(Err(why)),
+            }
+        }
+        other => {
+            let why = format!("ESPHome does not support `{other}`");
+            return ask.reply(Err(why));
+        }
+    };
+    let node = UniqueId::try_from(proxy)
+        .ok()
+        .and_then(|proxy| devices.nodes.get(&proxy))
+        .filter(|node| node.online);
+    let Some(node) = node else {
+        return job.refuse("the Bluetooth proxy is not connected");
+    };
+    match node.jobs.try_send(job) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(job)) => {
+            job.refuse("the Bluetooth proxy has too many requests waiting");
+        }
+        Err(mpsc::error::TrySendError::Closed(job)) => {
+            job.refuse("the Bluetooth proxy is not connected");
+        }
+    }
 }
 
 /// Answers what this protocol doesn't do. The core sends none of these to it: it has no
@@ -328,18 +390,21 @@ fn connect(
         address,
     };
     let (commands, commands_rx) = mpsc::channel(COMMAND_QUEUE);
+    let (jobs, jobs_rx) = mpsc::channel(JOB_QUEUE);
     let handle = tokio::spawn(node::run(
         connection,
         key,
         devices.wanted.clone(),
         events.clone(),
         commands_rx,
+        jobs_rx,
     ));
     devices.tasks.insert(
         address,
         Task {
             connection,
             commands,
+            jobs,
             handle,
         },
     );
@@ -524,10 +589,10 @@ async fn apply(
                 .get(&device_id)
                 .and_then(|previous| previous.rssi);
             // The task that introduced it is the one its commands go to.
-            let commands = devices
+            let (commands, jobs) = devices
                 .tasks
                 .get(&address)
-                .map(|task| task.commands.clone())
+                .map(|task| (task.commands.clone(), task.jobs.clone()))
                 .ok_or_else(|| {
                     ProtocolError::new(format!("`{device_id}` arrived with no task behind it"))
                 })?;
@@ -541,6 +606,7 @@ async fn apply(
                 Node {
                     connection,
                     commands,
+                    jobs,
                     entities: described,
                     unmodeled,
                     online: true,
@@ -640,9 +706,14 @@ async fn apply(
             }
             let now = std::time::Instant::now();
             for advert in adverts {
-                devices
-                    .ears
-                    .hear(&device, advert.address, advert.rssi, &advert.data, now);
+                devices.ears.hear(
+                    &device,
+                    advert.address,
+                    advert.address_type,
+                    advert.rssi,
+                    &advert.data,
+                    now,
+                );
             }
         }
         node::Event::Unreachable { connection, why } => {
@@ -1006,6 +1077,7 @@ mod tests {
                 Task {
                     connection,
                     commands,
+                    jobs: mpsc::channel(1).0,
                     handle,
                 },
             );
@@ -1125,6 +1197,7 @@ mod tests {
             Task {
                 connection,
                 commands,
+                jobs: mpsc::channel(1).0,
                 handle,
             },
         );
@@ -1248,6 +1321,7 @@ mod tests {
             Task {
                 connection: new,
                 commands,
+                jobs: mpsc::channel(1).0,
                 handle,
             },
         );

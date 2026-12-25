@@ -82,6 +82,17 @@ pub struct Proxy {
     /// Its mDNS host, as the network map joins nodes by.
     pub host: Option<String>,
     pub online: bool,
+    /// Whether it can connect to devices, not only hear them.
+    pub connects: bool,
+}
+
+/// Where to connect to a device: the proxy, and the device as that proxy hears it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    pub proxy: UniqueId,
+    pub address: u64,
+    /// Public or random, as the advert said. A connection needs the same.
+    pub address_type: u32,
 }
 
 /// One device as one proxy last heard it.
@@ -90,6 +101,7 @@ struct Entry {
     seq: u64,
     at: Instant,
     rssi: i32,
+    address_type: u32,
     manufacturer: BTreeMap<u16, Vec<u8>>,
     service: BTreeMap<String, Vec<u8>>,
 }
@@ -140,8 +152,60 @@ impl Ears {
         }
     }
 
+    /// Where to connect to the device at `at`: through `through`, or else through the proxy that
+    /// hears it best. Only a proxy that heard it lately, since a connection needs the kind of
+    /// address its adverts give.
+    pub fn route(
+        &mut self,
+        at: &str,
+        through: Option<&str>,
+        now: Instant,
+    ) -> Result<Route, String> {
+        let address = address(at).ok_or("`address` must be written as AA:BB:CC:DD:EE:FF")?;
+        self.forget(now);
+        let mut heard = false;
+        self.heard
+            .iter()
+            .filter(|((device, proxy), _)| {
+                *device == address && through.is_none_or(|through| through == proxy.as_str())
+            })
+            .inspect(|_| heard = true)
+            .filter(|((_, proxy), _)| {
+                self.proxies
+                    .get(proxy)
+                    .is_some_and(|proxy| proxy.online && proxy.connects)
+            })
+            .max_by_key(|(_, entry)| entry.rssi)
+            .map(|((_, proxy), entry)| Route {
+                proxy: proxy.clone(),
+                address,
+                address_type: entry.address_type,
+            })
+            .ok_or_else(|| {
+                if heard {
+                    "no Bluetooth proxy that hears this device is online and allows connections"
+                } else {
+                    "no Bluetooth proxy hears this device"
+                }
+                .to_owned()
+            })
+    }
+
+    /// Tells this run of the extension from another ([`crate::gatt::connection_id`]).
+    pub fn run(&self) -> u64 {
+        self.run
+    }
+
     /// One advert, as `proxy` heard it.
-    pub fn hear(&mut self, proxy: &UniqueId, address: u64, rssi: i32, data: &[u8], now: Instant) {
+    pub fn hear(
+        &mut self,
+        proxy: &UniqueId,
+        address: u64,
+        address_type: u32,
+        rssi: i32,
+        data: &[u8],
+        now: Instant,
+    ) {
         let (manufacturer, service) = parse(data);
         if manufacturer.is_empty() && service.is_empty() {
             return; // nothing any asker can filter for
@@ -165,12 +229,14 @@ impl Ears {
             seq: 0,
             at: now,
             rssi,
+            address_type,
             manufacturer: BTreeMap::new(),
             service: BTreeMap::new(),
         });
         entry.seq = self.seq;
         entry.at = now;
         entry.rssi = rssi;
+        entry.address_type = address_type;
         fn new_ids<K: Ord>(kept: &BTreeMap<K, Vec<u8>>, heard: &BTreeMap<K, Vec<u8>>) -> usize {
             heard.keys().filter(|id| !kept.contains_key(*id)).count()
         }
@@ -277,6 +343,7 @@ impl Ears {
                     "name": proxy.name,
                     "host": proxy.host,
                     "online": proxy.online,
+                    "connects": proxy.connects,
                 })
             })
             .collect();
@@ -300,12 +367,35 @@ pub fn mac(address: u64) -> String {
         .join(":")
 }
 
-fn hex(data: &[u8]) -> String {
+pub fn hex(data: &[u8]) -> String {
     data.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The bytes written as `hex`; `None` when it isn't hexadecimal.
+pub fn bytes(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect()
+}
+
+/// The address written `AA:BB:CC:DD:EE:FF`, as ESPHome takes it.
+fn address(text: &str) -> Option<u64> {
+    let parts: Vec<&str> = text.split(':').collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    parts.iter().try_fold(0, |sum, part| {
+        let byte = bytes(part).filter(|byte| byte.len() == 1)?;
+        Some(sum << 8 | u64::from(byte[0]))
+    })
+}
+
 /// A 16- or 32-bit UUID written in full, on the Bluetooth base UUID.
-fn short_uuid(short: u32) -> String {
+pub fn short_uuid(short: u32) -> String {
     format!("{short:08x}-0000-1000-8000-00805f9b34fb")
 }
 
@@ -418,14 +508,16 @@ mod tests {
                 name: "Hall proxy".into(),
                 host: Some("hall-proxy.local".into()),
                 online: true,
+                connects: true,
             },
         );
         let hall = proxy("11:22:33:44:55:66");
-        ears.hear(&hall, 0x0000_0200_0000_0001, -70, &meter(), now);
+        ears.hear(&hall, 0x0000_0200_0000_0001, 1, -70, &meter(), now);
         // A phone: Apple's manufacturer data only.
         ears.hear(
             &hall,
             0x0000_0700_0000_0002,
+            1,
             -50,
             &[0x04, 0xFF, 0x4C, 0x00, 0x10],
             now,
@@ -451,7 +543,7 @@ mod tests {
         assert_eq!(again["adverts"].as_array().map(Vec::len), Some(0));
 
         // Heard again, louder: it's news, once.
-        ears.hear(&hall, 0x0000_0200_0000_0001, -60, &meter(), now);
+        ears.hear(&hall, 0x0000_0200_0000_0001, 1, -60, &meter(), now);
         let louder = ears
             .answer(
                 &json!({ "since": first["cursor"], "manufacturers": [2409] }),
@@ -479,8 +571,8 @@ mod tests {
         let hall = proxy("11:22:33:44:55:66");
         let full = meter();
         // The advert alone, then the scan response alone.
-        ears.hear(&hall, 1, -70, &full[..17], now);
-        ears.hear(&hall, 1, -70, &full[17..], now);
+        ears.hear(&hall, 1, 1, -70, &full[..17], now);
+        ears.hear(&hall, 1, 1, -70, &full[17..], now);
         let answer = ears
             .answer(&json!({ "manufacturers": [2409] }), now)
             .expect("answered");
@@ -502,7 +594,7 @@ mod tests {
         let hall = proxy("11:22:33:44:55:66");
         let count = MAX_ANSWERED + 6;
         for address in 0..count {
-            ears.hear(&hall, address as u64, -70, &meter(), now);
+            ears.hear(&hall, address as u64, 1, -70, &meter(), now);
         }
         let asked = |since: &Value| json!({ "since": since, "manufacturers": [2409] });
         let first = ears.answer(&asked(&json!(0)), now).expect("answered");
@@ -535,12 +627,12 @@ mod tests {
         let hall = proxy("11:22:33:44:55:66");
         for address in 0..MAX_KEPT {
             let at = start + Duration::from_millis(address as u64);
-            ears.hear(&hall, address as u64, -70, &meter(), at);
+            ears.hear(&hall, address as u64, 1, -70, &meter(), at);
         }
         // The first one is heard again, so the second is now the oldest.
         let later = start + Duration::from_secs(10);
-        ears.hear(&hall, 0, -70, &meter(), later);
-        ears.hear(&hall, 1_000_000, -70, &meter(), later);
+        ears.hear(&hall, 0, 1, -70, &meter(), later);
+        ears.hear(&hall, 1_000_000, 1, -70, &meter(), later);
         assert_eq!(ears.heard.len(), MAX_KEPT);
         assert!(ears.heard.contains_key(&(0, hall.clone())));
         assert!(!ears.heard.contains_key(&(1, hall.clone())));
@@ -555,7 +647,7 @@ mod tests {
         let hall = proxy("11:22:33:44:55:66");
         for company in 0..100u16 {
             let [low, high] = company.to_le_bytes();
-            ears.hear(&hall, 1, -70, &[0x04, 0xFF, low, high, 0x00], now);
+            ears.hear(&hall, 1, 1, -70, &[0x04, 0xFF, low, high, 0x00], now);
             let entry = &ears.heard[&(1, hall.clone())];
             assert!(entry.manufacturer.len() <= MAX_IDS, "{company}");
             assert!(
@@ -565,8 +657,8 @@ mod tests {
         }
         // An advert and its scan response still merge.
         let full = meter();
-        ears.hear(&hall, 2, -70, &full[..17], now);
-        ears.hear(&hall, 2, -70, &full[17..], now);
+        ears.hear(&hall, 2, 1, -70, &full[..17], now);
+        ears.hear(&hall, 2, 1, -70, &full[17..], now);
         let entry = &ears.heard[&(2, hall)];
         assert!(entry.manufacturer.contains_key(&2409) && entry.service.contains_key(SWITCHBOT));
     }
@@ -579,7 +671,7 @@ mod tests {
         let mut ears = Ears::default();
         let hall = proxy("11:22:33:44:55:66");
         for address in 0..10 {
-            ears.hear(&hall, address, -70, &meter(), now);
+            ears.hear(&hall, address, 1, -70, &meter(), now);
         }
         let earlier = ears.run - 1;
         let answer = ears
@@ -609,5 +701,44 @@ mod tests {
             !Wanted::new(&["Bluetooth Proxy".into()]).wants("esp32-proxy-1", "00:00:00:00:00:03")
         );
         assert!(Wanted::new(&[" ".into()]).is_empty());
+    }
+
+    /// A connection goes through the online proxy that hears the device best, or the one asked
+    /// for, with the kind of address the device advertises.
+    #[test]
+    fn a_connection_goes_through_the_proxy_that_hears_the_device_best() {
+        let now = Instant::now();
+        let mut ears = Ears::default();
+        let device = 0x0200_0000_0001;
+        let at = "02:00:00:00:00:01";
+        assert!(ears.route(at, None, now).is_err(), "nobody hears it");
+        for (name, rssi, online, connects) in [
+            ("hall", -80, true, true),
+            ("attic", -60, true, true),
+            ("listens-only", -40, true, false),
+            ("away", -30, false, true),
+        ] {
+            ears.proxy(
+                proxy(name),
+                Proxy {
+                    name: name.into(),
+                    host: None,
+                    online,
+                    connects,
+                },
+            );
+            ears.hear(&proxy(name), device, 1, rssi, &meter(), now);
+        }
+        let route = ears.route(at, None, now).expect("a route");
+        assert_eq!(
+            (route.proxy.as_str(), route.address, route.address_type),
+            ("attic", device, 1)
+        );
+        let route = ears.route(at, Some("hall"), now).expect("a route");
+        assert_eq!(route.proxy.as_str(), "hall");
+        let why = ears.route(at, Some("away"), now).expect_err("offline");
+        assert!(why.contains("online"), "{why}");
+        assert!(ears.route("02:00", None, now).is_err());
+        assert!(ears.route(at, None, now + FORGET_AFTER).is_err());
     }
 }
