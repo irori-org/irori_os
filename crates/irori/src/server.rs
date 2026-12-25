@@ -5667,6 +5667,7 @@ mod tests {
         assert_eq!(shown["author"], "Sam Example");
         assert_eq!(shown["license"], "MIT OR Apache-2.0");
         assert!(shown.get("source").is_none(), "{shown}");
+        assert!(shown.get("official_name").is_none(), "{shown}");
         assert_eq!(shown["full_access"], false);
         assert_eq!(shown["permissions"]["host_fs"][0], "$CONFIG", "{shown}");
         let listed = |catalog: &serde_json::Value| {
@@ -5712,6 +5713,46 @@ mod tests {
         assert!(lamp.get("source").is_none(), "{lamp}");
         let folders = std::fs::read_dir(home.path())?.count();
         assert_eq!(folders, 1, "no download is left behind");
+
+        // One that needs an approval is still there after a refusal for want of it, though the
+        // address has another package by now. It has an official extension's id, and that is said.
+        let needs_approval = LAMP_PACKAGE
+            .replace("id = \"lamp\"", "id = \"mqtt\"")
+            .replace("host_fs = [\"$CONFIG\"]", "host_shell = true");
+        pack(&needs_approval, &package)?;
+        let (_, shown) = ask(
+            "POST",
+            "/api/extensions/inspect",
+            serde_json::json!({ "url": url }),
+        )
+        .await?;
+        assert_eq!(shown["name"], "Lamp", "{shown}");
+        assert_eq!(shown["official_name"], "MQTT", "{shown}");
+        pack(LAMP_PACKAGE, &package)?;
+        for (approve, expected) in [
+            (false, StatusCode::CONFLICT),
+            (false, StatusCode::CONFLICT),
+            (true, StatusCode::NO_CONTENT),
+        ] {
+            let (status, refusal) = ask(
+                "POST",
+                "/api/extensions/install",
+                serde_json::json!({
+                    "url": url, "sha256": shown["sha256"], "approve_full_access": approve,
+                }),
+            )
+            .await?;
+            assert_eq!(status, expected, "{refusal}");
+            assert!(
+                approve
+                    || refusal["error"]
+                        .as_str()
+                        .is_some_and(|e| e.contains("full access")),
+                "{refusal}"
+            );
+        }
+        let folders = std::fs::read_dir(home.path())?.count();
+        assert_eq!(folders, 2, "no download is left behind");
         host.shutdown().await;
         Ok(())
     }

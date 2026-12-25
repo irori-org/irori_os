@@ -65,10 +65,13 @@ Updating Irori doesn't update installed extensions. A third-party tarball URL us
 **By address, a person sees the package before it is installed.** `POST /api/extensions/inspect`
 with `{"url": …}` downloads the package and answers with what its manifest says: `id`,
 `name`, `version`, `description`, `author`, `license`, `source`, `full_access`, `permissions` (the
-manifest's own table) and the package's `sha256`. Fields the manifest doesn't give are left out. Irori keeps
+manifest's own table) and the package's `sha256`. When its `id` is an official extension's,
+`official_name` is that extension's name, and `install-url` says that Irori cannot confirm that the
+package is that extension. Fields the manifest doesn't give are left out. Irori keeps
 the last package it showed for 15 minutes, and an install request with that address and `sha256`
 installs that copy, so what is installed is what was shown, also from an address that builds its
-archive for each request. Without the copy the package is downloaded again, and refused with 409 if
+archive for each request. A request refused only because it lacks the approval leaves the copy for
+the next one. Without the copy the package is downloaded again, and refused with 409 if
 its `sha256` is another one. `irori extensions install-url` does both and asks in between
 ([cli.md](cli.md)); the Extensions page has no install by address yet. What was installed this way
 is in the catalog (`GET /api/catalog`) with `"official": false`, and on the page, marked "not
@@ -143,7 +146,7 @@ More, valid and invalid, in `fixtures/types/extension-manifest/`.
 | `version` | version, see below | yes | |
 | `irori` | requirement, see below | yes | Which versions of Irori it works with |
 | `description` | 1–500 chars, one line | no | |
-| `author` | `Name` (1–100 chars) | no | Who wrote it: a person, a group or a company |
+| `author` | `Name` (1–100 chars) without invisible or direction-changing characters | no | Who wrote it: a person, a group or a company. The joiners that some scripts and emoji are written with are allowed after another character |
 | `license` | [SPDX expression](https://spdx.github.io/spdx-spec/v3.0.1/annexes/spdx-license-expressions/), at most 255 chars | no | `Apache-2.0`, `(MIT OR Apache-2.0) AND BSD-3-Clause`. Operators in capitals, one space between words. A licence that isn't on SPDX's list is `LicenseRef-<name>` |
 | `source` | `https://` address, at most 255 chars | no | The repository its source code is in. No user name in it |
 | `config_schema` | package path | no | JSON Schema (draft 2020-12) for its settings. External extensions only: a built-in extension's schema is generated from its Rust config type. The settings form also reads a few keywords of its own: `writeOnly` (a secret: kept in `secrets.toml`, never sent back; the page is told only that one is saved), `format: "serial-port"` (offer the ports plugged in), `format: "hex"` (checked as hex before saving, spaces taken out), `x-irori-warn: {"starts_with": "<text>", "except_starts_with": ["<text>", …], "text": "<warning>"}` (a warning beside a text field while its value starts with that text, ignoring case, unless it starts with one of the optional exceptions, such as an `http://` address on this machine), `x-irori-secret-for: "<setting>"` on a secret (the secret belongs to that ordinary setting, such as a token to an address: saving a different value for the setting removes the stored secret unless the same save gives a new one, and the form says it needs entering again; a first value for the setting, the same value, and any other setting leave it alone), and `x-irori-group: "<name>"` (drawn with the other fields naming the same section, folded on the settings page; a form that asks for those fields, such as adding a device, opens it while nothing in it is saved) |

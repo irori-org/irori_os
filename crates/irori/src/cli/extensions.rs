@@ -289,6 +289,12 @@ fn package_lines(package: &InspectedPackage) -> Vec<String> {
         "{} {} (`{}`)",
         package.name, package.version, package.id
     )];
+    if let Some(official) = &package.official_name {
+        lines.push(format!(
+            "It has the id of the official {official} extension, but Irori cannot confirm that it \
+             is that extension."
+        ));
+    }
     lines.extend(package.description.clone());
     lines.extend(origin_lines(&package.origin));
     lines.push(
@@ -769,6 +775,7 @@ mod tests {
         let said = package_lines(&package).join("\n");
         assert!(said.contains("Author: Sam Example"), "{said}");
         assert!(said.contains("Licence: not given"), "{said}");
+        assert!(!said.contains("official"), "{said}");
         assert!(said.contains("Source: not given"), "{said}");
         assert!(!said.contains("full access"), "{said}");
         package.full_access = true;
@@ -776,6 +783,10 @@ mod tests {
         let said = package_lines(&package).join("\n");
         assert!(said.contains("full access to this machine"), "{said}");
         assert!(said.contains("reachable from the internet"), "{said}");
+
+        package.official_name = Some("MQTT".into());
+        let said = package_lines(&package).join("\n");
+        assert!(said.contains("the official MQTT extension, but"), "{said}");
     }
 
     /// Access that doesn't amount to full access is said too: a package that reads Irori's own

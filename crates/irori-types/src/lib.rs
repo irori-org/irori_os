@@ -51,8 +51,9 @@ pub use floorplan::{
 };
 pub use home::{HomeSettings, Location, TimeZoneName};
 pub use id::{
-    AreaId, AttributeKey, ContextId, DashboardId, Description, DeviceId, EntityId, ExtensionId,
-    FloorId, IdError, Name, ObjectId, ProtocolId, RuleId, SLUG_MAX_LEN, TokenId, UniqueId, UserId,
+    AreaId, AttributeKey, Author, ContextId, DashboardId, Description, DeviceId, EntityId,
+    ExtensionId, FloorId, IdError, Name, ObjectId, ProtocolId, RuleId, SLUG_MAX_LEN, TokenId,
+    UniqueId, UserId,
 };
 pub use kind::{EntityGroup, EntityKind};
 pub use kinds::alarm_control_panel::{

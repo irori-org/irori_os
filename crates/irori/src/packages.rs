@@ -61,7 +61,7 @@ struct CatalogFile {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Origin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub author: Option<Name>,
+    pub author: Option<irori_types::Author>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<LicenseExpression>,
     /// `repository` in the catalog file, where `source` is an extension's folder in this repo.

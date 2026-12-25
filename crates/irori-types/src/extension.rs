@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::{err, string_newtype};
 use crate::release_version::is_release_version;
-use crate::{Description, EntityKind, ExtensionId, IdError, InvariantError, Name, ProtocolId};
+use crate::{
+    Author, Description, EntityKind, ExtensionId, IdError, InvariantError, Name, ProtocolId,
+};
 
 /// The contents of an extension's `irori-extension.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -151,7 +153,7 @@ pub struct ExtensionInfo {
     /// Who wrote it, in the author's own words: a person, a group or a company. Shown as given,
     /// not checked, like `license` and `source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub author: Option<Name>,
+    pub author: Option<Author>,
     /// The licence it is under, as an SPDX expression, e.g. `Apache-2.0`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<LicenseExpression>,
@@ -1369,6 +1371,31 @@ mod tests {
         assert!(req.matches(&v("0.2.0-dev")));
         assert!(req.matches(&v("0.2.99")));
         assert!(!req.matches(&v("0.3.0")));
+    }
+
+    #[test]
+    fn an_author_can_be_seen() {
+        agree::<Author>(&[
+            ("Sam Example", true),
+            ("X", true),
+            ("山田 太郎", true),
+            // A zero width non-joiner is part of how this name is spelled.
+            ("علی\u{200C}رضا", true),
+            ("Sam \u{2764}\u{FE0F}", true),
+            ("Sam \u{1F469}\u{200D}\u{1F4BB}", true),
+            ("", false),
+            (" Sam", false),
+            ("Sam\nExample", false),
+            ("\u{200B}", false),
+            ("\u{200D}", false),
+            ("\u{FE0F}", false),
+            ("\u{2800}", false),
+            ("\u{3164}", false),
+            ("\u{E0041}", false),
+            ("Sam\u{202E}elpmaxE", false),
+            ("Sam\u{2066}Example", false),
+            ("Sam\u{200F}Example", false),
+        ]);
     }
 
     #[test]

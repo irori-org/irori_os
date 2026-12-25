@@ -47,6 +47,10 @@ struct Inspected {
     version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
+    /// The name of the official extension whose id this package has. It isn't known to be that
+    /// one: any package can use the id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    official_name: Option<String>,
     #[serde(flatten)]
     origin: Origin,
     /// Whether `permissions` amount to full access to this machine.
@@ -64,6 +68,7 @@ impl Inspected {
             name: info.name.to_string(),
             version: info.version.to_string(),
             description: info.description.as_ref().map(ToString::to_string),
+            official_name: packages::official_by_id(&info.id).map(|item| item.name.to_string()),
             origin: info.into(),
             full_access: manifest.permissions.full_access(),
             permissions: manifest.permissions.clone(),
@@ -89,19 +94,36 @@ struct Package {
 }
 
 impl Shown {
-    fn swap(&self, package: Option<Package>) -> Option<Package> {
-        std::mem::replace(
-            &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner),
-            package,
-        )
-    }
-
-    /// Keeps `package` in place of the one before it, which is deleted, for [`KEPT`].
+    /// Keeps `package` for [`KEPT`] in place of the one before it, which is deleted.
     fn keep(&self, package: Package) {
         let dir = package.dir.clone();
-        if let Some(before) = self.swap(Some(package)) {
+        let before = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(package);
+        if let Some(before) = before {
             let _ = std::fs::remove_dir_all(before.dir);
         }
+        self.forget_later(dir);
+    }
+
+    /// Keeps `package` for when its install is asked for again, unless another one has been
+    /// shown since. Then it's deleted.
+    fn keep_for_retry(&self, package: Package) {
+        let dir = package.dir.clone();
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(package);
+            drop(slot);
+            self.forget_later(dir);
+        } else {
+            drop(slot);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    fn forget_later(&self, dir: PathBuf) {
         let shown = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(KEPT).await;
@@ -212,12 +234,15 @@ pub(super) async fn install(State(state): State<AppState>, Json(body): Json<Inst
             Ok(dest) => dest,
             Err(why) => return refused(StatusCode::INTERNAL_SERVER_ERROR, why),
         };
+        // Set while `dest` is the package the person was shown and nothing is wrong with it: a
+        // refusal then only asks for an approval, or to wait, and the next request needs it.
+        let mut retry = false;
         let placed = async {
             if !fetched {
-                let sha256 = fetch(url, &dest)
+                let sha256 = fetch(url.clone(), &dest)
                     .await
                     .map_err(|(status, why)| refused(status, why))?;
-                if body.sha256.is_some_and(|shown| shown != sha256) {
+                if body.sha256.as_ref().is_some_and(|shown| *shown != sha256) {
                     return Err(refused(
                         StatusCode::CONFLICT,
                         "the package at that address has changed since its details were shown. \
@@ -226,11 +251,13 @@ pub(super) async fn install(State(state): State<AppState>, Json(body): Json<Inst
                     ));
                 }
             }
+            retry = body.sha256.is_some();
             let id = unapproved_full_access(&dest, None, body.approve_full_access)
                 .map_err(|(status, why)| refused(status, why))?;
             let _claim = host
                 .claim(&id, irori_core::PackageWork::Installing)
                 .map_err(|underway| refused_underway(&underway))?;
+            retry = false;
             host.install_package(dest.clone())
                 .map_err(|why| refused(StatusCode::BAD_REQUEST, why))
         }
@@ -238,7 +265,16 @@ pub(super) async fn install(State(state): State<AppState>, Json(body): Json<Inst
         match placed {
             Ok(_) => StatusCode::NO_CONTENT.into_response(),
             Err(refusal) => {
-                let _ = std::fs::remove_dir_all(&dest);
+                match body.sha256.filter(|_| retry) {
+                    Some(sha256) => state.0.shown.keep_for_retry(Package {
+                        url,
+                        sha256,
+                        dir: dest,
+                    }),
+                    None => {
+                        let _ = std::fs::remove_dir_all(&dest);
+                    }
+                }
                 refusal
             }
         }

@@ -143,6 +143,9 @@ pub struct InspectedPackage {
     pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The name of the official extension whose id it has, which it isn't known to be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub official_name: Option<String>,
     #[serde(flatten)]
     pub origin: Origin,
     #[serde(default)]

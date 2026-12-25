@@ -185,6 +185,13 @@
         "sidebar"
       ]
     },
+    "Author": {
+      "description": "Who wrote it. 1-100 characters, no leading or trailing whitespace, no invisible or direction-changing characters.",
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "pattern": "^(?![\\u{200C}-\\u{200D}\\u{FE00}-\\u{FE0F}])[^\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF\\u0000-\\u001F\\u007F-\\u009F\\u{00AD}\\u{034F}\\u{061C}\\u{115F}-\\u{1160}\\u{17B4}-\\u{17B5}\\u{180E}\\u{200B}\\u{200E}-\\u{200F}\\u{2028}-\\u{202E}\\u{2060}-\\u{206F}\\u{2800}\\u{3164}\\u{FEFF}\\u{FFA0}\\u{FFF9}-\\u{FFFB}\\u{E0000}-\\u{E0FFF}]([^\\u0000-\\u001F\\u007F-\\u009F\\u{00AD}\\u{034F}\\u{061C}\\u{115F}-\\u{1160}\\u{17B4}-\\u{17B5}\\u{180E}\\u{200B}\\u{200E}-\\u{200F}\\u{2028}-\\u{202E}\\u{2060}-\\u{206F}\\u{2800}\\u{3164}\\u{FEFF}\\u{FFA0}\\u{FFF9}-\\u{FFFB}\\u{E0000}-\\u{E0FFF}]*[^\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF\\u0000-\\u001F\\u007F-\\u009F\\u{00AD}\\u{034F}\\u{061C}\\u{115F}-\\u{1160}\\u{17B4}-\\u{17B5}\\u{180E}\\u{200B}\\u{200E}-\\u{200F}\\u{2028}-\\u{202E}\\u{2060}-\\u{206F}\\u{2800}\\u{3164}\\u{FEFF}\\u{FFA0}\\u{FFF9}-\\u{FFFB}\\u{E0000}-\\u{E0FFF}])?$"
+    },
     "AutomationContribution": {
       "description": "A `[[contributes.automation]]` entry: the extension is an automation engine. It watches the\nhome and calls services through the engine operations (`docs/specs/automations.md` §B2).",
       "type": "object",
@@ -467,7 +474,7 @@
           "description": "Who wrote it, in the author's own words: a person, a group or a company. Shown as given,\nnot checked, like `license` and `source`.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Name"
+              "$ref": "#/$defs/Author"
             },
             {
               "type": "null"

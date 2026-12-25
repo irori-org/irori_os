@@ -1031,6 +1031,11 @@ mod tests {
             "official": false, "installed_version": "0.3.0", "replacement": { "name": "MQTT" },
         }));
         assert!(outdated(&same_id));
+        // Whatever version it calls itself.
+        let newer = entry(serde_json::json!({
+            "official": false, "installed_version": "99.0.0", "replacement": { "name": "MQTT" },
+        }));
+        assert!(outdated(&newer));
         let label = |entry| unofficial_words(entry).map(|(label, _)| label);
         assert_eq!(label(&same_id), Some("not confirmed official"));
 
