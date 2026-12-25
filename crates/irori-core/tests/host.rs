@@ -1571,7 +1571,10 @@ async fn updating_replaces_the_package_and_keeps_what_it_fetched_for_itself() {
         "a plain install does not replace what is there"
     );
 
-    let id = host.update_package(stage.clone()).await.expect("updates");
+    let id = host
+        .update_package(stage.clone(), true)
+        .await
+        .expect("updates");
     assert_eq!(id.as_str(), "loud");
     eventually("the new one runs", || {
         matches!(
@@ -1593,6 +1596,13 @@ async fn updating_replaces_the_package_and_keeps_what_it_fetched_for_itself() {
         .map(|entry| entry.file_name())
         .collect();
     assert_eq!(left, vec![std::ffi::OsString::from("loud")], "{left:?}");
+
+    // Told not to carry anything over, it leaves what somebody else's package fetched behind.
+    let stage = packages_dir.path().join("download-2");
+    write_package(&stage, "0.3.0", "this is the official one");
+    host.update_package(stage, false).await.expect("updates");
+    assert!(package.join("bin/prog").is_file());
+    assert!(!package.join("runtime").exists());
 
     host.shutdown().await;
 }

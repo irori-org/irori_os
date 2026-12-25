@@ -2820,60 +2820,20 @@ struct Listed {
     full_access: bool,
     network: Vec<String>,
     origin: crate::packages::Origin,
+    replacement: Option<Replacement>,
 }
 
-/// Every official extension, then the ones installed by their address.
-fn listed(
-    packages: &std::path::Path,
-    running: &std::collections::BTreeMap<ExtensionId, ExtensionOverview>,
-) -> Vec<Listed> {
-    let official = crate::packages::official();
-    let origin = crate::packages::official_origin();
-    let by_address: Vec<Listed> = running
-        .keys()
-        .filter(|id| !official.iter().any(|item| &item.id == *id))
-        // One built into Irori has no package, and isn't listed.
-        .filter_map(|id| crate::packages::manifest_by_address(packages, id))
-        .map(|manifest| {
-            let info = &manifest.extension;
-            Listed {
-                id: info.id.clone(),
-                name: info.name.to_string(),
-                category: if manifest.is_engine() {
-                    "automation"
-                } else if manifest.protocol_id().is_some() {
-                    "protocol"
-                } else {
-                    "app"
-                }
-                .into(),
-                description: info
-                    .description
-                    .as_ref()
-                    .map_or_else(String::new, ToString::to_string),
-                version: info.version.to_string(),
-                official: false,
-                full_access: manifest.permissions.full_access(),
-                network: manifest
-                    .permissions
-                    .network
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect(),
-                origin: info.into(),
-            }
-        })
-        .collect();
-    official
-        .into_iter()
-        .map(|item| Listed {
-            // A package installed by its address can call itself by an official id. It speaks
-            // for itself: the catalog's author didn't write it.
-            origin: running
-                .contains_key(&item.id)
-                .then(|| crate::packages::manifest_by_address(packages, &item.id))
-                .flatten()
-                .map_or_else(|| origin.clone(), |manifest| (&manifest.extension).into()),
+/// The official extension an Update puts in the place of an installed package that isn't it.
+#[derive(Debug, Serialize)]
+struct Replacement {
+    #[serde(flatten)]
+    origin: crate::packages::Origin,
+    full_access: bool,
+}
+
+impl Listed {
+    fn official(item: crate::packages::Official, origin: crate::packages::Origin) -> Self {
+        Self {
             id: item.id,
             name: item.name.to_string(),
             category: item.category,
@@ -2882,9 +2842,94 @@ fn listed(
             official: true,
             full_access: item.full_access,
             network: item.network,
+            origin,
+            replacement: None,
+        }
+    }
+
+    /// An installed package that isn't the catalog's, in its own manifest's words. One whose
+    /// manifest can't be read is listed by its id, so it can be seen and uninstalled: the core
+    /// says why it failed.
+    fn unofficial(
+        id: ExtensionId,
+        manifest: Result<irori_types::ExtensionManifest, String>,
+    ) -> Self {
+        let Ok(manifest) = manifest else {
+            return Self {
+                name: id.to_string(),
+                id,
+                category: "unknown".into(),
+                description: String::new(),
+                version: String::new(),
+                official: false,
+                full_access: false,
+                network: Vec::new(),
+                origin: crate::packages::Origin::default(),
+                replacement: None,
+            };
+        };
+        let info = &manifest.extension;
+        Self {
+            id,
+            name: info.name.to_string(),
+            category: if manifest.is_engine() {
+                "automation"
+            } else if manifest.protocol_id().is_some() {
+                "protocol"
+            } else {
+                "app"
+            }
+            .into(),
+            description: info
+                .description
+                .as_ref()
+                .map_or_else(String::new, ToString::to_string),
+            version: info.version.to_string(),
+            official: false,
+            full_access: manifest.permissions.full_access(),
+            network: manifest
+                .permissions
+                .network
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            origin: info.into(),
+            replacement: None,
+        }
+    }
+}
+
+/// Every official extension, then the installed packages that are none of them. A package that
+/// calls itself by an official id without being the catalog's stands in that one's place, and
+/// speaks for itself: the catalog's name, author and access are not its own.
+fn listed<'a>(
+    packages: &std::path::Path,
+    installed: impl IntoIterator<Item = &'a ExtensionId>,
+) -> Vec<Listed> {
+    let mut unofficial: std::collections::BTreeMap<ExtensionId, Listed> = installed
+        .into_iter()
+        .filter_map(|id| {
+            let manifest = crate::packages::unofficial_manifest(packages, id)?;
+            Some((id.clone(), Listed::unofficial(id.clone(), manifest)))
         })
-        .chain(by_address)
-        .collect()
+        .collect();
+    let origin = crate::packages::official_origin();
+    let mut all: Vec<Listed> = crate::packages::official()
+        .into_iter()
+        .map(|item| match unofficial.remove(&item.id) {
+            Some(installed) => Listed {
+                version: item.version.to_string(),
+                replacement: Some(Replacement {
+                    origin: origin.clone(),
+                    full_access: item.full_access,
+                }),
+                ..installed
+            },
+            None => Listed::official(item, origin.clone()),
+        })
+        .collect();
+    all.extend(unofficial.into_values());
+    all
 }
 
 /// Official catalog plus whether each one is installed in this instance, and what was installed
@@ -2904,14 +2949,15 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
     }
     let secrets = state.0.config.secrets_set().await;
     Json(
-        listed(state.0.host.packages_dir(), &running)
+        listed(state.0.host.packages_dir(), running.keys())
             .into_iter()
             .map(|item| {
                 let overview = running.get(&item.id);
                 // Whether `extension_icon` has bytes to serve: the running extension's own, or
-                // the one this binary carries for every official extension, installed or not.
+                // the one this binary carries for every official extension, installed or not. A
+                // package that isn't the official one doesn't borrow its picture.
                 let icon = state.0.core.has_extension_icon(&item.id)
-                    || crate::packages::official_icon(&item.id).is_some();
+                    || (item.official && crate::packages::official_icon(&item.id).is_some());
                 let busy = work.get(&item.id).map(|work| work.as_str());
                 // Secrets never come back out (§3.4). They live in `secrets.toml` and so aren't
                 // in this file at all, but a hand-written one could still name a `writeOnly`
@@ -2950,6 +2996,7 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
                     origin: item.origin,
                     full_access: item.full_access,
                     network: item.network,
+                    replacement: item.replacement,
                     installed: overview.is_some(),
                     busy,
                     installed_version: overview
@@ -3004,7 +3051,8 @@ struct CatalogEntry {
     category: String,
     description: String,
     version: String,
-    /// Whether it's in the catalog. One that isn't was installed by its address.
+    /// Whether this is the catalog's extension. An installed package that isn't, by its address
+    /// or from before 1.5.0, says `false`, whatever its id.
     official: bool,
     #[serde(flatten)]
     origin: crate::packages::Origin,
@@ -3014,6 +3062,10 @@ struct CatalogEntry {
     /// The internet hosts it connects to. Empty for one that stays on the local network.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     network: Vec<String>,
+    /// What Update would install, for an installed package that has an official extension's id
+    /// without being it. The fields above are then the installed package's own, except `version`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replacement: Option<Replacement>,
     installed: bool,
     /// `installing`, `updating` or `uninstalling` while that is underway, whoever asked for it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3169,7 +3221,9 @@ pub(crate) async fn place_official(
             // An update replaces what's installed and starts it again; a plain install still
             // refuses one that's already there.
             if update {
-                host.update_package(stage.clone()).await
+                // Only an official package's leftovers are kept for the official one to run.
+                let carry = crate::packages::is_official_install(host.packages_dir(), &id);
+                host.update_package(stage.clone(), carry).await
             } else {
                 host.install_package(stage.clone())
             }
@@ -5517,6 +5571,9 @@ mod tests {
         author = "Sam Example"
         license = "MIT OR Apache-2.0"
 
+        [permissions]
+        host_fs = ["$CONFIG"]
+
         [[contributes.app]]
         label = "Lamp"
         entry = "app/index.html"
@@ -5602,6 +5659,7 @@ mod tests {
         assert_eq!(shown["license"], "MIT OR Apache-2.0");
         assert!(shown.get("source").is_none(), "{shown}");
         assert_eq!(shown["full_access"], false);
+        assert_eq!(shown["permissions"]["host_fs"][0], "$CONFIG", "{shown}");
         let listed = |catalog: &serde_json::Value| {
             catalog
                 .as_array()
@@ -5644,6 +5702,106 @@ mod tests {
         assert_eq!(lamp["installed"], true, "{lamp}");
         assert_eq!(lamp["author"], "Somebody Else", "{lamp}");
         assert!(lamp.get("source").is_none(), "{lamp}");
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// The page's words about a package that has an official extension's id are the package's own
+    /// until an official install put it there: its name, its author and its access. The official
+    /// one is what Update offers instead.
+    #[tokio::test]
+    async fn a_package_with_an_official_id_is_not_shown_as_the_official_one() -> anyhow::Result<()>
+    {
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join("mqtt");
+        std::fs::create_dir(&dir)?;
+        std::fs::write(
+            dir.join("irori-extension.toml"),
+            LAMP_PACKAGE
+                .replace("id = \"lamp\"", "id = \"mqtt\"")
+                .replace("host_fs = [\"$CONFIG\"]", "host_shell = true"),
+        )?;
+        let id = ExtensionId::try_from("mqtt")?;
+        let mqtt = || {
+            let mut found: Vec<Listed> = listed(home.path(), [&id])
+                .into_iter()
+                .filter(|item| item.id == id)
+                .collect();
+            assert_eq!(found.len(), 1, "listed once");
+            found.remove(0)
+        };
+
+        let fake = mqtt();
+        assert!(!fake.official);
+        assert_eq!(fake.name, "Lamp");
+        assert!(fake.full_access, "its own access, not the catalog's");
+        let author =
+            |origin: &crate::packages::Origin| origin.author.as_ref().map(ToString::to_string);
+        assert_eq!(author(&fake.origin).as_deref(), Some("Sam Example"));
+        let official = fake.replacement.expect("Update installs the official one");
+        assert_eq!(
+            author(&official.origin).as_deref(),
+            Some("Irori contributors")
+        );
+        assert!(!official.full_access);
+
+        // Put there by an official install, it is the catalog's.
+        std::fs::write(dir.join(".irori-official"), "")?;
+        let real = mqtt();
+        assert!(real.official && real.replacement.is_none());
+        assert_eq!(author(&real.origin).as_deref(), Some("Irori contributors"));
+        Ok(())
+    }
+
+    /// One whose manifest this Irori can't read is still on the page, with the reason, so it can
+    /// be uninstalled there.
+    #[tokio::test]
+    async fn a_package_that_cant_be_read_is_listed_and_can_be_uninstalled() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        std::fs::create_dir(home.path().join("lamp"))?;
+        std::fs::write(
+            home.path().join("lamp/irori-extension.toml"),
+            LAMP_PACKAGE.replace("license =", "from_a_later_irori ="),
+        )?;
+        let server = Server::new(core())?;
+        let host = irori_core::ExtensionHost::start_with_packages(
+            &server.core,
+            Vec::new(),
+            irori_core::Timing::default(),
+            home.path().to_owned(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let app = server.app_with(host.clone())?;
+        let ask = |method: &str, path: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::empty());
+            let app = app.clone();
+            async move {
+                let res = app.oneshot(request?).await?;
+                let status = res.status();
+                let bytes = res.into_body().collect().await?.to_bytes();
+                anyhow::Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+            }
+        };
+        let (_, body) = ask("GET", "/api/catalog").await?;
+        let catalog: serde_json::Value = serde_json::from_str(&body)?;
+        let lamp = catalog
+            .as_array()
+            .and_then(|all| all.iter().find(|entry| entry["id"] == "lamp"))
+            .expect("listed although it can't be read");
+        assert_eq!(lamp["state"], "failed", "{lamp}");
+        assert_eq!(lamp["official"], false, "{lamp}");
+        assert!(
+            lamp["reason"]
+                .as_str()
+                .is_some_and(|why| why.contains("from_a_later_irori")),
+            "{lamp}"
+        );
+        let (status, body) = ask("DELETE", "/api/extensions/lamp").await?;
+        assert!(status.is_success(), "{status} {body}");
+        assert!(!home.path().join("lamp").exists());
         host.shutdown().await;
         Ok(())
     }

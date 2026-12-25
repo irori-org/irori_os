@@ -1,6 +1,7 @@
 //! Extensions, including the uninstall menu, and the built-in toggles.
 
 use irori_client::{CatalogEntry, Client, Home, InspectedPackage, Origin};
+use irori_types::{ApiScope, Permissions};
 use serde_json::{Map, Value, json};
 
 use super::args::{ExtensionsCmd, HelperKind, HelperSettings, HelpersCmd, Remote, ToggleCmd};
@@ -54,10 +55,15 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
                 .await
                 .map_err(err)?;
             let entry = find(&catalog, &id)?;
+            // What is about to be installed, which an installed package with the same id may not be.
+            let full_access = entry
+                .replacement
+                .as_ref()
+                .map_or(entry.full_access, |official| official.full_access);
             let approved = approve(
                 &link.client,
                 &entry.name,
-                entry.full_access,
+                full_access,
                 approve_full_access,
                 link.json,
             )
@@ -66,7 +72,7 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
                 return output::done(link.json, "did not install it");
             }
             let body = json!({
-                "approve_full_access": entry.full_access || approve_full_access,
+                "approve_full_access": full_access || approve_full_access,
                 "update": update,
             });
             link.client
@@ -248,12 +254,21 @@ fn print_catalog(catalog: &[CatalogEntry]) {
         } else {
             ""
         };
+        let standing = match (&entry.replacement, entry.official) {
+            // It has an official id, and Irori has no record of an official install.
+            (Some(_), _) => "\tnot confirmed official",
+            (None, false) => "\tnot official",
+            (None, true) => "",
+        };
         let reason = entry
             .reason
             .as_deref()
             .map(|reason| format!("\t{reason}"))
             .unwrap_or_default();
-        println!("{}\t{}\t{state}{access}{reason}", entry.id, entry.name);
+        println!(
+            "{}\t{}\t{state}{standing}{access}{reason}",
+            entry.id, entry.name
+        );
     }
 }
 
@@ -280,14 +295,81 @@ fn package_lines(package: &InspectedPackage) -> Vec<String> {
         "The author, licence and source are the package's own words. Irori does not check them."
             .into(),
     );
-    if !package.network.is_empty() {
-        lines.push(format!("Connects to: {}", package.network.join(", ")));
+    let asks = permission_lines(&package.permissions);
+    if asks.is_empty() {
+        lines.push("It asks for no access beyond its own devices.".to_owned());
+    } else {
+        lines.push("It asks for access to:".to_owned());
+        lines.extend(asks.into_iter().map(|line| format!("  - {line}")));
     }
+    lines.push("Irori records this list. It does not yet prevent all other access.".to_owned());
     if package.full_access {
         lines.push(format!("It {FULL_ACCESS}"));
     }
-    if package.expose {
+    if package.permissions.expose {
         lines.push("It makes Irori reachable from the internet.".to_owned());
+    }
+    lines
+}
+
+/// Every permission a package asks for, a line each.
+fn permission_lines(permissions: &Permissions) -> Vec<String> {
+    // Every field by name, so a permission added later can't be left out here.
+    let Permissions {
+        api,
+        lan,
+        bluetooth,
+        network,
+        serial,
+        host_fs,
+        host_shell,
+        expose,
+    } = permissions;
+    fn list<T: ToString>(items: &[T]) -> String {
+        let items: Vec<String> = items.iter().map(ToString::to_string).collect();
+        items.join(", ")
+    }
+    let mut lines = Vec::new();
+    let mut asks = |asked: bool, line: String| {
+        if asked {
+            lines.push(line);
+        }
+    };
+    asks(*host_shell, "running commands on this machine".into());
+    asks(
+        !host_fs.is_empty(),
+        format!("files and folders: {}", list(host_fs)),
+    );
+    asks(
+        host_fs.iter().any(|path| path.is_irori_folder()),
+        "Irori's own folders, which hold its settings, saved passwords and history".into(),
+    );
+    asks(
+        *expose,
+        "Irori itself, to make it reachable from the internet".into(),
+    );
+    asks(*lan, "devices on the local network".into());
+    asks(*bluetooth, "Bluetooth devices near this machine".into());
+    asks(
+        !network.is_empty(),
+        format!("the internet: {}", list(network)),
+    );
+    asks(
+        !serial.is_empty(),
+        format!("serial or USB devices: {}", list(serial)),
+    );
+    for scope in api {
+        asks(
+            true,
+            match scope {
+                ApiScope::RegistryRead => "the list of every device, entity and room",
+                ApiScope::StatesRead => "the current state of every entity",
+                ApiScope::EventsRead => "every event in the home, as it happens",
+                ApiScope::ServicesCall => "control of every device in the home",
+                ApiScope::HistoryRead => "the history of every entity",
+            }
+            .into(),
+        );
     }
     lines
 }
@@ -348,7 +430,7 @@ async fn install_url(
         eprintln!("{line}");
     }
     let interactive = !json && std::io::IsTerminal::is_terminal(&std::io::stdin());
-    let asks_for_more = package.full_access || package.expose;
+    let asks_for_more = package.full_access || package.permissions.expose;
     let install = if flag || (!asks_for_more && (yes || !interactive)) {
         true
     } else if interactive {
@@ -675,7 +757,7 @@ mod tests {
     fn a_package_by_address_says_what_its_author_left_out() {
         let mut package: InspectedPackage = serde_json::from_value(json!({
             "id": "lamp", "name": "Lamp", "version": "0.2.0", "author": "Sam Example",
-            "full_access": false, "expose": false, "sha256": "00",
+            "full_access": false, "permissions": {}, "sha256": "00",
         }))
         .unwrap();
         let said = package_lines(&package).join("\n");
@@ -684,10 +766,43 @@ mod tests {
         assert!(said.contains("Source: not given"), "{said}");
         assert!(!said.contains("full access"), "{said}");
         package.full_access = true;
-        package.expose = true;
+        package.permissions.expose = true;
         let said = package_lines(&package).join("\n");
         assert!(said.contains("full access to this machine"), "{said}");
         assert!(said.contains("reachable from the internet"), "{said}");
+    }
+
+    /// Access that doesn't amount to full access is said too: a package that reads Irori's own
+    /// folder reads the saved passwords.
+    #[test]
+    fn a_package_by_address_says_everything_it_asks_for() {
+        assert!(permission_lines(&Permissions::default()).is_empty());
+        let permissions: Permissions = serde_json::from_value(json!({
+            "api": ["registry:read", "states:read", "events:read", "services:call", "history:read"],
+            "lan": true,
+            "bluetooth": true,
+            "network": ["api.example.com"],
+            "serial": ["/dev/ttyUSB0"],
+            "host_fs": ["$CONFIG"],
+        }))
+        .unwrap();
+        assert!(!permissions.full_access());
+        let said = permission_lines(&permissions).join("\n");
+        for expected in [
+            "saved passwords",
+            "$CONFIG",
+            "local network",
+            "Bluetooth",
+            "api.example.com",
+            "/dev/ttyUSB0",
+            "control of every device",
+            "the history of every entity",
+            "the current state of every entity",
+            "every event",
+            "the list of every device",
+        ] {
+            assert!(said.contains(expected), "{expected}: {said}");
+        }
     }
 
     #[test]

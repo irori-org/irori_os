@@ -9,7 +9,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use irori_types::ExtensionManifest;
+use irori_types::{ExtensionManifest, Permissions};
 use serde::{Deserialize, Serialize};
 
 use super::{AppState, refused, refused_underway, unapproved_full_access};
@@ -43,11 +43,10 @@ struct Inspected {
     description: Option<String>,
     #[serde(flatten)]
     origin: Origin,
+    /// Whether `permissions` amount to full access to this machine.
     full_access: bool,
-    /// Whether it makes Irori reachable from the internet.
-    expose: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    network: Vec<String>,
+    /// Everything it asks for, as in its manifest.
+    permissions: Permissions,
     sha256: String,
 }
 
@@ -61,13 +60,7 @@ impl Inspected {
             description: info.description.as_ref().map(ToString::to_string),
             origin: info.into(),
             full_access: manifest.permissions.full_access(),
-            expose: manifest.permissions.expose,
-            network: manifest
-                .permissions
-                .network
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
+            permissions: manifest.permissions.clone(),
             sha256,
         }
     }

@@ -420,8 +420,9 @@ impl ExtensionHost {
     ///
     /// What the old package had and the new one doesn't is carried over. That is what the
     /// extension fetched for itself once it ran (Zigbee's Node.js and Zigbee2MQTT), which
-    /// would otherwise be downloaded again on every update.
-    pub async fn update_package(&self, dir: PathBuf) -> Result<ExtensionId, String> {
+    /// would otherwise be downloaded again on every update. With `carry` false it's deleted
+    /// instead: what a package by somebody else left behind isn't to be run by this one.
+    pub async fn update_package(&self, dir: PathBuf, carry: bool) -> Result<ExtensionId, String> {
         let manifest = read_package_manifest(&dir)?;
         let id = manifest.extension.id.clone();
         let home = self.inner.packages_dir.join(id.as_str());
@@ -454,7 +455,12 @@ impl ExtensionHost {
         }
         // Kept for the next start to finish when something couldn't be moved, rather than
         // deleted with it still inside.
-        match carry_over(&old, &home) {
+        let carried = if carry {
+            carry_over(&old, &home)
+        } else {
+            Ok(())
+        };
+        match carried {
             Ok(()) => {
                 let _ = std::fs::remove_dir_all(&old);
             }

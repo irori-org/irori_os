@@ -125,6 +125,15 @@ pub struct Origin {
     pub source: Option<String>,
 }
 
+/// The official extension that takes the place of an installed package that isn't it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Replacement {
+    #[serde(flatten)]
+    pub origin: Origin,
+    #[serde(default)]
+    pub full_access: bool,
+}
+
 /// What the package at an address says about itself (`POST /api/extensions/inspect`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InspectedPackage {
@@ -137,11 +146,8 @@ pub struct InspectedPackage {
     pub origin: Origin,
     #[serde(default)]
     pub full_access: bool,
-    /// Whether it makes Irori reachable from the internet.
-    #[serde(default)]
-    pub expose: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub network: Vec<String>,
+    /// Everything it asks for, as in its manifest.
+    pub permissions: irori_types::Permissions,
     /// Given back with the install, so another package isn't installed in its place.
     pub sha256: String,
 }
@@ -159,6 +165,10 @@ pub struct CatalogEntry {
     pub origin: Origin,
     #[serde(default)]
     pub full_access: bool,
+    /// What Update would install, for a package that has an official extension's id without
+    /// being it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<Replacement>,
     pub installed: bool,
     /// `installing`, `updating` or `uninstalling` while the server is doing that.
     #[serde(default, skip_serializing_if = "Option::is_none")]

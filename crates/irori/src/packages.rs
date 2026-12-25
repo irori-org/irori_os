@@ -151,16 +151,16 @@ pub fn is_official_install(packages: &Path, id: &ExtensionId) -> bool {
         && packages.join(id.as_str()).join(OFFICIAL_MARK).is_file()
 }
 
-/// The manifest of the package installed as `id`, when it's one that didn't come from the
-/// catalog: installed by its address, whatever it calls itself.
-pub fn manifest_by_address(
+/// The manifest of the package installed as `id`, or why it can't be read, when that package isn't
+/// the catalog's: it was installed by its address, whatever it calls itself, or by an Irori from
+/// before 1.5.0, which didn't mark the official ones. `None` for the catalog's own, and for an
+/// extension with no package.
+pub fn unofficial_manifest(
     packages: &Path,
     id: &ExtensionId,
-) -> Option<irori_types::ExtensionManifest> {
-    if is_official_install(packages, id) {
-        return None;
-    }
-    read_manifest(&packages.join(id.as_str())).ok()
+) -> Option<Result<irori_types::ExtensionManifest, String>> {
+    let dir = packages.join(id.as_str());
+    (dir.is_dir() && !is_official_install(packages, id)).then(|| read_manifest(&dir))
 }
 
 /// The manifest of the package in `dir`.
