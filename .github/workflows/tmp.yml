@@ -1,0 +1,160 @@
+name: Rehearsal of 1.9.1
+
+# Pushing a tag like `v0.2.0` validates the tag, builds the UI and the binary for every target,
+# attaches the archive and `install/install.sh` to a GitHub Release, and builds every official
+# extension as `<bin>-<target>.tar.gz` (the name `packages.rs` downloads them by). The installer
+# downloads the binary from there; `releases/latest/download/install.sh` is the one-liner.
+# The `image` job then packs the same Linux binaries and extensions into the container image
+# `ghcr.io/<owner>/irori:<version>` (install/docker/Dockerfile), which the Home Assistant app runs.
+#
+# A release can also be started from the GitHub web UI: 'Draft a new release', type a NEW tag
+# (e.g. `v0.4.1`, which GitHub creates on publish) and pick the commit/branch it points at.
+# Publishing pushes the tag and fires this workflow; the binaries are then uploaded into that
+# existing release rather than creating a second one. If the tag already exists the workflow
+# won't run at all, so always type a version you haven't tagged yet.
+#
+# Third-party actions are pinned to immutable commit SHAs (the comment names the version),
+# so nothing on the build/publish path can be moved under the job that holds `contents: write`.
+on:
+  push:
+    branches: [tmp-release-1.9.1-check]
+
+# Only the release job writes (it creates the Release); every other job just reads.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The binary reports this version (`crates/irori/build.rs`), so a release isn't `0.0.0`.
+  IRORI_VERSION: v1.9.1
+
+jobs:
+  # The wasm UI is built once and shared by every target; without it the binaries embed the
+  # placeholder page a UI-less `cargo build` leaves behind.
+  ui:
+    name: Build the web page
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          # A key of its own, as the build jobs below have: without one this job restores the
+          # cache CI's job of the same name (`ui`) writes on main.
+          key: release-ui
+          workspaces: |
+            .
+            crates/irori-ui
+            extensions/automations/app
+      - uses: taiki-e/install-action@76c2e6406e52637deed7160d77bded76bd83e06e # v2
+        with:
+          tool: trunk
+      - name: Build the web page
+        run: cargo xtask ui
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ui
+          path: crates/irori/ui
+          retention-days: 1
+      # Extensions' pages are wasm too, the same for every target; packaging copies them in.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: page-automations
+          path: extensions/automations/app/dist
+          retention-days: 1
+
+  build:
+    name: Build for ${{ matrix.label }}
+    needs: ui
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux on ARM, such as a Raspberry Pi
+            target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            tool: zigbuild
+            asset_os: linux
+            asset_arch: arm64
+          - label: Mac with an Apple chip
+            target: aarch64-apple-darwin
+            os: macos-latest
+            tool: build
+            asset_os: darwin
+            asset_arch: arm64
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: release-${{ matrix.target }}
+      # Static musl builds on Linux need zig; macOS builds link against the system SDK.
+      - if: matrix.tool == 'zigbuild'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.14.1
+      - if: matrix.tool == 'zigbuild'
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-zigbuild@0.25.1 # 0.25 or later: Rust 1.101 links ARM musl with a flag zig rejects
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ui
+          path: crates/irori/ui
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: page-automations
+          path: extensions/automations/app/dist
+
+      - name: Build the program
+        run: |
+          set -euo pipefail
+          cargo ${{ matrix.tool }} --locked --release --target ${{ matrix.target }} -p irori
+
+      - name: Pack the program into a download file
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET_OS: ${{ matrix.asset_os }}
+          ASSET_ARCH: ${{ matrix.asset_arch }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/irori-$ASSET_OS-$ASSET_ARCH"
+          mkdir -p "$stage"
+          install -m755 "target/$TARGET/release/irori" "$stage/irori"
+          tar -czf "$RUNNER_TEMP/irori-$ASSET_OS-$ASSET_ARCH.tar.gz" -C "$stage" irori
+
+      - name: Build the extensions and pack them
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cargo xtask package --target "$TARGET" --tool ${{ matrix.tool }} --out "$RUNNER_TEMP/packages"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: extensions-${{ matrix.asset_os }}-${{ matrix.asset_arch }}
+          path: ${{ runner.temp }}/packages/*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: irori-${{ matrix.asset_os }}-${{ matrix.asset_arch }}
+          path: ${{ runner.temp }}/irori-${{ matrix.asset_os }}-${{ matrix.asset_arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
