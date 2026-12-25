@@ -385,7 +385,7 @@ impl World {
     }
 
     async fn heard_station(&mut self, serial: &str, heard: Heard) {
-        let Ok(serial) = Serial::try_from(serial) else {
+        let Ok(serial) = serial.parse::<Serial>() else {
             return;
         };
         if let Some(known) = self.stations.get_mut(&serial) {
@@ -541,7 +541,7 @@ impl World {
     fn command(&self, call: IncomingCall) {
         let id = call.call.unique_id.to_string();
         let found = id.split_once(':').and_then(|(serial, key)| {
-            let serial = Serial::try_from(serial).ok()?;
+            let serial = serial.parse::<Serial>().ok()?;
             Some((self.stations.get(&serial)?, key))
         });
         let Some((known, key)) = found else {

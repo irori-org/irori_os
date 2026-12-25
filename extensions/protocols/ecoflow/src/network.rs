@@ -122,8 +122,8 @@ mod tests {
 
     #[test]
     fn a_station_hangs_off_the_way_it_is_reached() {
-        let near = Serial::try_from("R651TEST00000001").expect("a serial number");
-        let far = Serial::try_from("R631TEST00000002").expect("a serial number");
+        let near: Serial = "R651TEST00000001".parse().expect("a serial number");
+        let far: Serial = "R631TEST00000002".parse().expect("a serial number");
         let proxy = Proxy {
             device: "02:00:00:00:00:AA".into(),
             name: "Hall proxy".into(),

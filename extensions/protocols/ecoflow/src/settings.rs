@@ -4,6 +4,8 @@
 //! A station takes one Bluetooth connection at a time, so connecting to it keeps the EcoFlow app
 //! and Home Assistant out. That's why nothing is connected to until its serial number is listed.
 
+use std::str::FromStr;
+
 use irori_types::UniqueId;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer};
@@ -105,10 +107,10 @@ impl Serial {
     }
 }
 
-impl TryFrom<&str> for Serial {
-    type Error = String;
+impl FromStr for Serial {
+    type Err = String;
 
-    fn try_from(text: &str) -> Result<Self, String> {
+    fn from_str(text: &str) -> Result<Self, String> {
         let serial = text.trim().to_ascii_uppercase();
         if serial.len() != 16 || !serial.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
             return Err(format!(
@@ -156,7 +158,7 @@ impl<'de> Deserialize<'de> for Settings {
             .stations
             .iter()
             .filter(|serial| !serial.trim().is_empty())
-            .map(|serial| Serial::try_from(serial.as_str()))
+            .map(|serial| serial.parse())
             .collect::<Result<Vec<_>, _>>()
             .map_err(serde::de::Error::custom)?;
         stations.sort();
