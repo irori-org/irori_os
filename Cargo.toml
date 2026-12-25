@@ -42,7 +42,8 @@ members = [
 default-members = ["crates/irori"]
 # The UI is a wasm crate with its own dependency tree, built with `trunk` (`cargo xtask ui`),
 # not by workspace commands. Keeping it out means a plain `cargo build` needs no wasm toolchain.
-exclude = ["crates/irori-ui", "crates/irori-ui-kit", "extensions/automations/app"]
+# `templates/extension` is what authors elsewhere copy, so it builds as they build it.
+exclude = ["crates/irori-ui", "crates/irori-ui-kit", "extensions/automations/app", "templates/extension"]
 
 [workspace.package]
 version = "0.0.0"

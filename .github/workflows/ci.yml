@@ -53,6 +53,42 @@ jobs:
       - name: Check the docs match the default features
         run: cargo xtask check-docs
 
+  # The extension that authors elsewhere copy (`templates/extension`), built against this tree's
+  # crates and installed by its address into this tree's Irori. A failure means that a change here
+  # breaks extensions that live in other repositories. The template's own workflows, which GitHub
+  # does not run from a subfolder, use the same scripts.
+  template:
+    name: An extension from another repository still builds and installs
+    runs-on: ubuntu-latest
+    env:
+      IRORI_SOURCE: ${{ github.workspace }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # Build scripts and tests from the PR run in this job; don't leave a token on disk.
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Check the template's formatting and scripts
+        run: |
+          cargo fmt --manifest-path templates/extension/Cargo.toml --check
+          for f in templates/extension/scripts/*.sh; do bash -n "$f"; done
+      - name: Check the template's code for common mistakes
+        run: templates/extension/scripts/cargo.sh clippy --all-targets -- -D warnings
+      - name: Run the template's tests
+        run: templates/extension/scripts/cargo.sh test
+      - name: Pack the template
+        run: templates/extension/scripts/package.sh x86_64-unknown-linux-gnu
+      - name: Build Irori
+        run: cargo build --locked -p irori --no-default-features
+      - name: Install the package into it by its address
+        run: |
+          templates/extension/scripts/smoke.sh target/debug/irori \
+            templates/extension/dist/*-x86_64-unknown-linux-gnu.tar.gz
+
   # Builds the Leptos app to wasm. This is also the wasm32 check for `irori-types`: the UI
   # compiles it into the browser bundle, which is the point of keeping those types portable.
   ui:

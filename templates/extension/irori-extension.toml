@@ -1,0 +1,22 @@
+[extension]
+id = "air_monitor"
+name = "Air Monitor (example)"
+version = "0.1.0"
+irori = ">=1.9.0"
+description = "Example extension: carbon dioxide, PM2.5, temperature and humidity from AirGradient monitors on the local network, and their setting for sending data to AirGradient."
+icon = "icon.svg"
+config_schema = "config.schema.json"
+# Shown before an extension is installed. Irori 1.9 and older refuse a manifest with these fields,
+# so set `irori = ">=1.10.0"` above when you enable them.
+# author = "Your name"
+# license = "Apache-2.0"
+# source = "https://github.com/you/your-extension"
+
+[[contributes.protocol]]
+iot_class = "local_polling"
+entity_kinds = ["sensor", "switch"]
+run = { command = "bin/irori-ext-air-monitor" }
+
+# Only what the program needs. Everything left out is not permitted.
+[permissions]
+lan = true

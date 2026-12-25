@@ -83,6 +83,17 @@ with `bash -n`, and in a job of its own formats, lints, tests and builds the web
 (`cargo xtask ui`) and checks its download size against a budget. That job needs `trunk`, which
 the Pi container doesn't carry, so run `cargo xtask ui` on the host after changing the UI.
 
+If you changed `irori-types`, `irori-protocol` or how packages are installed, check that an
+extension from another repository still works. CI does this as well:
+
+```sh
+export IRORI_SOURCE="$PWD"                                # build it against this checkout
+templates/extension/scripts/cargo.sh test
+templates/extension/scripts/package.sh                    # writes templates/extension/dist/
+cargo build -p irori
+templates/extension/scripts/smoke.sh target/debug/irori templates/extension/dist/*.tar.gz
+```
+
 If you changed the Android app, run `./gradlew build` in `android/` ([android/README.md](android/README.md)).
 
 CI runs on every pull request and every push to `main`. It also builds `x86_64` and `aarch64`
@@ -112,6 +123,8 @@ crates/        irori-types, irori-core, irori-protocol, irori-rules, irori-recor
 extensions/    first-party extensions: automations, demo, and protocols/{airgradient, bambu,
                cast, cloudflared, echonet, esphome, forecast_solar, homeassistant, matter, met_no,
                mqtt, onvif, petkit, switchbot, tplink, tuya, zigbee}
+templates/     templates/extension: a complete extension for authors elsewhere to copy, outside the
+               workspace, with its own CI and release workflows
 android/       the Android app: Irori's page full screen, at home and away (Kotlin, its own build)
 demo/          the web UI with its server faked in the browser (`cargo xtask demo`)
 extras/        irori-assist (providers and prompts; the control plane is in the default build, weights are not)

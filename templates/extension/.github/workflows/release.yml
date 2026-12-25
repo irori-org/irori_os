@@ -1,0 +1,101 @@
+name: Release
+
+# Pushing a tag such as `v0.2.0` builds the extension for every kind of computer Irori runs on and
+# publishes the packages on a GitHub release. The tag is the version in `irori-extension.toml`.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+# Actions are pinned to commits; the comment names the version.
+jobs:
+  check:
+    name: The tag is the extension's version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' irori-extension.toml)"
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, and irori-extension.toml has version $version"
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - run: scripts/cargo.sh test
+
+  build:
+    name: Build for ${{ matrix.label }}
+    needs: check
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - label: Linux on Intel/AMD
+            target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            tool: zigbuild
+          - label: Linux on ARM, such as a Raspberry Pi
+            target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            tool: zigbuild
+          - label: Mac with an Intel chip
+            target: x86_64-apple-darwin
+            os: macos-15-intel
+            tool: build
+          - label: Mac with an Apple chip
+            target: aarch64-apple-darwin
+            os: macos-latest
+            tool: build
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: matrix.tool == 'zigbuild'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.14.1
+      - if: matrix.tool == 'zigbuild'
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-zigbuild@0.25.1
+      - run: scripts/package.sh ${{ matrix.target }} ${{ matrix.tool }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish the GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          merge-multiple: true
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum *.tar.gz >SHA256SUMS)
+          prerelease=()
+          [[ "$GITHUB_REF_NAME" != *-* ]] || prerelease=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes \
+            "${prerelease[@]}" dist/*
