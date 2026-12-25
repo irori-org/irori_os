@@ -2969,6 +2969,10 @@ async fn install_official(
     Path(id): Path<ExtensionId>,
     approval: Option<Json<InstallApproval>>,
 ) -> Response {
+    // Before the item is looked up, so the approval below is asked for the version that arrives.
+    if crate::packages::official_by_id(&id).is_some() {
+        crate::extension_index::refresh_for_install().await;
+    }
     let Some(item) = crate::packages::offered_by_id(&id) else {
         return refused(
             StatusCode::NOT_FOUND,

@@ -325,7 +325,8 @@ makes every visitor look local. If you use one, set `"off"`. The terminal works 
 extensions on its own: once after it starts and twice a day, one request to GitHub for each,
 neither of which says anything about the home. It is the only thing Irori asks the internet
 without being told to. Left out, it is `true`. With `false`, the update on Irori's own device
-still looks for both when it is asked to (`update.check`). Read at startup.
+still looks for both when it is asked to (`update.check`), and installing or updating an official
+extension still finds its newest release. Read at startup.
 
 `[recorder]` is how long entity history is kept. It applies while Irori runs: the History row
 in Settings writes it, and an edit of the file is picked up within a couple of seconds.

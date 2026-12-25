@@ -82,8 +82,8 @@ each package's file name and SHA-256. The release workflows merge those files in
 published it first. Pre-releases, of Irori or of an extension, are published but not listed.
 
 A released Irori reads the index when it looks for a newer version of itself
-([config.md](config.md), `[updates] check`) and keeps the last copy in
-`$DATA/extension-index.json`. The newest version listed whose `irori` requirement the running
+([config.md](config.md), `[updates] check`), and before an install or an update when it has not
+read it in the last hour. It keeps the last copy in `$DATA/extension-index.json`. The newest version listed whose `irori` requirement the running
 Irori meets, and which has a package for this machine, is the one the Extensions page and the
 extension's update entity offer, if it is newer than the one this Irori shipped. The package must
 match its listed SHA-256 before it is unpacked. If it can't be downloaded, an update fails and

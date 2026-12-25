@@ -414,6 +414,9 @@ impl Own {
 struct Extensions {
     /// What was last reported for each, so a report is only sent when it says something new.
     known: BTreeMap<ExtensionId, Option<UpdateState>>,
+    /// Whether each was described as one to install from here. The version on offer decides that,
+    /// and it changes when a release is found.
+    installs: BTreeMap<ExtensionId, bool>,
     updating: BTreeMap<ExtensionId, Updating>,
     /// Why the last update of each failed, until it's tried again or its version changes.
     failed: BTreeMap<ExtensionId, (String, String)>,
@@ -495,11 +498,15 @@ impl Extensions {
                 continue;
             }
             self.known.remove(&extension);
+            self.installs.remove(&extension);
             self.failed.remove(&extension);
             let _ = ctx.remove_entity(update_id(&extension)?).await;
         }
         for offered in offered {
-            if !self.known.contains_key(&offered.id) {
+            // Full access to this machine is approved by a person, on the Extensions page, every
+            // time.
+            let installs = !offered.full_access;
+            if self.installs.get(&offered.id) != Some(&installs) {
                 ctx.describe_entity(EntityDescription {
                     room_of: None,
                     table: None,
@@ -510,15 +517,14 @@ impl Extensions {
                     suggested_object_id: Some(ObjectId::try_from(format!("irori_{}", offered.id))?),
                     capabilities: Capabilities::Update(UpdateCapabilities {
                         device_class: None,
-                        // Full access to this machine is approved by a person, on the
-                        // Extensions page, every time.
-                        install: !offered.full_access,
+                        install: installs,
                         check: false,
                     }),
                     entity_category: Some(EntityCategory::Config),
                 })
                 .await?;
                 self.known.insert(offered.id.clone(), None);
+                self.installs.insert(offered.id.clone(), installs);
             }
             if let Some(updating) = self.updating.get(&offered.id) {
                 let arrived = updating.from.as_deref() != Some(offered.installed.as_str());

@@ -7,14 +7,14 @@
 //! questions an hour. `cargo xtask extension-index` writes the file; `docs/specs/extensions.md`
 //! §3 describes it.
 //!
-//! It is read with the look for a newer Irori (`self_update`), and the last good copy is kept in
-//! the data folder. Nothing waits for it: until it has been read once, the versions this build
-//! shipped are the ones offered.
+//! It is read with the look for a newer Irori (`self_update`), and before an install or an update
+//! when it hasn't been read lately. The last good copy is kept in the data folder. A page never
+//! waits for it, and an install without it gets the version this build shipped.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, PoisonError, RwLock};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 use irori_types::{CoreRequirement, ExtensionId, Version};
 use serde::Deserialize;
@@ -27,9 +27,19 @@ const ASSET: &str = "extension-index/index.json";
 /// The one layout of the index this build can read.
 const FORMAT: u32 = 1;
 
-/// How long the index gets to arrive, and the most of it that is read.
-const PATIENCE: Duration = Duration::from_secs(30);
+/// The last good copy, in the data folder. A backup leaves it out, and a restore never takes one.
+pub const FILE: &str = "extension-index.json";
+
+/// How long the index gets to arrive, with somebody waiting for an install to start, and the most
+/// of it that is read.
+const PATIENCE: Duration = Duration::from_secs(10);
 const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// How old a read may be for an install to go by it.
+const LATELY: Duration = Duration::from_secs(60 * 60);
+
+/// When this process last downloaded the index.
+static READ_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// The index as last read. Empty until then.
 static INDEX: RwLock<Vec<Release>> = RwLock::new(Vec::new());
@@ -100,7 +110,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<Release>, String> {
 
 /// Takes up the copy kept in `data`, and keeps later ones there.
 pub fn open(data: &Path) {
-    let path = data.join("extension-index.json");
+    let path = data.join(FILE);
     if let Ok(bytes) = std::fs::read(&path) {
         match parse(&bytes) {
             Ok(releases) => set(releases),
@@ -124,11 +134,25 @@ pub async fn refresh() -> Result<(), String> {
         .await
         .map_err(|_| "The index of extension releases took too long to arrive.".to_owned())??;
     set(parse(&bytes)?);
+    *READ_AT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     if let Some(path) = KEPT.get() {
         keep(path, &bytes)
             .map_err(|error| format!("Could not save the index of extension releases: {error}."))?;
     }
     Ok(())
+}
+
+/// Refreshes the index before an install or an update, unless that was done lately. Whoever asked
+/// for the install has asked for a download already, so this doesn't wait for `[updates] check`.
+/// Without an answer, what is known already decides.
+pub async fn refresh_for_install() {
+    let read_at = *READ_AT.lock().unwrap_or_else(PoisonError::into_inner);
+    if read_at.is_some_and(|at| at.elapsed() < LATELY) {
+        return;
+    }
+    if let Err(why) = refresh().await {
+        tracing::info!("{why}");
+    }
 }
 
 async fn fetch(base: &str) -> Result<Vec<u8>, String> {

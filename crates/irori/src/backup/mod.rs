@@ -50,7 +50,7 @@ const MAX_ENTRIES: usize = 500_000;
 /// Top-level entries of the data directory that a backup leaves out: models and logs that are
 /// big or rebuilt, installed packages (fetched again for this machine's CPU), the CLI's pointer
 /// to a running server, the assistant's dashboard drafts (a draft is the chat's, not the home's),
-/// and the backups and a restore waiting to happen.
+/// the index of extension releases (downloaded again), and the backups and a restore waiting to happen.
 const SKIPPED_DATA: &[&str] = &[
     "ollama",
     "ollama.log",
@@ -62,6 +62,7 @@ const SKIPPED_DATA: &[&str] = &[
     "cli.url",
     crate::server::SETUP_CODE_FILE,
     crate::server::dashboards::DRAFTS,
+    crate::extension_index::FILE,
     DEFAULT_DIR,
     PENDING,
     RESULT,
@@ -1149,7 +1150,13 @@ pub async fn reinstall_extensions(host: irori_core::ExtensionHost, data: PathBuf
     let Some(manifest) = done.manifest.clone() else {
         return;
     };
-    for name in missing_extensions(&data, &manifest) {
+    let missing = missing_extensions(&data, &manifest);
+    // This runs as Irori starts, before its first look for releases. The home may have had newer
+    // versions than this Irori shipped, and its data is what those versions wrote.
+    if !missing.is_empty() {
+        crate::extension_index::refresh_for_install().await;
+    }
+    for name in missing {
         let Some(item) = irori_types::ExtensionId::try_from(name.as_str())
             .ok()
             .and_then(|id| crate::packages::offered_by_id(&id))
