@@ -601,6 +601,9 @@ fn card(
                 {(!entry.official).then(|| view! {
                     <span class="chip quiet">"another author"</span>
                 })}
+                {entry.unavailable.clone().map(|why| view! {
+                    <span class="chip quiet" title=why>"not available"</span>
+                })}
                 {(!entry.network.is_empty()).then(|| view! {
                     <span class="chip quiet" title=format!("Connects to {}", entry.network.join(", "))>
                         "uses the internet"

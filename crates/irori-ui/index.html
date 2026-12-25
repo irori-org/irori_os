@@ -606,7 +606,9 @@
                 border-radius: .6rem; background: var(--card);
                 transition: border-color var(--dur-fast), translate var(--dur-base) var(--ease-out); }
     .ext-card:hover { border-color: var(--muted); translate: 0 -2px; }
-    .ext-standing { display: flex; align-items: center; gap: .5rem; min-height: 1.2rem; }
+    .ext-standing { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem;
+                    min-height: 1.2rem; }
+    .ext-standing .chip { white-space: nowrap; }
     .ext-more-button { align-self: flex-start; }
     .ext-more { display: grid; gap: .7rem; }
     .ext-more p { margin: 0; }

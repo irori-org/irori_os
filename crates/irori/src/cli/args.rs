@@ -124,7 +124,7 @@ pub enum Command {
     Floorplan(FloorplanArgs),
     /// Follow state changes until Ctrl-C.
     Watch(OnlyRemote),
-    /// Official extensions: list, install, and uninstall.
+    /// Extensions: list, install, and uninstall.
     Extensions(ExtensionsArgs),
     /// Values Irori keeps itself: toggles, numbers, counters, choices, texts, buttons.
     Helpers(HelpersArgs),
