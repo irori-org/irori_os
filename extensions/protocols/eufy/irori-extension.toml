@@ -1,0 +1,40 @@
+[extension]
+id = "eufy"
+name = "Eufy Security"
+version = "0.1.0"
+irori = ">=1.6.0"
+# 1.6.0 is the first core with live video (`docs/specs/protocols.md` §5.3).
+description = "Eufy Security cameras through the Eufy cloud: motion and person events, battery, guard mode, and live video that stops by itself to save the battery."
+config_schema = "config.schema.json"
+icon = "icon.svg"
+
+# Events arrive as push messages from Eufy's cloud. Live video and the guard mode go to the camera
+# itself, over the local network when Eufy's connection finds it there. The email and password stay
+# on this machine and go only to Eufy's servers.
+[[contributes.protocol]]
+iot_class = "cloud_push"
+entity_kinds = ["camera", "binary_sensor", "sensor", "select", "event"]
+run = { command = "bin/irori-ext-eufy" }
+
+[[contributes.protocol.actions]]
+id = "enter_code"
+label = "Enter the verification code"
+answer_within_seconds = 60
+
+[[contributes.protocol.actions.ways]]
+id = "code"
+label = "Eufy sent a code"
+hint = "Eufy sends the code to the email address or phone number of the account. A code expires after a few minutes. If it has expired, close this and select Sign in to get a new one."
+fields = [{ id = "code", label = "Verification code", hint = "6 digits.", placeholder = "123456" }]
+
+[[contributes.protocol.actions]]
+id = "sign_in"
+label = "Sign in"
+answer_within_seconds = 60
+
+# This extension downloads a Node.js runtime and installs `@mega-yfue/eufy-sdk` (an npm package)
+# after an account is entered, then runs it as a supervised subprocess: full access to this
+# machine, the same as a terminal has. The Zigbee and Matter extensions do the same.
+[permissions]
+host_shell = true
+lan = true

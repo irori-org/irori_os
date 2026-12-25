@@ -14,6 +14,7 @@ members = [
     "crates/irori-ha-discovery",
     "crates/irori-node-runtime",
     "crates/irori-cloud",
+    "crates/irori-fmp4",
     "crates/irori-forecast",
     "crates/irori",
     "extensions/demo",
@@ -26,6 +27,7 @@ members = [
     "extensions/protocols/mqtt",
     "extensions/protocols/switchbot",
     "extensions/protocols/petkit",
+    "extensions/protocols/eufy",
     "extensions/protocols/met_no",
     "extensions/protocols/forecast_solar",
     "extensions/protocols/ical",
@@ -68,6 +70,7 @@ irori-helpers = { path = "crates/irori-helpers" }
 irori-ha-discovery = { path = "crates/irori-ha-discovery" }
 irori-node-runtime = { path = "crates/irori-node-runtime" }
 irori-cloud = { path = "crates/irori-cloud" }
+irori-fmp4 = { path = "crates/irori-fmp4" }
 irori-forecast = { path = "crates/irori-forecast" }
 irori-protocol-mqtt = { path = "extensions/protocols/mqtt" }
 irori-protocol-demo = { path = "extensions/demo" }
@@ -84,6 +87,7 @@ irori-protocol-matter = { path = "extensions/protocols/matter" }
 irori-protocol-bambu = { path = "extensions/protocols/bambu" }
 irori-protocol-switchbot = { path = "extensions/protocols/switchbot" }
 irori-protocol-petkit = { path = "extensions/protocols/petkit" }
+irori-protocol-eufy = { path = "extensions/protocols/eufy" }
 irori-protocol-met-no = { path = "extensions/protocols/met_no" }
 irori-protocol-forecast-solar = { path = "extensions/protocols/forecast_solar" }
 irori-protocol-ical = { path = "extensions/protocols/ical" }

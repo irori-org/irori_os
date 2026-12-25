@@ -12,13 +12,13 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
+use irori_fmp4::{self as fmp4, Media, Sample, Track};
 use irori_protocol::live::MAX_FRAGMENT;
 use irori_protocol::{IncomingLive, LiveFeed};
 use retina::client::{Credentials, PlayOptions, Session, SessionOptions, SetupOptions};
 use retina::codec::{CodecItem, FrameFormat, ParametersRef};
 
 use crate::flac::{self, Law};
-use crate::fmp4::{self, Media, Sample, Track};
 use crate::settings::Login;
 
 /// How long the camera has to answer while the stream is being opened.

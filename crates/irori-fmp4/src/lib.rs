@@ -3,7 +3,7 @@
 //!
 //! An init segment says what the tracks are (`ftyp` + `moov`, with `mvex` so the samples come
 //! later). Then each fragment is a `moof` + `mdat` carrying samples of one track. The codec's
-//! own description (`avc1`/`hvc1`/`mp4a`… sample entry) comes from `retina`, already built;
+//! own description (`avc1`/`hvc1`/`mp4a`… sample entry) comes from the protocol, already built;
 //! this only puts the boxes around it.
 //!
 //! ISO/IEC 14496-12 is the reference; section numbers below are from it.
