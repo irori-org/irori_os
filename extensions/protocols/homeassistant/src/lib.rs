@@ -143,6 +143,7 @@ fn turn_away(incoming: Incoming) {
         Incoming::History(history) => history.reply(Err(NOT_CONNECTED.into())),
         Incoming::Ask(ask) => ask.reply(Err(NOT_CONNECTED.into())),
         Incoming::Removing(removing) => removing.reply(Err(NOT_CONNECTED.into())),
+        Incoming::Page(page) => page.answer(Err("Home Assistant has no page of its own".into())),
         Incoming::Call(_) | Incoming::Picture(_) | Incoming::Live(_) => {}
     }
 }
@@ -1001,6 +1002,8 @@ async fn not_admin(ctx: &ProtocolContext, bridge: &mut Bridge) -> Ended {
             ),
             username: None,
         }),
+        link: None,
+        copy: None,
     };
     bridge.set_waiting(ctx, vec![item]).await;
     ctx.set_health(Health::Degraded(reason.to_owned())).await;

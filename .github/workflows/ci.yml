@@ -75,6 +75,7 @@ jobs:
             .
             crates/irori-ui
             extensions/automations/app
+            extensions/protocols/tesla/app
       - uses: taiki-e/install-action@76c2e6406e52637deed7160d77bded76bd83e06e # v2
         with:
           tool: trunk
@@ -86,16 +87,21 @@ jobs:
           cargo fmt --manifest-path crates/irori-ui/Cargo.toml --all --check
           cargo fmt --manifest-path crates/irori-ui-kit/Cargo.toml --all --check
           cargo fmt --manifest-path extensions/automations/app/Cargo.toml --all --check
+          cargo fmt --manifest-path extensions/protocols/tesla/app/Cargo.toml --all --check
       - name: Check the web page code for common mistakes
         run: |
           cargo clippy --locked --manifest-path crates/irori-ui/Cargo.toml \
             --target wasm32-unknown-unknown --all-targets -- -D warnings
           cargo clippy --locked --manifest-path extensions/automations/app/Cargo.toml \
             --target wasm32-unknown-unknown --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path extensions/protocols/tesla/app/Cargo.toml \
+            --target wasm32-unknown-unknown --all-targets -- -D warnings
       # The page's own logic (what to show, and which of two states is newer) is plain Rust and
       # runs on the host; the browser is not needed to check it.
       - name: Run the web page tests
-        run: cargo test --locked --manifest-path crates/irori-ui/Cargo.toml
+        run: |
+          cargo test --locked --manifest-path crates/irori-ui/Cargo.toml
+          cargo test --locked --manifest-path extensions/protocols/tesla/app/Cargo.toml
       - name: Build the web page
         run: cargo xtask ui
       - name: Build the browser demo from it
@@ -111,7 +117,9 @@ jobs:
           total=0
           for file in crates/irori/ui/*.wasm crates/irori/ui/*.js crates/irori/ui/*.html \
                       extensions/automations/app/dist/*.wasm extensions/automations/app/dist/*.js \
-                      extensions/automations/app/dist/*.html; do
+                      extensions/automations/app/dist/*.html \
+                      extensions/protocols/tesla/app/dist/*.wasm extensions/protocols/tesla/app/dist/*.js \
+                      extensions/protocols/tesla/app/dist/*.html; do
             size=$(brotli -q 11 -c "$file" | wc -c)
             echo "$(basename "$file"): $size bytes brotli"
             total=$((total + size))
@@ -144,11 +152,11 @@ jobs:
             features: ""
           - label: Linux on ARM, such as a Raspberry Pi (full build)
             target: aarch64-unknown-linux-musl
-            runner: qemu-aarch64-static
+            runner: qemu-aarch64
             features: ""
           - label: Linux on ARM, such as a Raspberry Pi (minimal build)
             target: aarch64-unknown-linux-musl
-            runner: qemu-aarch64-static
+            runner: qemu-aarch64
             features: --no-default-features
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5

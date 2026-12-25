@@ -392,6 +392,8 @@ fn waiting(
         unique_id,
         name: Name::try_from(name)?,
         reason,
+        link: None,
+        copy: None,
         secret: (!typed).then(|| {
             SecretRequest {
             path: vec!["links".to_owned(), name.to_owned()],

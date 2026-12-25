@@ -714,6 +714,16 @@
             "$ref": "#/$defs/ProtocolAction"
           }
         },
+        "answer_within_seconds": {
+          "description": "How long the core waits for its answer to a service call, in seconds: for a protocol\nwhose devices take a while (a car that has to wake first). Leave it out for the usual 10.\nAt most [`MAX_CALL_ANSWER_SECONDS`].",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 120,
+          "minimum": 1
+        },
         "answers": {
           "description": "The extensions that may ask it questions (`docs/specs/protocols.md` §5.5): Automations\nasking a bridge for the other system's own automations, say. The one asked decides who\nmay ask; nobody may unless named here.",
           "type": "array",

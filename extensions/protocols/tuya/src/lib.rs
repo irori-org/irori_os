@@ -193,6 +193,8 @@ impl Devices {
                     ),
                     username: None,
                 }),
+                link: None,
+                copy: None,
             });
         };
         // Heard, or given an address, and without a usable key.

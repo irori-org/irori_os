@@ -150,6 +150,8 @@ fn needs_key(mac: &Mac, name: &str, why: &str) -> Option<Waiting> {
             hint: Some("`api: encryption: key:` in the device's ESPHome YAML".to_owned()),
             username: None,
         }),
+        link: None,
+        copy: None,
     })
 }
 
@@ -263,6 +265,7 @@ fn refuse(incoming: Incoming) {
         Incoming::Action(action) => action.reply(Err(NO.into())),
         Incoming::Unpair(unpair) => unpair.reply(Err(NO.into())),
         Incoming::Picture(picture) => picture.reply(Err(NO.into())),
+        Incoming::Page(page) => page.answer(Err(NO.into())),
         Incoming::Live(live) => live.feed.end(Some(NO.into())),
         Incoming::Talk(talk) => talk.line.end(Some(NO.into())),
         Incoming::Ask(ask) => ask.reply(Err(NO.into())),

@@ -41,8 +41,9 @@ pub use extension::{
     ActionField, ActionPlace, ActionWay, ApiScope, AppContribution, AppPlacement,
     AutomationContribution, Contributions, CoreRequirement, ExtensionInfo, ExtensionManifest,
     HostPath, IotClass, MAX_ACTION_ANSWER_SECONDS, MAX_ACTION_INPUT, MAX_ACTION_WAYS,
-    MAX_WAY_FIELDS, MAX_WAY_SETTINGS, NetworkHost, PackagePath, Permissions, ProtocolAction,
-    ProtocolContribution, ReservedContribution, RunCommand, SerialPath, Version,
+    MAX_CALL_ANSWER_SECONDS, MAX_WAY_FIELDS, MAX_WAY_SETTINGS, NetworkHost, PackagePath,
+    Permissions, ProtocolAction, ProtocolContribution, ReservedContribution, RunCommand,
+    SerialPath, Version,
 };
 pub use floorplan::{
     Floorplan, Glyph, Hinge, Level, Marked, Opening, OpeningKind, PlacedArea, PlacedDevice,
@@ -130,8 +131,9 @@ pub use network::{
     NetworkLink, NetworkMedium, NetworkNode, NetworkRole, access_point_id, host_name,
 };
 pub use protocol::{
-    Connection, ConnectionKind, DeviceDescription, EntityDescription, SecretRequest, Service,
-    ServiceCall, ServiceName, StateReport, Unmodeled, UsernameRequest, Waiting, normalized_address,
+    Connection, ConnectionKind, DeviceDescription, EntityDescription, MAX_WAITING_COPY,
+    SecretRequest, Service, ServiceCall, ServiceName, StateReport, Unmodeled, UsernameRequest,
+    Waiting, WaitingCopy, WaitingLink, normalized_address,
 };
 pub use registry::{Area, Capabilities, Device, Entity, EntityCategory, Floor, TableCell};
 pub use schema::{SchemaDoc, schemas};

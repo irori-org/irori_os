@@ -541,6 +541,8 @@ pub fn plan_keeping(
                 "{over} more entities match than the {MAX_ENTITIES} this extension can import. Exclude some integrations or areas in its settings."
             ),
             secret: None,
+            link: None,
+            copy: None,
         });
     }
 

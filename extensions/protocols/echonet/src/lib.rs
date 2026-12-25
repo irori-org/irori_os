@@ -371,6 +371,7 @@ fn refuse(incoming: Incoming) {
         }
         Incoming::Unpair(unpair) => unpair.reply(Err("ECHONET Lite devices aren't paired".into())),
         Incoming::Picture(asked) => asked.reply(Err("ECHONET Lite devices have no cameras".into())),
+        Incoming::Page(page) => page.answer(Err("ECHONET Lite has no page of its own".into())),
         Incoming::Live(live) => live
             .feed
             .end(Some("ECHONET Lite devices have no cameras".into())),
