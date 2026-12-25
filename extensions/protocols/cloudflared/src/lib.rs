@@ -17,7 +17,6 @@ mod tunnel;
 #[cfg(all(test, unix))]
 mod tests;
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -192,18 +191,12 @@ fn id(text: &str) -> Result<UniqueId, ProtocolError> {
 }
 
 async fn describe(ctx: &ProtocolContext) -> Result<(), ProtocolError> {
-    ctx.describe_device(DeviceDescription {
-        unique_id: id(DEVICE)?,
-        name: Name::try_from("Cloudflare Tunnel")?,
-        manufacturer: Some("Cloudflare".into()),
-        model: Some("cloudflared".into()),
-        sw_version: Some(install::VERSION.into()),
-        hw_version: None,
-        serial_number: None,
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    })
+    ctx.describe_device(
+        DeviceDescription::new(id(DEVICE)?, Name::try_from("Cloudflare Tunnel")?)
+            .with_manufacturer(Some("Cloudflare".into()))
+            .with_model(Some("cloudflared".into()))
+            .with_sw_version(Some(install::VERSION.into())),
+    )
     .await?;
     let connected = Capabilities::BinarySensor(BinarySensorCapabilities {
         device_class: Some(BinarySensorClass::Connectivity),
@@ -219,17 +212,11 @@ async fn describe(ctx: &ProtocolContext) -> Result<(), ProtocolError> {
         (CONNECTED, "Connected", connected),
         (ADDRESS, "Public address", address),
     ] {
-        ctx.describe_entity(EntityDescription {
-            unique_id: id(unique_id)?,
-            name: Some(Name::try_from(name)?),
-            device_unique_id: Some(id(DEVICE)?),
-            suggested_object_id: None,
-            capabilities,
-            entity_category: None,
-            description: None,
-            table: None,
-            room_of: None,
-        })
+        ctx.describe_entity(
+            EntityDescription::new(id(unique_id)?, capabilities)
+                .with_name(Some(Name::try_from(name)?))
+                .with_device_unique_id(Some(id(DEVICE)?)),
+        )
         .await?;
     }
     Ok(())
@@ -246,12 +233,6 @@ fn report(ctx: &ProtocolContext, told: &Told) {
         let Ok(unique_id) = UniqueId::try_from(unique_id) else {
             continue;
         };
-        ctx.report_state(StateReport {
-            unique_id,
-            state,
-            attributes: BTreeMap::new(),
-            caused_by: None,
-            replayed: false,
-        });
+        ctx.report_state(StateReport::new(unique_id, state));
     }
 }

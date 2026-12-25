@@ -566,24 +566,20 @@ pub fn describe(fabric: u64, node: &Node, updates: bool) -> Described {
                 (Some(name), true) => Some(format!("{name} {endpoint}")),
             };
             Mapped {
-                description: EntityDescription {
-                    room_of: None,
-                    table: None,
-                    description: None,
-                    unique_id: UniqueId::try_from(format!("{device}-{endpoint}-{key}"))
+                description: EntityDescription::new(
+                    UniqueId::try_from(format!("{device}-{endpoint}-{key}"))
                         .expect("built from valid parts"),
-                    name: name.map(|name| Name::try_from(name).expect("a short name")),
-                    device_unique_id: Some(device.clone()),
-                    suggested_object_id: None,
-                    capabilities: capabilities(reading),
-                    entity_category: match reading {
-                        Reading::Sensor(measure) if info(*measure).diagnostic => {
-                            Some(EntityCategory::Diagnostic)
-                        }
-                        Reading::Update | Reading::PowerOn => Some(EntityCategory::Config),
-                        _ => None,
-                    },
-                },
+                    capabilities(reading),
+                )
+                .with_name(name.map(|name| Name::try_from(name).expect("a short name")))
+                .with_device_unique_id(Some(device.clone()))
+                .with_entity_category(match reading {
+                    Reading::Sensor(measure) if info(*measure).diagnostic => {
+                        Some(EntityCategory::Diagnostic)
+                    }
+                    Reading::Update | Reading::PowerOn => Some(EntityCategory::Config),
+                    _ => None,
+                }),
                 endpoint: *endpoint,
                 reading: reading.clone(),
             }
@@ -648,18 +644,13 @@ fn device(
             };
             Name::try_from(fallback).expect("a short name")
         });
-    DeviceDescription {
-        unique_id,
-        name,
-        manufacturer: text(1),
-        model: text(3).or_else(|| text(14)),
-        sw_version: text(10),
-        hw_version: text(8),
-        serial_number: text(15),
-        suggested_area: None,
-        via_device_unique_id: via,
-        connections: Vec::new(),
-    }
+    DeviceDescription::new(unique_id, name)
+        .with_manufacturer(text(1))
+        .with_model(text(3).or_else(|| text(14)))
+        .with_sw_version(text(10))
+        .with_hw_version(text(8))
+        .with_serial_number(text(15))
+        .with_via_device_unique_id(via)
 }
 
 /// A name of at most 100 characters, cut at a character boundary.

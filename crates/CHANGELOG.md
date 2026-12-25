@@ -21,8 +21,10 @@ an upper bound (`>=1.10.0, <X.Y.Z`).
 
 Below 1.0, Cargo treats the middle number as the breaking one:
 
-- **0.1.0 → 0.2.0**: code that built against the old version may need changes. New fields on a
-  public struct and new variants of a public enum count, so expect this often.
+- **0.1.0 → 0.2.0**: code that built against the old version may need changes. A new kind of
+  entity counts, and so does a new field on most structs, such as `LightState`, so expect this
+  often. A new optional field on `DeviceDescription`, `EntityDescription` or `StateReport` does
+  not: they are built with `new` and `with_…`, which leave out what the code doesn't set.
 - **0.1.0 → 0.1.1**: additions and fixes; existing code still builds, and every Irori in the 0.1.x
   row still works with it.
 

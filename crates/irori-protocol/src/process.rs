@@ -2202,13 +2202,10 @@ mod tests {
         use irori_types::{State, SwitchState};
 
         fn report(on: bool) -> StateReport {
-            StateReport {
-                unique_id: UniqueId::try_from("lamp").expect("valid"),
-                state: Some(State::Switch(SwitchState { on })),
-                attributes: Default::default(),
-                caused_by: None,
-                replayed: false,
-            }
+            StateReport::new(
+                UniqueId::try_from("lamp").expect("valid"),
+                Some(State::Switch(SwitchState { on })),
+            )
         }
 
         let (ctx, host) = host::connect();

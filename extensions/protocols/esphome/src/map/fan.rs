@@ -14,15 +14,9 @@ pub fn describe(
     device: &UniqueId,
     entity: &ListEntitiesFanResponse,
 ) -> Result<EntityDescription, ProtocolError> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::Fan, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Fan(FanCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::Fan, entity.key)?,
+        Capabilities::Fan(FanCapabilities {
             speed_count: if entity.supports_speed {
                 u16::try_from(entity.supported_speed_count.max(1)).unwrap_or(u16::MAX)
             } else {
@@ -32,8 +26,10 @@ pub fn describe(
             direction: entity.supports_direction,
             preset_modes: entity.supported_preset_modes.clone(),
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// A fan's state, trimmed to what it said it can do. ESPHome reports its speed as a level out of

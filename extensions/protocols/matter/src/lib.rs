@@ -524,13 +524,11 @@ impl Home {
                 .and_then(|tracked| tracked.states.get(&id))
                 .is_some_and(|old| old == &state);
             if !unchanged {
-                ctx.report_state(StateReport {
-                    unique_id: id.clone(),
-                    state: state.clone(),
-                    attributes: BTreeMap::new(),
-                    caused_by: caused_by(&mut self.commanded, &id),
-                    replayed,
-                });
+                ctx.report_state(
+                    StateReport::new(id.clone(), state.clone())
+                        .with_caused_by(caused_by(&mut self.commanded, &id))
+                        .with_replayed(replayed),
+                );
             }
             states.insert(id, state);
         }
@@ -583,14 +581,14 @@ impl Home {
             );
             return;
         };
-        ctx.report_state(StateReport {
-            unique_id: button.description.unique_id.clone(),
-            state: Some(State::Event(irori_types::EventState { event_type })),
-            attributes: BTreeMap::new(),
+        ctx.report_state(
+            StateReport::new(
+                button.description.unique_id.clone(),
+                Some(State::Event(irori_types::EventState { event_type })),
+            )
             // Pressed by hand: nothing Irori sent causes a press.
-            caused_by: None,
-            replayed: false,
-        });
+            .with_caused_by(None),
+        );
     }
 
     /// The node is gone from the server: its devices, bridged ones first, go from Irori too.

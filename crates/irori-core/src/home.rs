@@ -438,13 +438,8 @@ impl Home {
                 }
                 found.reports.insert(
                     entity.unique_id.clone(),
-                    StateReport {
-                        unique_id: entity.unique_id.clone(),
-                        state: state.state.clone(),
-                        attributes: state.attributes.clone(),
-                        caused_by: None,
-                        replayed: false,
-                    },
+                    StateReport::new(entity.unique_id.clone(), state.state.clone())
+                        .with_attributes(state.attributes.clone()),
                 );
             }
         }
@@ -2003,18 +1998,7 @@ mod tests {
     const ALL: &[EntityKind] = EntityKind::ALL;
 
     fn device(unique: &str, device_name: &str) -> DeviceDescription {
-        DeviceDescription {
-            unique_id: uid(unique),
-            name: name(device_name),
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        }
+        DeviceDescription::new(uid(unique), name(device_name))
     }
 
     fn entity(
@@ -2023,17 +2007,9 @@ mod tests {
         device: Option<&str>,
         caps: Capabilities,
     ) -> EntityDescription {
-        EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: uid(unique),
-            name: entity_name.map(name),
-            device_unique_id: device.map(uid),
-            suggested_object_id: None,
-            capabilities: caps,
-            entity_category: None,
-        }
+        EntityDescription::new(uid(unique), caps)
+            .with_name(entity_name.map(name))
+            .with_device_unique_id(device.map(uid))
     }
 
     fn dimmable() -> Capabilities {
@@ -2048,13 +2024,7 @@ mod tests {
     }
 
     fn report(unique: &str, state: Option<State>) -> StateReport {
-        StateReport {
-            unique_id: uid(unique),
-            state,
-            attributes: BTreeMap::new(),
-            caused_by: None,
-            replayed: false,
-        }
+        StateReport::new(uid(unique), state)
     }
 
     fn light(on: bool, brightness: Option<u8>) -> State {
@@ -2084,11 +2054,8 @@ mod tests {
 
     /// A light that asks for the lamp's id, from another device.
     fn stranger() -> EntityDescription {
-        EntityDescription {
-            room_of: None,
-            suggested_object_id: Some("demo_lamp".parse().expect("valid")),
-            ..entity("stranger-light", Some("Stranger"), None, dimmable())
-        }
+        entity("stranger-light", Some("Stranger"), None, dimmable())
+            .with_suggested_object_id(Some("demo_lamp".parse().expect("valid")))
     }
 
     /// An entity its protocol takes away keeps its history, and its id is held for it: a
@@ -2665,11 +2632,8 @@ mod tests {
             )
         };
         let id = EntityId::try_from("sensor.demo_lamp_signal").expect("valid");
-        let described = EntityDescription {
-            room_of: None,
-            entity_category: Some(irori_types::EntityCategory::Diagnostic),
-            ..signal()
-        };
+        let described =
+            signal().with_entity_category(Some(irori_types::EntityCategory::Diagnostic));
         home.describe_entity(&protocol(), ALL, described, &stamp(0))
             .expect("entity");
         assert_eq!(
@@ -2744,15 +2708,12 @@ mod tests {
         )
         .expect("entity");
         let id = EntityId::try_from("lock.demo_lamp_door").expect("valid");
-        let locked = StateReport {
-            unique_id: uid("lamp-lock"),
-            state: Some(State::Lock(irori_types::LockState {
+        let locked = StateReport::new(
+            uid("lamp-lock"),
+            Some(State::Lock(irori_types::LockState {
                 state: irori_types::LockStatus::Locked,
             })),
-            attributes: Default::default(),
-            caused_by: None,
-            replayed: false,
-        };
+        );
         home.report_state(&protocol(), locked, &stamp(1))
             .expect("fits");
         assert_eq!(
@@ -2793,17 +2754,14 @@ mod tests {
         )
         .expect("entity");
         let id = EntityId::try_from("cover.demo_lamp_blind").expect("valid");
-        let report = StateReport {
-            unique_id: uid("lamp-blind"),
-            state: Some(State::Cover(irori_types::CoverState {
+        let report = StateReport::new(
+            uid("lamp-blind"),
+            Some(State::Cover(irori_types::CoverState {
                 state: irori_types::OpenState::Open,
                 position: None,
                 tilt: None,
             })),
-            attributes: Default::default(),
-            caused_by: None,
-            replayed: false,
-        };
+        );
         home.report_state(&protocol(), report, &stamp(1))
             .expect("fits");
         let first = home.resolve(&id, Command::toggle()).expect("toggles");
@@ -2845,14 +2803,14 @@ mod tests {
             &stamp(0),
         )
         .expect("entity");
-        let press = |event_type: &str, replayed: bool| StateReport {
-            unique_id: uid("lamp-remote"),
-            state: Some(State::Event(irori_types::EventState {
-                event_type: event_type.into(),
-            })),
-            attributes: Default::default(),
-            caused_by: None,
-            replayed,
+        let press = |event_type: &str, replayed: bool| {
+            StateReport::new(
+                uid("lamp-remote"),
+                Some(State::Event(irori_types::EventState {
+                    event_type: event_type.into(),
+                })),
+            )
+            .with_replayed(replayed)
         };
         let changes = |events: Vec<Event>| {
             events
@@ -2917,13 +2875,7 @@ mod tests {
         assert!(home.resolve(&id, Command::toggle()).is_err());
         assert_eq!(home.state(&id).and_then(|s| s.state.clone()), None);
         // Whatever a protocol reports for it, a button has no state to be in.
-        let report = StateReport {
-            unique_id: uid("lamp-identify"),
-            state: Some(light(true, None)),
-            attributes: Default::default(),
-            caused_by: None,
-            replayed: false,
-        };
+        let report = StateReport::new(uid("lamp-identify"), Some(light(true, None)));
         assert!(home.report_state(&protocol(), report, &stamp(1)).is_err());
     }
 
@@ -2977,13 +2929,10 @@ mod tests {
                 .to_string(),
             "`number.demo_lamp_timeout` has not said its value yet, so there is nothing to count from"
         );
-        let report = StateReport {
-            unique_id: uid("lamp-timeout"),
-            state: Some(State::Number(irori_types::NumberState { value: 590.0 })),
-            attributes: Default::default(),
-            caused_by: None,
-            replayed: false,
-        };
+        let report = StateReport::new(
+            uid("lamp-timeout"),
+            Some(State::Number(irori_types::NumberState { value: 590.0 })),
+        );
         home.report_state(&protocol(), report, &stamp(1))
             .expect("in range");
         // The protocol is sent the value it comes to, never the counting itself.
@@ -3011,13 +2960,10 @@ mod tests {
             Service::NumberSetValue(irori_types::NumberSetValue { value: 545.0 })
         );
         // A report outside the range is refused too.
-        let report = StateReport {
-            unique_id: uid("lamp-timeout"),
-            state: Some(State::Number(irori_types::NumberState { value: 1.0 })),
-            attributes: Default::default(),
-            caused_by: None,
-            replayed: false,
-        };
+        let report = StateReport::new(
+            uid("lamp-timeout"),
+            Some(State::Number(irori_types::NumberState { value: 1.0 })),
+        );
         assert!(home.report_state(&protocol(), report, &stamp(1)).is_err());
     }
 
