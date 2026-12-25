@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 pub const FILE: &str = "backup.toml";
 /// The table of `secrets.toml` that backups keep their secrets in.
-const TABLE: &str = "backup";
+pub(crate) const TABLE: &str = "backup";
 pub const KEY: &str = "key";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

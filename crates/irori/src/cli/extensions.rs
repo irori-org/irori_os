@@ -402,7 +402,8 @@ async fn uninstall(
         .map(|entry| entry.name.as_str())
         .unwrap_or(id.as_str());
     let question = format!(
-        "Uninstall {name}? The package is deleted, and {devices} of its devices leave the home."
+        "Uninstall {name}? The package and the passwords you gave it are deleted, and {devices} of its \
+         devices leave the home."
     );
     if !prompt::confirm(&question, yes, json)? {
         return output::done(json, "left it installed");

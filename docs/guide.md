@@ -94,7 +94,7 @@ want on the **Extensions** page.
 and it lists what it has found and what each device would bring, with **Add** on each or
 **Add all**. Removing a device deletes everything Irori keeps about it (name, room, entities,
 floorplan spot, history) and puts it back in that list. Uninstalling an extension removes its
-devices the same way.
+devices the same way, and the passwords and keys you gave it: enter them again if you reinstall it.
 
 **From outside the home.** The Cloudflare Tunnel extension opens Irori from the internet, once an
 owner has a password: [remote-access.md](remote-access.md) has the steps.

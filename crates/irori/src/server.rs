@@ -3221,7 +3221,8 @@ async fn install_url(State(state): State<AppState>, Json(body): Json<InstallUrl>
 }
 
 /// Uninstalls an extension, and removes every device it brought in with it: installing it again
-/// starts from nothing in the home, with everything it finds listed under "+ Add device".
+/// starts from nothing in the home, with everything it finds listed under "+ Add device". Its
+/// secrets go too, so they never reach another package that has the same id.
 ///
 /// One that changed things outside Irori (its manifest says `tidies_up`) undoes them first. If
 /// it can't, nothing is removed, and the answer says `undo_failed` with its reason, so the page
@@ -3268,8 +3269,14 @@ async fn uninstall(
                 return refused(StatusCode::BAD_REQUEST, why);
             }
         }
+        // What it was given goes with it: a package installed under the same id later may come
+        // from somebody else.
+        let forgotten = state.0.config.forget_secrets(&state.0.core, &id).await;
         let Ok(protocol) = irori_types::ProtocolId::try_from(id.as_str()) else {
-            return StatusCode::NO_CONTENT.into_response();
+            return match forgotten {
+                Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                Err(e) => edit_failed(e),
+            };
         };
         match state
             .0
@@ -3283,7 +3290,10 @@ async fn uninstall(
                     state.0.history.keep_handed_over(handover);
                 }
                 keep_lent(&state, lent);
-                StatusCode::NO_CONTENT.into_response()
+                match forgotten {
+                    Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                    Err(e) => edit_failed(e),
+                }
             }
             Err(e) => edit_failed(e),
         }
@@ -7232,6 +7242,38 @@ mod tests {
         assert!(
             !home.to_string().contains("1234"),
             "a secret leaked into the home view"
+        );
+
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// Uninstalling takes the extension's secrets with it. Left behind, they'd be handed to
+    /// whatever is installed under the same id next, whoever made it.
+    #[tokio::test]
+    async fn uninstalling_forgets_the_extensions_secrets() -> anyhow::Result<()> {
+        let (core, host) = safe().await?;
+        let server = Server::new(core.clone())?;
+        let (status, body) = server
+            .json(
+                "PUT",
+                "/api/extensions/safe/secrets",
+                serde_json::json!({"path": ["code"], "value": "1234-5678"}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        waiting_for(&core, 0).await?;
+
+        let (status, body) = server
+            .json("DELETE", "/api/extensions/safe", serde_json::json!({}))
+            .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let written = std::fs::read_to_string(server.config_dir().join("secrets.toml"))?;
+        assert!(!written.contains("1234"), "{written}");
+        assert_eq!(
+            core.extension_settings_of(&ExtensionId::try_from("safe")?),
+            serde_json::json!({}),
+            "the next one with this id starts with nothing"
         );
 
         host.shutdown().await;
