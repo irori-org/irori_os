@@ -439,7 +439,7 @@ pub enum ExtensionsCmd {
     Show {
         id: String,
     },
-    /// Install an official extension. `--update` replaces one that's already there and keeps
+    /// Install an extension from the catalog. `--update` replaces one that's already there and keeps
     /// its devices, settings, and data.
     Install {
         id: String,

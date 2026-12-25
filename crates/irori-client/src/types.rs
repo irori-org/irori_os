@@ -122,8 +122,21 @@ pub struct CatalogEntry {
     pub description: String,
     pub version: String,
     pub official: bool,
+    /// Who wrote it, when it isn't official and is on the list of extensions from other authors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Why this Irori can't install it, when it can't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
     #[serde(default)]
     pub full_access: bool,
+    /// It makes Irori reachable from the internet, which has to be approved too.
+    #[serde(default)]
+    pub expose: bool,
     pub installed: bool,
     /// `installing`, `updating` or `uninstalling` while the server is doing that.
     #[serde(default, skip_serializing_if = "Option::is_none")]

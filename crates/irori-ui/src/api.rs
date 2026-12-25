@@ -1155,10 +1155,29 @@ pub struct CatalogEntry {
     pub description: String,
     pub version: String,
     pub official: bool,
+    /// On the reviewed list of extensions from other authors. Neither this nor `official` is an
+    /// installed one that came from an address.
+    #[serde(default)]
+    pub listed: bool,
+    /// Who wrote it, its licence, and the addresses of its repository and its releases.
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub releases: Option<String>,
+    /// Why this Irori can't install it, when it can't.
+    #[serde(default)]
+    pub unavailable: Option<String>,
     /// The extension can do anything on the machine. The card says so, and Install asks
     /// before it proceeds.
     #[serde(default)]
     pub full_access: bool,
+    /// It makes Irori reachable from the internet. Install asks about this too.
+    #[serde(default)]
+    pub expose: bool,
     /// The internet hosts it connects to; empty when it stays on the local network.
     #[serde(default)]
     pub network: Vec<String>,

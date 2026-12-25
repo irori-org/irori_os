@@ -9,6 +9,7 @@ mod build_info;
 #[cfg(feature = "assist")]
 mod claude;
 mod cli;
+mod community;
 mod config;
 mod db;
 mod extension_updates;

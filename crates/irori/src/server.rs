@@ -302,7 +302,7 @@ pub fn router(state: AppState) -> Router {
             post(trigger_extension_action).delete(stop_extension_action),
         )
         .route("/api/catalog", get(catalog))
-        .route("/api/extensions/{id}/install", post(install_official))
+        .route("/api/extensions/{id}/install", post(install_by_id))
         .route("/api/extensions/install", post(install_url))
         .route("/api/extensions/{id}", axum::routing::delete(uninstall))
         .route("/api/helpers", get(list_helpers))
@@ -2807,100 +2807,53 @@ async fn give_secret(
     }
 }
 
-/// Official catalog plus whether each one is installed in this instance.
+/// Every extension the Extensions page shows, and whether each is installed in this instance:
+/// the official ones, then the ones on the list of extensions from other authors, then the
+/// installed ones that are on neither.
 async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
+    Json(catalog_with(&state, crate::community::listed()).await)
+}
+
+async fn catalog_with(
+    state: &AppState,
+    listed: Vec<crate::community::Listed>,
+) -> Vec<CatalogEntry> {
     let running = state.0.core.extensions();
     let work = state.0.host.work();
-    // What each installed extension is configured with right now, so its settings form opens
-    // showing it. Read before the loop because reading takes the config lock, and the loop is a
-    // plain `map`; only for installed extensions, since nothing else has a file.
-    let mut configured: std::collections::BTreeMap<
-        ExtensionId,
-        serde_json::Map<String, serde_json::Value>,
-    > = std::collections::BTreeMap::new();
-    for id in running.keys() {
-        configured.insert(id.clone(), state.0.config.extension_settings(id).await);
+    let packages = state.0.host.packages_dir().to_owned();
+    let mut entries: Vec<CatalogEntry> = crate::packages::official()
+        .into_iter()
+        .map(CatalogEntry::official)
+        .chain(listed.into_iter().map(CatalogEntry::listed))
+        .collect();
+    // An extension installed from an address, or whose entry has been removed from the list,
+    // still has to be found here: this page is where it is uninstalled.
+    let known: std::collections::BTreeSet<ExtensionId> =
+        entries.iter().map(|entry| entry.id.clone()).collect();
+    for (id, overview) in &running {
+        if !known.contains(id)
+            && let Some(info) = &overview.info
+            && packages.join(id.as_str()).is_dir()
+        {
+            entries.push(CatalogEntry::unlisted(id, info, &packages));
+        }
     }
     let secrets = state.0.config.secrets_set().await;
-    Json(
-        crate::packages::official()
-            .into_iter()
-            .map(|item| {
-                let overview = running.get(&item.id);
-                // Whether `extension_icon` has bytes to serve: the running extension's own, or
-                // the one this binary carries for every official extension, installed or not.
-                let icon = state.0.core.has_extension_icon(&item.id)
-                    || crate::packages::official_icon(&item.id).is_some();
-                let busy = work.get(&item.id).map(|work| work.as_str());
-                // Secrets never come back out (§3.4). They live in `secrets.toml` and so aren't
-                // in this file at all, but a hand-written one could still name a `writeOnly`
-                // field, and it would be this response that leaked it.
-                let settings = configured.get(&item.id).map(|file| {
-                    let schema = overview
-                        .and_then(|o| o.info.as_ref())
-                        .and_then(|info| info.config_schema.as_ref());
-                    file.iter()
-                        .filter(|(key, _)| match schema {
-                            // A key the schema doesn't mention is not one this can vouch for, so
-                            // it stays here rather than going out.
-                            Some(schema) => schema
-                                .get("properties")
-                                .and_then(|properties| properties.get(key.as_str()))
-                                .is_some_and(|field| !is_write_only(field, schema)),
-                            None => false,
-                        })
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect()
-                });
-                let secrets_set = overview
-                    .and_then(|o| o.info.as_ref())
-                    .and_then(|info| info.config_schema.as_ref())
-                    .map(|schema| {
-                        saved_secrets(secrets.get(&item.id).map_or(&[][..], Vec::as_slice), schema)
-                    })
-                    .unwrap_or_default();
-                CatalogEntry {
-                    id: item.id,
-                    name: item.name.to_string(),
-                    category: item.category,
-                    description: item.description,
-                    version: item.version.to_string(),
-                    official: true,
-                    full_access: item.full_access,
-                    network: item.network,
-                    installed: overview.is_some(),
-                    busy,
-                    installed_version: overview
-                        .and_then(|o| o.info.as_ref())
-                        .map(|info| info.version.to_string()),
-                    icon,
-                    state: overview.map(|o| match &o.status {
-                        irori_core::ExtensionStatus::Disabled => "disabled",
-                        irori_core::ExtensionStatus::Starting => "starting",
-                        irori_core::ExtensionStatus::Running => "running",
-                        irori_core::ExtensionStatus::Degraded { .. } => "degraded",
-                        irori_core::ExtensionStatus::Failed { .. } => "failed",
-                        irori_core::ExtensionStatus::NeedsSetup { .. } => "needs_setup",
-                        irori_core::ExtensionStatus::Waiting { .. } => "waiting",
-                    }),
-                    reason: overview.and_then(|o| match &o.status {
-                        irori_core::ExtensionStatus::Degraded { reason }
-                        | irori_core::ExtensionStatus::Failed { reason, .. }
-                        | irori_core::ExtensionStatus::Waiting { reason } => Some(reason.clone()),
-                        irori_core::ExtensionStatus::NeedsSetup { missing } => {
-                            Some(needs_setup_reason(missing))
-                        }
-                        _ => None,
-                    }),
-                    config_schema: overview
-                        .and_then(|o| o.info.as_ref())
-                        .and_then(|info| info.config_schema.clone()),
-                    settings,
-                    secrets_set,
-                }
-            })
-            .collect(),
-    )
+    for entry in &mut entries {
+        entry.busy = work.get(&entry.id).map(|work| work.as_str());
+        // Whether `extension_icon` has bytes to serve: the running extension's own, or the one
+        // this binary carries for every official extension, installed or not.
+        entry.icon = state.0.core.has_extension_icon(&entry.id)
+            || crate::packages::official_icon(&entry.id).is_some();
+        let Some(overview) = running.get(&entry.id) else {
+            continue;
+        };
+        // What it is configured with right now, so its settings form opens showing it.
+        let configured = state.0.config.extension_settings(&entry.id).await;
+        let saved = secrets.get(&entry.id).map_or(&[][..], Vec::as_slice);
+        entry.installed_as(overview, configured, saved);
+    }
+    entries
 }
 
 /// What a person needs to do about `needs_setup`, in the same `reason` slot every other state
@@ -2923,9 +2876,28 @@ struct CatalogEntry {
     description: String,
     version: String,
     official: bool,
+    /// On the reviewed list of extensions from other authors (`extensions/community.toml`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    listed: bool,
+    /// Who wrote it, its licence, and the addresses of its repository and its releases.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    license: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    releases: Option<String>,
+    /// Why this Irori can't install it, when it can't: its version, or no package for this
+    /// machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unavailable: Option<String>,
     /// `host_shell`, or a `host_fs` path outside Irori's own folders. The page says "full
     /// access to this machine" and install is refused until that is approved.
     full_access: bool,
+    /// It makes Irori reachable from the internet, which is approved in the same way.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    expose: bool,
     /// The internet hosts it connects to. Empty for one that stays on the local network.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     network: Vec<String>,
@@ -2953,6 +2925,166 @@ struct CatalogEntry {
     secrets_set: Vec<String>,
 }
 
+impl CatalogEntry {
+    /// One that isn't installed and says nothing about whose it is or what it may access.
+    fn new(
+        id: ExtensionId,
+        name: &irori_types::Name,
+        category: String,
+        description: String,
+        version: &irori_types::Version,
+    ) -> Self {
+        Self {
+            id,
+            name: name.to_string(),
+            category,
+            description,
+            version: version.to_string(),
+            official: false,
+            listed: false,
+            author: None,
+            license: None,
+            source: None,
+            releases: None,
+            unavailable: None,
+            full_access: false,
+            expose: false,
+            network: Vec::new(),
+            installed: false,
+            busy: None,
+            installed_version: None,
+            icon: false,
+            state: None,
+            reason: None,
+            config_schema: None,
+            settings: None,
+            secrets_set: Vec::new(),
+        }
+    }
+
+    fn official(item: crate::packages::Official) -> Self {
+        Self {
+            official: true,
+            full_access: item.full_access,
+            network: item.network,
+            ..Self::new(
+                item.id,
+                &item.name,
+                item.category,
+                item.description,
+                &item.version,
+            )
+        }
+    }
+
+    fn listed(item: crate::community::Listed) -> Self {
+        Self {
+            listed: true,
+            unavailable: item.unavailable(),
+            author: Some(item.author),
+            license: Some(item.license),
+            source: Some(item.source),
+            releases: Some(item.releases),
+            full_access: item.full_access,
+            expose: item.expose,
+            network: item.network.iter().map(ToString::to_string).collect(),
+            ..Self::new(
+                item.id,
+                &item.name,
+                item.category,
+                item.description.to_string(),
+                &item.version,
+            )
+        }
+    }
+
+    /// An installed extension that is on no list. What it may access is read from its package.
+    fn unlisted(
+        id: &ExtensionId,
+        info: &irori_core::ExtensionInfo,
+        packages: &std::path::Path,
+    ) -> Self {
+        let permissions = manifest_in(&packages.join(id.as_str()))
+            .map(|manifest| manifest.permissions)
+            .unwrap_or_default();
+        let category = if info.iot_class.is_some() {
+            "protocol"
+        } else {
+            "other"
+        };
+        let description = info.description.as_ref();
+        Self {
+            full_access: permissions.full_access(),
+            expose: permissions.expose,
+            network: permissions
+                .network
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            ..Self::new(
+                id.clone(),
+                &info.name,
+                category.into(),
+                description.map(ToString::to_string).unwrap_or_default(),
+                &info.version,
+            )
+        }
+    }
+
+    /// Adds how the installed copy is doing and what it is set up with.
+    fn installed_as(
+        &mut self,
+        overview: &irori_core::ExtensionOverview,
+        configured: serde_json::Map<String, serde_json::Value>,
+        secrets: &[String],
+    ) {
+        use irori_core::ExtensionStatus;
+        let schema = overview
+            .info
+            .as_ref()
+            .and_then(|info| info.config_schema.as_ref());
+        self.installed = true;
+        self.installed_version = overview.info.as_ref().map(|info| info.version.to_string());
+        self.state = Some(match &overview.status {
+            ExtensionStatus::Disabled => "disabled",
+            ExtensionStatus::Starting => "starting",
+            ExtensionStatus::Running => "running",
+            ExtensionStatus::Degraded { .. } => "degraded",
+            ExtensionStatus::Failed { .. } => "failed",
+            ExtensionStatus::NeedsSetup { .. } => "needs_setup",
+            ExtensionStatus::Waiting { .. } => "waiting",
+        });
+        self.reason = match &overview.status {
+            ExtensionStatus::Degraded { reason }
+            | ExtensionStatus::Failed { reason, .. }
+            | ExtensionStatus::Waiting { reason } => Some(reason.clone()),
+            ExtensionStatus::NeedsSetup { missing } => Some(needs_setup_reason(missing)),
+            _ => None,
+        };
+        // Secrets never come back out (§3.4). They live in `secrets.toml` and so aren't in this
+        // file at all, but a hand-written one could still name a `writeOnly` field, and it would
+        // be this response that leaked it. A key the schema doesn't mention is not one this can
+        // vouch for, so it stays here rather than going out.
+        self.settings = Some(
+            configured
+                .into_iter()
+                .filter(|(key, _)| {
+                    schema.is_some_and(|schema| {
+                        schema
+                            .get("properties")
+                            .and_then(|properties| properties.get(key.as_str()))
+                            .is_some_and(|field| !is_write_only(field, schema))
+                    })
+                })
+                .collect(),
+        );
+        self.secrets_set = schema
+            .map(|schema| saved_secrets(secrets, schema))
+            .unwrap_or_default();
+        self.config_schema = schema.cloned();
+    }
+}
+
 /// What the Extensions page sends when the person has read the full-access warning and chosen
 /// Install anyway. Absent means they have not: a plain POST must not skip the warning.
 #[derive(Debug, Deserialize)]
@@ -2964,16 +3096,25 @@ struct InstallApproval {
     update: bool,
 }
 
-async fn install_official(
+async fn install_by_id(
     State(state): State<AppState>,
     Path(id): Path<ExtensionId>,
     approval: Option<Json<InstallApproval>>,
 ) -> Response {
-    let Some(item) = crate::packages::official_by_id(&id) else {
-        return refused(
-            StatusCode::NOT_FOUND,
-            format!("`{id}` is not an official extension"),
-        );
+    let item = match crate::packages::official_by_id(&id) {
+        Some(item) => Offer::Official(item),
+        None => match crate::community::listed_by_id(&id) {
+            Some(item) => Offer::Listed(item),
+            None => {
+                return refused(
+                    StatusCode::NOT_FOUND,
+                    format!(
+                        "`{id}` is not an official extension or on the list of extensions from \
+                         other authors"
+                    ),
+                );
+            }
+        },
     };
     // There are no accounts yet (the server's own note at the top of this file), so this cannot
     // check that the approver is the owner. It can refuse a request that never acknowledged the
@@ -2982,16 +3123,60 @@ async fn install_official(
         .as_ref()
         .is_some_and(|Json(approval)| approval.update);
     let approved = approval.is_some_and(|Json(approval)| approval.approve_full_access);
-    if item.full_access && !approved {
-        return refused(StatusCode::CONFLICT, full_access_refusal(&id));
+    let (full_access, expose) = item.needs_approval();
+    if !approved && let Some(why) = approval_refusal(&id, full_access, expose) {
+        return refused(StatusCode::CONFLICT, why);
     }
-    match place_official(state.0.host.clone(), item, approved, update).await {
+    match place(state.0.host.clone(), item, approved, update).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(why) => why.into_response(),
     }
 }
 
-/// Why an official extension wasn't installed or updated.
+/// An extension that can be installed by its id.
+#[derive(Debug, Clone)]
+enum Offer {
+    Official(crate::packages::Official),
+    /// From another author, on the reviewed list.
+    Listed(crate::community::Listed),
+}
+
+impl Offer {
+    fn id(&self) -> &ExtensionId {
+        match self {
+            Self::Official(item) => &item.id,
+            Self::Listed(item) => &item.id,
+        }
+    }
+
+    /// Whether it is known, before it is fetched, to have full access to this machine, and to
+    /// make Irori reachable from the internet.
+    fn needs_approval(&self) -> (bool, bool) {
+        match self {
+            Self::Official(item) => (item.full_access, false),
+            Self::Listed(item) => (item.full_access, item.expose),
+        }
+    }
+
+    fn fetch(&self, stage: &std::path::Path) -> Result<(), String> {
+        match self {
+            Self::Official(item) => crate::packages::install_official(item, stage),
+            Self::Listed(item) => crate::community::install(item, stage),
+        }
+    }
+
+    /// Refuses a listed extension's package that isn't what was reviewed, approved or not.
+    fn reviewed(&self, stage: &std::path::Path) -> Result<(), (StatusCode, String)> {
+        match self {
+            Self::Official(_) => Ok(()),
+            Self::Listed(item) => item
+                .matches(&manifest_in(stage)?)
+                .map_err(|why| (StatusCode::CONFLICT, why)),
+        }
+    }
+}
+
+/// Why an extension wasn't installed or updated.
 #[derive(Debug)]
 pub(crate) enum NotPlaced {
     /// Something else is being done to its package already, and is seen to by whoever asked
@@ -3035,35 +3220,42 @@ fn refused_underway(underway: &irori_core::Underway) -> Response {
         .into_response()
 }
 
-/// Fetches an official extension and installs it, or replaces the installed one with it
-/// (`update`). Refused while its package is being worked on already: a second tab, a reload or
-/// Irori's own update entity is told it's underway rather than fetching a second copy.
-///
-/// The work runs in a task of its own, holding the package's claim to the end. The request that
-/// asked can be gone (a page closed or reloaded) and it still finishes, or cleans up after
-/// itself, instead of stopping wherever the request was dropped.
+/// [`place`] for an official extension.
 pub(crate) async fn place_official(
     host: irori_core::ExtensionHost,
     item: crate::packages::Official,
     approved: bool,
     update: bool,
 ) -> Result<(), NotPlaced> {
+    place(host, Offer::Official(item), approved, update).await
+}
+
+/// Fetches an extension and installs it, or replaces the installed one with it
+/// (`update`). Refused while its package is being worked on already: a second tab, a reload or
+/// Irori's own update entity is told it's underway rather than fetching a second copy.
+///
+/// The work runs in a task of its own, holding the package's claim to the end. The request that
+/// asked can be gone (a page closed or reloaded) and it still finishes, or cleans up after
+/// itself, instead of stopping wherever the request was dropped.
+async fn place(
+    host: irori_core::ExtensionHost,
+    item: Offer,
+    approved: bool,
+    update: bool,
+) -> Result<(), NotPlaced> {
+    let id = item.id().clone();
     let work = if update {
         irori_core::PackageWork::Updating
     } else {
         irori_core::PackageWork::Installing
     };
-    let claim = host.claim(&item.id, work).map_err(NotPlaced::Underway)?;
+    let claim = host.claim(&id, work).map_err(NotPlaced::Underway)?;
     // Said before fetching anything, not after a download or a build of minutes.
-    if !update && host.packages_dir().join(item.id.as_str()).exists() {
-        return Err(NotPlaced::Installed(format!(
-            "`{}` is already installed",
-            item.id
-        )));
+    if !update && host.packages_dir().join(id.as_str()).exists() {
+        return Err(NotPlaced::Installed(format!("`{id}` is already installed")));
     }
     tokio::spawn(async move {
         let _claim = claim;
-        let id = item.id.clone();
         // Staged out of any live package's way; `install_package` or `update_package` decides
         // where it lands. A stage left by a stop halfway is cleared at the next start.
         let stage = host
@@ -3071,8 +3263,8 @@ pub(crate) async fn place_official(
             .map_err(|why| NotPlaced::Failed(StatusCode::INTERNAL_SERVER_ERROR, why))?;
         let placed = async {
             tokio::task::spawn_blocking({
-                let stage = stage.clone();
-                move || crate::packages::install_official(&item, &stage)
+                let (item, stage) = (item.clone(), stage.clone());
+                move || item.fetch(&stage)
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
@@ -3081,6 +3273,7 @@ pub(crate) async fn place_official(
             // are what would actually run, and a release asset or a package beside the binary
             // can disagree with the catalog. The manifest's own id and its permissions decide.
             unapproved_full_access(&stage, Some(&id), approved)?;
+            item.reviewed(&stage)?;
             // An update replaces what's installed and starts it again; a plain install still
             // refuses one that's already there.
             if update {
@@ -3116,8 +3309,27 @@ struct InstallUrl {
     approve_full_access: bool,
 }
 
-fn full_access_refusal(id: &ExtensionId) -> String {
-    format!("`{id}` has full access to this machine. Install it only by approving that.")
+/// What has to be approved before `id` is installed, if anything does.
+fn approval_refusal(id: &ExtensionId, full_access: bool, expose: bool) -> Option<String> {
+    let what = match (full_access, expose) {
+        (true, true) => {
+            "has full access to this machine and makes Irori reachable from the internet"
+        }
+        (true, false) => "has full access to this machine",
+        (false, true) => "makes Irori reachable from the internet",
+        (false, false) => return None,
+    };
+    Some(format!("`{id}` {what}. Install it only by approving that."))
+}
+
+/// The manifest of the package in `dir`.
+fn manifest_in(
+    dir: &std::path::Path,
+) -> Result<irori_types::ExtensionManifest, (StatusCode, String)> {
+    let path = dir.join("irori-extension.toml");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("{}: {e}", path.display())))?;
+    irori_protocol::parse_manifest(&text).map_err(|why| (StatusCode::BAD_REQUEST, why))
 }
 
 /// Reads the staged package's manifest and refuses full access, and making Irori reachable from
@@ -3131,11 +3343,7 @@ pub(crate) fn unapproved_full_access(
     expected: Option<&ExtensionId>,
     approved: bool,
 ) -> Result<ExtensionId, (StatusCode, String)> {
-    let path = dir.join("irori-extension.toml");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("{}: {e}", path.display())))?;
-    let manifest =
-        irori_protocol::parse_manifest(&text).map_err(|why| (StatusCode::BAD_REQUEST, why))?;
+    let manifest = manifest_in(dir)?;
     if let Some(expected) = expected
         && &manifest.extension.id != expected
     {
@@ -3149,24 +3357,12 @@ pub(crate) fn unapproved_full_access(
     }
     let id = &manifest.extension.id;
     let permissions = &manifest.permissions;
-    if !approved && permissions.expose {
-        let also = if permissions.full_access() {
-            "has full access to this machine and "
-        } else {
-            ""
-        };
-        Err((
-            StatusCode::CONFLICT,
-            format!(
-                "`{id}` {also}makes Irori reachable from the internet. Install it only by \
-                 approving that."
-            ),
-        ))
-    } else if !approved && permissions.full_access() {
-        Err((StatusCode::CONFLICT, full_access_refusal(id)))
-    } else {
-        Ok(manifest.extension.id)
+    if !approved
+        && let Some(why) = approval_refusal(id, permissions.full_access(), permissions.expose)
+    {
+        return Err((StatusCode::CONFLICT, why));
     }
+    Ok(manifest.extension.id)
 }
 
 async fn install_url(State(state): State<AppState>, Json(body): Json<InstallUrl>) -> Response {
@@ -3974,7 +4170,11 @@ mod tests {
         }
 
         fn app_bare(&self, host: irori_core::ExtensionHost) -> anyhow::Result<Router> {
-            Ok(router(AppState::new(
+            Ok(router(self.state_with(host)?))
+        }
+
+        fn state_with(&self, host: irori_core::ExtensionHost) -> anyhow::Result<AppState> {
+            Ok(AppState::new(
                 crate::db::open(self.dir.path())?,
                 self.core.clone(),
                 self.config.clone(),
@@ -3984,7 +4184,7 @@ mod tests {
                 Arc::clone(&self.log),
                 self.restart.clone(),
                 self.restarting.clone(),
-            )))
+            ))
         }
 
         /// The config directory this server writes to, for checking what landed on disk.
@@ -5478,6 +5678,80 @@ mod tests {
             assert_eq!(refused.1.contains("full access"), also, "{}", refused.1);
             assert!(unapproved_full_access(dir.path(), None, true).is_ok());
         }
+    }
+
+    /// Extensions from other authors are in the catalog after the official ones, and say whose
+    /// they are and what has to be approved.
+    #[tokio::test]
+    async fn the_catalog_marks_an_extension_from_another_author() -> anyhow::Result<()> {
+        let (core, host) = demo().await?;
+        let server = Server::new(core)?;
+        let state = server.state_with(host.clone())?;
+        let item = crate::community::tests::one(&[
+            ("full_access = false", "full_access = true"),
+            ("expose = false", "expose = true"),
+        ]);
+        let entries = serde_json::to_value(catalog_with(&state, vec![item]).await)?;
+        let entries = entries.as_array().expect("a list");
+        let official = crate::packages::official().len();
+        assert!(entries[..official].iter().all(|e| e["official"] == true));
+        let example = &entries[official];
+        assert_eq!(example["id"], "example");
+        assert_eq!(example["official"], false);
+        assert_eq!(example["listed"], true);
+        assert_eq!(example["author"], "Example Author");
+        assert_eq!(example["license"], "Apache-2.0");
+        assert_eq!(example["full_access"], true);
+        assert_eq!(example["expose"], true);
+        assert_eq!(example["installed"], false);
+        assert_eq!(example["icon"], false);
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// What a listed package asks for beyond its entry is refused, and approving full access
+    /// does not change that.
+    #[test]
+    fn approval_does_not_cover_what_the_review_did_not_see() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let manifest = |permissions: &str| {
+            std::fs::write(
+                dir.path().join("irori-extension.toml"),
+                format!(
+                    r#"
+                    [extension]
+                    id = "example"
+                    name = "Example"
+                    version = "0.2.0"
+                    irori = ">=1.10.0"
+                    [[contributes.protocol]]
+                    iot_class = "local_push"
+                    entity_kinds = ["switch"]
+                    run = {{ command = "bin/example" }}
+                    [permissions]
+                    {permissions}
+                    "#
+                ),
+            )
+            .expect("written");
+        };
+        let offer = Offer::Listed(crate::community::tests::one(&[(
+            "full_access = false",
+            "full_access = true",
+        )]));
+        assert_eq!(offer.needs_approval(), (true, false));
+        manifest("host_shell = true");
+        assert!(unapproved_full_access(dir.path(), None, true).is_ok());
+        assert!(offer.reviewed(dir.path()).is_ok());
+        manifest("host_shell = true\nexpose = true");
+        assert!(unapproved_full_access(dir.path(), None, true).is_ok());
+        let refused = offer.reviewed(dir.path()).expect_err("not in the entry");
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert!(
+            refused.1.contains("not the one that was reviewed"),
+            "{}",
+            refused.1
+        );
     }
 
     // --- Rooms and names ------------------------------------------------------------------

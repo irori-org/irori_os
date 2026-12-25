@@ -8,6 +8,9 @@ use super::connect::{self, seg};
 use super::output::{self, explain};
 use super::prompt;
 
+const EXPOSE: &str = "makes Irori reachable from the internet. Install it only if that is what \
+     you want.";
+
 const FULL_ACCESS: &str = "has full access to this machine. It can download and run other \
      programs, the same as a terminal. Install it only if that is what you want.";
 
@@ -51,19 +54,21 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
                 .await
                 .map_err(err)?;
             let entry = find(&catalog, &id)?;
-            let approved = approve(
-                &link.client,
-                &entry.name,
-                entry.full_access,
-                approve_full_access,
-                link.json,
-            )
-            .await?;
+            if let Some(author) = &entry.author
+                && !entry.official
+            {
+                eprintln!(
+                    "{} is from another author, {author}. Its entry on the list was reviewed; \
+                     its code was not.",
+                    entry.name
+                );
+            }
+            let approved = approve(entry, approve_full_access, link.json)?;
             if !approved {
                 return output::done(link.json, "did not install it");
             }
             let body = json!({
-                "approve_full_access": entry.full_access || approve_full_access,
+                "approve_full_access": entry.full_access || entry.expose || approve_full_access,
                 "update": update,
             });
             link.client
@@ -240,11 +245,19 @@ fn print_catalog(catalog: &[CatalogEntry]) {
                 } else {
                     "not installed"
                 });
-        let access = if entry.full_access {
-            "\tfull access"
-        } else {
-            ""
-        };
+        let mut access = String::new();
+        if entry.full_access {
+            access.push_str("\tfull access");
+        }
+        if entry.expose {
+            access.push_str("\treachable from the internet");
+        }
+        if !entry.official {
+            access.push_str("\tnot official");
+        }
+        if let Some(author) = &entry.author {
+            access.push_str(&format!("\tby {author}"));
+        }
         let reason = entry
             .reason
             .as_deref()
@@ -255,34 +268,45 @@ fn print_catalog(catalog: &[CatalogEntry]) {
 }
 
 /// `Ok(true)` sends the install. `Ok(false)` means ask on a terminal. A non-interactive
-/// full-access install without the flag is an error, `--json` included.
-pub fn full_access_gate(full_access: bool, flag: bool, interactive: bool) -> Result<bool, String> {
-    if !full_access || flag {
-        return Ok(true);
+/// install that needs approval, without the flag, is an error, `--json` included. `warning` is
+/// what has to be approved, if anything does.
+pub fn approval_gate(warning: Option<&str>, flag: bool, interactive: bool) -> Result<bool, String> {
+    match warning {
+        Some(warning) if !flag => {
+            if interactive {
+                Ok(false)
+            } else {
+                Err(format!("{warning} Re-run with --approve-full-access."))
+            }
+        }
+        _ => Ok(true),
     }
-    if interactive {
-        return Ok(false);
-    }
-    Err(format!("{FULL_ACCESS} Re-run with --approve-full-access."))
 }
 
-/// Prints the full-access sentence whenever the package has it. Returns whether to send
-/// the install.
-async fn approve(
-    _client: &Client,
-    name: &str,
-    full_access: bool,
-    flag: bool,
-    json: bool,
-) -> Result<bool, String> {
+/// What installing `entry` gives it that has to be approved, in words.
+fn approval_warning(entry: &CatalogEntry) -> Option<String> {
+    let mut warnings = Vec::new();
+    if entry.full_access {
+        warnings.push(format!("{} {FULL_ACCESS}", entry.name));
+    }
+    if entry.expose {
+        warnings.push(format!("{} {EXPOSE}", entry.name));
+    }
+    (!warnings.is_empty()).then(|| warnings.join("\n"))
+}
+
+/// Prints what has to be approved whenever something does. Returns whether to send the install.
+fn approve(entry: &CatalogEntry, flag: bool, json: bool) -> Result<bool, String> {
     let interactive = !json && std::io::IsTerminal::is_terminal(&std::io::stdin());
-    if full_access {
-        eprintln!("{name} {FULL_ACCESS}");
+    let warning = approval_warning(entry);
+    let send = approval_gate(warning.as_deref(), flag, interactive)?;
+    if let Some(warning) = &warning {
+        eprintln!("{warning}");
     }
-    match full_access_gate(full_access, flag, interactive)? {
-        true => Ok(true),
-        false => prompt::confirm("Install anyway?", false, false),
+    if send {
+        return Ok(true);
     }
+    prompt::confirm("Install anyway?", false, false)
 }
 
 async fn install_url(client: &Client, url: &str, flag: bool, json: bool) -> Result<(), String> {
@@ -628,11 +652,32 @@ mod tests {
 
     #[test]
     fn json_without_the_flag_refuses_full_access() {
-        let error = full_access_gate(true, false, false).unwrap_err();
+        let full = Some("Example has full access to this machine.");
+        let error = approval_gate(full, false, false).unwrap_err();
         assert!(error.contains("full access to this machine"), "{error}");
         assert!(error.contains("--approve-full-access"), "{error}");
-        assert!(full_access_gate(true, true, false).unwrap());
-        assert!(full_access_gate(false, false, false).unwrap());
-        assert!(!full_access_gate(true, false, true).unwrap());
+        assert!(approval_gate(full, true, false).unwrap());
+        assert!(approval_gate(None, false, false).unwrap());
+        assert!(!approval_gate(full, false, true).unwrap());
+    }
+
+    /// Both things that need approval are said, each in its own words.
+    #[test]
+    fn the_warning_says_everything_that_is_approved() {
+        let entry = |full_access: bool, expose: bool| -> CatalogEntry {
+            serde_json::from_value(json!({
+                "id": "example", "name": "Example", "category": "protocol", "description": "",
+                "version": "0.1.0", "official": false, "installed": false,
+                "full_access": full_access, "expose": expose,
+            }))
+            .unwrap()
+        };
+        assert_eq!(approval_warning(&entry(false, false)), None);
+        let full = approval_warning(&entry(true, false)).unwrap();
+        assert!(full.contains("full access to this machine"), "{full}");
+        assert!(!full.contains("internet"), "{full}");
+        let both = approval_warning(&entry(true, true)).unwrap();
+        assert!(both.contains("full access to this machine"), "{both}");
+        assert!(both.contains("reachable from the internet"), "{both}");
     }
 }

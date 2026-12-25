@@ -202,6 +202,15 @@ fn command_runs(cmd: &str) -> bool {
 /// is checked to stay inside `dest`, and each regular file's bytes are written by us, so a
 /// `..` member or a symlink inside the archive can never land outside `dest`.
 pub fn install_url(url: &str, dest: &Path) -> Result<(), String> {
+    install_url_checked(url, dest, |_| Ok(()))
+}
+
+/// The same, with `check` run on the downloaded archive before anything in it is unpacked.
+pub fn install_url_checked(
+    url: &str,
+    dest: &Path,
+    check: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("only http:// and https:// URLs are allowed".into());
     }
@@ -225,6 +234,7 @@ pub fn install_url(url: &str, dest: &Path) -> Result<(), String> {
             url,
         ],
     )?;
+    check(&archive)?;
     install_archive(&archive, dest)?;
     let _ = fs::remove_file(&archive);
     Ok(())

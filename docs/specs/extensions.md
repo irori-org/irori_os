@@ -60,7 +60,7 @@ the page when the catalog's version isn't the installed one) stops the process, 
 package and starts it again: its devices, settings and `extension-data` are untouched, and what
 the old package had that the new one doesn't (what it downloaded for itself) is carried over.
 Updating Irori doesn't update installed extensions. A third-party tarball URL uses the same machinery
-(`POST /api/extensions/install`); how those URLs are discovered is later.
+(`POST /api/extensions/install`); §3.1 is how a person finds one.
 
 An official extension's version is its own, not Irori's: the one in its manifest, which the
 catalog (`extensions/official.toml`) repeats so the page knows it before anything is installed. A
@@ -87,6 +87,49 @@ warning: it may be the only copy. Uninstalling an extension also deletes any old
 an update kept, so a restart can't put it back.
 
 How packages are signed is still Phase 3 (ROADMAP §8.1).
+
+### 3.1 The list of extensions from other authors
+
+`extensions/community.toml` in this repository is a list of extensions that are not official. An
+entry is added by a pull request and reviewed (CONTRIBUTING.md says what is checked). The Extensions
+page shows the list in a section of its own, "From other authors", and each card names the author.
+The list is built into the binary, so an entry reaches a home with the next release of Irori.
+
+**The list is empty until permissions are enforced and packages are signed (ROADMAP C26).** While
+it is empty, and no extension from another author is installed, the section is not shown.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `id`, `name`, `version`, `irori` | as in §5 | yes | The same as in its manifest. The id can't be an official extension's or another entry's |
+| `author`, `license` | text, 1–100 chars | yes | |
+| `source` | `https://` address | yes | Its repository |
+| `releases` | `https://` address | yes | The page that lists its releases |
+| `category` | text | yes | `protocol`, `automation`, … |
+| `description` | as in §5 | yes | |
+| `full_access`, `expose` | bool | yes | What its permissions amount to (§7) |
+| `network` | list of hosts | no | As in its `[permissions]` |
+| `package` | `https://` address | yes | The package. `{version}` and `{target}` (a Rust target, such as `aarch64-unknown-linux-musl`) are filled in |
+| `sha256` | table: target → SHA-256 | yes | One line for each target there is a package for |
+
+An entry is for one version, so a new version is a new pull request. What is installed is what was
+reviewed: a package whose SHA-256 differs is refused before it is unpacked, and one whose manifest
+has another id or version, or asks for full access, `expose` or an internet host that the entry does
+not name, is refused even if full access was approved. An entry whose `irori` requirement does not
+match, or that has no package for this machine, is shown with the reason and cannot be installed.
+A field that this Irori does not know is ignored, and an entry that can't be read is left out
+without hiding the others.
+
+Being on the list gives an extension nothing else. It is not marked official, so its page is not
+trusted with regular users (§7); it is not among the updates on Irori's own device; and restoring a
+backup does not install it again. Update is offered on the page, when the list has a later version.
+Installing or updating one always asks first, and says who the author is and that the review is of
+the entry and not of the code.
+
+An extension installed from an address, or whose entry has been removed from the list, stays on the
+page in the same section for as long as it is installed, so it can be set up and uninstalled there.
+
+To try an entry before proposing it, start Irori with `IRORI_COMMUNITY_LIST=<file>`: it reads that
+file instead of the list it was built with.
 
 ## 4. Example
 
@@ -363,10 +406,10 @@ Warnings for ignored contribution kinds come from layer 2 (`ExtensionManifest::w
 |---|---|
 | Protocol lifecycle, services, and messages | [protocols.md](protocols.md) |
 | Turning extensions off, and where their settings live | [config.md](config.md) §3.4–3.5. Approved permissions: planned for `extensions/<id>.toml` |
-| Signing, registry index, `install`/`update` | Phase 3 (ROADMAP §8.1) |
+| Signing | Phase 3 (ROADMAP C26) |
 | Dashboard and card fields | The phases that build them (§6) |
 | Automation and app fields, engine wire operations | [automations.md](automations.md) |
-| Namespaced ids (`author.switchbot`) | ROADMAP open question 12, before the registry opens |
+| Namespaced ids (`author.switchbot`) | Not decided. Until then the review of an entry (§3.1) keeps ids apart |
 | Icons, homepage, author, license | Later, when the Extensions page needs them |
 
 ## 11. Changes from the roadmap draft
