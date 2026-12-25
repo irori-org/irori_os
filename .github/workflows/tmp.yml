@@ -17,7 +17,7 @@ name: Rehearsal of 1.9.1
 # so nothing on the build/publish path can be moved under the job that holds `contents: write`.
 on:
   push:
-    branches: [tmp-release-1.9.1-check]
+    branches: [tmp-release-1.9.1-intel]
 
 # Only the release job writes (it creates the Release); every other job just reads.
 permissions:
@@ -80,15 +80,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: Linux on ARM, such as a Raspberry Pi
-            target: aarch64-unknown-linux-musl
-            os: ubuntu-latest
-            tool: zigbuild
-            asset_os: linux
-            asset_arch: arm64
           - label: Mac with an Apple chip
             target: aarch64-apple-darwin
-            os: macos-latest
+            os: macos-15-intel
             tool: build
             asset_os: darwin
             asset_arch: arm64
@@ -158,3 +152,19 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # The programs have to be for Apple chips and signed: macOS refuses to start others there.
+      - name: Check every program
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/check"; cd "$RUNNER_TEMP/check"
+          n=0
+          for f in "$RUNNER_TEMP"/irori-darwin-arm64.tar.gz "$RUNNER_TEMP"/packages/*.tar.gz; do
+            d="$(basename "$f" .tar.gz)"; mkdir "$d"; tar -xzf "$f" -C "$d"
+          done
+          while read -r program; do
+            file "$program" | grep -q "Mach-O" || continue
+            [[ "$(lipo -archs "$program")" == arm64 ]] || { echo "wrong kind: $program"; exit 1; }
+            codesign --verify --verbose "$program"
+            n=$((n+1))
+          done < <(find . -type f)
+          echo "$n programs checked"; ((n > 1))
