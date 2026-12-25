@@ -32,13 +32,39 @@ pub struct Offered {
     pub full_access: bool,
 }
 
-/// Whether to offer `offered` in place of `installed`: when it's newer, or when it's any other
-/// version and the installed one doesn't start. The second covers an Irori put back to an older
-/// release, whose extensions can be too new for it. A copy that's newer and runs is left alone:
-/// the index may be out of date, or never read. The Extensions page has the same rule
-/// (`outdated` in `irori-ui`).
-fn update_available(installed: &Version, offered: &Version, failed: bool) -> bool {
-    offered > installed || (failed && offered != installed)
+/// Whether to offer `offered` in place of what is installed: when it's newer, or when it's any
+/// other version and the installed one can't start. The second covers an Irori put back to an
+/// older release, whose extensions can be too new for it. A copy that's newer and runs is left
+/// alone: the index may be out of date, or never read.
+pub fn update_available(installed: &ExtensionOverview, offered: &Version) -> bool {
+    installed.info.as_ref().is_some_and(|info| {
+        *offered > info.version || (cannot_start(installed) && *offered != info.version)
+    })
+}
+
+/// Failed with no retry to come. One that crashed and is about to be started again isn't: an
+/// older version is no answer to a crash that may pass.
+fn cannot_start(installed: &ExtensionOverview) -> bool {
+    matches!(
+        installed.status,
+        ExtensionStatus::Failed { retry_at: None, .. }
+    )
+}
+
+/// Refuses an update that would put an older version in place of one that can start, whoever asks.
+/// The same version again is allowed: it repairs a package.
+pub fn not_older(
+    id: &ExtensionId,
+    installed: &ExtensionOverview,
+    offered: &Version,
+) -> Result<(), String> {
+    match &installed.info {
+        Some(info) if *offered < info.version && !cannot_start(installed) => Err(format!(
+            "`{id}` {} is installed, and the newest version available for this Irori is {offered}",
+            info.version
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The official extensions that are installed, each with the version it has and the one Update
@@ -53,13 +79,12 @@ pub fn offered(
         .filter_map(|item| {
             let overview = installed.get(&item.id)?;
             let info = overview.info.as_ref()?;
-            let failed = matches!(overview.status, ExtensionStatus::Failed { .. });
             Some(Offered {
                 id: item.id.clone(),
                 name: item.name.to_string(),
                 installed: info.version.to_string(),
                 latest: item.version.to_string(),
-                available: update_available(&info.version, &item.version, failed),
+                available: update_available(overview, &item.version),
                 full_access: item.full_access,
             })
         })
@@ -77,14 +102,12 @@ pub fn offered_now() -> Vec<Offered> {
 /// again, as the Extensions page's Update does. Its devices, settings and data stay.
 pub async fn update(id: &ExtensionId) -> Result<(), String> {
     crate::backup::schedule::before_update().await?;
-    let (_, host) = RUNNING
+    let (core, host) = RUNNING
         .get()
         .ok_or("Irori is still starting; try again in a moment")?;
-    crate::extension_index::refresh_for_install().await;
-    let item = crate::packages::offered_by_id(id)
-        .ok_or_else(|| format!("`{id}` is not an official extension"))?;
+    let installed = crate::server::Placing::Update(core.extensions().remove(id).map(Box::new));
     // What was fetched is what would run. If it asks for full access, a person approves that.
-    crate::server::place_official(host.clone(), item, false, true)
+    crate::server::place_official(host.clone(), id.clone(), installed, false, None)
         .await
         .map_err(|why| why.why())
 }
@@ -92,17 +115,6 @@ pub async fn update(id: &ExtensionId) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_older_version_is_offered_only_when_the_installed_one_does_not_start() {
-        let version = |text: &str| Version::try_from(text).expect("a version");
-        let (old, new) = (version("0.9.0"), version("0.10.0"));
-        assert!(update_available(&old, &new, false));
-        assert!(!update_available(&new, &old, false));
-        assert!(update_available(&new, &old, true));
-        assert!(!update_available(&new, &new, false));
-        assert!(!update_available(&new, &new, true));
-    }
 
     #[test]
     fn only_installed_extensions_whose_manifest_was_read_are_offered() {

@@ -8,7 +8,8 @@
 # `make` reads every published release that carries `extensions.json` (`cargo xtask
 # extension-index describe`), oldest first, and merges them. `publish` puts the result on the
 # release `extension-index`, which is the one address Irori reads
-# (`crates/irori/src/extension_index.rs`). A deleted release drops out the next time this runs.
+# (`crates/irori/src/extension_index.rs`). A deleted release, and a version withdrawn in
+# extensions/withdrawn.toml, drops out the next time this runs.
 set -euo pipefail
 
 usage="usage: extension-index.sh make|publish <index.json>"

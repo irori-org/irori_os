@@ -20,13 +20,13 @@ directory of mode `0700`. Three roots, and no absolute paths, so a backup restor
 `--config` and `--data`:
 
 ```
-manifest.json   { format, irori_version, created_at, extensions, encrypted, history, activity }
+manifest.json   { format, irori_version, created_at, extensions, extension_versions, encrypted, history, activity }
 config/         the config directory, secrets.toml, users.toml and flows/ included
 data/           irori.db, extension-data/, tls/ and any other state
 ```
 
 **Left out:** `ollama*` (models are gigabytes), `extensions/` (installed packages are built for
-one CPU and fetched again; `manifest.json` lists their ids),
+one CPU and fetched again; `manifest.json` lists their ids and versions, and a restore says so when one comes back older),
 `extension-index.json` (downloaded again), `cli.url`, logs and pids, the
 `-wal` and `-shm` files, the backup directory itself, and dot-entries (`.git`) at the top of
 `config/` and `data/`: the config directory is meant to be kept in git, and that history is

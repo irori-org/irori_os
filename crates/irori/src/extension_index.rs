@@ -38,8 +38,12 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 /// How old a read may be for an install to go by it.
 const LATELY: Duration = Duration::from_secs(60 * 60);
 
-/// When this process last downloaded the index.
-static READ_AT: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long after a failed read the next install goes without another. Reinstalling every
+/// extension after a restore would otherwise wait for each of them.
+const AFTER_FAILURE: Duration = Duration::from_secs(60);
+
+/// When this process last tried to download the index, and whether it did.
+static TRIED: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
 
 /// The index as last read. Empty until then.
 static INDEX: RwLock<Vec<Release>> = RwLock::new(Vec::new());
@@ -130,11 +134,15 @@ pub async fn refresh() -> Result<(), String> {
     if !crate::packages::is_distributed_release() {
         return Ok(());
     }
-    let bytes = tokio::time::timeout(PATIENCE, fetch(RELEASES_URL))
+    let read = tokio::time::timeout(PATIENCE, fetch(RELEASES_URL))
         .await
-        .map_err(|_| "The index of extension releases took too long to arrive.".to_owned())??;
-    set(parse(&bytes)?);
-    *READ_AT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+        .unwrap_or_else(|_| {
+            Err("The index of extension releases took too long to arrive.".to_owned())
+        })
+        .and_then(|bytes| Ok((parse(&bytes)?, bytes)));
+    *TRIED.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), read.is_ok()));
+    let (releases, bytes) = read?;
+    set(releases);
     if let Some(path) = KEPT.get() {
         keep(path, &bytes)
             .map_err(|error| format!("Could not save the index of extension releases: {error}."))?;
@@ -146,8 +154,8 @@ pub async fn refresh() -> Result<(), String> {
 /// for the install has asked for a download already, so this doesn't wait for `[updates] check`.
 /// Without an answer, what is known already decides.
 pub async fn refresh_for_install() {
-    let read_at = *READ_AT.lock().unwrap_or_else(PoisonError::into_inner);
-    if read_at.is_some_and(|at| at.elapsed() < LATELY) {
+    let tried = *TRIED.lock().unwrap_or_else(PoisonError::into_inner);
+    if tried.is_some_and(|(at, read)| at.elapsed() < if read { LATELY } else { AFTER_FAILURE }) {
         return;
     }
     if let Err(why) = refresh().await {

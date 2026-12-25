@@ -17,6 +17,7 @@ pub mod dest;
 pub mod schedule;
 pub mod settings;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -27,6 +28,7 @@ use anyhow::{Context as _, bail, ensure};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
+use irori_types::Version;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
@@ -77,6 +79,10 @@ pub struct Manifest {
     pub created_at: String,
     /// Packages that were installed. They are not in the archive: they are fetched again.
     pub extensions: Vec<String>,
+    /// The version of each of `extensions`, as far as it could be read. A backup from before
+    /// this was recorded has none.
+    #[serde(default)]
+    pub extension_versions: BTreeMap<String, Version>,
     pub encrypted: bool,
     /// Whether entity history was put in.
     pub history: bool,
@@ -200,11 +206,22 @@ pub fn create_named(
         plan.include_history,
     )?;
 
+    let extensions = installed_extensions(data);
+    let packages = crate::packages::packages_dir(data);
     let manifest = Manifest {
         format: FORMAT,
         irori_version: crate::build_info::VERSION.to_owned(),
         created_at: now.to_string(),
-        extensions: installed_extensions(data),
+        extension_versions: extensions
+            .iter()
+            .filter_map(|id| {
+                Some((
+                    id.clone(),
+                    crate::packages::installed_version(&packages, id)?,
+                ))
+            })
+            .collect(),
+        extensions,
         encrypted: plan.key.is_some(),
         history: plan.include_history,
         // It is in the database snapshot whole: unlike history, it is small, and it is the one
@@ -1172,8 +1189,14 @@ pub async fn reinstall_extensions(host: irori_core::ExtensionHost, data: PathBuf
         }
         // One somebody is installing right now (the Extensions page, the CLI), or has just
         // installed, isn't a failure: it's on its way, by a different hand.
-        match crate::server::place_official(host.clone(), item.clone(), false, false).await {
-            Ok(()) => done.reinstalled.push(name),
+        let install = crate::server::Placing::Install;
+        match crate::server::place_official(host.clone(), item.id, install, false, None).await {
+            Ok(()) => {
+                let now = crate::packages::installed_version(host.packages_dir(), &name);
+                done.warnings
+                    .extend(older_than_before(&manifest, &name, now));
+                done.reinstalled.push(name);
+            }
             Err(crate::server::NotPlaced::Underway(underway)) => done.warnings.push(format!(
                 "{name} was already being {} at the same time, and was left to finish that",
                 match underway.work {
@@ -1192,6 +1215,17 @@ pub async fn reinstall_extensions(host: irori_core::ExtensionHost, data: PathBuf
     if let Ok(bytes) = serde_json::to_vec_pretty(&done) {
         let _ = fs::write(data.join(RESULT), bytes);
     }
+}
+
+/// What to say when `name` came back at a version older than the one that wrote the restored data,
+/// as happens without the internet, when only the version Irori shipped can be had.
+fn older_than_before(manifest: &Manifest, name: &str, now: Option<Version>) -> Option<String> {
+    let before = manifest.extension_versions.get(name)?;
+    let now = now.filter(|now| now < before)?;
+    Some(format!(
+        "{name} {now} was installed, which is older than the {before} that the backup's home had. \
+         Update it on the Extensions page"
+    ))
 }
 
 /// Whether a server is answering at `<data>/cli.url`.

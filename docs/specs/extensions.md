@@ -59,10 +59,13 @@ is on its PATH), or a GitHub release of this repo — a distributed release alwa
 path, the same as a machine with no checkout at all. Uninstall stops the process, removes its
 devices, and deletes the package. Update (the same request with `"update": true`, offered on
 the page when the version Install would fetch is newer than the installed one, or is any other
-version and the installed one has failed) stops the process, replaces the
+version and the installed one cannot start) stops the process, replaces the
 package and starts it again: its devices, settings and `extension-data` are untouched, and what
 the old package had that the new one doesn't (what it downloaded for itself) is carried over.
-Updating Irori doesn't update installed extensions. A third-party tarball URL uses the same machinery
+Updating Irori doesn't update installed extensions. An update to an older version is refused
+unless the installed one cannot start. `"version"` in the request is the version the person was
+shown: when another one is on offer by then, or a newer one is found that has full access or
+connects to more internet hosts, the answer is 409 and nothing is installed. A third-party tarball URL uses the same machinery
 (`POST /api/extensions/install`); how those URLs are discovered is later.
 
 An official extension's version is its own, not Irori's: the one in its manifest, which the
@@ -98,8 +101,13 @@ To release one extension:
    `Release an extension` workflow refuses a tag that disagrees with those files, or a version
    already published.
 
-To withdraw a version, delete its release and run the `Extension index` workflow by hand. A home
-that has it installed keeps it.
+A published version's files are never replaced: running a release workflow again leaves them as
+they are.
+
+To withdraw a version, add it to `extensions/withdrawn.toml` on `main` and run the
+`Extension index` workflow by hand. Deleting its release is not enough, because a release of Irori
+can carry the same version. A home that has it installed keeps it, and an Irori that shipped it
+still installs it: release a newer version for those.
 
 One extension is installed, updated or uninstalled by one request at a time, and the work
 finishes even if the page that asked is closed. While it's underway the catalog

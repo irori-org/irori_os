@@ -288,14 +288,19 @@ jobs:
           # A release started from the web UI published this tag already and holds it; upload the
           # built assets into it instead of clobbering its notes with a second release. On a plain
           # tag push there is no release yet, so create one.
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS dist/extensions.json \
-              install/install.sh --clobber
+          if assets="$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null)"; then
+            # `extensions.json` goes up last, so a release that has it is complete. Running this
+            # again must not replace its files: homes hold their checksums from the index.
+            if grep -qx extensions.json <<<"$assets"; then
+              echo "$tag is published already; its files stay as they are"
+            else
+              gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS install/install.sh --clobber
+              gh release upload "$tag" dist/extensions.json
+            fi
           else
-            # The notes start at Irori's last release. Left to itself, GitHub could start them at
-            # an extension's tag.
-            since="$(gh release list --exclude-drafts --exclude-pre-releases --limit 200 \
-              --json tagName --jq '[.[].tagName | select(test("^v[0-9]"))][0] // empty')"
+            # The notes start at the version of Irori before this one. Left to itself, GitHub could
+            # start them at an extension's tag.
+            since="$(.github/scripts/newest-irori.sh "$tag")"
             gh release create "$tag" \
               --title "Irori $tag" \
               --generate-notes \

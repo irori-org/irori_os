@@ -2864,6 +2864,9 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
                     name: item.name.to_string(),
                     category: item.category,
                     description: item.description,
+                    update_available: overview.is_some_and(|overview| {
+                        crate::extension_updates::update_available(overview, &item.version)
+                    }),
                     version: item.version.to_string(),
                     official: true,
                     full_access: item.full_access,
@@ -2937,6 +2940,9 @@ struct CatalogEntry {
     /// of: nothing updates an installed extension on its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     installed_version: Option<String>,
+    /// Whether to offer `version` in place of `installed_version`
+    /// (`extension_updates::update_available`).
+    update_available: bool,
     icon: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<&'static str>,
@@ -2955,13 +2961,17 @@ struct CatalogEntry {
 
 /// What the Extensions page sends when the person has read the full-access warning and chosen
 /// Install anyway. Absent means they have not: a plain POST must not skip the warning.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct InstallApproval {
     #[serde(default)]
     approve_full_access: bool,
     /// Replace the version that's installed, keeping its devices, settings and data.
     #[serde(default)]
     update: bool,
+    /// The version the person was shown. When another one is on offer by now, nothing is
+    /// installed. Without it, only a version found during the request itself is compared.
+    #[serde(default)]
+    version: Option<irori_types::Version>,
 }
 
 async fn install_official(
@@ -2969,27 +2979,20 @@ async fn install_official(
     Path(id): Path<ExtensionId>,
     approval: Option<Json<InstallApproval>>,
 ) -> Response {
-    // Before the item is looked up, so the approval below is asked for the version that arrives.
-    if crate::packages::official_by_id(&id).is_some() {
-        crate::extension_index::refresh_for_install().await;
-    }
-    let Some(item) = crate::packages::offered_by_id(&id) else {
+    if crate::packages::official_by_id(&id).is_none() {
         return refused(
             StatusCode::NOT_FOUND,
             format!("`{id}` is not an official extension"),
         );
-    };
-    // There are no accounts yet (the server's own note at the top of this file), so this cannot
-    // check that the approver is the owner. It can refuse a request that never acknowledged the
-    // warning. The page collects that acknowledgement; this is what stops anything else.
-    let update = approval
-        .as_ref()
-        .is_some_and(|Json(approval)| approval.update);
-    let approved = approval.is_some_and(|Json(approval)| approval.approve_full_access);
-    if item.full_access && !approved {
-        return refused(StatusCode::CONFLICT, full_access_refusal(&id));
     }
-    match place_official(state.0.host.clone(), item, approved, update).await {
+    let asked = approval.map(|Json(asked)| asked).unwrap_or_default();
+    let what = if asked.update {
+        Placing::Update(state.0.core.extensions().remove(&id).map(Box::new))
+    } else {
+        Placing::Install
+    };
+    let host = state.0.host.clone();
+    match place_official(host, id, what, asked.approve_full_access, asked.version).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(why) => why.into_response(),
     }
@@ -3039,8 +3042,51 @@ fn refused_underway(underway: &irori_core::Underway) -> Response {
         .into_response()
 }
 
-/// Fetches an official extension and installs it, or replaces the installed one with it
-/// (`update`). Refused while its package is being worked on already: a second tab, a reload or
+/// What [`place_official`] is asked to do.
+#[derive(Debug)]
+pub(crate) enum Placing {
+    Install,
+    /// Replace the installed one, given as it is now. `None` when nothing is known about it.
+    Update(Option<Box<irori_core::ExtensionOverview>>),
+}
+
+/// Whether what is on offer now can be put in place for somebody who was shown something else.
+/// `before` is what was on offer when they asked, and `now` what is after the index was read.
+fn still_as_shown(
+    before: &crate::packages::Official,
+    now: &crate::packages::Official,
+    shown: Option<&irori_types::Version>,
+) -> Result<(), String> {
+    let review = |what: String| {
+        Err(format!(
+            "`{}` {} is available now{what}. Check it on the Extensions page and try again.",
+            now.id, now.version
+        ))
+    };
+    if shown.is_some_and(|shown| *shown != before.version && *shown != now.version) {
+        return review(String::new());
+    }
+    if now.version == before.version || shown == Some(&now.version) {
+        return Ok(());
+    }
+    // An approval was given for the version that was shown, not for this one.
+    if now.full_access {
+        return review(", and it has full access to this machine".to_owned());
+    }
+    let added: Vec<&str> = now
+        .network
+        .iter()
+        .filter(|host| !before.network.contains(host))
+        .map(String::as_str)
+        .collect();
+    if !added.is_empty() {
+        return review(format!(", and it connects to {}", added.join(", ")));
+    }
+    Ok(())
+}
+
+/// Fetches the newest version of an official extension that fits and installs it, or replaces the
+/// installed one with it. Refused while its package is being worked on already: a second tab, a reload or
 /// Irori's own update entity is told it's underway rather than fetching a second copy.
 ///
 /// The work runs in a task of its own, holding the package's claim to the end. The request that
@@ -3048,26 +3094,45 @@ fn refused_underway(underway: &irori_core::Underway) -> Response {
 /// itself, instead of stopping wherever the request was dropped.
 pub(crate) async fn place_official(
     host: irori_core::ExtensionHost,
-    item: crate::packages::Official,
+    id: ExtensionId,
+    what: Placing,
     approved: bool,
-    update: bool,
+    shown: Option<irori_types::Version>,
 ) -> Result<(), NotPlaced> {
+    let update = matches!(what, Placing::Update(_));
     let work = if update {
         irori_core::PackageWork::Updating
     } else {
         irori_core::PackageWork::Installing
     };
-    let claim = host.claim(&item.id, work).map_err(NotPlaced::Underway)?;
+    let claim = host.claim(&id, work).map_err(NotPlaced::Underway)?;
     // Said before fetching anything, not after a download or a build of minutes.
-    if !update && host.packages_dir().join(item.id.as_str()).exists() {
-        return Err(NotPlaced::Installed(format!(
-            "`{}` is already installed",
-            item.id
-        )));
+    if !update && host.packages_dir().join(id.as_str()).exists() {
+        return Err(NotPlaced::Installed(format!("`{id}` is already installed")));
     }
     tokio::spawn(async move {
         let _claim = claim;
-        let id = item.id.clone();
+        let refuse = |why| NotPlaced::Failed(StatusCode::CONFLICT, why);
+        let offered = || {
+            crate::packages::offered_by_id(&id).ok_or_else(|| {
+                let why = format!("`{id}` is not an official extension");
+                NotPlaced::Failed(StatusCode::NOT_FOUND, why)
+            })
+        };
+        let before = offered()?;
+        crate::extension_index::refresh_for_install().await;
+        let item = offered()?;
+        still_as_shown(&before, &item, shown.as_ref()).map_err(refuse)?;
+        // There are no accounts yet (the server's own note at the top of this file), so this
+        // cannot check that the approver is the owner. It can refuse a request that never
+        // acknowledged the warning. The page collects that acknowledgement; this is what stops
+        // anything else.
+        if item.full_access && !approved {
+            return Err(refuse(full_access_refusal(&id)));
+        }
+        if let Placing::Update(Some(installed)) = &what {
+            crate::extension_updates::not_older(&id, installed, &item.version).map_err(refuse)?;
+        }
         // Staged out of any live package's way; `install_package` or `update_package` decides
         // where it lands. A stage left by a stop halfway is cleared at the next start.
         let stage = host
@@ -5404,6 +5469,87 @@ mod tests {
         );
         host.shutdown().await;
         Ok(())
+    }
+
+    /// Whoever asks, a request may not swap a working extension for an older one, or install a
+    /// version other than the one the person was looking at.
+    #[tokio::test]
+    async fn an_update_is_refused_when_it_is_older_or_not_the_one_shown() -> anyhow::Result<()> {
+        use crate::extension_updates::{not_older, update_available};
+        let version = |text: &str| irori_types::Version::try_from(text).expect("a version");
+        let (core, host) = demo().await?;
+        let id = ExtensionId::try_from("demo")?;
+        let mut installed = core.extensions().remove(&id).expect("demo is there");
+        installed.info.as_mut().expect("its manifest").version = version("0.10.0");
+        let (older, newer) = (version("0.9.0"), version("0.11.0"));
+
+        // Running, or crashed and about to be started again: only a newer one will do.
+        let retry = |retry_at| irori_core::ExtensionStatus::Failed {
+            reason: "crashed".to_owned(),
+            retry_at,
+        };
+        for status in [
+            irori_core::ExtensionStatus::Running,
+            retry(Some(core.now())),
+        ] {
+            installed.status = status;
+            assert!(update_available(&installed, &newer));
+            assert!(!update_available(&installed, &older));
+            assert!(not_older(&id, &installed, &newer).is_ok());
+            let why = not_older(&id, &installed, &older).expect_err("refused");
+            assert!(why.contains("0.10.0"), "{why}");
+        }
+        // It can't start at all, as after going back to an older Irori.
+        installed.status = retry(None);
+        assert!(update_available(&installed, &older));
+        assert!(not_older(&id, &installed, &older).is_ok());
+        assert!(!update_available(&installed, &version("0.10.0")));
+
+        let server = Server::new(core)?;
+        let (status, body) = server
+            .json(
+                "POST",
+                "/api/extensions/demo/install",
+                serde_json::json!({ "update": true, "version": "0.0.1" }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("is available now")),
+            "{body}"
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_found_during_the_request_may_not_reach_more_than_the_one_shown() {
+        let version = |text: &str| irori_types::Version::try_from(text).expect("a version");
+        let offer = |text: &str, full_access: bool, network: &[&str]| {
+            let id = ExtensionId::try_from("tplink").expect("an id");
+            crate::packages::Official {
+                version: version(text),
+                full_access,
+                network: network.iter().map(ToString::to_string).collect(),
+                ..crate::packages::official_by_id(&id).expect("in the catalog")
+            }
+        };
+        let before = offer("0.3.0", false, &["a.example"]);
+        let shown = version("0.3.0");
+        for shown in [None, Some(&shown)] {
+            let ok = |now| still_as_shown(&before, &now, shown);
+            assert!(ok(offer("0.3.0", false, &["a.example"])).is_ok());
+            assert!(ok(offer("0.4.0", false, &["a.example"])).is_ok());
+            assert!(ok(offer("0.4.0", true, &["a.example"])).is_err());
+            let why = ok(offer("0.4.0", false, &["b.example"])).expect_err("refused");
+            assert!(why.contains("b.example") && why.contains("0.4.0"), "{why}");
+        }
+        // The page knew it already, or showed something that isn't on offer any more.
+        let now = offer("0.4.0", true, &["b.example"]);
+        assert!(still_as_shown(&before, &now, Some(&version("0.4.0"))).is_ok());
+        assert!(still_as_shown(&now, &now, Some(&shown)).is_err());
     }
 
     /// The URL install route sees the manifest only after the tarball is on disk. The same

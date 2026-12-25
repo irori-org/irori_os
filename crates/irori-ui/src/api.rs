@@ -1170,6 +1170,10 @@ pub struct CatalogEntry {
     /// The version that's running, when it's installed. `version` is the one Install fetches.
     #[serde(default)]
     pub installed_version: Option<String>,
+    /// Whether to offer `version` in its place: a newer one, or another when the installed one
+    /// can't start.
+    #[serde(default)]
+    pub update_available: bool,
     /// Whether it has an icon at `/api/extensions/<id>/icon.svg`. Every official extension has,
     /// installed or not.
     pub icon: bool,
@@ -1362,11 +1366,13 @@ pub async fn install_extension(
     id: &str,
     approve_full_access: bool,
     update: bool,
+    version: Option<&str>,
 ) -> Result<(), PackageRefused> {
     let response = post(&format!("/api/extensions/{id}/install"))
         .json(&serde_json::json!({
             "approve_full_access": approve_full_access,
             "update": update,
+            "version": version,
         }))
         .map_err(|e| e.to_string())?
         .send()

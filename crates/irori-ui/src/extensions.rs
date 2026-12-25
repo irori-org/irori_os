@@ -589,7 +589,7 @@ fn card(
                     }
                         .into_any()
                 }}
-                {outdated(&entry).then(|| {
+                {entry.update_available.then(|| {
                     let id = id_update.clone();
                     view! {
                         <button
@@ -806,10 +806,20 @@ fn act(
     // time the catalog is.
     updating.0.set((what == Do::Update).then(|| id.clone()));
     busy.set(Some(id.clone()));
+    // The version the card shows as this is pressed. Irori refuses if another one is on offer by
+    // then, so nobody gets one with more reach than they were shown.
+    let version = watch.catalog.with_untracked(|entries| {
+        let entry = entries.iter().find(|entry| entry.id == id);
+        entry.map(|entry| entry.version.clone())
+    });
     spawn_local(async move {
         let result = match what {
-            Do::Install => api::install_extension(&id, approve_full_access, false).await,
-            Do::Update => api::install_extension(&id, approve_full_access, true).await,
+            Do::Install => {
+                api::install_extension(&id, approve_full_access, false, version.as_deref()).await
+            }
+            Do::Update => {
+                api::install_extension(&id, approve_full_access, true, version.as_deref()).await
+            }
             Do::Uninstall => api::uninstall_extension(&id, false).await,
             Do::UninstallAnyway => api::uninstall_extension(&id, true).await,
         };
@@ -827,7 +837,11 @@ fn act(
             // by Irori's own update entity: nothing to put right. The card shows that work
             // from the catalog, which the page keeps reading until it's done.
             Err(refused) if refused.underway.is_some() => watch.refresh().await,
-            Err(refused) => trouble.set(Some(refused.error)),
+            // Read again first: a refusal can be about a version the card doesn't show yet.
+            Err(refused) => {
+                watch.refresh().await;
+                trouble.set(Some(refused.error));
+            }
         }
         let _ = busy.try_set(None);
     });
@@ -899,22 +913,11 @@ fn unplaced_unmodeled(id: &str) -> Option<String> {
     })
 }
 
-/// Whether there is a version to update to: a newer one, or any other when the installed one
-/// doesn't start. The same rule as `extension_updates::update_available` in the server.
-fn outdated(entry: &CatalogEntry) -> bool {
-    entry.installed_version.as_ref().is_some_and(|installed| {
-        let version = |text: &str| irori_types::Version::try_from(text).ok();
-        let newer = version(&entry.version) > version(installed);
-        let failed = entry.state.as_deref() == Some("failed");
-        newer || (failed && *installed != entry.version)
-    })
-}
-
 /// The version to show for an extension: the one running, and the newer one when the catalog
 /// or a release has moved on. An installed extension stays as it was until it's updated.
 fn version_words(entry: &CatalogEntry) -> String {
     match &entry.installed_version {
-        Some(installed) if outdated(entry) => {
+        Some(installed) if entry.update_available => {
             format!("{installed} · {} available", entry.version)
         }
         Some(installed) => installed.clone(),
@@ -934,26 +937,17 @@ mod tests {
     }
 
     #[test]
-    fn an_update_is_a_newer_version_or_another_one_for_an_extension_that_failed() {
-        let entry = |installed: Option<&str>, offered: &str, state: &str| -> CatalogEntry {
+    fn the_version_on_offer_is_named_only_when_it_is_an_update() {
+        let entry = |update_available: bool| -> CatalogEntry {
             serde_json::from_value(serde_json::json!({
                 "id": "tplink", "name": "TP-Link", "category": "protocol", "description": "",
-                "version": offered, "official": true, "installed": installed.is_some(),
-                "installed_version": installed, "icon": true, "state": state,
+                "version": "0.10.0", "official": true, "installed": true,
+                "installed_version": "0.9.0", "update_available": update_available, "icon": true,
             }))
             .expect("a catalog entry")
         };
-        let newer = entry(Some("0.9.0"), "0.10.0", "running");
-        assert!(outdated(&newer));
-        assert_eq!(version_words(&newer), "0.9.0 · 0.10.0 available");
-        // Installed from a release this Irori hasn't heard of since: not taken back.
-        let older = entry(Some("0.10.0"), "0.9.0", "running");
-        assert!(!outdated(&older));
-        assert_eq!(version_words(&older), "0.10.0");
-        // Unless it doesn't start, as after going back to an older Irori.
-        assert!(outdated(&entry(Some("0.10.0"), "0.9.0", "failed")));
-        assert!(!outdated(&entry(Some("0.10.0"), "0.10.0", "failed")));
-        assert!(!outdated(&entry(None, "0.10.0", "")));
+        assert_eq!(version_words(&entry(true)), "0.9.0 · 0.10.0 available");
+        assert_eq!(version_words(&entry(false)), "0.9.0");
     }
 
     #[test]

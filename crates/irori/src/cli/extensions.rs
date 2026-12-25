@@ -65,6 +65,7 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
             let body = json!({
                 "approve_full_access": entry.full_access || approve_full_access,
                 "update": update,
+                "version": entry.version,
             });
             link.client
                 .empty_slow(

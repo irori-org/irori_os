@@ -35,6 +35,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - name: Hand "latest" back if this release took it
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -43,8 +47,7 @@ jobs:
           set -euo pipefail
           latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name || true)"
           if [[ "$latest" == ext-* ]]; then
-            irori="$(gh release list --exclude-drafts --exclude-pre-releases --limit 200 \
-              --json tagName --jq '[.[].tagName | select(test("^v[0-9]"))][0] // empty')"
+            irori="$(.github/scripts/newest-irori.sh)"
             [[ -n "$irori" ]] || { echo "::error::no release of Irori to mark as latest"; exit 1; }
             gh release edit "$irori" --latest
           fi
@@ -260,11 +263,17 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          files=(dist/*.tar.gz dist/SHA256SUMS dist/extensions.json)
-          if gh release view "$tag" >/dev/null 2>&1; then
+          if assets="$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null)"; then
+            # `extensions.json` goes up last, so a release that has it is complete. Running this
+            # again must not replace its files: homes hold their checksums from the index.
+            if grep -qx extensions.json <<<"$assets"; then
+              echo "$tag has its files already; they stay as they are"
+            else
+              gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS --clobber
+              gh release upload "$tag" dist/extensions.json
+            fi
             # Started from the web page: the notes are written, and the marks may be wrong. It is
             # published last, because a draft would never be offered.
-            gh release upload "$tag" "${files[@]}" --clobber
             gh release edit "$tag" --draft=false --prerelease="$PRERELEASE" --latest=false
           else
             irori="$(jq -r '.extensions[0].irori' dist/extensions.json)"
@@ -273,7 +282,7 @@ jobs:
               --notes "The $NAME extension on its own, for Irori $irori. Update it on Irori's Extensions page." \
               --prerelease="$PRERELEASE" \
               --latest=false \
-              "${files[@]}"
+              dist/*.tar.gz dist/SHA256SUMS dist/extensions.json
           fi
 
   index:

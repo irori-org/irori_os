@@ -78,7 +78,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                         .with_context(|| format!("{file} isn't a release's extensions.json"))
                 })
                 .collect::<anyhow::Result<Vec<Index>>>()?;
-            let index = merge(indexes)?;
+            let index = merge(indexes, &withdrawn(&package::workspace_root())?)?;
             println!("{} extension releases", index.extensions.len());
             write(Path::new(out), &index)
         }
@@ -106,6 +106,9 @@ pub fn tag(tag: &str) -> anyhow::Result<()> {
         if declared != version.as_str() {
             bail!("tag `{tag}` releases {version}, but {id} is {declared} in {file}");
         }
+    }
+    if withdrawn(&root)?.contains(&(id.clone(), version.clone())) {
+        bail!("tag `{tag}`: {id} {version} is in extensions/withdrawn.toml; raise its version");
     }
     let page = package::page_dir(&root.join(&item.source).join("irori-extension.toml"))?;
     println!("id={id}");
@@ -188,10 +191,42 @@ fn describe(root: &Path, tag: &str, dist: &Path) -> anyhow::Result<Index> {
     })
 }
 
+/// The versions in `extensions/withdrawn.toml`. Deleting a release isn't enough to withdraw a
+/// version that a release of Irori carries as well.
+fn withdrawn(root: &Path) -> anyhow::Result<BTreeSet<(ExtensionId, Version)>> {
+    let text = fs::read_to_string(root.join("extensions/withdrawn.toml"))
+        .context("extensions/withdrawn.toml is missing")?;
+    parse_withdrawn(&text).context("extensions/withdrawn.toml is invalid")
+}
+
+fn parse_withdrawn(text: &str) -> anyhow::Result<BTreeSet<(ExtensionId, Version)>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct File {
+        #[serde(default)]
+        withdrawn: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Entry {
+        id: ExtensionId,
+        version: Version,
+        #[serde(rename = "why")]
+        _why: String,
+    }
+    let file: File = toml::from_str(text)?;
+    let entries = file.withdrawn.into_iter();
+    Ok(entries.map(|entry| (entry.id, entry.version)).collect())
+}
+
 /// Every version once, from the release that had it first: most releases of Irori carry most
 /// extensions unchanged, and a version that has been published doesn't become another file.
-/// Pre-releases, of an extension or of Irori, are left out: nobody is offered one.
-fn merge(indexes: Vec<Index>) -> anyhow::Result<Index> {
+/// Pre-releases, of an extension or of Irori, are left out: nobody is offered one. So are the
+/// withdrawn versions, whichever release carries them.
+fn merge(
+    indexes: Vec<Index>,
+    withdrawn: &BTreeSet<(ExtensionId, Version)>,
+) -> anyhow::Result<Index> {
     let mut seen = BTreeSet::new();
     let mut extensions = Vec::new();
     for index in indexes {
@@ -203,7 +238,8 @@ fn merge(indexes: Vec<Index>) -> anyhow::Result<Index> {
             if release.version.pre_release().is_some() || (of_irori && release.tag.contains('-')) {
                 continue;
             }
-            if seen.insert((release.id.clone(), release.version.clone())) {
+            let version = (release.id.clone(), release.version.clone());
+            if !withdrawn.contains(&version) && seen.insert(version) {
                 extensions.push(release);
             }
         }
@@ -316,6 +352,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_withdrawn_version_is_left_out_whichever_release_has_it() {
+        let withdrawn = parse_withdrawn(
+            "[[withdrawn]]\nid = \"tplink\"\nversion = \"0.3.1\"\nwhy = \"It fails.\"",
+        )
+        .expect("read");
+        let releases = vec![
+            release("v1.10.0", "0.3.0", ">=1.4.0"),
+            release("ext-tplink-v0.3.1", "0.3.1", ">=1.4.0"),
+            release("v1.11.0", "0.3.1", ">=1.4.0"),
+        ];
+        let index = Index {
+            format: FORMAT,
+            extensions: releases,
+        };
+        let merged = merge(vec![index], &withdrawn).expect("merged");
+        let left: Vec<&str> = merged
+            .extensions
+            .iter()
+            .map(|r| r.version.as_str())
+            .collect();
+        assert_eq!(left, ["0.3.0"]);
+        super::withdrawn(&package::workspace_root()).expect("the repository's own list");
+    }
+
     /// The merged index is the fixture `crates/irori` reads in its own tests, so a change to what
     /// is written that Irori couldn't read fails one side or the other.
     #[test]
@@ -340,6 +401,7 @@ mod tests {
                     extensions: vec![release],
                 })
                 .collect(),
+            &BTreeSet::new(),
         )
         .expect("merged");
 

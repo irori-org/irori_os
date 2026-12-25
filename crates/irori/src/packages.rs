@@ -154,6 +154,13 @@ pub fn is_official_install(packages: &Path, id: &ExtensionId) -> bool {
         && packages.join(id.as_str()).join(OFFICIAL_MARK).is_file()
 }
 
+/// The version in the manifest of the package installed as `id` under `packages`.
+pub fn installed_version(packages: &Path, id: &str) -> Option<Version> {
+    let text = fs::read_to_string(packages.join(id).join("irori-extension.toml")).ok()?;
+    let manifest = irori_protocol::parse_manifest(&text).ok()?;
+    Some(manifest.extension.version)
+}
+
 /// Install an official extension into `dest` (`packages_dir/<id>`), and mark it the catalog's.
 ///
 /// A release that can't be downloaded fails an update, which would otherwise put an older version
