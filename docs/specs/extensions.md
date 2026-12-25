@@ -114,7 +114,7 @@ More, valid and invalid, in `fixtures/types/extension-manifest/`.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `id` | slug (`^[a-z0-9]+(_[a-z0-9]+)*$`, 1–64 chars) | yes | Also the id of the protocol it contributes (D25), so it appears in `Device.protocol` |
+| `id` | slug (`^[a-z0-9]+(_[a-z0-9]+)*$`, 1–64 chars) | yes | Also the id of the protocol it contributes (D25), so it appears in `Device.protocol`. Not `assistant`, `backup` or `users`: those tables of `secrets.toml` are Irori's own ([config.md](config.md) §3.4) |
 | `name` | `Name` | yes | Shown in the UI |
 | `version` | version, see below | yes | |
 | `irori` | requirement, see below | yes | Which versions of Irori it works with |
