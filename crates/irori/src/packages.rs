@@ -288,8 +288,7 @@ fn member_modes(archive: &str) -> Result<std::collections::BTreeMap<String, u32>
             .split_whitespace()
             .next_back()
             .unwrap_or("")
-            .strip_prefix("./")
-            .unwrap_or("")
+            .trim_start_matches("./")
             .trim_end_matches('/');
         let Some(mode) = tar_mode(line) else {
             continue;
@@ -939,6 +938,37 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(manifest & 0o777, 0o644, "the manifest stays a plain file");
+    }
+
+    /// `tar -czf package.tar.gz irori-extension.toml bin` names its members without the `./` that
+    /// the release pipeline's archives have. The program in one has to be able to start too.
+    #[test]
+    fn an_executable_member_named_without_a_leading_dot_keeps_its_exec_bit() {
+        let tree = tempfile::tempdir().expect("a temp dir");
+        std::fs::create_dir_all(tree.path().join("bin")).expect("the package's folder");
+        let program = tree.path().join("bin/demo");
+        std::fs::write(&program, "elf-bytes").expect("the binary");
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).expect("executable");
+        let archive = tree.path().join("package.tar.gz");
+        let made = Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(tree.path())
+            .arg("bin/demo")
+            .status()
+            .expect("tar is on PATH");
+        assert!(made.success());
+        let dest = tree.path().join("dest");
+        std::fs::create_dir_all(&dest).expect("the destination");
+
+        install_archive(&archive, &dest).expect("a clean archive installs");
+
+        let mode = std::fs::metadata(dest.join("bin/demo"))
+            .expect("the binary is extracted")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
     }
 
     /// A package is the catalog's because an official install put it there, not because of the

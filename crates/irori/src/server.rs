@@ -3158,6 +3158,14 @@ impl Offer {
         }
     }
 
+    /// Why this Irori can't install it, when that is known before it is fetched.
+    fn unavailable(&self) -> Option<String> {
+        match self {
+            Self::Official(_) => None,
+            Self::Listed(item) => item.unavailable(),
+        }
+    }
+
     fn fetch(&self, stage: &std::path::Path) -> Result<(), String> {
         match self {
             Self::Official(item) => crate::packages::install_official(item, stage),
@@ -3243,6 +3251,9 @@ async fn place(
     approved: bool,
     update: bool,
 ) -> Result<(), NotPlaced> {
+    if let Some(why) = item.unavailable() {
+        return Err(NotPlaced::Failed(StatusCode::CONFLICT, why));
+    }
     let id = item.id().clone();
     let work = if update {
         irori_core::PackageWork::Updating
@@ -5752,6 +5763,27 @@ mod tests {
             "{}",
             refused.1
         );
+    }
+
+    /// The page doesn't offer Install for one that needs a later Irori, and a request sent
+    /// without the page is refused as well, before anything is fetched.
+    #[tokio::test]
+    async fn a_listed_extension_this_irori_cant_run_is_not_installed() -> anyhow::Result<()> {
+        let (_core, host) = demo().await?;
+        let offer = Offer::Listed(crate::community::tests::one(&[(
+            "irori = \">=0.1.0\"",
+            "irori = \">=99.0.0\"",
+        )]));
+        for update in [false, true] {
+            match place(host.clone(), offer.clone(), true, update).await {
+                Err(NotPlaced::Failed(StatusCode::CONFLICT, why)) => {
+                    assert!(why.contains("Requires Irori >=99.0.0"), "{why}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        host.shutdown().await;
+        Ok(())
     }
 
     // --- Rooms and names ------------------------------------------------------------------
