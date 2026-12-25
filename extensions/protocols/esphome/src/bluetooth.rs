@@ -383,7 +383,7 @@ pub fn bytes(hex: &str) -> Option<Vec<u8>> {
 }
 
 /// The address written `AA:BB:CC:DD:EE:FF`, as ESPHome takes it.
-fn address(text: &str) -> Option<u64> {
+pub fn address(text: &str) -> Option<u64> {
     let parts: Vec<&str> = text.split(':').collect();
     if parts.len() != 6 {
         return None;

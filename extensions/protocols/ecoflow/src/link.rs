@@ -54,11 +54,15 @@ impl Route {
         }
     }
 
-    /// After giving up on [`Link::open`] before it was done. ESPHome closes a connection nobody
-    /// uses by itself; BlueZ doesn't.
-    pub async fn abandon(&self) {
-        if let Route::Radio(nearby) = self {
-            nearby.abandon().await;
+    /// Ends the connection this way, after giving up on opening it or on the login over it.
+    /// Neither BlueZ nor ESPHome does that by itself, or not soon.
+    pub async fn abandon(&self, asker: &Asker) {
+        match self {
+            Route::Radio(nearby) => nearby.abandon().await,
+            Route::Proxy { proxy, address } => {
+                let ended = Proxied::abandon(asker, address, proxy);
+                let _ = tokio::time::timeout(CLOSED_WITHIN, ended).await;
+            }
         }
     }
 }

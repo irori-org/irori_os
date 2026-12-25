@@ -117,6 +117,8 @@ impl Timing {
 
 /// For the stations to close their connections when the extension stops. The core gives 5.
 const STOP_WITHIN: Duration = Duration::from_secs(4);
+/// Stations shown as found. Anyone near can advertise any serial number, so there's a limit.
+const MAX_FOUND: usize = 32;
 /// Commands waiting for one station.
 const COMMANDS: usize = 8;
 
@@ -394,7 +396,10 @@ impl World {
             let mut ways: Vec<Heard> = known.ways.values().cloned().collect();
             ways.sort_by_key(|way| std::cmp::Reverse(way.rssi.unwrap_or(i32::MIN)));
             known.routes.send_replace(ways);
-        } else if !self.settings.stations.contains(&serial) && self.found.insert(serial) {
+        } else if !self.settings.stations.contains(&serial)
+            && self.found.len() < MAX_FOUND
+            && self.found.insert(serial)
+        {
             let waiting = self.found.iter().filter_map(|serial| {
                 Some(Waiting {
                     unique_id: serial.unique_id()?,

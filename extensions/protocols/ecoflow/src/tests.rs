@@ -420,3 +420,43 @@ async fn an_esphome_that_does_not_answer_holds_nothing_up() {
         .expect("no panic")
         .expect("stops well");
 }
+
+/// A login still going on when the extension stops, or its settings are saved.
+#[tokio::test]
+async fn stopping_during_a_login_closes_the_connection() {
+    // The station can't read a login made with another key table, so it doesn't answer.
+    let other = Some(vec![0; key::SIZE]);
+    let world = world(Fake::new(), settings(json!({})), other);
+    for _ in 0..1000 {
+        if world.fake.with(|state| state.connections) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    world.stop.send(true).expect("running");
+    world.drive.await.expect("no panic").expect("stops well");
+    world.fake.with(|state| {
+        assert_eq!((state.connections, state.disconnections), (1, 1));
+    });
+}
+
+/// Anyone near can advertise made-up serial numbers.
+#[tokio::test]
+async fn only_so_many_stations_are_shown_as_found() {
+    let fake = Fake::new();
+    fake.with(|state| state.others = (0..100).map(|n| format!("R651TEST{n:08}")).collect());
+    let world = world(
+        fake,
+        settings(json!({ "stations": [] })),
+        Some(key::made_up()),
+    );
+    world
+        .until("full", |log| log.waiting.len() == crate::MAX_FOUND)
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        world.log.lock().expect("log").waiting.len(),
+        crate::MAX_FOUND
+    );
+}

@@ -442,7 +442,7 @@ proxy named by its board as able to (`connects` in `proxies`) takes 3 at a time 
 | `bluetooth.write` | `{ connection, characteristic, data, response? }` | `{}`. `data` is hex, at most 512 bytes. With `response` (the default), once the device confirmed it |
 | `bluetooth.read` | `{ connection, characteristic }` | `{ data }` |
 | `bluetooth.notifications` | `{ connection, characteristic, since?, wait_ms? }` | `{ cursor, values }`. The first question subscribes. Then what came after `since`, waiting up to `wait_ms` (at most 10 000) for something. Sending the last `cursor` as `since` confirms what came before it, so a lost answer loses nothing |
-| `bluetooth.disconnect` | `{ connection }` | `{}` |
+| `bluetooth.disconnect` | `{ connection }`, or `{ address, proxy }` | `{}`. The second form ends the asker's connection to that device, also one still being opened: an asker that gives up on `bluetooth.connect` has no `connection` yet |
 
 - **A connection belongs to the extension that opened it.** Nobody else can use it, and a device
   has one connection at a time.
@@ -450,7 +450,10 @@ proxy named by its board as able to (`connects` in `proxies`) takes 3 at a time 
   its owner asks nothing about it for a minute. The next question about it is refused, and the
   owner connects again. An owner that falls 512 notifications behind loses the connection rather
   than some of them.
-- **One operation at a time** goes to the device; others wait their turn, at most 16.
+- **One operation at a time** goes to the device, in the order asked; others wait their turn, at
+  most 16. A write without response is done once it is sent. The device has 10 seconds to answer an
+  operation, from when it is sent; without an answer the connection is closed. One that waits more
+  than 8 seconds for its turn fails and is never sent.
 - `irori_protocol::bluetooth::Proxied` in the SDK asks these for a Rust protocol.
 
 **What it can't do:** see or change other protocols' devices and entities (without the `api`

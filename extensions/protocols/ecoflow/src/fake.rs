@@ -24,6 +24,8 @@ const ADDRESS: &str = "02:00:00:00:00:01";
 
 #[derive(Debug, Default)]
 pub struct State {
+    /// Other stations the proxy hears.
+    pub others: Vec<String>,
     /// The proxy says it can open connections.
     pub connects: bool,
     /// The station reports the changes it's asked for.
@@ -129,19 +131,19 @@ impl State {
         let [profile, _] = PROFILES;
         match method {
             "bluetooth.adverts" => {
-                let mut data = vec![0x13];
-                data.extend(SERIAL.as_bytes());
-                data.extend([0x80, 0, 0, 0, 0, 0x38]);
-                let advert = json!({
-                    "address": ADDRESS, "proxy": PROXY, "rssi": -60, "age_ms": 0,
-                    "manufacturer": { "46517": hex(&data) }, "service": {},
-                });
-                // Connected to, a station stops advertising.
-                let adverts = if self.open.is_none() {
-                    vec![advert]
-                } else {
-                    vec![]
+                let advert = |serial: &str| {
+                    let mut data = vec![0x13];
+                    data.extend(serial.as_bytes());
+                    data.extend([0x80, 0, 0, 0, 0, 0x38]);
+                    json!({
+                        "address": ADDRESS, "proxy": PROXY, "rssi": -60, "age_ms": 0,
+                        "manufacturer": { "46517": hex(&data) }, "service": {},
+                    })
                 };
+                // Connected to, a station stops advertising.
+                let own = self.open.is_none().then(|| advert(SERIAL));
+                let others = self.others.iter().map(|serial| advert(serial));
+                let adverts: Vec<Value> = own.into_iter().chain(others).collect();
                 let proxy = json!({
                     "device": PROXY, "name": "Hall proxy", "host": "hall-proxy.local",
                     "online": true, "connects": self.connects,
@@ -167,6 +169,12 @@ impl State {
                 }));
             }
             _ => {}
+        }
+        if method == "bluetooth.disconnect" && params["address"] == ADDRESS {
+            assert_eq!(params["proxy"], PROXY);
+            self.disconnections += 1;
+            self.open = None;
+            return Ok(json!({}));
         }
         let closed = "the Bluetooth connection is closed";
         let open = self

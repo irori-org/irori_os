@@ -103,7 +103,7 @@ impl Station {
                 Ok((session, route))
             };
             let why = match self.refusing(opening).await {
-                None => return trying.abandon().await,
+                None => return trying.abandon(&self.asker).await,
                 Some(Ok((mut session, route))) => {
                     let proxy = route.proxy().map(str::to_owned);
                     if !self.say(Said::Connected { proxy }).await {

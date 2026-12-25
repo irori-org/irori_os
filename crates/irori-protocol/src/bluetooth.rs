@@ -188,6 +188,18 @@ impl Proxied {
         })
     }
 
+    /// Ends the connection this protocol has to `address` through `proxy`, also one still being
+    /// opened. For after giving up on [`Proxied::connect`]: dropping its future doesn't stop
+    /// ESPHome, which would hold the device for up to a minute.
+    pub async fn abandon(asker: &Asker, address: &str, proxy: &str) -> Result<(), String> {
+        let esphome = ExtensionId::try_from("esphome").map_err(|e| e.to_string())?;
+        let params = json!({ "address": address, "proxy": proxy });
+        asker
+            .ask(&esphome, "bluetooth.disconnect", params)
+            .await
+            .map(|_| ())
+    }
+
     pub fn has(&self, characteristic: &str) -> bool {
         self.characteristics
             .iter()
@@ -319,6 +331,7 @@ mod tests {
             Ok(json!({})),
             Ok(json!({ "cursor": 2, "values": ["01", "02ff"] })),
             Err("the device closed the connection".to_owned()),
+            Ok(json!({})),
         ];
         let answering = tokio::spawn(async move {
             let mut asked = Vec::new();
@@ -341,12 +354,20 @@ mod tests {
         let wait = Duration::from_secs(5);
         assert_eq!(heard.next(wait).await, Ok(vec![vec![1], vec![2, 255]]));
         assert!(heard.next(wait).await.is_err());
+        Proxied::abandon(&ctx.asker(), "02:00:00:00:00:01", "p")
+            .await
+            .expect("ended");
         let asked = answering.await.expect("answered");
         assert_eq!(asked[0].1, json!({ "address": "02:00:00:00:00:01" }));
         assert_eq!(asked[2].1["data"], "0aff");
         assert_eq!(asked[3].1["since"], 0, "the first value is asked for again");
         assert_eq!(asked[4].1["since"], 2);
-        assert!(asked[1..].iter().all(|(_, p)| p["connection"] == "p/1/1"));
+        assert_eq!(asked[5].0, "bluetooth.disconnect");
+        assert_eq!(
+            asked[5].1,
+            json!({ "address": "02:00:00:00:00:01", "proxy": "p" })
+        );
+        assert!(asked[1..5].iter().all(|(_, p)| p["connection"] == "p/1/1"));
     }
 
     /// Each ask carries the `run` and cursor of the answer before it, a failed one changes

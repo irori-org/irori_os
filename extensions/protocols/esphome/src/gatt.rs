@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use crate::bluetooth::{bytes, hex, mac, short_uuid};
+use crate::bluetooth::{address, bytes, hex, mac, short_uuid};
 
 pub const CONNECT: &str = "bluetooth.connect";
 pub const WRITE: &str = "bluetooth.write";
@@ -46,8 +46,11 @@ const INDICATE: u32 = 0x20;
 
 /// From the question to a usable connection. The core stops waiting after 20 seconds.
 const CONNECT_WITHIN: Duration = Duration::from_secs(17);
-/// One write, read or subscription, from the question.
+/// One write, read or subscription, from when it's sent to the board.
 const OPERATION_WITHIN: Duration = Duration::from_secs(10);
+/// How long one waits for its turn. With [`OPERATION_WITHIN`] it stays under the 20 seconds the core
+/// waits, so nothing is sent to a device after its asker was told that it failed.
+const SENT_WITHIN: Duration = Duration::from_secs(8);
 /// The board's confirmation that a connection is closed.
 const CLOSE_WITHIN: Duration = Duration::from_secs(5);
 /// A connection nobody asks about is closed after this.
@@ -105,8 +108,14 @@ pub fn connection_id(proxy: &UniqueId, run: u64, number: u64) -> String {
     format!("{proxy}/{run}/{number}")
 }
 
-/// The proxy of the connection a question is about.
+/// The proxy of the connection a question is about. One that names no connection, to end one that
+/// is still being opened, names the proxy itself.
 pub fn proxy_of(params: &Value) -> Result<&str, String> {
+    if params.get("connection").is_none()
+        && let Some(proxy) = params.get("proxy").and_then(Value::as_str)
+    {
+        return Ok(proxy);
+    }
     params
         .get("connection")
         .and_then(Value::as_str)
@@ -151,7 +160,13 @@ struct NotificationsAsked {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DisconnectAsked {
-    connection: String,
+    #[serde(default)]
+    connection: Option<String>,
+    /// In place of `connection`: the device, and the proxy ([`proxy_of`]).
+    #[serde(default)]
+    address: Option<String>,
+    #[serde(default, rename = "proxy")]
+    _proxy: Option<String>,
 }
 
 fn params<T: serde::de::DeserializeOwned>(ask: &IncomingAsk) -> Result<T, String> {
@@ -209,6 +224,7 @@ struct Characteristic {
 #[derive(Debug)]
 struct Operation {
     kind: Kind,
+    /// To be sent by then, and once it's sent, to be answered by then.
     until: Instant,
     ask: Option<IncomingAsk>,
 }
@@ -218,6 +234,8 @@ enum Kind {
     Write {
         handle: u32,
         data: Vec<u8>,
+        /// Without one, it's done once it's sent.
+        response: bool,
     },
     Read {
         handle: u32,
@@ -245,10 +263,14 @@ impl Kind {
 
     fn message(&self, address: u64) -> EspHomeMessage {
         match self {
-            Kind::Write { handle, data } => BluetoothGattWriteRequest {
+            Kind::Write {
+                handle,
+                data,
+                response,
+            } => BluetoothGattWriteRequest {
                 address,
                 handle: *handle,
-                response: true,
+                response: *response,
                 data: data.clone(),
             }
             .into(),
@@ -420,21 +442,13 @@ impl Gatt {
                 ask.reply(Err(why));
                 Vec::new()
             }
-            // Nothing comes back from the device for one of these: it is done once it's sent.
-            Ok((address, handle, data, false)) => {
-                ask.reply(Ok(json!({})));
-                vec![
-                    BluetoothGattWriteRequest {
-                        address,
-                        handle,
-                        response: false,
-                        data,
-                    }
-                    .into(),
-                ]
-            }
-            Ok((address, handle, data, true)) => {
-                self.queue(address, vec![Kind::Write { handle, data }], Some(ask), now)
+            Ok((address, handle, data, response)) => {
+                let write = Kind::Write {
+                    handle,
+                    data,
+                    response,
+                };
+                self.queue(address, vec![write], Some(ask), now)
             }
         }
     }
@@ -522,9 +536,19 @@ impl Gatt {
     }
 
     fn disconnect(&mut self, ask: IncomingAsk, now: Instant) -> Vec<EspHomeMessage> {
-        let begun = params::<DisconnectAsked>(&ask).map(|asked| {
-            self.open(&asked.connection, &ask.from, now)
-                .map(|(at, _)| at)
+        let begun = params::<DisconnectAsked>(&ask).and_then(|asked| {
+            match (asked.connection, asked.address) {
+                (Some(id), None) => Ok(self.open(&id, &ask.from, now).map(|(at, _)| at)),
+                (None, Some(at)) => {
+                    let at =
+                        address(&at).ok_or("`address` must be written as AA:BB:CC:DD:EE:FF")?;
+                    let link = self.links.get(&at).filter(|link| {
+                        link.owner == ask.from && !matches!(link.phase, Phase::Closing { .. })
+                    });
+                    Ok(link.map(|_| at).ok_or("there is no connection".to_owned()))
+                }
+                _ => Err("either `connection`, or `address` and `proxy`, is required".to_owned()),
+            }
         });
         match begun {
             Err(why) => {
@@ -540,8 +564,8 @@ impl Gatt {
         }
     }
 
-    /// Queues operations, the last of which answers `ask`. Returns the first when nothing else is
-    /// with the board.
+    /// Queues operations, the last of which answers `ask`. Returns what to send when nothing else
+    /// is with the board.
     fn queue(
         &mut self,
         address: u64,
@@ -557,12 +581,12 @@ impl Gatt {
         for (at, kind) in kinds.into_iter().enumerate() {
             link.operations.push_back(Operation {
                 kind,
-                until: now + OPERATION_WITHIN,
+                until: now + SENT_WITHIN,
                 ask: if at == last { ask.take() } else { None },
             });
         }
         if idle {
-            link.next_message(address).into_iter().collect()
+            link.next_messages(address, now)
         } else {
             Vec::new()
         }
@@ -593,13 +617,13 @@ impl Gatt {
                 Vec::new()
             }
             EspHomeMessage::BluetoothGattReadResponse(said) => {
-                self.done(said.address, said.handle, Ok(Some(said.data)))
+                self.done(said.address, said.handle, Ok(Some(said.data)), now)
             }
             EspHomeMessage::BluetoothGattWriteResponse(said) => {
-                self.done(said.address, said.handle, Ok(None))
+                self.done(said.address, said.handle, Ok(None), now)
             }
             EspHomeMessage::BluetoothGattNotifyResponse(said) => {
-                self.done(said.address, said.handle, Ok(None))
+                self.done(said.address, said.handle, Ok(None), now)
             }
             EspHomeMessage::BluetoothGattErrorResponse(said) => {
                 let opening = self
@@ -613,7 +637,7 @@ impl Gatt {
                     );
                     self.close(said.address, &why, None, now)
                 } else {
-                    self.done(said.address, said.handle, Err(said.error))
+                    self.done(said.address, said.handle, Err(said.error), now)
                 }
             }
             EspHomeMessage::BluetoothGattNotifyDataResponse(said) => {
@@ -691,6 +715,7 @@ impl Gatt {
         address: u64,
         handle: u32,
         result: Result<Option<Vec<u8>>, i32>,
+        now: Instant,
     ) -> Vec<EspHomeMessage> {
         let Some(link) = self.links.get_mut(&address) else {
             return Vec::new();
@@ -732,7 +757,7 @@ impl Gatt {
                 Err(error) => Err(failed(error)),
             });
         }
-        link.next_message(address).into_iter().collect()
+        link.next_messages(address, now)
     }
 
     fn notified(
@@ -883,11 +908,46 @@ impl Link {
         Ok(())
     }
 
-    /// The request for the operation whose turn it is.
-    fn next_message(&self, address: u64) -> Option<EspHomeMessage> {
-        self.operations
-            .front()
-            .map(|with| with.kind.message(address))
+    /// What to send now that the board has nothing of this device: the operations whose turn it
+    /// is, up to the first that the device answers. One that waited too long is not sent.
+    fn next_messages(&mut self, address: u64, now: Instant) -> Vec<EspHomeMessage> {
+        let mut send = Vec::new();
+        while let Some(next) = self.operations.front_mut() {
+            // The second half of a subscription goes with the first.
+            let late = next.until <= now && !matches!(next.kind, Kind::SwitchOn { .. });
+            let answered = !matches!(
+                next.kind,
+                Kind::Write {
+                    response: false,
+                    ..
+                }
+            );
+            if !late {
+                send.push(next.kind.message(address));
+                if answered {
+                    next.until = now + OPERATION_WITHIN;
+                    break;
+                }
+            }
+            let Some(done) = self.operations.pop_front() else {
+                break;
+            };
+            let why = "not sent: the device was busy with earlier requests";
+            if let Kind::Listen { handle } = done.kind {
+                self.operations.pop_front();
+                if let Some(waiting) = self.inboxes.remove(&handle).and_then(|had| had.waiting) {
+                    waiting.ask.reply(Err(why.to_owned()));
+                }
+            }
+            if let Some(ask) = done.ask {
+                ask.reply(if late {
+                    Err(why.to_owned())
+                } else {
+                    Ok(json!({}))
+                });
+            }
+        }
+        send
     }
 
     fn due(&self) -> Instant {
@@ -1346,6 +1406,97 @@ mod tests {
         );
     }
 
+    fn wrote(gatt: &mut Gatt, now: Instant) -> Vec<EspHomeMessage> {
+        let done = BluetoothGattWriteResponse {
+            address: DEVICE,
+            handle: 10,
+        };
+        hear(gatt, done.into(), now)
+    }
+
+    /// The data of the writes in `sent`.
+    fn written(sent: &[EspHomeMessage]) -> Vec<u8> {
+        sent.iter()
+            .flat_map(|message| match message {
+                EspHomeMessage::BluetoothGattWriteRequest(request) => request.data.clone(),
+                other => panic!("a write, not {other:?}"),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn writes_keep_their_order_with_and_without_a_response() {
+        let now = Instant::now();
+        let mut gatt = connected(now).await;
+        let write = |data: &str, response: bool| json!({ "characteristic": FULL, "data": data, "response": response });
+        let (sent, _first) = send(&mut gatt, "ecoflow", WRITE, write("01", true), now).await;
+        assert_eq!(written(&sent), [1]);
+        let mut waiting = Vec::new();
+        for (data, response) in [("02", false), ("03", false), ("04", true), ("05", false)] {
+            let (sent, answer) =
+                send(&mut gatt, "ecoflow", WRITE, write(data, response), now).await;
+            assert!(sent.is_empty(), "waits for the first");
+            waiting.push(answer);
+        }
+        assert_eq!(written(&wrote(&mut gatt, now)), [2, 3, 4]);
+        assert_eq!(written(&wrote(&mut gatt, now)), [5]);
+        for answer in waiting {
+            assert_eq!(answer.await.expect("answered"), Ok(json!({})));
+        }
+    }
+
+    /// The time of a request starts when it's sent. One that waited too long isn't sent at all,
+    /// and costs only itself.
+    #[tokio::test]
+    async fn a_slow_request_does_not_use_up_the_time_of_the_next() {
+        let now = Instant::now();
+        let mut gatt = connected(now).await;
+        let write = |data: &str| json!({ "characteristic": FULL, "data": data });
+        let (_, _first) = send(&mut gatt, "ecoflow", WRITE, write("01"), now).await;
+        let (_, second) = send(&mut gatt, "ecoflow", WRITE, write("02"), now).await;
+        let slow = now + Duration::from_secs(7);
+        assert_eq!(written(&wrote(&mut gatt, slow)), [2]);
+        assert!(gatt.tick(now + OPERATION_WITHIN).is_empty(), "still open");
+        let (_, late) = send(&mut gatt, "ecoflow", WRITE, write("03"), slow).await;
+        let subscribe = json!({ "characteristic": SHORT });
+        let (_, unheard) = send(&mut gatt, "ecoflow", NOTIFICATIONS, subscribe, slow).await;
+        assert!(wrote(&mut gatt, slow + SENT_WITHIN).is_empty());
+        assert_eq!(second.await.expect("answered"), Ok(json!({})));
+        for answer in [late, unheard] {
+            let why = answer.await.expect("answered").expect_err("not sent");
+            assert!(why.starts_with("not sent"), "{why}");
+        }
+        let after = slow + SENT_WITHIN;
+        let (sent, _) = send(&mut gatt, "ecoflow", WRITE, write("04"), after).await;
+        assert_eq!(written(&sent), [4], "the connection is still good");
+    }
+
+    /// An asker that gives up has no name for the connection yet, so it names the device.
+    #[tokio::test]
+    async fn a_connection_being_opened_can_be_given_up() {
+        let now = Instant::now();
+        let mut gatt = Gatt::new(ALL);
+        let (_, opening) = connect(&mut gatt, now).await;
+        let by_address = json!({ "proxy": "proxy", "address": "02:00:00:00:00:01" });
+        let (other, answer) = ask("switchbot", DISCONNECT, by_address.clone()).await;
+        assert!(gatt.take(Job::Use(other), now).is_empty(), "not its own");
+        assert_eq!(answer.await.expect("answered"), Ok(json!({})));
+        let (own, answer) = ask("ecoflow", DISCONNECT, by_address).await;
+        let sent = gatt.take(Job::Use(own), now);
+        assert!(matches!(
+            sent.as_slice(),
+            [EspHomeMessage::BluetoothDeviceRequest(request)]
+                if request.request_type == i32::from(BluetoothDeviceRequestType::Disconnect)
+        ));
+        assert!(opening.await.expect("answered").is_err());
+        hear(&mut gatt, said(false, 0), now);
+        assert_eq!(answer.await.expect("answered"), Ok(json!({})));
+        assert_eq!(connect(&mut gatt, now).await.0.len(), 1, "free again");
+        let (neither, answer) = ask("ecoflow", DISCONNECT, json!({ "proxy": "proxy" })).await;
+        gatt.take(Job::Use(neither), now);
+        assert!(answer.await.expect("answered").is_err());
+    }
+
     #[test]
     fn a_connection_names_its_proxy() {
         let proxy = UniqueId::try_from("11:22:33:44:55:66").expect("valid");
@@ -1354,6 +1505,7 @@ mod tests {
             proxy_of(&json!({ "connection": id })).expect("a proxy"),
             "11:22:33:44:55:66"
         );
+        assert_eq!(proxy_of(&json!({ "proxy": "p" })), Ok("p"));
         assert!(proxy_of(&json!({})).is_err());
         assert!(proxy_of(&json!({ "connection": "x" })).is_err());
     }
