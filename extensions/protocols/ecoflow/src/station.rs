@@ -96,13 +96,14 @@ impl Station {
             tries += 1;
             let (login, asker, serial) =
                 (self.login.clone(), self.asker.clone(), self.serial.clone());
+            let trying = route.clone();
             let opening = async move {
                 let link = Link::open(&route, &asker).await.map_err(LoginError::Link)?;
                 let session = Session::open(link, &login.table, &login.user, &serial).await?;
                 Ok((session, route))
             };
             let why = match self.refusing(opening).await {
-                None => return,
+                None => return trying.abandon().await,
                 Some(Ok((mut session, route))) => {
                     let proxy = route.proxy().map(str::to_owned);
                     if !self.say(Said::Connected { proxy }).await {

@@ -49,6 +49,14 @@ impl Route {
             Route::Proxy { proxy, .. } => Some(proxy),
         }
     }
+
+    /// After giving up on [`Link::open`] before it was done. ESPHome closes a connection nobody
+    /// uses by itself; BlueZ doesn't.
+    pub async fn abandon(&self) {
+        if let Route::Radio(nearby) = self {
+            nearby.abandon().await;
+        }
+    }
 }
 
 #[derive(Debug)]

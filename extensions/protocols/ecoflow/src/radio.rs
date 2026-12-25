@@ -127,6 +127,11 @@ impl std::fmt::Debug for Connection {
 }
 
 impl Nearby {
+    /// Ends a connection that was being opened when it was no longer wanted.
+    pub async fn abandon(&self) {
+        disconnect(&self.peripheral).await;
+    }
+
     pub async fn connect(&self) -> Result<Connection, String> {
         // Many adapters can't open a connection while they scan.
         let _ = self.adapter.stop_scan().await;
