@@ -15,12 +15,11 @@ const CRATES: [&str; 2] = ["irori-types", "irori-protocol"];
 /// The extension that is built from outside the workspace.
 const OUTSIDE: &str = "fixtures/outside-extension";
 
-/// A published version is tagged `crates-v0.1.0`: what the next one is compared with. It doesn't
-/// start with `v`, which would start an Irori release (`.github/workflows/release.yml`).
-const TAG: &str = "crates-v";
-
-/// The version that has nothing before it to compare with.
-const FIRST: &str = "0.1.0";
+/// The version of `cargo-semver-checks` CI uses, and the Rust version it runs with. Each one reads
+/// the documentation format of the Rust versions it knows, so raise both at once, in
+/// `.github/workflows/ci.yml` too.
+const SEMVER_CHECKS: &str = "0.52.0";
+const SEMVER_CHECKS_RUST: &str = "1.98.1";
 
 pub fn check() -> anyhow::Result<()> {
     let root = workspace_root();
@@ -42,30 +41,70 @@ pub fn check() -> anyhow::Result<()> {
 pub fn check_changes() -> anyhow::Result<()> {
     let root = workspace_root();
     let version = crates_version(&root)?;
-    let tags = output(git(&root).args(["tag", "--list", &format!("{TAG}*")]))?;
-    let Some(published) = latest(&tags) else {
-        ensure!(
-            version == FIRST,
-            "the crates are at {version} but there is no {TAG}* tag to compare with; fetch the \
-             tags (`git fetch --tags`)"
-        );
-        println!("no version of the crates is published yet, so there is nothing to compare with");
-        return Ok(());
-    };
-    let mut command = cargo();
-    command
-        .current_dir(&root)
-        .args(["semver-checks", "--baseline-rev", &published]);
+    // Asked of crates.io itself: nobody has to record what was published.
+    let mut published = Vec::new();
     for name in CRATES {
+        if is_published(name)? {
+            published.push(name);
+        }
+    }
+    if published.is_empty() {
+        println!("neither crate is on crates.io yet, so there is nothing to compare with");
+        return Ok(());
+    }
+    output(cargo().args(["semver-checks", "--version"])).with_context(|| {
+        format!(
+            "`cargo-semver-checks` isn't installed; run \
+             `cargo install cargo-semver-checks@{SEMVER_CHECKS} --locked`"
+        )
+    })?;
+    // Without a baseline option it compares with the newest version on crates.io.
+    let mut command = cargo();
+    command.current_dir(&root).arg("semver-checks");
+    for name in published {
         command.args(["--package", name]);
     }
     run(&mut command).with_context(|| {
         format!(
-            "the crates changed since {published} in a way {version} doesn't allow, or \
-             `cargo-semver-checks` isn't installed (`cargo install cargo-semver-checks --locked`). \
-             For a breaking change, raise the version (`crates/CHANGELOG.md`)"
+            "cargo-semver-checks failed. If it lists a breaking change above, {version} doesn't \
+             allow it: raise the version (CONTRIBUTING.md, \"The extension crates' version\"). \
+             If it couldn't read the documentation format, run this again with \
+             RUSTUP_TOOLCHAIN={SEMVER_CHECKS_RUST}"
         )
     })
+}
+
+/// Whether crates.io has any version of this crate. Failing to ask is an error, not a no: the
+/// check must not pass because the network was down.
+fn is_published(name: &str) -> anyhow::Result<bool> {
+    let url = index_url(name);
+    let status = output(Command::new("curl").args([
+        "--silent",
+        "--show-error",
+        "--retry",
+        "3",
+        "--max-time",
+        "30",
+        "--output",
+        if cfg!(windows) { "NUL" } else { "/dev/null" },
+        "--write-out",
+        "%{http_code}",
+        &url,
+    ]))?;
+    match status.trim() {
+        "200" => Ok(true),
+        "404" => Ok(false),
+        other => bail!("crates.io answered {other} for {url}"),
+    }
+}
+
+/// Where crates.io's index lists the versions of a crate whose name has four letters or more.
+fn index_url(name: &str) -> String {
+    format!(
+        "https://index.crates.io/{}/{}/{name}",
+        &name[..2],
+        &name[2..4]
+    )
 }
 
 /// The one version of both crates, checked to be the same in every place that names it.
@@ -223,29 +262,8 @@ fn target_directory(root: &Path) -> anyhow::Result<PathBuf> {
     Ok(directory.into())
 }
 
-/// The tag with the highest version, from `git tag`'s output.
-fn latest(tags: &str) -> Option<String> {
-    tags.lines()
-        .filter_map(|tag| {
-            let version = Version::try_from(tag.strip_prefix(TAG)?.to_owned()).ok()?;
-            // Nobody gets a pre-release without asking for it, so it promises nothing.
-            version
-                .pre_release()
-                .is_none()
-                .then(|| (version.release(), tag))
-        })
-        .max()
-        .map(|(_, tag)| tag.to_owned())
-}
-
 fn cargo() -> Command {
     Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-}
-
-fn git(root: &Path) -> Command {
-    let mut command = Command::new("git");
-    command.current_dir(root);
-    command
 }
 
 fn run(command: &mut Command) -> anyhow::Result<()> {
@@ -324,9 +342,10 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_published_version_is_the_one_to_compare_with() {
-        let tags = "crates-v0.10.0\ncrates-v0.2.0\ncrates-v0.9.3\ncrates-v0.11.0-rc.1\nv1.9.0\n";
-        assert_eq!(latest(tags).as_deref(), Some("crates-v0.10.0"));
-        assert_eq!(latest(""), None);
+    fn a_crate_is_looked_up_where_the_index_lists_it() {
+        assert_eq!(
+            index_url("irori-types"),
+            "https://index.crates.io/ir/or/irori-types"
+        );
     }
 }

@@ -23,7 +23,12 @@ Below 1.0, Cargo treats the middle number as the breaking one:
 
 - **0.1.0 → 0.2.0**: code that built against the old version may need changes. New fields on a
   public struct and new variants of a public enum count, so expect this often.
-- **0.1.0 → 0.1.1**: additions and fixes; existing code still builds.
+- **0.1.0 → 0.1.1**: additions and fixes; existing code still builds, and every Irori in the 0.1.x
+  row still works with it.
+
+An addition that needs a newer Irori than the row says, such as a new message or manifest field,
+also raises the middle number, even if existing code still builds. It gets a row of its own, so a
+row is true for every version in it.
 
 `irori-protocol` re-exports `irori-types` as `irori_protocol::types`, so a breaking change to one
 is a breaking change to both. That is why they share a version.

@@ -52,8 +52,7 @@ fn version() -> String {
             return version.to_owned();
         }
     }
-    // Only Irori's own tags: a commit can also carry the crates' tag (`crates-v0.1.0`), and
-    // `describe` names just one.
+    // Only release tags: a commit can carry other tags too, and `describe` names just one.
     if let Some(tag) = git(&["describe", "--tags", "--exact-match", "--match", "v[0-9]*"]) {
         let version = tag.strip_prefix('v').unwrap_or(tag.as_str());
         if release_version::is_release_version(version) {

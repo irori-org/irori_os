@@ -88,8 +88,12 @@ against, run these too. CI runs both in a job of its own:
 
 ```sh
 cargo xtask check-crates              # an extension outside the workspace builds against them
-cargo xtask check-crate-changes       # nothing published breaks (needs `cargo install cargo-semver-checks`)
+cargo xtask check-crate-changes       # nothing breaks compared with the version on crates.io
 ```
+
+The second one needs `cargo install cargo-semver-checks@0.52.0 --locked`. CI runs it with
+Rust 1.98.1. If it can't read your newer Rust's documentation format, put
+`RUSTUP_TOOLCHAIN=1.98.1` in front of the command.
 
 If you changed the Android app, run `./gradlew build` in `android/` ([android/README.md](android/README.md)).
 
@@ -112,19 +116,20 @@ musl binaries, smoke-tests the `aarch64` one under QEMU, and uploads them as wor
 
 The check compares Rust code only. It does not see a change to what is sent between Irori and an
 extension, such as a renamed JSON field; the fixtures and
-[docs/specs/protocols.md](docs/specs/protocols.md) cover that.
+[docs/specs/protocols.md](docs/specs/protocols.md) cover that. It also does not see that an addition
+needs a newer Irori than the changelog's row says. That raises the middle number too.
 
-Nothing is published yet. A maintainer publishes a version by hand, from a commit on `main`, after
-the Irori release its changelog row names:
+The crates go to [crates.io](https://crates.io). Nothing is published yet. A maintainer publishes a
+version by hand, from a commit on `main`, after the Irori release its changelog row names:
 
 ```sh
 cargo publish -p irori-types -p irori-protocol --dry-run   # then again without --dry-run
-git tag crates-v0.1.0                                      # what CI compares later changes with
-git push origin crates-v0.1.0
 ```
 
+From then on CI compares every change with that version. Afterwards, take "(not yet published)" out
+of the version's title in the changelog.
+
 Publishing can't be undone: a version on crates.io can be withdrawn from new use, not replaced.
-The tag must not start with `v`, which would start an Irori release.
 
 Never weaken a check to make a change pass:
 

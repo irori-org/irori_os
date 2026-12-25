@@ -62,8 +62,6 @@ jobs:
         with:
           # Build scripts and tests from the PR run in this job; don't leave a token on disk.
           persist-credentials: false
-          # The published versions are tags (`crates-v0.1.0`), and the last one is compared with.
-          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           components: clippy, rustfmt
@@ -78,7 +76,7 @@ jobs:
         run: cargo xtask check-crates
       - name: Check the crates break nothing without a new version
         # Each cargo-semver-checks reads the documentation format of the Rust versions it knows, so
-        # the two are pinned together: raise both at once.
+        # the two are pinned together: raise both at once, and in `xtask/src/crates.rs`.
         run: |
           rustup toolchain install 1.98.1 --profile minimal
           RUSTUP_TOOLCHAIN=1.98.1 cargo xtask check-crate-changes
