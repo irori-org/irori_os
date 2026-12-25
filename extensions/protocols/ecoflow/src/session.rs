@@ -72,7 +72,7 @@ impl std::fmt::Display for Refusal {
             ),
             Refusal::BoundToAnother => f.write_str("it is bound to another EcoFlow account"),
             Refusal::NotBound => f.write_str(
-                "it is not bound to an EcoFlow account. Add it in the EcoFlow app first",
+                "it is not bound to an EcoFlow account. Add it in the EcoFlow app, then save the EcoFlow settings again",
             ),
             Refusal::TooMany => f.write_str("it already has the maximum number of users"),
             Refusal::Other(code) => write!(f, "it refused the login (code {code})"),

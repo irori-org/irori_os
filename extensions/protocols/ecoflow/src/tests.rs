@@ -399,3 +399,24 @@ async fn stopping_closes_the_connection() {
     world.drive.await.expect("no panic").expect("stops well");
     assert_eq!(world.fake.with(|state| state.disconnections), 1);
 }
+
+/// As when the whole home stops, and ESPHome before this.
+#[tokio::test]
+async fn an_esphome_that_does_not_answer_holds_nothing_up() {
+    let world = normal();
+    world.reported("battery", &watts(73.0)).await;
+    world.fake.with(|state| state.never_closes = true);
+    world.fake.drop_connection();
+    let gone = [Availability::Available, Availability::Unavailable];
+    let unavailable = world.until("gone", |log| log.availability.starts_with(&gone));
+    tokio::time::timeout(Duration::from_millis(500), unavailable)
+        .await
+        .expect("said before the connection is closed");
+    world.until("back", |log| log.availability.len() == 3).await;
+    world.stop.send(true).expect("running");
+    tokio::time::timeout(Duration::from_millis(2500), world.drive)
+        .await
+        .expect("sooner than it is stopped by force")
+        .expect("no panic")
+        .expect("stops well");
+}

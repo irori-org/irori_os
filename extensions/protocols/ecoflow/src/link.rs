@@ -29,6 +29,10 @@ pub const PROFILES: [Profile; 2] = [
 /// How long one question for notifications waits. ESPHome's longest.
 const WAIT: Duration = Duration::from_secs(10);
 
+/// How long ESPHome may take to confirm that a connection is closed. It may have stopped, and it
+/// closes the connection either way.
+const CLOSED_WITHIN: Duration = Duration::from_secs(1);
+
 /// A way to a station.
 #[derive(Debug, Clone)]
 pub enum Route {
@@ -124,7 +128,7 @@ impl Link {
         match self {
             Link::Radio(connection) => connection.close().await,
             Link::Proxy { device, .. } => {
-                let _ = device.disconnect().await;
+                let _ = tokio::time::timeout(CLOSED_WITHIN, device.disconnect()).await;
             }
         }
     }

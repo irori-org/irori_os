@@ -112,6 +112,10 @@ impl Station {
                     }
                     let began = Instant::now();
                     let ended = self.serve(&mut session).await;
+                    // Said before closing, which can take a while when the way is gone.
+                    if let Ended::Lost(why) = &ended {
+                        self.say(Said::Lost(why.clone())).await;
+                    }
                     session.close().await;
                     if began.elapsed() >= self.timing.steady {
                         (wait, tries) = (self.timing.retry, 0);

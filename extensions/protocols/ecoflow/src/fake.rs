@@ -28,6 +28,8 @@ pub struct State {
     pub connects: bool,
     /// The station reports the changes it's asked for.
     pub confirms: bool,
+    /// ESPHome doesn't answer when a connection is to be closed.
+    pub never_closes: bool,
     /// What it answers a login with instead of checking it.
     pub refuses: Option<u8>,
     /// Every `ConfigWrite` it got.
@@ -104,6 +106,9 @@ impl Fake {
     pub async fn answer(&self, method: &str, params: &Value) -> Result<Value, String> {
         if method == "bluetooth.notifications" && self.with(|state| state.nothing_after(params)) {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        if method == "bluetooth.disconnect" && self.with(|state| state.never_closes) {
+            std::future::pending::<()>().await;
         }
         self.with(|state| {
             state.asked += 1;
