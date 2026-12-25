@@ -36,6 +36,41 @@
       "maximum": 10000,
       "minimum": 100
     },
+    "lock_keys": {
+      "title": "Lock keys",
+      "description": "The Bluetooth key of each lock, as `MAC address=key ID:encryption key` pairs separated by\ncommas, for example `AA:BB:CC:DD:EE:FF=5a:0123…`. With its key, a lock within range of this\nmachine's Bluetooth is locked and unlocked directly, without SwitchBot's cloud. See the\nextension's README for how to get a key. Pairing the lock again changes its key.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "writeOnly": true,
+      "x-irori-group": "Bluetooth"
+    },
+    "remote_buttons": {
+      "title": "Infrared remote buttons",
+      "description": "The names of the buttons you added to infrared remotes in the SwitchBot app, as\n`remote name=button, button` entries separated by semicolons. SwitchBot does not list these\nbuttons, so Irori cannot find them. Type each name exactly as in the app. A remote of the\ntype \"Others\" has no other buttons.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "secret": {
       "title": "Secret key",
       "description": "The secret key shown beside the token in Developer Options.",
@@ -58,6 +93,14 @@
         {
           "type": "null"
         }
+      ]
+    },
+    "webhook_address": {
+      "title": "Public address for events",
+      "description": "The address that opens Irori from the internet, for example `https://home.example.com`.\nSwitchBot then sends each change to Irori as it happens, and contact sensors use almost no\nAPI calls. Requires an owner password and, for example, the Cloudflare Tunnel extension.\nLeave it empty to turn this off. A SwitchBot account sends its events to one address only:\nif another app such as Home Assistant already receives them, Irori does not replace it.",
+      "type": [
+        "string",
+        "null"
       ]
     }
   },

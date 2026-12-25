@@ -62,6 +62,9 @@ async fn demo_devices() {
         bluetooth: false,
         bluetooth_adapter: 0,
         bluetooth_proxies: false,
+        lock_keys: Default::default(),
+        remote_buttons: Default::default(),
+        webhook_address: None,
     };
     let client = irori_cloud::client("irori-switchbot-demo").expect("a client");
     let account = Cloud::new(client, cloud.base.clone(), account());
@@ -72,12 +75,25 @@ async fn demo_devices() {
         per_device: Duration::ZERO,
         refused: Duration::from_secs(3600),
         heard: Duration::from_secs(600),
+        reach: Duration::from_secs(60),
         confirm: Duration::from_secs(3600),
+        told: Duration::from_secs(3600),
+        connect: Duration::from_secs(1),
+        connect_only: Duration::from_secs(1),
+        answer: Duration::from_secs(1),
+        follow: Duration::from_secs(1),
         redraw: Duration::from_secs(3600),
         now: || 1_792_843_200,
     };
     let (ctx, host) = host::connect();
-    let running = tokio::spawn(crate::drive(settings, ctx, Some(account), None, timing));
+    let running = tokio::spawn(crate::drive(
+        settings,
+        ctx,
+        Some(account),
+        None,
+        None,
+        timing,
+    ));
     capture::save("switchbot", host, &[]).await;
     running.abort();
 }

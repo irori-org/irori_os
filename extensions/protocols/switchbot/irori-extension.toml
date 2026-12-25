@@ -1,13 +1,14 @@
 [extension]
 id = "switchbot"
 name = "SwitchBot"
-version = "0.2.0"
-irori = ">=1.9.0"
+version = "0.3.0"
+irori = ">=1.10.0"
+# 1.10.0 is the first core that reads `webhook` below and passes SwitchBot's events on.
 # 1.9.0 is the first core that passes a protocol's questions to another extension: what the ESPHome
 # Bluetooth proxies hear.
 # 1.6.0 is the first core whose network map has a vendor's cloud on it, and the first that knows
 # the bluetooth permission.
-description = "SwitchBot meters, sensors, locks, plugs, curtains, humidifiers and vacuums, through SwitchBot's cloud and over Bluetooth nearby."
+description = "SwitchBot meters, sensors, locks, plugs, curtains, humidifiers and vacuums, through SwitchBot's cloud and over Bluetooth nearby, and the infrared remotes of its hubs."
 config_schema = "config.schema.json"
 icon = "icon.svg"
 
@@ -18,6 +19,10 @@ icon = "icon.svg"
 iot_class = "cloud_polling"
 entity_kinds = ["sensor", "binary_sensor", "lock", "switch", "button", "cover", "humidifier", "vacuum"]
 run = { command = "bin/irori-ext-switchbot" }
+# SwitchBot sends its events to Irori when the owner gives it a public address. Removing the
+# extension deletes that address from the account.
+webhook = true
+tidies_up = true
 
 [permissions]
 network = ["api.switch-bot.com"]

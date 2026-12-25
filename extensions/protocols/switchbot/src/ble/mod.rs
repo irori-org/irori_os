@@ -1,14 +1,16 @@
-//! SwitchBot devices over Bluetooth: their adverts, read without connecting. A device heard
-//! nearby is read from its adverts instead of SwitchBot's cloud, which saves the account's calls
-//! for what's out of range.
+//! SwitchBot devices over Bluetooth: their adverts, read without connecting, and commands to the
+//! ones this machine's radio reaches. A device heard nearby is read from its adverts instead of
+//! SwitchBot's cloud, which saves the account's calls for what's out of range.
 
 pub mod advert;
+pub mod control;
+pub mod link;
 pub mod proxies;
 mod radio;
 
 pub use advert::{Advert, parse};
 pub use proxies::Proxy;
-pub use radio::listen;
+pub use radio::{HostRadio, listen};
 
 /// What the radio says.
 #[derive(Debug)]
@@ -32,9 +34,13 @@ pub enum Radio {
 
 /// Listens with adapter number `adapter` until `out` closes, trying again a minute after
 /// Bluetooth fails (an adapter plugged in later, `bluetoothd` started late).
-pub async fn keep_listening(adapter: usize, out: tokio::sync::mpsc::Sender<Radio>) {
+pub async fn keep_listening(
+    adapter: usize,
+    radio: HostRadio,
+    out: tokio::sync::mpsc::Sender<Radio>,
+) {
     loop {
-        match listen(adapter, out.clone()).await {
+        match listen(adapter, &radio, out.clone()).await {
             Ok(()) => return,
             Err(why) => {
                 if out.send(Radio::Failed(why)).await.is_err() {

@@ -84,7 +84,8 @@ Then turn off Wi-Fi on your phone and open the address.
 
 For a second lock in front of Irori's own, put
 [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/) on the address.
-Cloudflare then asks for its own sign-in first.
+Cloudflare then asks for its own sign-in first. If an extension receives a vendor's events (SwitchBot
+can), let `/api/webhooks/` through without it: a vendor's cloud cannot sign in.
 
 ## Camera video
 

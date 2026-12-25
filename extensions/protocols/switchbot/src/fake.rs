@@ -62,6 +62,12 @@ pub struct State {
     pub commands: BTreeMap<String, Answer>,
     /// How long a status answer takes, so a test can be sure of what happens first.
     pub status_delay: std::time::Duration,
+    /// The addresses the account sends its events to.
+    pub webhooks: Vec<String>,
+    /// What a question about them answers, when not the list.
+    pub webhook_query: Option<Answer>,
+    /// How long an answer about them takes.
+    pub webhook_delay: std::time::Duration,
     pub requests: Vec<Request>,
 }
 
@@ -107,9 +113,11 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
         };
         let (answer, delay) = {
             let mut state = state.lock().expect("fake state");
-            let answer = answer(&state, &request);
+            let answer = answer(&mut state, &request);
             let delay = if request.path.ends_with("/status") {
                 state.status_delay
+            } else if request.path.contains("/webhook/") {
+                state.webhook_delay
             } else {
                 std::time::Duration::ZERO
             };
@@ -133,7 +141,7 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
     }
 }
 
-fn answer(state: &State, request: &Request) -> Answer {
+fn answer(state: &mut State, request: &Request) -> Answer {
     let parts: Vec<&str> = request.path.trim_start_matches('/').split('/').collect();
     match (request.method.as_str(), parts.as_slice()) {
         ("GET", ["v1.1", "devices"]) => state
@@ -150,6 +158,24 @@ fn answer(state: &State, request: &Request) -> Answer {
             .get(*id)
             .cloned()
             .unwrap_or_else(|| Answer::ok(json!({}))),
+        ("POST", ["v1.1", "webhook", action]) => {
+            let url = request.body["url"].as_str().unwrap_or_default().to_owned();
+            match *action {
+                "queryWebhook" => state
+                    .webhook_query
+                    .clone()
+                    .unwrap_or_else(|| Answer::ok(json!({ "urls": state.webhooks }))),
+                "setupWebhook" => {
+                    state.webhooks.push(url);
+                    Answer::ok(json!({}))
+                }
+                "deleteWebhook" if state.webhooks.contains(&url) => {
+                    state.webhooks.retain(|known| *known != url);
+                    Answer::ok(json!({}))
+                }
+                _ => Answer::code(190),
+            }
+        }
         _ => Answer::http(404),
     }
 }

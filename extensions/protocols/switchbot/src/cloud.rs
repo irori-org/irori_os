@@ -70,7 +70,7 @@ pub struct Listed {
 }
 
 /// An infrared remote the account's hub has learned.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remote {
     pub id: String,
     pub name: String,
@@ -167,7 +167,7 @@ impl Cloud {
 
     pub async fn command(&self, id: &str, command: &Command) -> Result<(), CloudError> {
         let body = json!({
-            "commandType": "command",
+            "commandType": if command.custom { "customize" } else { "command" },
             "command": command.command,
             "parameter": command.parameter,
         });
@@ -178,6 +178,43 @@ impl Cloud {
         )
         .await
         .map(drop)
+    }
+
+    /// The addresses the account sends its events to.
+    pub async fn webhooks(&self) -> Result<Vec<String>, CloudError> {
+        let body = self
+            .webhook("queryWebhook", json!({ "action": "queryUrl" }))
+            .await?;
+        match body.get("urls") {
+            Some(Value::Array(urls)) => Ok(urls
+                .iter()
+                .filter_map(|url| url.as_str().map(str::to_owned))
+                .collect()),
+            None | Some(Value::Null) if body.is_object() => Ok(Vec::new()),
+            _ => Err(CloudError::Unreachable(
+                "its answer was not readable".into(),
+            )),
+        }
+    }
+
+    /// Sends the events of every device on the account to `url`.
+    pub async fn set_webhook(&self, url: &str) -> Result<(), CloudError> {
+        let body = json!({ "action": "setupWebhook", "url": url, "deviceList": "ALL" });
+        self.webhook("setupWebhook", body).await.map(drop)
+    }
+
+    pub async fn delete_webhook(&self, url: &str) -> Result<(), CloudError> {
+        let body = json!({ "action": "deleteWebhook", "url": url });
+        self.webhook("deleteWebhook", body).await.map(drop)
+    }
+
+    async fn webhook(&self, action: &str, body: Value) -> Result<Value, CloudError> {
+        self.call(
+            reqwest::Method::POST,
+            &format!("/v1.1/webhook/{action}"),
+            Some(body),
+        )
+        .await
     }
 
     async fn call(
