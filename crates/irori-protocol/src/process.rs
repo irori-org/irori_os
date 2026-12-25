@@ -293,6 +293,15 @@ pub enum ToExt {
     Removing {
         id: u64,
     },
+    /// A vendor's cloud sent a message to the extension's webhook address. Only sent to a
+    /// protocol whose manifest says `webhook`, which checks `token` before it believes `body`
+    /// (`docs/specs/protocols.md` §5.8). Answered with `action_result`; an error answers the
+    /// sender as if there was nothing at the address.
+    Webhook {
+        id: u64,
+        token: String,
+        body: String,
+    },
     /// A page wants a picture from one of its cameras. Answered with `picture_result`.
     CameraPicture {
         id: u64,
@@ -833,6 +842,12 @@ fn handle_host_line(
         }
         ToExt::Removing { id } => {
             let (incoming, result) = host::incoming_removing();
+            if !queue_action(id, incoming, result, actions, out, runtime) {
+                return ReadControl::Stop;
+            }
+        }
+        ToExt::Webhook { id, token, body } => {
+            let (incoming, result) = host::incoming_webhook(token, body);
             if !queue_action(id, incoming, result, actions, out, runtime) {
                 return ReadControl::Stop;
             }

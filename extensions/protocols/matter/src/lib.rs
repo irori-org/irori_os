@@ -265,6 +265,10 @@ async fn drive(
                 }
                 // Never sent: its manifest doesn't say `tidies_up`.
                 Some(Incoming::Removing(removing)) => removing.reply(Ok(())),
+                // Never sent: its manifest doesn't say `webhook`.
+                Some(Incoming::Webhook(hook)) => {
+                    hook.reply(Err("Matter takes no webhooks".to_owned()));
+                }
             },
             Some(finished) = done.recv() => home.finish(finished, ctx).await,
             _ = update_check.tick() => home.check_updates(None, &client, &done_tx),

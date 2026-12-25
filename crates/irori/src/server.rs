@@ -50,6 +50,7 @@ pub const SETUP_CODE_FILE: &str = setup_code::FILE;
 pub const DASHBOARD_GUIDE: &str = dashboards::GUIDE;
 mod tokens;
 mod trail;
+mod webhooks;
 
 /// Who commands are attributed to in a home where nobody has been set up.
 static UNAUTHENTICATED: LazyLock<UserId> =
@@ -95,6 +96,8 @@ struct Inner {
     auth: auth::Auth,
     /// What a home with no owner asks for before it answers (`server/setup_code.rs`).
     setup_code: setup_code::SetupCode,
+    /// Webhook messages being passed on, so a crowd outside can't take the server up.
+    webhooks: tokio::sync::Semaphore,
     /// Live sockets and extension sockets, so a sign-out or a revocation can close them.
     sockets: live::Sockets,
     /// The keys in dashboards' addresses, and the lock their writes take.
@@ -127,6 +130,7 @@ impl AppState {
             boot_id: boot_id(),
             auth: auth::Auth::open(&db),
             setup_code: setup_code::SetupCode::new(db.path.parent().unwrap_or(&db.path)),
+            webhooks: tokio::sync::Semaphore::new(webhooks::AT_ONCE),
             sockets: live::Sockets::default(),
             dashboards: dashboards::Boards::default(),
             db,
@@ -318,6 +322,12 @@ pub fn router(state: AppState) -> Router {
         // Extensions' own pages and their engines (`docs/specs/automations.md` §B3).
         .route("/api/apps", get(apps::list))
         .route("/api/apps/{id}/rpc", post(apps::rpc))
+        // What a vendor's cloud sends an extension (`docs/specs/protocols.md` §5.8).
+        .route(
+            "/api/webhooks/{id}/{token}",
+            post(webhooks::receive)
+                .layer(axum::extract::DefaultBodyLimit::max(webhooks::MOST_BODY)),
+        )
         // Their files. Not under `/apps/`: those addresses are the shell's own pages that show
         // them, and must reach the shell when reloaded.
         .route("/pages/{id}/", get(apps::index))
@@ -6550,6 +6560,7 @@ mod tests {
             iot_class = "local_push"
             entity_kinds = ["switch"]
             unpairs = true
+            webhook = true
 
             [[contributes.protocol.actions]]
             id = "join"
@@ -6640,6 +6651,11 @@ mod tests {
                         ask.reply(Err("the mesh answers no questions".into()));
                     }
                     irori_protocol::Incoming::Removing(removing) => removing.reply(Ok(())),
+                    // Its webhook's secret, and nothing else, gets in.
+                    irori_protocol::Incoming::Webhook(hook) => {
+                        let right = hook.token == "s".repeat(32) && hook.body == "ding";
+                        hook.reply(right.then_some(()).ok_or_else(|| "no".into()));
+                    }
                 }
             }
             Ok(())
@@ -13926,6 +13942,62 @@ mod tests {
         Some(serde_json::json!({ "user": "nico", "password": password }))
     }
 
+    /// Sends `body` to a webhook address, as a vendor's cloud does: nobody signed in, and none
+    /// of the headers Irori's page sends.
+    async fn ring(app: &Router, path: &str, body: impl Into<Body>) -> anyhow::Result<StatusCode> {
+        let request = Request::post(path)
+            .header("host", "home.example.com")
+            .header("content-type", "application/json")
+            .header("cf-connecting-ip", "203.0.113.9")
+            .header("cf-ray", "1-NRT")
+            .header("cf-visitor", r#"{"scheme":"https"}"#)
+            .header("x-forwarded-proto", "https")
+            .body(body.into())?;
+        Ok(app.clone().oneshot(request).await?.status())
+    }
+
+    /// A vendor's cloud gets in with the secret in the address and nothing else, learns nothing
+    /// without it, and the secret is in no row of the activity log.
+    #[tokio::test]
+    async fn a_webhook_takes_only_the_secret_in_its_address() -> anyhow::Result<()> {
+        let core = core();
+        let _host = mesh_on(&core).await?;
+        let server = Server::new(core)?;
+        let secret = "s".repeat(32);
+        let right = format!("/api/webhooks/mesh/{secret}");
+        // With no owner password, nothing from outside is answered, this included.
+        let open = reached_from(server.app()?, "127.0.0.1:50000")?;
+        assert_eq!(ring(&open, &right, "ding").await?, StatusCode::FORBIDDEN);
+
+        let (app, cookie) = locked_home(&server).await?;
+        let app = reached_from(app, "127.0.0.1:50000")?;
+        assert_eq!(ring(&app, &right, "ding").await?, StatusCode::NO_CONTENT);
+        for wrong in [
+            format!("/api/webhooks/mesh/{}", "x".repeat(32)),
+            "/api/webhooks/mesh/short".to_owned(),
+            format!("/api/webhooks/nobody/{secret}"),
+            format!("/api/webhooks/No%20body/{secret}"),
+        ] {
+            assert_eq!(
+                ring(&app, &wrong, "ding").await?,
+                StatusCode::NOT_FOUND,
+                "{wrong}"
+            );
+        }
+        let long = "x".repeat(webhooks::MOST_BODY + 1);
+        assert_eq!(
+            ring(&app, &right, long).await?,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let (_, log, _) = ask(&app, "GET", "/api/audit", None, Some(&cookie), true).await?;
+        let log = log.to_string();
+        assert!(
+            log.contains("owner_set_up") && !log.contains(&secret),
+            "{log}"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_home_without_an_owner_password_answers_nothing_from_outside() -> anyhow::Result<()> {
         let server = Server::new(core())?;
@@ -16321,6 +16393,7 @@ mod tests {
         ("GET", "/api/extensions/{id}/log", Run),
         ("GET", "/api/apps", Filtered),
         ("POST", "/api/apps/{id}/rpc", Hidden),
+        ("POST", "/api/webhooks/{id}/{token}", Open),
         ("GET", "/api/assistant", Filtered),
         ("PUT", "/api/assistant", Run),
         ("POST", "/api/assistant/turns", Asks),

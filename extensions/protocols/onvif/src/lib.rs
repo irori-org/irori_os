@@ -929,6 +929,8 @@ fn handle(incoming: Incoming, cams: &BTreeMap<String, Cam>, events: &mpsc::Sende
         Incoming::Ask(ask) => ask.reply(Err("cameras answer no questions".into())),
         // Never sent: its manifest doesn't say `tidies_up`.
         Incoming::Removing(removing) => removing.reply(Ok(())),
+        // Never sent: its manifest doesn't say `webhook`.
+        Incoming::Webhook(hook) => hook.reply(Err("cameras take no webhooks".into())),
         Incoming::Call(call) => {
             let extra = reolink::Part::ALL.into_iter().find_map(|part| {
                 let id = call

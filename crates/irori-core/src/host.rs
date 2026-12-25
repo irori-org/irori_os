@@ -904,6 +904,7 @@ async fn supervise(
             engine: false,
             answers: contribution.answers.clone(),
             tidies_up: contribution.tidies_up,
+            webhook: contribution.webhook,
             exposes: false,
         },
     );
@@ -1489,6 +1490,7 @@ async fn supervise_package(
                 engine: false,
                 answers: Vec::new(),
                 tidies_up: false,
+                webhook: false,
                 exposes: false,
             },
         );
@@ -1572,6 +1574,7 @@ async fn supervise_package(
                 .map(|contribution| contribution.answers.clone())
                 .unwrap_or_default(),
             tidies_up: contribution.is_some_and(|contribution| contribution.tidies_up),
+            webhook: contribution.is_some_and(|contribution| contribution.webhook),
             exposes: manifest.permissions.expose,
         },
     );
@@ -2280,6 +2283,13 @@ async fn pass_talk(stream: u64, mut audio: mpsc::Receiver<Vec<u8>>, out: mpsc::S
 fn action_message(id: u64, incoming: &IncomingAction) -> ToExt {
     if incoming.removing() {
         return ToExt::Removing { id };
+    }
+    if let Some((token, body)) = incoming.webhook() {
+        return ToExt::Webhook {
+            id,
+            token: token.to_owned(),
+            body: body.to_owned(),
+        };
     }
     if let Some((from, method, params)) = incoming.asking() {
         return ToExt::AppRequest {

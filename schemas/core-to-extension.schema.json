@@ -194,6 +194,33 @@
       ]
     },
     {
+      "description": "A vendor's cloud sent a message to the extension's webhook address. Only sent to a\nprotocol whose manifest says `webhook`, which checks `token` before it believes `body`\n(`docs/specs/protocols.md` §5.8). Answered with `action_result`; an error answers the\nsender as if there was nothing at the address.",
+      "type": "object",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "token": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "webhook"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "token",
+        "body"
+      ]
+    },
+    {
       "description": "A page wants a picture from one of its cameras. Answered with `picture_result`.",
       "type": "object",
       "properties": {

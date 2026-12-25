@@ -137,6 +137,7 @@ core's process.
 | Send live video | receives a camera entity's `unique_id`, a quality and the codecs the page plays; sends an init segment, then video, until told to stop | Only for its own `camera` entities that say `live`. §5.3 |
 | Answer another extension | receives a question (a method and its parameters) from an extension its manifest names in `answers`; replies with JSON or why not | Only with `answers` in its manifest. §5.5 |
 | Tidy up before removal | is told it's about to be removed; undoes what it changed outside Irori, replies with a result | Only with `tidies_up` in its manifest. An error keeps it installed unless the owner uninstalls it anyway. §5.6 |
+| Take webhook messages | receives a token and a body someone sent to its webhook address; replies whether it takes it | Only with `webhook` in its manifest. The extension checks the token. §5.8 |
 | Lend history | receives an entity's `unique_id`, a stretch of time and whether hours are wanted; replies with the changes or hourly summaries the bridged system kept | Only with `history` in its manifest. §5.7 |
 | Store small data | key (1–128 characters) → JSON value, up to 64 KB each; load, store, forget | Private to the protocol, kept across restarts of it and of Irori, in the data directory's database. E.g. pairing keys, a cloud token refresh, the value a helper was left at. Not for settings (a person's decisions go in the config directory) and not for history |
 | Log | leveled, structured log lines | Tagged with the protocol id |
@@ -436,6 +437,29 @@ on the other.
 through the proxy, not just its adverts. They will be more methods on the same path,
 `bluetooth.connect`, `bluetooth.write`, `bluetooth.read`, `bluetooth.notifications`, `bluetooth.disconnect`, with
 ESPHome holding the connection and the proxy's slots (3 by default). They aren't built yet.
+
+### 5.8 Webhooks
+
+Some vendors' clouds send a message when something changes, to an address the customer gives them
+(SwitchBot, issue #140). A protocol that declares `webhook = true` receives them at
+`POST /api/webhooks/<extension id>/<token>`.
+
+- **The token is the only lock.** A vendor's cloud can't sign in to Irori, so this address asks for
+  no session, no API token and no `x-irori-ui` header. The protocol makes a random secret of at
+  least 32 characters (`A-Z a-z 0-9 - _`, at most 128), keeps it in its storage, puts it in the
+  address it gives the vendor, and compares it in constant time before it reads the body.
+- **The sender learns nothing.** A wrong token, a protocol that takes no webhooks and an extension
+  that doesn't exist all answer `404`. A message that was taken answers `204`.
+- **The address is never logged**, because it holds the secret, and leaves no row in the activity log.
+- **From the internet**, the rules for every visitor apply first: nothing is answered while no owner
+  has a password, and only over https.
+- **Limits.** The body is text of at most 64 KB. The core passes on 8 messages at a time and answers
+  `503` to the rest. It doesn't wait for a protocol that is busy, and waits 5 seconds for an answer.
+- **On the wire** it is `webhook { id, token, body }`, answered with `action_result { id, error? }`.
+  In the SDK it is `Incoming::Webhook`, from `ProtocolContext::next`.
+- **Registering the address is the protocol's work**, and so is deleting it: a protocol that
+  registered one also declares `tidies_up` (§5.6). It never replaces an address that isn't its own
+  without the owner's decision.
 
 **What it can't do:** see or change other protocols' devices and entities (without the `api`
 permissions, [extensions.md](extensions.md) §7), touch rules, write history, or set timestamps and
@@ -965,7 +989,8 @@ answered with the same `id`. Sample conversations are in
 | core → | `action_call` | `id`, `action_id`, `stop`?, `way`?, `fields`? | Someone pressed one of its actions. |
 | core → | `unpair_device` | `id`, `unique_id`, `force`? | Take a device off the network. Only to a protocol whose manifest says `unpairs`. |
 | core → | `removing` | `id` | It's about to be removed: undo what only it can undo outside Irori. Only to a protocol whose manifest says `tidies_up` (§5.6). |
-| → core | `action_result` | `id`, `error`? | The answer to `action_call`, `unpair_device` and `removing`. |
+| core → | `webhook` | `id`, `token`, `body` | Someone sent this to its webhook address. Not to be believed before `token` is checked. Only to a protocol whose manifest says `webhook` (§5.8). |
+| → core | `action_result` | `id`, `error`? | The answer to `action_call`, `unpair_device`, `removing` and `webhook`. |
 | core → | `camera_picture` | `id`, `unique_id` | A page wants a picture from this camera. |
 | → core | `picture_result` | `id`, `picture`?: `{content_type, data}` (base64), `error`? | The picture, or why there's none. |
 | core → | `past_history` | `id`, `unique_id`, `since`, `until`, `hourly`? | An entity's history from before Irori recorded it (§5.7). Only to a protocol whose manifest says `history`. |

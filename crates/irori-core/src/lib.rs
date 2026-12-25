@@ -92,6 +92,9 @@ pub const ASK_TIMEOUT: Duration = Duration::from_secs(20);
 /// §5.6): it may have to reach the system it bridges, once per thing it undoes.
 pub const TIDY_UP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long an extension has to say whether it takes a webhook message.
+const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// How long an extension's page waits for its engine to answer. Longer than a service call: a
 /// backtest replays a day of history (`docs/specs/automations.md` §B3).
 pub const APP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -243,6 +246,10 @@ pub struct ExtensionInfo {
     /// served: it's the core's to act on.
     #[serde(skip)]
     pub tidies_up: bool,
+    /// Whether messages from outside may be passed to it (the manifest's `webhook`). Not served:
+    /// it's the core's to act on.
+    #[serde(skip)]
+    pub webhook: bool,
     /// Whether it makes Irori reachable from the internet (the manifest's `expose`). Not sent:
     /// what the page needs to know about it is in the extension's status.
     #[serde(skip)]
@@ -1689,6 +1696,30 @@ impl Core {
                 ),
                 CallActionError::Failed(why) => why,
             })
+    }
+
+    /// Passes a webhook message to an extension whose manifest says `webhook`
+    /// (`docs/specs/protocols.md` §5.8), and says whether it took it: at most
+    /// [`WEBHOOK_TIMEOUT`]. The extension checks the token. One that is busy isn't waited for, so
+    /// a crowd outside can't hold up what the home itself asks of it.
+    pub async fn webhook(&self, extension: &ExtensionId, token: String, body: String) -> bool {
+        let takes = read(&self.0.extensions)
+            .get(extension)
+            .and_then(|overview| overview.info.as_ref())
+            .is_some_and(|info| info.webhook);
+        let Some(sender) = read(&self.0.action_links)
+            .get(extension)
+            .filter(|_| takes)
+            .cloned()
+        else {
+            return false;
+        };
+        let (incoming, result) = irori_protocol::host::incoming_webhook(token, body);
+        sender.try_send(incoming).is_ok()
+            && matches!(
+                tokio::time::timeout(WEBHOOK_TIMEOUT, result).await,
+                Ok(Ok(Ok(())))
+            )
     }
 
     /// Whether removing this device has to unpair it: its protocol's manifest says `unpairs`.

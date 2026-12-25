@@ -173,7 +173,14 @@ goes through it, in one place each:
 What the model is told is not a way round anything: it reads only the lists above, and the leak
 test asks it, as a person with a room, for a device in the cellar by every route it has.
 
-### 2.5 Nothing is let through by being forgotten
+### 2.5 Addresses that ask nobody to sign in
+
+The page and its files, `/api/health`, signing in, and setting the home up. One more changes
+something: `POST /api/webhooks/<extension>/<token>`, for a vendor's cloud, which cannot sign in. The
+token in it is a secret the extension made and checks, and the address reaches nothing but that
+extension ([protocols.md](protocols.md) §5.8).
+
+### 2.6 Nothing is let through by being forgotten
 
 Every address under `/api/` is listed, with what a person who has only some rooms gets from it, in
 a table in the server's tests. The test reads the router's source for its addresses, so one added

@@ -350,6 +350,11 @@ pub struct ProtocolContribution {
     /// answers keeps it installed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tidies_up: bool,
+    /// Whether a vendor's cloud may send it messages (`docs/specs/protocols.md` §5.8). With this
+    /// set, a `POST` to `/api/webhooks/{id}/{token}` reaches it, from anyone who can reach
+    /// Irori: it has to check the token itself, and refuse one it did not make.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub webhook: bool,
 }
 
 impl ProtocolContribution {

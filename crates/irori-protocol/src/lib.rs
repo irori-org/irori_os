@@ -399,7 +399,24 @@ pub struct IncomingAction {
     /// Set when the core is about to remove this extension and its manifest says it tidies up
     /// first (`tidies_up`). [`ProtocolContext::next`] hands those out as [`Incoming::Removing`].
     removing: bool,
+    /// Set when a vendor's cloud sent this extension a message (`webhook`).
+    /// [`ProtocolContext::next`] hands those out as [`Incoming::Webhook`].
+    webhook: Option<Box<Hook>>,
     reply: ActionReply,
+}
+
+/// What came in on an extension's webhook address: the address's last part, and the body.
+#[derive(Clone)]
+struct Hook {
+    token: String,
+    body: String,
+}
+
+impl fmt::Debug for Hook {
+    /// The token is a secret, and the body may be anything.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Hook(…)")
+    }
 }
 
 /// What another extension asked: a method and its parameters, and who asked.
@@ -506,6 +523,13 @@ impl IncomingAction {
         self.removing
     }
 
+    /// The webhook message's token and body, if that's what this is. For the host.
+    pub fn webhook(&self) -> Option<(&str, &str)> {
+        self.webhook
+            .as_ref()
+            .map(|hook| (hook.token.as_str(), hook.body.as_str()))
+    }
+
     /// The device to unpair and whether to force it, if that's what this is. For the host,
     /// which sends the two differently.
     pub fn unpairing(&self) -> Option<(&UniqueId, bool)> {
@@ -549,6 +573,16 @@ impl IncomingAction {
         let reply = match (self.removing, self.reply) {
             (true, ActionReply::Done(reply)) => {
                 return Incoming::Removing(IncomingRemoving { reply });
+            }
+            (_, reply) => reply,
+        };
+        let reply = match (self.webhook, reply) {
+            (Some(hook), ActionReply::Done(reply)) => {
+                return Incoming::Webhook(IncomingWebhook {
+                    token: hook.token,
+                    body: hook.body,
+                    reply,
+                });
             }
             (_, reply) => reply,
         };
@@ -598,6 +632,7 @@ impl IncomingAction {
                 history: None,
                 ask: None,
                 removing: false,
+                webhook: None,
                 reply,
             }),
         }
@@ -614,6 +649,33 @@ pub struct IncomingRemoving {
 }
 
 impl IncomingRemoving {
+    pub fn reply(self, result: Result<(), String>) {
+        let _ = self.reply.send(result);
+    }
+}
+
+/// A message a vendor's cloud sent to this extension's webhook address
+/// (`docs/specs/protocols.md` §5.8): only sent to a protocol whose manifest says `webhook`.
+///
+/// Anyone who can reach Irori can send one, so nothing in it is to be believed until `token` has
+/// been compared, in constant time, with the secret this extension put in the address it gave
+/// the vendor. Reply exactly once, at once: an error, or dropping it, answers the sender as if
+/// there was nothing at the address, and neither the error nor the token is logged.
+pub struct IncomingWebhook {
+    /// The last part of the address.
+    pub token: String,
+    /// The body as text, as it came.
+    pub body: String,
+    reply: oneshot::Sender<Result<(), String>>,
+}
+
+impl fmt::Debug for IncomingWebhook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IncomingWebhook").finish_non_exhaustive()
+    }
+}
+
+impl IncomingWebhook {
     pub fn reply(self, result: Result<(), String>) {
         let _ = self.reply.send(result);
     }
@@ -687,6 +749,7 @@ pub enum Incoming {
     History(IncomingHistory),
     Ask(IncomingAsk),
     Removing(IncomingRemoving),
+    Webhook(IncomingWebhook),
 }
 
 /// The protocol's handle to the core. Offers exactly the operations of the contract.
@@ -962,6 +1025,9 @@ impl ProtocolContext {
                         }
                         // Nothing outside Irori to undo.
                         Incoming::Removing(removing) => removing.reply(Ok(())),
+                        Incoming::Webhook(hook) => {
+                            hook.reply(Err("this protocol takes no webhooks".into()));
+                        }
                         Incoming::Call(_) => {}
                     }
                 }
@@ -1408,6 +1474,7 @@ pub mod host {
             history: None,
             ask: None,
             removing: false,
+            webhook: None,
             reply: ActionReply::Done(reply),
         };
         (incoming, result)
@@ -1441,6 +1508,17 @@ pub mod host {
         (incoming, result)
     }
 
+    /// Builds a webhook message, as it travels: on the actions channel.
+    /// [`ProtocolContext::next`] hands it out as [`Incoming::Webhook`].
+    pub fn incoming_webhook(
+        token: String,
+        body: String,
+    ) -> (IncomingAction, oneshot::Receiver<Result<(), String>>) {
+        let (mut incoming, result) = incoming_action(String::new());
+        incoming.webhook = Some(Box::new(Hook { token, body }));
+        (incoming, result)
+    }
+
     /// Builds an unpair for the protocol, as it travels: on the actions channel.
     /// [`ProtocolContext::next`] hands it out as [`Incoming::Unpair`].
     pub fn incoming_unpair(
@@ -1470,6 +1548,7 @@ pub mod host {
             history: None,
             ask: None,
             removing: false,
+            webhook: None,
             reply: ActionReply::Picture(reply),
         };
         (incoming, result)
@@ -1496,6 +1575,7 @@ pub mod host {
             history: Some(Box::new(ask)),
             ask: None,
             removing: false,
+            webhook: None,
             reply: ActionReply::History(reply),
         };
         (incoming, result)
@@ -1529,6 +1609,7 @@ pub mod host {
             history: None,
             ask: None,
             removing: false,
+            webhook: None,
             reply: ActionReply::Done(reply),
         };
         (incoming, chunks)
@@ -1564,6 +1645,7 @@ pub mod host {
             history: None,
             ask: None,
             removing: false,
+            webhook: None,
             reply: ActionReply::Done(reply),
         };
         (incoming, audio_tx, words)
@@ -1597,6 +1679,7 @@ pub mod host {
                 params,
             }),
             removing: false,
+            webhook: None,
             reply: ActionReply::Answer(reply),
         };
         (incoming, result)

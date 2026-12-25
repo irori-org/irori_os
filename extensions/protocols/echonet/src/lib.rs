@@ -383,6 +383,8 @@ fn refuse(incoming: Incoming) {
         }
         // Never sent: its manifest doesn't say `tidies_up`.
         Incoming::Removing(removing) => removing.reply(Ok(())),
+        // Never sent: its manifest doesn't say `webhook`.
+        Incoming::Webhook(hook) => hook.reply(Err("ECHONET Lite takes no webhooks".into())),
     }
 }
 
