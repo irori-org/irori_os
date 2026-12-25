@@ -2878,6 +2878,9 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
                     official: true,
                     full_access: item.full_access,
                     network: item.network,
+                    webhook: overview
+                        .and_then(|o| o.info.as_ref())
+                        .is_some_and(|info| info.webhook),
                     installed: overview.is_some(),
                     busy,
                     installed_version: overview
@@ -2939,6 +2942,10 @@ struct CatalogEntry {
     /// The internet hosts it connects to. Empty for one that stays on the local network.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     network: Vec<String>,
+    /// The installed one takes messages from outside with nobody signed in
+    /// (`/api/webhooks/<id>/…`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    webhook: bool,
     installed: bool,
     /// `installing`, `updating` or `uninstalling` while that is underway, whoever asked for it.
     #[serde(skip_serializing_if = "Option::is_none")]

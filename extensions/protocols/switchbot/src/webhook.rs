@@ -106,6 +106,9 @@ impl Webhook {
             saved: saved.unwrap_or_default(),
             standing: Standing::Off,
         };
+        if hook.forget_secret() {
+            hook.save(ctx).await;
+        }
         match &hook.wanted {
             Wanted::Off => {}
             Wanted::Bad(why) => hook.standing = Standing::Not(format!("{why}.")),
@@ -183,10 +186,19 @@ impl Webhook {
             Standing::Off if matches!(self.wanted, Wanted::Bad(_)) => self.standing.clone(),
             standing => standing,
         };
-        if self.saved.registered != settled.registered {
-            self.saved.registered = settled.registered;
+        let changed = self.saved.registered != settled.registered;
+        self.saved.registered = settled.registered;
+        if self.forget_secret() || changed {
             self.save(ctx).await;
         }
+    }
+
+    /// Forgets the secret once the webhook is off and SwitchBot has no address with it, so turning
+    /// the webhook on again makes a new one. Answers whether there was one.
+    fn forget_secret(&mut self) -> bool {
+        !matches!(self.wanted, Wanted::At(_))
+            && self.saved.registered.is_none()
+            && self.saved.secret.take().is_some()
     }
 
     /// Whether a message came to the address Irori made. Every byte is compared, so how long it

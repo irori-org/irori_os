@@ -26,8 +26,6 @@ const FOLLOW_FOR: Duration = Duration::from_secs(12);
 pub struct Turns {
     now: Arc<tokio::sync::Mutex<()>>,
     waiting: AtomicUsize,
-    /// How many of those waiting can go over Bluetooth.
-    nearby: AtomicUsize,
 }
 
 impl Turns {
@@ -43,11 +41,9 @@ impl Turns {
         })
     }
 
-    /// Waits until a command that can go over Bluetooth is waiting for its turn.
-    pub async fn wanted_nearby(&self) {
-        while self.nearby.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+    /// Whether another command is waiting for its turn.
+    pub fn wanted(&self) -> bool {
+        self.waiting.load(Ordering::SeqCst) > 0
     }
 }
 
@@ -86,6 +82,13 @@ impl Nearby {
             connector,
             keys,
             turns: Mutex::default(),
+        }
+    }
+
+    /// Waits until every Bluetooth connection is closed.
+    pub async fn closed(&self) {
+        if let Some(connector) = &self.connector {
+            connector.closed().await;
         }
     }
 
@@ -190,10 +193,7 @@ impl Direct {
             } else {
                 timing.connect_only
             };
-        self.turns.nearby.fetch_add(1, Ordering::SeqCst);
-        let turn = self.turns.take(send_by).await;
-        self.turns.nearby.fetch_sub(1, Ordering::SeqCst);
-        let turn = match turn {
+        let turn = match self.turns.take(send_by).await {
             Ok(turn) => turn,
             Err(error) => return Outcome::Failed(error),
         };
@@ -230,7 +230,7 @@ pub struct Follow {
 
 impl Follow {
     /// Asks the lock where its bolt is until it's where it was sent, it jams, the time is up, or
-    /// another command is waiting.
+    /// another command is waiting. Ends at once when the extension does (`done` is closed).
     pub(crate) async fn watch(
         mut self,
         id: &str,
@@ -244,7 +244,11 @@ impl Follow {
         let until = Instant::now() + FOLLOW_FOR;
         while Instant::now() < until {
             // Asked at once, then after each wait: a command that waits gets its turn in between.
-            let Ok(Ok(reading)) = tokio::time::timeout(timing.answer, session.read()).await else {
+            let read = tokio::select! {
+                read = tokio::time::timeout(timing.answer, session.read()) => read,
+                () = done.closed() => return,
+            };
+            let Ok(Ok(reading)) = read else {
                 return;
             };
             let bolt = reading.bolt;
@@ -258,8 +262,11 @@ impl Follow {
             if bolt == Some(self.target) || bolt == Some(Bolt::Jammed) {
                 return;
             }
-            tokio::time::sleep(timing.follow).await;
-            if self.turns.waiting.load(Ordering::SeqCst) > 0 {
+            tokio::select! {
+                () = tokio::time::sleep(timing.follow) => {}
+                () = done.closed() => return,
+            }
+            if self.turns.wanted() {
                 return;
             }
         }

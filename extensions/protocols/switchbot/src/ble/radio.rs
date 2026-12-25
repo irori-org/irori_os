@@ -87,6 +87,10 @@ impl Connector for HostRadio {
             Ok(Box::new(link) as Box<dyn Link>)
         })
     }
+
+    fn closed(&self) -> Boxed<'static, ()> {
+        Box::pin(self.places.empty())
+    }
 }
 
 struct HostLink {

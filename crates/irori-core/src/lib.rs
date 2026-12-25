@@ -246,9 +246,9 @@ pub struct ExtensionInfo {
     /// served: it's the core's to act on.
     #[serde(skip)]
     pub tidies_up: bool,
-    /// Whether messages from outside may be passed to it (the manifest's `webhook`). Not served:
-    /// it's the core's to act on.
-    #[serde(skip)]
+    /// Whether messages from outside may be passed to it, with nobody signed in (the manifest's
+    /// `webhook`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub webhook: bool,
     /// Whether it makes Irori reachable from the internet (the manifest's `expose`). Not sent:
     /// what the page needs to know about it is in the extension's status.

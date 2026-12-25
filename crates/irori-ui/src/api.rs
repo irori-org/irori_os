@@ -1162,6 +1162,9 @@ pub struct CatalogEntry {
     /// The internet hosts it connects to; empty when it stays on the local network.
     #[serde(default)]
     pub network: Vec<String>,
+    /// The installed one takes messages from outside with nobody signed in.
+    #[serde(default)]
+    pub webhook: bool,
     pub installed: bool,
     /// `installing`, `updating` or `uninstalling` while the server is doing that, whoever asked:
     /// another tab, this page before a reload, or Irori's own update entity.

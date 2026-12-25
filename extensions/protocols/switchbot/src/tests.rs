@@ -38,7 +38,6 @@ const FAST: Timing = Timing {
     connect_only: Duration::from_millis(300),
     answer: Duration::from_millis(300),
     follow: Duration::from_millis(20),
-    yields: Duration::from_millis(100),
     stays: Duration::from_secs(3600),
     redraw: Duration::from_millis(50),
     now: noon,
@@ -164,11 +163,7 @@ async fn world_reaching(
         }
     });
     let cloud = fake.map(|fake| {
-        Cloud::new(
-            irori_cloud::client("irori-switchbot-test").expect("a client"),
-            fake.base.clone(),
-            account(),
-        )
+        Cloud::new("irori-switchbot-test", fake.base.clone(), account()).expect("a client")
     });
     let settings = if cloud.is_some() {
         settings()
@@ -1320,7 +1315,20 @@ async fn a_lock_whose_adverts_the_cloud_contradicts_goes_by_the_cloud() {
         now: late,
         ..FAST
     };
-    let mut world = world_hearing(Some(&fake), BTreeMap::new(), timing, Some(heard)).await;
+    let nearby = FakeLock::default();
+    let mut world = world_reaching(
+        Some(&fake),
+        BTreeMap::new(),
+        timing,
+        Some(heard),
+        Some(nearby.clone()),
+        |settings| {
+            settings
+                .lock_keys
+                .insert(LOCK.into(), Ok(LOCK_KEY.parse().expect("a key")));
+        },
+    )
+    .await;
     let lock = format!("{LOCK}:main");
     world
         .state(&lock, |r| lock_status(r) == Some(LockStatus::Unlocked))
@@ -1355,6 +1363,71 @@ async fn a_lock_whose_adverts_the_cloud_contradicts_goes_by_the_cloud() {
             .any(|r| r.unique_id.as_str() == lock && lock_status(r) == Some(LockStatus::Locked)),
         "an advert the cloud contradicted is left out"
     );
+    // What sends such adverts gets no commands either.
+    world
+        .ask(&lock, Service::LockLock(LockCode::default()))
+        .await
+        .expect("SwitchBot took it");
+    assert_eq!(commands_to_the_cloud(&fake), 1);
+    assert_eq!(nearby.0.lock().expect("the lock").connects, 0);
+    world.shutdown().await;
+}
+
+/// SwitchBot is a moment behind a lock that was just turned: one answer that disagrees is no
+/// reason to stop believing the lock, or to stop commanding it over Bluetooth.
+#[tokio::test]
+async fn one_late_answer_does_not_make_a_lock_distrusted() {
+    let fake = home().await;
+    fake.with(|state| state.status_delay = Duration::from_millis(300));
+    let (radio, heard) = mpsc::channel(8);
+    let nearby = FakeLock::default();
+    let mut world = world_reaching(
+        Some(&fake),
+        BTreeMap::new(),
+        FAST,
+        Some(heard),
+        Some(nearby.clone()),
+        |settings| {
+            settings
+                .lock_keys
+                .insert(LOCK.into(), Ok(LOCK_KEY.parse().expect("a key")));
+        },
+    )
+    .await;
+    // The answer on its way says it's unlocked. The lock itself says it's locked.
+    world
+        .until("the question", |_| {
+            (reads_of(&fake, LOCK) > 0).then_some(())
+        })
+        .await;
+    radio
+        .send(crate::ble::Radio::Advert(locked_advert()))
+        .await
+        .expect("listening");
+    fake.with(|state| {
+        state.status.insert(
+            LOCK.into(),
+            Answer::ok(json!({ "lockState": "locked", "doorState": "closed", "battery": 80 })),
+        );
+    });
+    let lock = format!("{LOCK}:main");
+    world
+        .state(&lock, |r| lock_status(r) == Some(LockStatus::Locked))
+        .await;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(
+            world.reports.drain().iter().all(
+                |r| r.unique_id.as_str() != lock || lock_status(r) == Some(LockStatus::Locked)
+            )
+        );
+    }
+    world
+        .ask(&lock, Service::LockLock(LockCode::default()))
+        .await
+        .expect("the lock took it");
+    assert_eq!(nearby.0.lock().expect("the lock").commands.len(), 1);
+    assert_eq!(commands_to_the_cloud(&fake), 0);
     world.shutdown().await;
 }
 
@@ -1421,10 +1494,18 @@ async fn near_the_lock_at(
         },
     )
     .await;
-    if fake.is_some() {
+    if let Some(fake) = fake {
         world
             .state(&format!("{LOCK}:main"), |r| lock_status(r).is_some())
             .await;
+        // From here the cloud says nothing of the bolt, so no answer already on its way
+        // contradicts the advert.
+        fake.with(|state| {
+            state
+                .status
+                .insert(LOCK.into(), Answer::ok(json!({ "battery": 80 })));
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     radio
         .send(crate::ble::Radio::Advert(locked_advert()))
@@ -1505,6 +1586,7 @@ async fn a_lock_bluetooth_did_not_reach_is_commanded_through_the_cloud_once() {
         (Trouble::Unreachable, true),
         (Trouble::Silent, true),
         (Trouble::Refuses(3), true),
+        (Trouble::Refuses(5), true),
         (Trouble::None, false),
     ] {
         let fake = home().await;
@@ -1548,26 +1630,120 @@ async fn a_command_through_the_cloud_waits_for_the_one_over_bluetooth() {
     world.shutdown().await;
 }
 
-/// SwitchBot doesn't answer a command only it can carry out: a lock nearby is still commanded.
+/// SwitchBot has a command and takes its time to answer. A later one doesn't overtake it over
+/// Bluetooth: "open" could then be carried out after "lock".
 #[tokio::test]
-async fn a_cloud_that_does_not_answer_keeps_no_lock_waiting() {
+async fn a_command_does_not_overtake_one_switchbot_may_have() {
     let fake = home().await;
-    // Longer than the lock's command waits for its turn, so the turn is free before the recheck.
-    let timing = Timing {
-        recheck: Duration::from_secs(1),
-        ..FAST
-    };
-    let (world, lock, _radio) = near_the_lock_at(Some(&fake), Trouble::None, true, timing).await;
-    fake.with(|state| state.command_delay = Duration::from_secs(4));
+    let (world, lock, _radio) = near_the_lock(Some(&fake), Trouble::None, true).await;
+    fake.with(|state| state.command_delay = Duration::from_secs(1));
     let main = format!("{LOCK}:main");
     let (opened, locked) = tokio::join!(
         world.ask(&main, Service::LockOpen(LockCode::default())),
         world.ask(&main, Service::LockLock(LockCode::default())),
     );
-    let why = opened.expect_err("no answer");
-    assert!(why.message.contains("did not answer in time"), "{why:?}");
+    opened.expect("SwitchBot took it");
+    let why = locked.expect_err("the first one isn't done");
+    assert!(why.message.contains("an earlier command"), "{why:?}");
+    assert!(lock.0.lock().expect("the lock").commands.is_empty());
+    world.shutdown().await;
+}
+
+/// With no connection to SwitchBot nothing was sent, so a lock nearby isn't kept waiting.
+#[tokio::test]
+async fn a_cloud_that_cannot_be_connected_to_keeps_no_lock_waiting() {
+    let mut fake = home().await;
+    let before = world(Some(&fake), BTreeMap::new(), FAST).await;
+    before
+        .until("the devices", |log| (log.devices.len() >= 4).then_some(()))
+        .await;
+    let log = Arc::clone(&before.log);
+    before.shutdown().await;
+    let stored = log.lock().expect("log").stored.clone();
+    // It takes connections and never says a word, so the encryption is never set up.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    fake.base = format!("https://{}", silent.local_addr().expect("bound"));
+
+    let lock = FakeLock::default();
+    let (radio, heard) = mpsc::channel(8);
+    let timing = Timing {
+        connect: Duration::from_millis(4_500),
+        ..FAST
+    };
+    let mut world = world_reaching(
+        Some(&fake),
+        stored,
+        timing,
+        Some(heard),
+        Some(lock.clone()),
+        |settings| {
+            settings
+                .lock_keys
+                .insert(LOCK.into(), Ok(LOCK_KEY.parse().expect("a key")));
+        },
+    )
+    .await;
+    radio
+        .send(crate::ble::Radio::Advert(locked_advert()))
+        .await
+        .expect("listening");
+    let main = format!("{LOCK}:main");
+    world
+        .state(&main, |r| lock_status(r) == Some(LockStatus::Locked))
+        .await;
+    let (opened, locked) = tokio::join!(
+        world.ask(&main, Service::LockOpen(LockCode::default())),
+        world.ask(&main, Service::LockLock(LockCode::default())),
+    );
+    let why = opened.expect_err("no connection");
+    assert!(why.message.contains("no connection"), "{why:?}");
     locked.expect("the lock took it");
     assert_eq!(lock.0.lock().expect("the lock").commands.len(), 1);
+    world.shutdown().await;
+}
+
+/// The extension stops while it follows a bolt: it lets go of the lock first.
+#[tokio::test]
+async fn a_lock_is_let_go_of_when_the_extension_stops() {
+    let timing = Timing {
+        follow: Duration::from_secs(10),
+        ..FAST
+    };
+    let (mut world, lock, _radio) = near_the_lock_at(None, Trouble::None, true, timing).await;
+    let main = format!("{LOCK}:main");
+    world
+        .ask(&main, Service::LockUnlock(LockCode::default()))
+        .await
+        .expect("the lock took it");
+    world
+        .state(&main, |r| lock_status(r) == Some(LockStatus::Unlocking))
+        .await;
+    assert!(lock.0.lock().expect("the lock").connected);
+    world.shutdown().await;
+    assert!(!lock.0.lock().expect("the lock").connected);
+}
+
+/// The lock's own answers can't be authenticated, so they don't put off checking it in the cloud.
+#[tokio::test]
+async fn commands_over_bluetooth_do_not_put_off_the_check_in_the_cloud() {
+    let fake = home().await;
+    let timing = Timing {
+        confirm: Duration::from_millis(500),
+        now: just_before_midnight,
+        ..FAST
+    };
+    let (world, _lock, _radio) = near_the_lock_at(Some(&fake), Trouble::None, true, timing).await;
+    let main = format!("{LOCK}:main");
+    let before = reads_of(&fake, LOCK);
+    for _ in 0..8 {
+        let _ = world
+            .ask(&main, Service::LockLock(LockCode::default()))
+            .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(reads_of(&fake, LOCK) > before);
     world.shutdown().await;
 }
 
@@ -2028,7 +2204,14 @@ async fn the_webhook_is_taken_back_when_it_is_turned_off_or_removed() {
     })
     .await;
     assert!(off.send_event(&secret, door_event(true, 1)).await.is_err());
+    let log = Arc::clone(&off.log);
     off.shutdown().await;
+
+    // Turned on again, it has another secret.
+    let stored = log.lock().expect("log").stored.clone();
+    let again = opened(&fake, stored, FAST).await;
+    assert_ne!(registered(&again, &fake).await, secret);
+    again.shutdown().await;
 }
 
 /// The home has an account, but the internet is unplugged: what is known from before is enough to
@@ -2174,6 +2357,108 @@ async fn a_late_event_does_not_undo_what_bluetooth_heard() {
         .await
         .expect("taken");
     world.state(&contact, |r| on(r) == Some(true)).await;
+    world.shutdown().await;
+}
+
+/// An event arrives while SwitchBot answers a question asked before it: the older answer doesn't
+/// undo it, and SwitchBot is asked again.
+#[tokio::test]
+async fn an_answer_from_before_an_event_does_not_undo_it() {
+    let fake = home_with_a_contact_sensor().await;
+    fake.with(|state| state.status_delay = Duration::from_millis(500));
+    let mut world = opened(&fake, BTreeMap::new(), FAST).await;
+    let secret = registered(&world, &fake).await;
+    world
+        .until("the question", |_| {
+            (reads_of(&fake, DOOR) == 1).then_some(())
+        })
+        .await;
+    world
+        .send_event(&secret, door_event(true, 1_000))
+        .await
+        .expect("taken");
+    fake.with(|state| {
+        state
+            .status
+            .insert(DOOR.into(), Answer::ok(json!({ "openState": "open" })));
+    });
+    let contact = format!("{DOOR}:contact");
+    let on = |r: &StateReport| match &r.state {
+        Some(State::BinarySensor(s)) => Some(s.on),
+        _ => None,
+    };
+    world.state(&contact, |r| on(r) == Some(true)).await;
+    world
+        .until("the second question", |_| {
+            (reads_of(&fake, DOOR) == 2).then_some(())
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        world
+            .reports
+            .drain()
+            .iter()
+            .all(|r| r.unique_id.as_str() != contact || on(r) == Some(true))
+    );
+    world.shutdown().await;
+}
+
+/// Such an answer says nothing of the adverts either: ones the cloud contradicted stay left out.
+#[tokio::test]
+async fn an_answer_from_before_an_event_does_not_clear_a_lock() {
+    let fake = home().await;
+    let (radio, heard) = mpsc::channel(8);
+    let timing = Timing {
+        confirm: Duration::from_millis(300),
+        now: just_before_midnight,
+        ..FAST
+    };
+    let mut world = world_reaching(
+        Some(&fake),
+        BTreeMap::new(),
+        timing,
+        Some(heard),
+        None,
+        |settings| settings.webhook_address = Some("https://home.example.com".into()),
+    )
+    .await;
+    let secret = registered(&world, &fake).await;
+    let lock = format!("{LOCK}:main");
+    for (advert, bolt) in [
+        (false, LockStatus::Unlocked),
+        (true, LockStatus::Locked),
+        (false, LockStatus::Unlocked),
+    ] {
+        if advert {
+            radio
+                .send(crate::ble::Radio::Advert(locked_advert()))
+                .await
+                .expect("listening");
+        }
+        world.state(&lock, |r| lock_status(r) == Some(bolt)).await;
+    }
+
+    fake.with(|state| state.status_delay = Duration::from_millis(500));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let event = json!({ "eventType": "changeReport", "eventVersion": "1", "context": {
+        "deviceType": "WoLockPro", "deviceMac": LOCK, "lockState": "UNLOCKED", "timeOfSample": 1_000
+    } });
+    world.send_event(&secret, event).await.expect("taken");
+    world.reports.drain();
+    for _ in 0..50 {
+        radio
+            .send(crate::ble::Radio::Advert(locked_advert()))
+            .await
+            .expect("listening");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // Only the latest report is kept, so each is looked at as it comes.
+        assert!(
+            world.reports.drain().iter().all(
+                |r| r.unique_id.as_str() != lock || lock_status(r) != Some(LockStatus::Locked)
+            )
+        );
+    }
     world.shutdown().await;
 }
 

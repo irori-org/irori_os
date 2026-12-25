@@ -15,6 +15,10 @@ use crate::sign;
 /// Where SwitchBot's API lives.
 pub const API: &str = "https://api.switch-bot.com";
 
+/// How long a command waits for a connection to SwitchBot. Until there is one nothing was sent,
+/// so it can make way for another command, or be tried again.
+pub const COMMAND_CONNECTS_WITHIN: Duration = Duration::from_secs(3);
+
 /// A hub's id when a device has none: it is a hub, or it's on Wi-Fi itself.
 const NO_HUB: &str = "000000000000";
 
@@ -94,6 +98,8 @@ pub struct DeviceList {
 #[derive(Debug, Clone)]
 pub struct Cloud {
     http: reqwest::Client,
+    /// For commands: it gives up on a connection sooner.
+    commands: reqwest::Client,
     base: String,
     account: Account,
 }
@@ -109,12 +115,18 @@ struct Envelope {
 }
 
 impl Cloud {
-    pub fn new(http: reqwest::Client, base: impl Into<String>, account: Account) -> Self {
-        Self {
-            http,
+    /// `product` names the extension in the user agent.
+    pub fn new(
+        product: &str,
+        base: impl Into<String>,
+        account: Account,
+    ) -> Result<Self, reqwest::Error> {
+        Ok(Self {
+            http: irori_cloud::client(product)?,
+            commands: irori_cloud::client_connecting_within(product, COMMAND_CONNECTS_WITHIN)?,
             base: base.into(),
             account,
-        }
+        })
     }
 
     pub async fn devices(&self) -> Result<DeviceList, CloudError> {
@@ -171,19 +183,32 @@ impl Cloud {
         }
     }
 
-    pub async fn command(&self, id: &str, command: &Command) -> Result<(), CloudError> {
+    /// Sends a command, once. While there is no connection to SwitchBot nothing is sent, so a
+    /// connection that doesn't come is tried again for as long as `patient` says so.
+    pub async fn command(
+        &self,
+        id: &str,
+        command: &Command,
+        patient: impl Fn() -> bool,
+    ) -> Result<(), CloudError> {
         let body = json!({
             "commandType": if command.custom { "customize" } else { "command" },
             "command": command.command,
             "parameter": command.parameter,
         });
-        self.call(
-            reqwest::Method::POST,
-            &format!("/v1.1/devices/{id}/commands"),
-            Some(body),
-        )
-        .await
-        .map(drop)
+        let path = format!("/v1.1/devices/{id}/commands");
+        loop {
+            let request = self.request(
+                &self.commands,
+                reqwest::Method::POST,
+                &path,
+                Some(body.clone()),
+            )?;
+            match request.send().await {
+                Err(error) if error.is_connect() && error.is_timeout() && patient() => {}
+                sent => return Self::answer(sent).await.map(drop),
+            }
+        }
     }
 
     /// The addresses the account sends its events to.
@@ -229,6 +254,18 @@ impl Cloud {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, CloudError> {
+        let request = self.request(&self.http, method, path, body)?;
+        Self::answer(request.send().await).await
+    }
+
+    /// A signed request, ready to send.
+    fn request(
+        &self,
+        http: &reqwest::Client,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<reqwest::RequestBuilder, CloudError> {
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_millis());
@@ -237,8 +274,7 @@ impl Cloud {
         let mut token = HeaderValue::from_str(self.account.token.expose())
             .map_err(|_| CloudError::Unauthorized)?;
         token.set_sensitive(true);
-        let mut request = self
-            .http
+        let mut request = http
             .request(method, format!("{}{path}", self.base))
             .header("Authorization", token)
             .header("t", signed.t)
@@ -248,8 +284,15 @@ impl Cloud {
         if let Some(body) = body {
             request = request.body(body.to_string());
         }
-        let response = request.send().await.map_err(|error| {
-            CloudError::Unreachable(if error.is_timeout() {
+        Ok(request)
+    }
+
+    /// What SwitchBot answered.
+    async fn answer(sent: Result<reqwest::Response, reqwest::Error>) -> Result<Value, CloudError> {
+        let response = sent.map_err(|error| {
+            CloudError::Unreachable(if error.is_connect() {
+                "no connection".into()
+            } else if error.is_timeout() {
                 "it did not answer in time".into()
             } else {
                 "no connection".into()

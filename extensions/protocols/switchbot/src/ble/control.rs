@@ -1,7 +1,7 @@
 //! Commands to SwitchBot devices over Bluetooth: the frames, and the locks' encryption.
 //!
 //! Ported from pySwitchbot (MIT), which is what Home Assistant uses. A frame starts with `0x57`,
-//! and the device answers each one with a status byte: 1 is done, 6 is done with the battery low.
+//! and the device answers each one with a status byte, 1 when it did it.
 //!
 //! A lock takes only encrypted frames. Its key and the key's one-byte id come from the SwitchBot
 //! account and stay the same until the lock is paired again. Each connection starts by asking the
@@ -23,9 +23,12 @@ use super::advert;
 use super::link::{Connector, Link};
 use crate::model::Reading;
 
-/// The status a device answers a frame with when it did it. A lock says 6 with a low battery,
-/// and a Bot says 5 when it was already there.
-const DONE: [u8; 3] = [1, 5, 6];
+/// The statuses a device answers a command with when it did it. They mean different things by
+/// device: 6 is done with a low battery for a lock, and 5 is already there for a Bot, but
+/// "not supported" for the others.
+const LOCK_DONE: &[u8] = &[1, 6];
+const BOT_DONE: &[u8] = &[1, 5];
+const CURTAIN_DONE: &[u8] = &[1];
 /// The first byte of a lock's message about itself, sent without being asked.
 const UNASKED: u8 = 0x0f;
 
@@ -173,18 +176,25 @@ pub enum Order {
     },
     /// Frames for a device that needs no key. Curtains take one of two forms, by their age: all
     /// are sent, and it worked when one was accepted.
-    Plain(Vec<Vec<u8>>),
+    Plain {
+        frames: Vec<Vec<u8>>,
+        /// The statuses that say it did it.
+        done: &'static [u8],
+    },
 }
 
 impl Order {
     /// A Bot's arm: `0x00` press, `0x01` on, `0x02` off.
     pub fn bot(arm: u8) -> Self {
-        Order::Plain(vec![vec![0x57, 0x01, arm]])
+        Order::Plain {
+            frames: vec![vec![0x57, 0x01, arm]],
+            done: BOT_DONE,
+        }
     }
 
     /// A curtain to `closed` percent, 0 being open.
     pub fn curtain(closed: u8) -> Self {
-        Order::Plain(vec![
+        Self::to_curtain(vec![
             vec![0x57, 0x0f, 0x45, 0x01, 0x01, 0x01, closed],
             // At its normal speed.
             vec![0x57, 0x0f, 0x45, 0x01, 0x05, 0xff, closed],
@@ -192,10 +202,17 @@ impl Order {
     }
 
     pub fn curtain_stop() -> Self {
-        Order::Plain(vec![
+        Self::to_curtain(vec![
             vec![0x57, 0x0f, 0x45, 0x01, 0x00, 0x01],
             vec![0x57, 0x0f, 0x45, 0x01, 0x00, 0xff],
         ])
+    }
+
+    fn to_curtain(frames: Vec<Vec<u8>>) -> Self {
+        Order::Plain {
+            frames,
+            done: CURTAIN_DONE,
+        }
     }
 }
 
@@ -252,10 +269,13 @@ pub async fn carry_out(
                 .await
                 .map_err(|_| Fault::Unknown)?
                 .map_err(|_| Fault::Unknown)?;
-            accepted(&answer)?;
+            accepted(&answer, LOCK_DONE)?;
             Ok(Some(session))
         }
-        Order::Plain(frames) => {
+        Order::Plain {
+            frames,
+            done: says_done,
+        } => {
             let mut link = link;
             let mut refused = None;
             let mut done = false;
@@ -263,7 +283,7 @@ pub async fn carry_out(
             for frame in frames {
                 let sent = exchange(link.as_mut(), frame);
                 match tokio::time::timeout_at(until, sent).await {
-                    Ok(Ok(answer)) => match accepted(&answer) {
+                    Ok(Ok(answer)) => match accepted(&answer, says_done) {
                         Ok(()) => done = true,
                         Err(why) => refused = Some(why),
                     },
@@ -280,9 +300,11 @@ pub async fn carry_out(
     }
 }
 
-fn accepted(answer: &[u8]) -> Result<(), Fault> {
+fn accepted(answer: &[u8], done: &[u8]) -> Result<(), Fault> {
     match answer.first() {
-        Some(status) if DONE.contains(status) => Ok(()),
+        Some(status) if done.contains(status) => Ok(()),
+        // Low battery, from a device that isn't known to go on after saying so.
+        Some(6) => Err(Fault::Unknown),
         Some(7 | 9) => Err(Fault::NotDone(
             "it is protected by a password in the SwitchBot app".into(),
         )),
@@ -340,7 +362,7 @@ impl Session {
     pub async fn read(&mut self) -> Result<Reading, String> {
         let answer = self.exchange(&self.model.ask()).await?;
         match answer.split_first() {
-            Some((status, info)) if DONE.contains(status) => self
+            Some((status, info)) if LOCK_DONE.contains(status) => self
                 .model
                 .read(info)
                 .ok_or_else(|| "the lock's answer was too short".to_owned()),

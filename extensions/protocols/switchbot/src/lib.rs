@@ -71,10 +71,11 @@ impl Protocol for SwitchBot {
     async fn run(settings: Settings, ctx: ProtocolContext) -> Result<(), ProtocolError> {
         let cloud = match settings.account() {
             Some(account) => {
-                let http =
-                    irori_cloud::client(concat!("irori-switchbot/", env!("CARGO_PKG_VERSION")))
-                        .map_err(|error| ProtocolError::new(format!("no HTTPS client: {error}")))?;
-                Some(Cloud::new(http, cloud::API, account))
+                let product = concat!("irori-switchbot/", env!("CARGO_PKG_VERSION"));
+                Some(
+                    Cloud::new(product, cloud::API, account)
+                        .map_err(|error| ProtocolError::new(format!("no HTTPS client: {error}")))?,
+                )
             }
             None => None,
         };
@@ -135,9 +136,6 @@ pub(crate) struct Timing {
     pub answer: Duration,
     /// The time between two questions about a lock's bolt while it turns.
     pub follow: Duration,
-    /// How long a command through the cloud goes unanswered before it makes way for one that can
-    /// go over Bluetooth to the same device.
-    pub yields: Duration,
     /// How long after a removal was prepared an extension that is still running takes itself to
     /// be staying: the core gave the removal up.
     pub stays: Duration,
@@ -163,7 +161,6 @@ impl Timing {
         connect_only: Duration::from_secs(7),
         answer: Duration::from_millis(2_500),
         follow: Duration::from_secs(1),
-        yields: Duration::from_secs(3),
         stays: Duration::from_secs(60),
         redraw: Duration::from_secs(10),
         now: unix_now,
@@ -198,6 +195,10 @@ const LAST_START: Duration = Duration::from_millis(7_500);
 /// How long after a call came in it stops keeping others to the same device waiting: by then the
 /// core is about to answer for it.
 const LAST_ANSWER: Duration = Duration::from_millis(9_500);
+
+/// How long the extension waits for its Bluetooth connections to close when it stops. The core
+/// ends it after five seconds.
+const LET_GO: Duration = Duration::from_secs(4);
 
 /// How long the webhook may stay quiet and still be taken to work.
 const EVENTS_GO_QUIET: Duration = Duration::from_secs(24 * 3600);
@@ -272,11 +273,17 @@ struct Known {
     commanded: Option<(ContextId, Instant)>,
     /// When the last change SwitchBot sent happened (Unix milliseconds, SwitchBot's clock).
     event_at: Option<u64>,
+    /// When a change of its bolt, door, contact or leak last came in, from an event or from the
+    /// lock itself. An answer SwitchBot was asked for before that may be from before the change.
+    told_at: Option<Instant>,
     /// What its last advert said about its bolt, door, contact and leak.
     advert_said: Reading,
     /// The cloud contradicted its adverts on those: they're left out, and the cloud polled as if
     /// the device weren't nearby, until the two agree again.
     distrusted: bool,
+    /// The cloud contradicted its adverts once. SwitchBot can be a few seconds behind the device,
+    /// so it is asked again before they're distrusted.
+    doubted: bool,
 }
 
 impl Known {
@@ -302,8 +309,10 @@ impl Known {
             advert_at: None,
             commanded: None,
             event_at: None,
+            told_at: None,
             advert_said: Reading::default(),
             distrusted: false,
+            doubted: false,
         }
     }
 }
@@ -346,6 +355,8 @@ enum Done {
     Status {
         id: String,
         result: Result<serde_json::Map<String, serde_json::Value>, CloudError>,
+        /// When it was asked for.
+        asked: Instant,
         caused_by: Option<ContextId>,
     },
     /// The device accepted a command over Bluetooth.
@@ -563,8 +574,8 @@ pub(crate) async fn drive(
                     world.failed(error).await;
                     next_list = Some(Instant::now() + wait);
                 }
-                Done::Status { id, result, caused_by } => {
-                    world.status(&id, result, caused_by).await;
+                Done::Status { id, result, asked, caused_by } => {
+                    world.status(&id, result, asked, caused_by).await;
                 }
                 Done::Accepted { id, caused_by } => {
                     if let Some(known) = world.devices.get_mut(&id) {
@@ -628,6 +639,10 @@ pub(crate) async fn drive(
         world.report_health().await;
     }
     world.save().await;
+    // Tells whatever still follows a lock to let go of it. A device left connected would stop
+    // advertising and take no other connection.
+    drop(finished);
+    let _ = tokio::time::timeout(LET_GO, world.nearby.closed()).await;
     Ok(())
 }
 
@@ -1182,6 +1197,9 @@ impl World {
                 }
                 unguard(&mut reading);
             }
+            if guarded(&reading) != Reading::default() {
+                known.told_at = Some(Instant::now());
+            }
             known.reading.merge(reading);
             self.readings_dirty = true;
             self.reshape(&mut known).await;
@@ -1236,15 +1254,20 @@ impl World {
     }
 
     /// Takes in what a lock says over its encrypted connection while it carries out a command.
-    async fn followed(&mut self, id: &str, reading: Reading, caused_by: ContextId) {
+    /// That is not a reading of the cloud's: the lock's answers can't be authenticated, so the
+    /// cloud is asked as often as before.
+    async fn followed(&mut self, id: &str, mut reading: Reading, caused_by: ContextId) {
         let Some(mut known) = self.devices.remove(id) else {
             return;
         };
         let now = Instant::now();
-        // As good as a reading from the cloud, and newer than one: the cloud hears of it later.
-        known.last_read = Some(now);
-        // A proxy's answer may still bring an advert from before the bolt turned.
-        known.advert_at = Some(now);
+        if known.distrusted {
+            unguard(&mut reading);
+        } else {
+            known.told_at = Some(now);
+            // A proxy's answer may still bring an advert from before the bolt turned.
+            known.advert_at = Some(now);
+        }
         known.reading.merge(reading);
         self.readings_dirty = true;
         self.report(&known, Some(caused_by), false);
@@ -1536,12 +1559,14 @@ impl World {
         self.ledger_dirty = true;
         let done = self.done.clone();
         let id = id.to_owned();
+        let asked = Instant::now();
         tokio::spawn(async move {
             let result = cloud.status(&id).await;
             let _ = done
                 .send(Done::Status {
                     id,
                     result,
+                    asked,
                     caused_by,
                 })
                 .await;
@@ -1552,6 +1577,7 @@ impl World {
         &mut self,
         id: &str,
         result: Result<serde_json::Map<String, serde_json::Value>, CloudError>,
+        asked: Instant,
         caused_by: Option<ContextId>,
     ) {
         // Any answer from SwitchBot says it's reachable and the token good, even one about the
@@ -1567,11 +1593,33 @@ impl World {
                 let Some(mut known) = self.devices.remove(id) else {
                     return;
                 };
-                let reading = Reading::from_status(known.family, &status);
+                let mut reading = Reading::from_status(known.family, &status);
                 let online = reading.online.unwrap_or(true);
+                // A change came in while SwitchBot was answering. The answer may be from before
+                // it, so where they disagree SwitchBot is asked again.
+                let outdated = known.told_at.is_some_and(|told| told >= asked);
+                if outdated {
+                    if contradicts(&reading, &known.reading) {
+                        self.recheck(id.to_owned(), caused_by.clone());
+                    }
+                    unguard(&mut reading);
+                }
                 // Only against adverts heard lately: one from hours ago may just be out of date.
                 let heard = self.heard_lately(id);
-                let contradicted = heard && contradicts(&reading, &known.advert_said);
+                let mut contradicted = if outdated {
+                    known.distrusted
+                } else {
+                    heard && contradicts(&reading, &known.advert_said)
+                };
+                if !outdated {
+                    let first = contradicted && !known.distrusted && !known.doubted;
+                    known.doubted = first;
+                    if first {
+                        contradicted = false;
+                        unguard(&mut reading);
+                        self.recheck(id.to_owned(), caused_by.clone());
+                    }
+                }
                 if contradicted != known.distrusted {
                     if contradicted {
                         tracing::warn!(
@@ -1682,7 +1730,10 @@ impl World {
             .get(id)
             .and_then(|ears| ears.get(&None))
             .is_some_and(|ear| ear.at.elapsed() < self.timing.reach);
-        let direct = near
+        // What sends a lock's adverts would get its commands too, and could say it did them. When
+        // the cloud contradicts those adverts, the cloud gets the commands.
+        let trusted = !known.distrusted || self.cloud.is_none();
+        let direct = (near && trusted)
             .then(|| {
                 self.nearby
                     .order(&known.listed, key, &call.call.service, self.cloud.is_some())
@@ -1755,9 +1806,14 @@ impl World {
                 ))));
                 return;
             }
+            // With no connection nothing was sent, so it makes way for a command that waits.
+            let patient =
+                || time_to_connect(started) && turns.as_ref().is_none_or(|turns| !turns.wanted());
+            let queued = turns.is_some();
             for command in &commands {
                 let _ = done.send(Done::Spent(1)).await;
-                let mut sent = in_turn(cloud.command(&id, command), &turns, started, timing).await;
+                let sending = cloud.command(&id, command, patient);
+                let mut sent = in_turn(sending, queued, started).await;
                 // 190 is SwitchBot's "something went wrong on our side": worth one more try.
                 if matches!(sent, Err(CloudError::Refused { code: 190, .. }))
                     && started.elapsed() < LAST_START
@@ -1765,7 +1821,8 @@ impl World {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     // The retry is a call too, counted against the day's allowance.
                     let _ = done.send(Done::Spent(1)).await;
-                    sent = in_turn(cloud.command(&id, command), &turns, started, timing).await;
+                    let sending = cloud.command(&id, command, patient);
+                    sent = in_turn(sending, queued, started).await;
                 }
                 if let Err(error) = sent {
                     let mut reply = refusal(&error);
@@ -1818,9 +1875,11 @@ impl World {
         self.ledger.budget.spend(1, self.now());
         self.ledger_dirty = true;
         let done = self.done.clone();
+        let started = Instant::now();
         tokio::spawn(async move {
             let (id, command) = command;
-            let sent = cloud.command(&id, &command).await;
+            let patient = || time_to_connect(started);
+            let sent = cloud.command(&id, &command, patient).await;
             call.reply(sent.as_ref().map(drop).map_err(refusal));
             if let Err(error @ (CloudError::Unauthorized | CloudError::TooMany(_))) = sent {
                 let _ = done.send(Done::Failed(error)).await;
@@ -1921,28 +1980,25 @@ impl World {
     }
 }
 
-/// Waits for SwitchBot's answer to a command that keeps others to the same device waiting
-/// (`turns`): until the core answers for it, or, once it has had `timing.yields`, until another
-/// command could go over Bluetooth instead. With no internet, the device can still be reached.
+/// Waits for SwitchBot's answer to a command, and when it keeps others to the same device waiting
+/// (`queued`), only until the core answers for it. Not less: SwitchBot may have the command, and
+/// one that overtook it could be undone by it.
 async fn in_turn(
     sent: impl Future<Output = Result<(), CloudError>>,
-    turns: &Option<Arc<nearby::Turns>>,
+    queued: bool,
     started: Instant,
-    timing: Timing,
 ) -> Result<(), CloudError> {
-    let Some(turns) = turns else {
+    if !queued {
         return sent.await;
-    };
-    let wanted = async {
-        tokio::time::sleep(timing.yields).await;
-        turns.wanted_nearby().await;
-    };
-    tokio::select! {
-        biased;
-        sent = sent => sent,
-        () = wanted => Err(CloudError::Unanswered),
-        () = tokio::time::sleep_until(started + LAST_ANSWER) => Err(CloudError::Unanswered),
     }
+    tokio::time::timeout_at(started + LAST_ANSWER, sent)
+        .await
+        .unwrap_or(Err(CloudError::Unanswered))
+}
+
+/// Whether a command that came in at `started` can wait for one more connection to SwitchBot.
+fn time_to_connect(started: Instant) -> bool {
+    started.elapsed() + cloud::COMMAND_CONNECTS_WITHIN < LAST_ANSWER
 }
 
 /// Counts one call to SwitchBot made off the loop.

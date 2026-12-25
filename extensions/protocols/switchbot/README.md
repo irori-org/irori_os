@@ -105,7 +105,8 @@ in the SwitchBot app changes it.
 - **If the device cannot be reached or refuses the command**, Irori uses the cloud, when there is an
   account. **If the connection is lost after the command was sent**, the device may have carried it
   out: Irori does not send it again, and says so.
-- **A Bot protected with a password** is commanded through the cloud.
+- **A Bot protected with a password** is commanded through the cloud. So is a lock whose Bluetooth
+  messages disagree with the cloud, until they agree again.
 - **Only this machine's own adapter** opens connections. ESPHome Bluetooth proxies are used to read
   devices, not yet to command them.
 
@@ -126,6 +127,9 @@ SwitchBot cannot sign in.
 - **An event can arrive late.** When the device said how its lock, door or leak is over Bluetooth after
   the event happened, Irori believes the device. If the two disagree, it also asks the cloud.
 - **Turned off or removed**, the extension deletes its own address from the account, and no other.
+- **To replace the secret**, for example because the address was seen by someone else, empty
+  `webhook_address` and save. After a minute, if the extension shows no warning that the address was
+  not deleted, enter the address again. Irori makes a new secret.
 - Asking SwitchBot about the webhook takes about 4 calls a day.
 
 ## Infrared remotes

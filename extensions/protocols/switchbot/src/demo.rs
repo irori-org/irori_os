@@ -66,8 +66,8 @@ async fn demo_devices() {
         remote_buttons: Default::default(),
         webhook_address: None,
     };
-    let client = irori_cloud::client("irori-switchbot-demo").expect("a client");
-    let account = Cloud::new(client, cloud.base.clone(), account());
+    let account =
+        Cloud::new("irori-switchbot-demo", cloud.base.clone(), account()).expect("a client");
     let timing = Timing {
         recheck: Duration::from_millis(50),
         relist: Duration::from_secs(3600),
@@ -82,7 +82,6 @@ async fn demo_devices() {
         connect_only: Duration::from_secs(1),
         answer: Duration::from_secs(1),
         follow: Duration::from_secs(1),
-        yields: Duration::from_secs(1),
         stays: Duration::from_secs(3600),
         redraw: Duration::from_secs(3600),
         now: || 1_792_843_200,

@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::ble::link::Boxed;
+use crate::ble::link::{Boxed, Place, Places};
 use crate::model::Bolt;
 
 const KEY: &str = "5a:000102030405060708090a0b0c0d0e0f";
@@ -161,7 +161,10 @@ pub enum Trouble {
 /// A stand-in Lock Pro: it holds the key, decrypts what it is sent, and turns its bolt. What it
 /// was told is kept decrypted, for a test to look at.
 #[derive(Debug, Clone, Default)]
-pub struct FakeLock(pub Arc<Mutex<FakeState>>);
+pub struct FakeLock(pub Arc<Mutex<FakeState>>, Places);
+
+/// How long the stand-in takes to disconnect.
+const CLOSING: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Default)]
 pub struct FakeState {
@@ -177,6 +180,7 @@ struct FakeLink {
     lock: FakeLock,
     answers: std::collections::VecDeque<Vec<u8>>,
     ended: bool,
+    _place: Place,
 }
 
 const IV: [u8; 16] = [7; 16];
@@ -186,9 +190,11 @@ fn crypt(data: &mut [u8]) {
 }
 
 impl Connector for FakeLock {
-    fn connect(&self, _mac: &str) -> Boxed<'static, Result<Box<dyn Link>, String>> {
+    fn connect(&self, mac: &str) -> Boxed<'static, Result<Box<dyn Link>, String>> {
         let lock = self.clone();
+        let place = self.1.take(mac);
         Box::pin(async move {
+            let place = place.await;
             let mut state = lock.0.lock().expect("the lock");
             state.connects += 1;
             if state.trouble == Trouble::Unreachable {
@@ -196,18 +202,21 @@ impl Connector for FakeLock {
             }
             state.connected = true;
             drop(state);
+            let closing = lock.clone();
             Ok(Box::new(FakeLink {
                 lock,
+                _place: Place::new(place, async move {
+                    tokio::time::sleep(CLOSING).await;
+                    closing.0.lock().expect("the lock").connected = false;
+                }),
                 answers: Default::default(),
                 ended: false,
             }) as Box<dyn Link>)
         })
     }
-}
 
-impl Drop for FakeLink {
-    fn drop(&mut self) {
-        self.lock.0.lock().expect("the lock").connected = false;
+    fn closed(&self) -> Boxed<'static, ()> {
+        Box::pin(self.1.empty())
     }
 }
 
@@ -221,7 +230,10 @@ impl Link for FakeLink {
             // A Bot or a curtain: nothing encrypted.
             if frame[1] == 0x01 || frame[1..3] == [0x0f, 0x45] {
                 state.commands.push(frame);
-                self.answers.push_back(vec![1]);
+                self.answers.push_back(vec![match state.trouble {
+                    Trouble::Refuses(with) => with,
+                    _ => 1,
+                }]);
                 return Ok(());
             }
             if frame == [0x57, 0, 0, 0, 0x0f, 0x21, 0x03, 0x5a] {
@@ -318,6 +330,7 @@ async fn an_unlocked_lock_says_where_its_bolt_is() {
     );
     assert!(lock.0.lock().expect("the lock").connected);
     drop(session);
+    lock.closed().await;
     assert!(!lock.0.lock().expect("the lock").connected, "let go of");
 }
 
@@ -328,6 +341,8 @@ async fn a_fault_says_whether_the_command_may_have_been_carried_out() {
         (Trouble::Unreachable, 0),
         (Trouble::Silent, 0),
         (Trouble::Refuses(3), 1),
+        // "Not supported".
+        (Trouble::Refuses(5), 1),
     ] {
         let (lock, result) = with(trouble).await;
         assert!(
@@ -347,6 +362,28 @@ async fn a_fault_says_whether_the_command_may_have_been_carried_out() {
         1,
         "sent once"
     );
+}
+
+/// The same status means another thing to another device.
+#[tokio::test]
+async fn a_status_is_read_by_the_device_that_gave_it() {
+    let say = async |order: Order, status| {
+        let lock = FakeLock::default();
+        lock.0.lock().expect("the lock").trouble = Trouble::Refuses(status);
+        carry_out(&lock, "AABBCCDDEE03", order, limits())
+            .await
+            .map(drop)
+    };
+    for status in [1, 5] {
+        assert_eq!(say(Order::bot(0), status).await, Ok(()), "{status}");
+    }
+    for order in [Order::curtain(100), Order::curtain_stop()] {
+        assert_eq!(say(order.clone(), 1).await, Ok(()));
+        let refused = say(order, 5).await;
+        assert!(matches!(refused, Err(Fault::NotDone(_))), "{refused:?}");
+    }
+    // Pressed or not: it's not pressed again through the cloud.
+    assert_eq!(say(Order::bot(0), 6).await, Err(Fault::Unknown));
 }
 
 #[tokio::test]

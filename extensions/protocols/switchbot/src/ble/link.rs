@@ -21,6 +21,12 @@ pub trait Connector: fmt::Debug + Send + Sync {
     /// `Err` says why not, in words for a person. The caller sets the time limit: dropping the
     /// future gives the attempt up.
     fn connect(&self, mac: &str) -> Boxed<'static, Result<Box<dyn Link>, String>>;
+
+    /// Waits until every connection it made is closed. For the end of the extension: what is
+    /// still being closed then would be left open.
+    fn closed(&self) -> Boxed<'static, ()> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// An open connection. Dropping it disconnects: a device that stays connected stops advertising
@@ -34,13 +40,24 @@ pub trait Link: Send {
 
 /// One connection to a device at a time, by MAC address. The next one waits until the one before
 /// is closed: a disconnect still on its way would otherwise end the new connection.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Places(Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>);
 
 impl Places {
     pub fn take(&self, mac: &str) -> impl Future<Output = OwnedMutexGuard<()>> + Send + 'static {
         let mut places = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(places.entry(mac.to_owned()).or_default()).lock_owned()
+    }
+
+    /// Waits until no device is connected to.
+    pub fn empty(&self) -> impl Future<Output = ()> + Send + 'static {
+        let places = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let places: Vec<_> = places.values().cloned().collect();
+        async move {
+            for place in places {
+                drop(place.lock().await);
+            }
+        }
     }
 }
 
@@ -146,12 +163,19 @@ mod tests {
         let first = Place::new(places.take("A").await, tokio::time::sleep(CLOSING));
         let started = tokio::time::Instant::now();
         drop(first);
-        let _other = places.take("B").await;
+        let other = places.take("B").await;
         assert!(
             started.elapsed() < CLOSING,
             "another device waits for nothing"
         );
-        let _again = places.take("A").await;
+        let again = places.take("A").await;
         assert!(started.elapsed() >= CLOSING);
+
+        let second = Place::new(again, tokio::time::sleep(CLOSING));
+        drop(other);
+        let started = tokio::time::Instant::now();
+        drop(second);
+        places.empty().await;
+        assert!(started.elapsed() >= CLOSING, "still being closed");
     }
 }
