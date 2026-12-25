@@ -2823,7 +2823,7 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
     }
     let secrets = state.0.config.secrets_set().await;
     Json(
-        crate::packages::official()
+        crate::packages::offered()
             .into_iter()
             .map(|item| {
                 let overview = running.get(&item.id);
@@ -2934,7 +2934,7 @@ struct CatalogEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     busy: Option<&'static str>,
     /// The version that's running, which `version` (the one Install would fetch) can be ahead
-    /// of: nothing updates an installed extension when Irori itself is updated.
+    /// of: nothing updates an installed extension on its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     installed_version: Option<String>,
     icon: bool,
@@ -2969,7 +2969,7 @@ async fn install_official(
     Path(id): Path<ExtensionId>,
     approval: Option<Json<InstallApproval>>,
 ) -> Response {
-    let Some(item) = crate::packages::official_by_id(&id) else {
+    let Some(item) = crate::packages::offered_by_id(&id) else {
         return refused(
             StatusCode::NOT_FOUND,
             format!("`{id}` is not an official extension"),
@@ -3072,7 +3072,7 @@ pub(crate) async fn place_official(
         let placed = async {
             tokio::task::spawn_blocking({
                 let stage = stage.clone();
-                move || crate::packages::install_official(&item, &stage)
+                move || crate::packages::install_official(&item, &stage, update)
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))

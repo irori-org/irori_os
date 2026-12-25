@@ -7,6 +7,10 @@ name: Release
 # The `image` job then packs the same Linux binaries and extensions into the container image
 # `ghcr.io/<owner>/irori:<version>` (install/docker/Dockerfile), which the Home Assistant app runs.
 #
+# The release also carries `extensions.json`, which says which extension versions are in it, and the
+# last job adds those to the index Irori finds extension updates in. One extension is released
+# without Irori by `release-extension.yml`, on a tag such as `ext-tplink-v0.3.1`.
+#
 # A release can also be started from the GitHub web UI: 'Draft a new release', type a NEW tag
 # (e.g. `v0.4.1`, which GitHub creates on publish) and pick the commit/branch it points at.
 # Publishing pushes the tag and fires this workflow; the binaries are then uploaded into that
@@ -233,10 +237,16 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: xtask
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           merge-multiple: true
           path: dist
+      - name: Write which extension versions this release holds
+        run: cargo xtask extension-index describe --tag "$GITHUB_REF_NAME" --dist dist
       - name: Write the checksums (so downloads can be verified)
         run: |
           set -euo pipefail
@@ -258,14 +268,27 @@ jobs:
           # built assets into it instead of clobbering its notes with a second release. On a plain
           # tag push there is no release yet, so create one.
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS install/install.sh --clobber
+            gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS dist/extensions.json \
+              install/install.sh --clobber
           else
+            # The notes start at Irori's last release. Left to itself, GitHub could start them at
+            # an extension's tag.
+            since="$(gh release list --exclude-drafts --exclude-pre-releases --limit 200 \
+              --json tagName --jq '[.[].tagName | select(test("^v[0-9]"))][0] // empty')"
             gh release create "$tag" \
               --title "Irori $tag" \
               --generate-notes \
+              ${since:+--notes-start-tag "$since"} \
               $prerelease \
-              dist/*.tar.gz dist/SHA256SUMS install/install.sh
+              dist/*.tar.gz dist/SHA256SUMS dist/extensions.json install/install.sh
           fi
+
+  index:
+    name: Add its extensions to the index
+    needs: release
+    permissions:
+      contents: write
+    uses: ./.github/workflows/extension-index.yml
 
   # The container image, `ghcr.io/<owner>/irori:<version>`, for Linux on amd64 and arm64: the
   # binaries and extensions the build job just made, laid out by install/docker/stage.sh. Nothing

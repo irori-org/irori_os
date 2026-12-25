@@ -11,8 +11,9 @@
 //! source, or a binary a package manager or an image put somewhere read-only, says when a newer
 //! release exists and leaves installing it to whoever put it there.
 //!
-//! Looking for a release is the one thing Irori asks the internet on its own: once after it
-//! starts and twice a day, a single request to GitHub that says nothing about the home.
+//! Looking for releases is the one thing Irori asks the internet on its own: once after it starts
+//! and twice a day, one request to GitHub for Irori and one for its extensions
+//! (`extension_index`), neither of which says anything about the home.
 //! `[updates] check = false` in `irori.toml` turns that off; asking by hand still works.
 
 use std::path::{Path, PathBuf};
@@ -108,7 +109,7 @@ fn writable(exe: &Path) -> bool {
     made
 }
 
-fn client() -> Result<reqwest::Client, String> {
+pub(crate) fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .user_agent(concat!("irori/", env!("CARGO_PKG_VERSION")))
@@ -171,7 +172,7 @@ fn checksum_for(sums: &str, asset: &str) -> Option<String> {
     })
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))

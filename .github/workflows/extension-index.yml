@@ -1,0 +1,38 @@
+name: Extension index
+
+# Writes the index of extension releases, the file Irori finds extension updates in
+# (.github/scripts/publish-extension-index.sh). Both release workflows end with it. Run it by hand
+# after deleting a release, so that Irori stops offering it.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  index:
+    name: Publish the index of extension releases
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # One at a time over both workflows. The index is made from every release each time, so when a
+    # waiting run is replaced by a later one, the later one covers it.
+    concurrency:
+      group: extension-index
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: xtask
+      - name: Build the release tool (without a token in its environment)
+        run: cargo build --locked -p xtask
+      - name: Make the index from every release and publish it
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/publish-extension-index.sh

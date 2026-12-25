@@ -4,7 +4,7 @@
 //! waiting to be added (`irori_core::SYSTEM_PROTOCOL`).
 //!
 //! Its installed extensions are here too, each as an update (`update.irori_mqtt`) that says
-//! when this build has a newer version of it and installs it (`extension_updates`). And so is
+//! when a newer version of it is out and installs it (`extension_updates`). And so is
 //! Irori (`update.irori`): whether a newer release is out, and, where this Irori can replace
 //! itself, installing it (`self_update`).
 //!
@@ -216,6 +216,10 @@ async fn run(mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
         }
         looked = Some(Instant::now());
         tokio::spawn(async move {
+            // Read by `extension_updates::offered_now` the next time the extensions are synced.
+            if let Err(why) = crate::extension_index::refresh().await {
+                tracing::info!("{why}");
+            }
             let _ = heard
                 .send(Heard::Latest(crate::self_update::latest().await))
                 .await;
@@ -533,7 +537,7 @@ impl Extensions {
                 self.failed.remove(&offered.id);
             }
             let state = UpdateState {
-                available: offered.installed != offered.latest,
+                available: offered.available,
                 in_progress: self.updating.contains_key(&offered.id),
                 title: Some(format!("{} extension", offered.name)),
                 last_error: self.failed.get(&offered.id).map(|(_, why)| why.clone()),

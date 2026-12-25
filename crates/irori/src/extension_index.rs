@@ -1,0 +1,310 @@
+//! The index of extension releases: which versions of each official extension are published, which
+//! Irori each one needs, and where its packages are.
+//!
+//! An extension is released with Irori (`v1.10.0`) or on a tag of its own (`ext-tplink-v0.3.1`).
+//! Every release adds what it holds to one file, published at a fixed address, so finding the
+//! newest version that fits takes one plain download and not GitHub's API, which answers only 60
+//! questions an hour. `cargo xtask extension-index` writes the file; `docs/specs/extensions.md`
+//! §3 describes it.
+//!
+//! It is read with the look for a newer Irori (`self_update`), and the last good copy is kept in
+//! the data folder. Nothing waits for it: until it has been read once, the versions this build
+//! shipped are the ones offered.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, PoisonError, RwLock};
+use std::time::Duration;
+
+use irori_types::{CoreRequirement, ExtensionId, Version};
+use serde::Deserialize;
+
+use crate::packages::{Download, Official, RELEASES_URL};
+
+/// The release that holds the index, and the index in it.
+const ASSET: &str = "extension-index/index.json";
+
+/// The one layout of the index this build can read.
+const FORMAT: u32 = 1;
+
+/// How long the index gets to arrive, and the most of it that is read.
+const PATIENCE: Duration = Duration::from_secs(30);
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// The index as last read. Empty until then.
+static INDEX: RwLock<Vec<Release>> = RwLock::new(Vec::new());
+
+/// Where the last good copy is kept. Unset in a process that never opens a home.
+static KEPT: OnceLock<PathBuf> = OnceLock::new();
+
+/// One published version of one extension.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Release {
+    id: ExtensionId,
+    version: Version,
+    irori: CoreRequirement,
+    /// The GitHub release it's in.
+    tag: String,
+    #[serde(default)]
+    full_access: bool,
+    #[serde(default)]
+    network: Vec<String>,
+    /// By build target, such as `aarch64-unknown-linux-musl`.
+    packages: BTreeMap<String, Package>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Package {
+    file: String,
+    sha256: String,
+}
+
+impl Release {
+    /// The tag and the file names become part of a web address, so neither may hold anything
+    /// that leads elsewhere.
+    fn is_sound(&self) -> bool {
+        let name = |text: &str| {
+            !text.is_empty()
+                && !text.starts_with('.')
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        };
+        name(&self.tag) && self.packages.values().all(|package| name(&package.file))
+    }
+}
+
+/// Reads an index. A release this build can't make sense of is left out, so one written for a
+/// later Irori doesn't hide the others.
+fn parse(bytes: &[u8]) -> Result<Vec<Release>, String> {
+    #[derive(Deserialize)]
+    struct File {
+        format: u32,
+        extensions: Vec<serde_json::Value>,
+    }
+    let file: File = serde_json::from_slice(bytes)
+        .map_err(|error| format!("The index of extension releases cannot be read: {error}."))?;
+    if file.format != FORMAT {
+        return Err(format!(
+            "The index of extension releases has format {}, and this Irori reads format {FORMAT}.",
+            file.format
+        ));
+    }
+    Ok(file
+        .extensions
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value::<Release>(entry).ok())
+        .filter(Release::is_sound)
+        .collect())
+}
+
+/// Takes up the copy kept in `data`, and keeps later ones there.
+pub fn open(data: &Path) {
+    let path = data.join("extension-index.json");
+    if let Ok(bytes) = std::fs::read(&path) {
+        match parse(&bytes) {
+            Ok(releases) => set(releases),
+            Err(why) => tracing::warn!(path = %path.display(), "{why}"),
+        }
+    }
+    let _ = KEPT.set(path);
+}
+
+fn set(releases: Vec<Release>) {
+    *INDEX.write().unwrap_or_else(PoisonError::into_inner) = releases;
+}
+
+/// Downloads the index and keeps it. A failure changes nothing: the copy from before stays in
+/// use. A development build has no use for it (`packages::offered`) and doesn't ask.
+pub async fn refresh() -> Result<(), String> {
+    if !crate::packages::is_distributed_release() {
+        return Ok(());
+    }
+    let bytes = tokio::time::timeout(PATIENCE, fetch(RELEASES_URL))
+        .await
+        .map_err(|_| "The index of extension releases took too long to arrive.".to_owned())??;
+    set(parse(&bytes)?);
+    if let Some(path) = KEPT.get() {
+        keep(path, &bytes)
+            .map_err(|error| format!("Could not save the index of extension releases: {error}."))?;
+    }
+    Ok(())
+}
+
+async fn fetch(base: &str) -> Result<Vec<u8>, String> {
+    let unreachable = |error: reqwest::Error| {
+        format!("Could not download the index of extension releases: {error}.")
+    };
+    let mut response = crate::self_update::client()?
+        .get(format!("{base}/{ASSET}"))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(unreachable)?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(unreachable)? {
+        if bytes.len() + chunk.len() > MAX_BYTES {
+            return Err("The index of extension releases is too large to read.".to_owned());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// Written beside and renamed, so a stop halfway leaves the copy from before.
+fn keep(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let new = path.with_extension("json.new");
+    std::fs::write(&new, bytes)?;
+    std::fs::rename(&new, path)
+}
+
+/// Each of `catalog` at the newest version published for this Irori and this machine.
+pub fn resolve_all(catalog: Vec<Official>) -> Vec<Official> {
+    let Ok(core) = Version::try_from(irori_types::VERSION) else {
+        return catalog;
+    };
+    let releases = INDEX.read().unwrap_or_else(PoisonError::into_inner);
+    catalog
+        .into_iter()
+        .map(|item| resolve(item, &releases, &core, env!("IRORI_TARGET")))
+        .collect()
+}
+
+/// `item` as the newest of `releases` that fits `core` and has a package for `target`, or as it
+/// was when none is newer. What it may reach comes from the release too: the card has to describe
+/// the version that would arrive. A pre-release is only ever installed by its address.
+fn resolve(item: Official, releases: &[Release], core: &Version, target: &str) -> Official {
+    let newest = releases
+        .iter()
+        .filter(|release| release.id == item.id && release.version > item.version)
+        .filter(|release| release.version.pre_release().is_none() && release.irori.matches(core))
+        .filter_map(|release| Some((release, release.packages.get(target)?)))
+        .max_by(|(a, _), (b, _)| a.version.cmp(&b.version));
+    let Some((release, package)) = newest else {
+        return item;
+    };
+    Official {
+        version: release.version.clone(),
+        full_access: release.full_access,
+        network: release.network.clone(),
+        release: Some(Download {
+            tag: release.tag.clone(),
+            file: package.file.clone(),
+            sha256: package.sha256.clone(),
+        }),
+        ..item
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Written by `cargo xtask extension-index` and checked by its test, so what is published and
+    /// what is read here can't drift apart.
+    const PUBLISHED: &[u8] = include_bytes!("../../../fixtures/extension-index/index.json");
+    const TARGET: &str = "aarch64-unknown-linux-musl";
+
+    fn version(text: &str) -> Version {
+        Version::try_from(text).expect("a version")
+    }
+
+    fn tplink(shipped: &str) -> Official {
+        Official {
+            version: version(shipped),
+            ..crate::packages::official()
+                .into_iter()
+                .find(|item| item.id.as_str() == "tplink")
+                .expect("in the catalog")
+        }
+    }
+
+    /// The version offered to an Irori `core` that shipped `shipped`, and the tag it's in.
+    fn offered(shipped: &str, core: &str) -> (String, Option<String>) {
+        let releases = parse(PUBLISHED).expect("the published index is readable");
+        let item = resolve(tplink(shipped), &releases, &version(core), TARGET);
+        (item.version.to_string(), item.release.map(|from| from.tag))
+    }
+
+    #[test]
+    fn the_newest_release_that_fits_is_offered_whichever_tag_it_came_from() {
+        let from = |tag: &str| Some(tag.to_owned());
+        // 0.3.1 was released on its own; 0.4.0 arrived with Irori 1.11.0 and still runs on 1.10.
+        assert_eq!(
+            offered("0.3.0", "1.9.0"),
+            ("0.3.1".into(), from("ext-tplink-v0.3.1"))
+        );
+        assert_eq!(
+            offered("0.3.0", "1.10.0"),
+            ("0.4.0".into(), from("v1.11.0"))
+        );
+        // 0.10.0 needs 2.0.0, and is newer than 0.4.0 though it sorts before it as text.
+        assert_eq!(
+            offered("0.3.0", "2.0.0"),
+            ("0.10.0".into(), from("ext-tplink-v0.10.0"))
+        );
+    }
+
+    #[test]
+    fn what_this_irori_shipped_stays_when_nothing_newer_fits() {
+        // The same version, and an older one, are left to the release this build is from.
+        assert_eq!(offered("0.4.0", "1.10.0"), ("0.4.0".into(), None));
+        assert_eq!(offered("0.5.0", "1.10.0"), ("0.5.0".into(), None));
+        // And nothing is offered for a machine no package was built for.
+        let releases = parse(PUBLISHED).expect("readable");
+        let item = resolve(
+            tplink("0.3.0"),
+            &releases,
+            &version("1.10.0"),
+            "riscv64gc-unknown-linux-gnu",
+        );
+        assert_eq!(item.release, None);
+    }
+
+    #[test]
+    fn a_release_is_described_by_its_own_permissions() {
+        let releases = parse(PUBLISHED).expect("readable");
+        assert!(!tplink("0.3.0").full_access);
+        let item = resolve(tplink("0.3.0"), &releases, &version("2.0.0"), TARGET);
+        assert!(item.full_access);
+        assert_eq!(item.network, ["example.com"]);
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_used_does_not_hide_the_others() {
+        let mut index: serde_json::Value = serde_json::from_slice(PUBLISHED).expect("JSON");
+        let entries = index["extensions"].as_array_mut().expect("a list");
+        let sound = entries.len();
+        let mut elsewhere = entries[0].clone();
+        elsewhere["tag"] = "../../../someone/else".into();
+        let mut later = entries[0].clone();
+        later["irori"] = "a requirement of a kind not known yet".into();
+        let mut prerelease = entries[0].clone();
+        prerelease["version"] = "9.0.0-beta.1".into();
+        entries.extend([elsewhere, later, prerelease]);
+        let releases = parse(index.to_string().as_bytes()).expect("still readable");
+        assert_eq!(releases.len(), sound + 1);
+        let item = resolve(tplink("0.3.0"), &releases, &version("1.9.0"), TARGET);
+        assert_eq!(item.version, version("0.3.1"), "not the pre-release");
+    }
+
+    #[tokio::test]
+    async fn the_index_is_read_from_its_one_address_and_kept() {
+        let base =
+            crate::packages::tests::release_host(vec![(format!("/{ASSET}"), PUBLISHED.to_vec())]);
+        let bytes = fetch(&base).await.expect("downloaded");
+        let data = tempfile::tempdir().expect("temp dir");
+        let path = data.path().join("extension-index.json");
+        keep(&path, &bytes).expect("kept");
+        assert_eq!(std::fs::read(&path).expect("there"), PUBLISHED);
+
+        let empty = crate::packages::tests::release_host(Vec::new());
+        assert!(fetch(&empty).await.is_err(), "404 is not an index");
+    }
+
+    #[test]
+    fn another_format_is_refused_whole() {
+        assert!(parse(br#"{"format": 2, "extensions": []}"#).is_err());
+        assert!(parse(b"<html>Not Found</html>").is_err());
+    }
+}

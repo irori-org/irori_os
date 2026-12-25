@@ -1,0 +1,261 @@
+name: Release an extension
+
+# Pushing a tag like `ext-tplink-v0.3.1` builds that one extension for every target and publishes
+# its packages in a GitHub Release of their own, without releasing Irori. The tag names the
+# extension's id and the version its manifest and `extensions/official.toml` already declare.
+# The last job adds it to the index, where an installed Irori finds it if the manifest's `irori`
+# requirement fits. How to release one: docs/specs/extensions.md §3.
+#
+# Irori's own releases (`release.yml`) carry every extension as well. Neither workflow's tag
+# starts the other, and an extension's release must never be GitHub's "latest": the installer and
+# Irori's own update follow that one.
+#
+# Third-party actions are pinned to immutable commit SHAs, the same ones as in `release.yml`.
+on:
+  push:
+    tags: ["ext-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # A release started from the web page exists before its tag does, and may be marked latest.
+  # This runs first and waits for nothing, because the installer fails for as long as it is.
+  not-latest:
+    name: Keep Irori's own release the latest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Hand "latest" back if this release took it
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name || true)"
+          if [[ "$latest" == ext-* ]]; then
+            irori="$(gh release list --exclude-drafts --exclude-pre-releases --limit 200 \
+              --json tagName --jq '[.[].tagName | select(test("^v[0-9]"))][0] // empty')"
+            [[ -n "$irori" ]] || { echo "::error::no release of Irori to mark as latest"; exit 1; }
+            gh release edit "$irori" --latest
+          fi
+
+  validate:
+    name: Check the tag matches the extension
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.tag.outputs.id }}
+      name: ${{ steps.tag.outputs.name }}
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      has_page: ${{ steps.tag.outputs.has_page }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: xtask
+      - name: Read which extension and version the tag releases
+        id: tag
+        run: |
+          set -euo pipefail
+          cargo xtask extension-tag "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
+      # The index keeps the first release of a version, so a second one would never be offered.
+      - name: Check the version has not been released before
+        env:
+          ID: ${{ steps.tag.outputs.id }}
+          VERSION: ${{ steps.tag.outputs.version }}
+          INDEX: https://github.com/${{ github.repository }}/releases/download/extension-index/index.json
+        run: |
+          set -euo pipefail
+          status="$(curl -sSL --retry 3 -o index.json -w '%{http_code}' "$INDEX")"
+          if [[ "$status" == 404 ]]; then
+            echo "there is no index yet"
+            exit 0
+          fi
+          [[ "$status" == 200 ]] || { echo "::error::the index answered $status"; exit 1; }
+          before="$(jq -r --arg id "$ID" --arg version "$VERSION" \
+            '.extensions[] | select(.id == $id and .version == $version) | .tag' index.json)"
+          if [[ -n "$before" && "$before" != "$GITHUB_REF_NAME" ]]; then
+            echo "::error::$ID $VERSION was already released in $before; raise its version"
+            exit 1
+          fi
+
+  # Only for an extension that brings a page of its own. The page is the same for every target.
+  page:
+    name: Build the extension's page
+    needs: validate
+    if: needs.validate.outputs.has_page == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          # A key of its own, as the build jobs below have: without one this job restores the
+          # cache CI's job of the same name (`ui`) writes on main.
+          key: release-extension-ui
+          workspaces: |
+            .
+            crates/irori-ui
+            extensions/automations/app
+      - uses: taiki-e/install-action@76c2e6406e52637deed7160d77bded76bd83e06e # v2
+        with:
+          tool: trunk
+      - name: Build the web page
+        run: cargo xtask ui
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: page-automations
+          path: extensions/automations/app/dist
+          retention-days: 1
+
+  build:
+    name: Build for ${{ matrix.label }}
+    needs: [validate, page]
+    # `page` is skipped for most extensions, which must not skip this.
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.page.result != 'failure' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux on Intel/AMD
+            target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            tool: zigbuild
+            asset_os: linux
+            asset_arch: x64
+          - label: Linux on ARM, such as a Raspberry Pi
+            target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            tool: zigbuild
+            asset_os: linux
+            asset_arch: arm64
+          - label: Mac with an Intel chip
+            target: x86_64-apple-darwin
+            os: macos-15-intel
+            tool: build
+            asset_os: darwin
+            asset_arch: x64
+          - label: Mac with an Apple chip
+            target: aarch64-apple-darwin
+            os: macos-latest
+            tool: build
+            asset_os: darwin
+            asset_arch: arm64
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: release-extension-${{ matrix.target }}
+      # Static musl builds on Linux need zig; macOS builds link against the system SDK.
+      - if: matrix.tool == 'zigbuild'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.14.1
+      - if: matrix.tool == 'zigbuild'
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-zigbuild@0.25.1 # 0.25 or later: Rust 1.101 links ARM musl with a flag zig rejects
+      - if: needs.validate.outputs.has_page == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: page-automations
+          path: extensions/automations/app/dist
+
+      - name: Build the extension and pack it
+        env:
+          TARGET: ${{ matrix.target }}
+          ID: ${{ needs.validate.outputs.id }}
+        run: |
+          set -euo pipefail
+          cargo xtask package --target "$TARGET" --tool ${{ matrix.tool }} --only "$ID" \
+            --out "$RUNNER_TEMP/packages"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: extension-${{ matrix.asset_os }}-${{ matrix.asset_arch }}
+          path: ${{ runner.temp }}/packages/*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Publish the GitHub release
+    needs: [validate, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: xtask
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: extension-*
+          merge-multiple: true
+          path: dist
+      - name: Write what this release holds, and the checksums
+        run: |
+          set -euo pipefail
+          cargo xtask extension-index describe --tag "$GITHUB_REF_NAME" --dist dist
+          cd dist
+          sha256sum *.tar.gz >SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          NAME: ${{ needs.validate.outputs.name }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          files=(dist/*.tar.gz dist/SHA256SUMS dist/extensions.json)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # Started from the web page: the notes are written, and the marks may be wrong.
+            gh release edit "$tag" --prerelease="$PRERELEASE" --latest=false
+            gh release upload "$tag" "${files[@]}" --clobber
+          else
+            irori="$(jq -r '.extensions[0].irori' dist/extensions.json)"
+            gh release create "$tag" \
+              --title "$NAME extension $VERSION" \
+              --notes "The $NAME extension on its own, for Irori $irori. Update it on Irori's Extensions page." \
+              --prerelease="$PRERELEASE" \
+              --latest=false \
+              "${files[@]}"
+          fi
+
+  index:
+    name: Add it to the index
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/extension-index.yml

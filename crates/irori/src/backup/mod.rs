@@ -1152,7 +1152,7 @@ pub async fn reinstall_extensions(host: irori_core::ExtensionHost, data: PathBuf
     for name in missing_extensions(&data, &manifest) {
         let Some(item) = irori_types::ExtensionId::try_from(name.as_str())
             .ok()
-            .and_then(|id| crate::packages::official_by_id(&id))
+            .and_then(|id| crate::packages::offered_by_id(&id))
         else {
             done.reinstall_failed
                 .push(format!("{name}: not an official extension"));

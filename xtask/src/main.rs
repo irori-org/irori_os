@@ -3,6 +3,7 @@
 mod demo;
 mod deps;
 mod docs;
+mod extension_index;
 mod package;
 mod schemas;
 mod ui;
@@ -17,7 +18,12 @@ commands:
   schemas [--check] write JSON Schemas from irori-types to schemas/, or check they're fresh
   ui                build the web UI (crates/irori-ui) into the folder the binary embeds
   demo              put the UI last built and its faked server in demo/dist (demo/README.md)
-  package           build every official extension and pack each as a release asset
+  package           build every official extension, or one (--only <id>), and pack each as a
+                    release asset
+  extension-tag     check a tag that releases one extension (ext-<id>-v<version>) and say what
+                    it releases
+  extension-index   describe a release's extension packages, or merge those descriptions into the
+                    index Irori finds updates in
   install           build the UI, then install the binary so `irori run` works anywhere";
 
 fn main() -> anyhow::Result<()> {
@@ -29,6 +35,11 @@ fn main() -> anyhow::Result<()> {
         Some("demo") => demo::run(),
         Some("install") => ui::install(),
         Some("package") => package::run(),
+        Some("extension-tag") => match &args[1..] {
+            [tag] => extension_index::tag(tag),
+            _ => bail!("`extension-tag` takes one tag\n\n{USAGE}"),
+        },
+        Some("extension-index") => extension_index::run(&args[1..]),
         Some("schemas") => match &args[1..] {
             [] => schemas::run(false),
             [flag] if flag == "--check" => schemas::run(true),

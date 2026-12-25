@@ -50,13 +50,16 @@ and checks it with the same types and JSON Schema (`schemas/extension-manifest.s
 as everything else, so editors and LLM tooling can validate it too.
 
 Install (the Extensions page, or `POST /api/extensions/<id>/install`) copies a package into
-`$DATA/extensions/<id>/` and starts it. Official packages come from, in order: packages shipped
+`$DATA/extensions/<id>/` and starts it. A released Irori fetches the newest published version that
+fits it (see "Releases" below). When that is the version it shipped with, and always for a
+development build, official packages come from, in order: packages shipped
 beside the binary (`IRORI_OFFICIAL_PACKAGES` or `/usr/share/irori/extensions`), a git checkout of
 this repo (`cargo build`, only when this isn't the binary the release workflow built, and cargo
 is on its PATH), or a GitHub release of this repo — a distributed release always takes this last
 path, the same as a machine with no checkout at all. Uninstall stops the process, removes its
 devices, and deletes the package. Update (the same request with `"update": true`, offered on
-the page when the catalog's version isn't the installed one) stops the process, replaces the
+the page when the version Install would fetch is newer than the installed one, or is any other
+version and the installed one has failed) stops the process, replaces the
 package and starts it again: its devices, settings and `extension-data` are untouched, and what
 the old package had that the new one doesn't (what it downloaded for itself) is carried over.
 Updating Irori doesn't update installed extensions. A third-party tarball URL uses the same machinery
@@ -65,9 +68,38 @@ Updating Irori doesn't update installed extensions. A third-party tarball URL us
 An official extension's version is its own, not Irori's: the one in its manifest, which the
 catalog (`extensions/official.toml`) repeats so the page knows it before anything is installed. A
 test fails when the two differ. Raise it in both files when the extension's package changes, or
-an installed copy is never offered the change. The package itself still comes from the Irori
-release that built it (`<bin>-<target>.tar.gz` under that release's tag), so each release ships
-every official extension at the version its catalog names.
+an installed copy is never offered the change.
+
+**Releases.** An extension's packages (`<bin>-<target>.tar.gz`) are published in two ways. Each
+release of Irori (`v1.10.0`) carries every official extension at the version its catalog names. One
+extension is released without Irori by a tag of its own, `ext-<id>-v<version>`
+(`ext-tplink-v0.3.1`), whose release holds that extension's packages only.
+
+Each of these releases also carries `extensions.json`, which lists the versions in it: id,
+version, the manifest's `irori` requirement, whether it has full access, its internet hosts, and
+each package's file name and SHA-256. The release workflows merge those files into one index,
+`index.json` on the release `extension-index`. A version is listed once, from the release that
+published it first. Pre-releases, of Irori or of an extension, are published but not listed.
+
+A released Irori reads the index when it looks for a newer version of itself
+([config.md](config.md), `[updates] check`) and keeps the last copy in
+`$DATA/extension-index.json`. The newest version listed whose `irori` requirement the running
+Irori meets, and which has a package for this machine, is the one the Extensions page and the
+extension's update entity offer, if it is newer than the one this Irori shipped. The package must
+match its listed SHA-256 before it is unpacked. If it can't be downloaded, an update fails and
+leaves the installed version as it is, and a first install uses the version this Irori shipped.
+
+To release one extension:
+
+1. Raise its version in `irori-extension.toml` and `extensions/official.toml`, and check that its
+   `irori` requirement names the oldest Irori it runs on. An extension that uses something no
+   released Irori has yet must require the next release, and is not offered until then.
+2. Merge that to `main`, tag the commit `ext-<id>-v<version>` and push the tag. The
+   `Release an extension` workflow refuses a tag that disagrees with those files, or a version
+   already published.
+
+To withdraw a version, delete its release and run the `Extension index` workflow by hand. A home
+that has it installed keeps it.
 
 One extension is installed, updated or uninstalled by one request at a time, and the work
 finishes even if the page that asked is closed. While it's underway the catalog
@@ -363,7 +395,7 @@ Warnings for ignored contribution kinds come from layer 2 (`ExtensionManifest::w
 |---|---|
 | Protocol lifecycle, services, and messages | [protocols.md](protocols.md) |
 | Turning extensions off, and where their settings live | [config.md](config.md) §3.4–3.5. Approved permissions: planned for `extensions/<id>.toml` |
-| Signing, registry index, `install`/`update` | Phase 3 (ROADMAP §8.1) |
+| Signing, and a registry of extensions by other authors | Phase 3 (ROADMAP §8.1) |
 | Dashboard and card fields | The phases that build them (§6) |
 | Automation and app fields, engine wire operations | [automations.md](automations.md) |
 | Namespaced ids (`author.switchbot`) | ROADMAP open question 12, before the registry opens |
