@@ -11,6 +11,9 @@ use super::prompt;
 const FULL_ACCESS: &str = "has full access to this machine. It can download and run other \
      programs, the same as a terminal. Install it only if that is what you want.";
 
+const EXPOSE: &str = "makes Irori reachable from the internet. Install it only if that is what \
+     you want.";
+
 fn err(error: irori_client::Error) -> String {
     explain(&error)
 }
@@ -51,19 +54,12 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
                 .await
                 .map_err(err)?;
             let entry = find(&catalog, &id)?;
-            let approved = approve(
-                &link.client,
-                &entry.name,
-                entry.full_access,
-                approve_full_access,
-                link.json,
-            )
-            .await?;
+            let approved = approve(&link.client, entry, approve_full_access, link.json).await?;
             if !approved {
                 return output::done(link.json, "did not install it");
             }
             let body = json!({
-                "approve_full_access": entry.full_access || approve_full_access,
+                "approve_full_access": needs_approval(entry) || approve_full_access,
                 "update": update,
                 "version": entry.version,
             });
@@ -241,11 +237,7 @@ fn print_catalog(catalog: &[CatalogEntry]) {
                 } else {
                     "not installed"
                 });
-        let access = if entry.full_access {
-            "\tfull access"
-        } else {
-            ""
-        };
+        let access = access_words(entry, "\t");
         let reason = entry
             .reason
             .as_deref()
@@ -255,32 +247,53 @@ fn print_catalog(catalog: &[CatalogEntry]) {
     }
 }
 
+/// Whether installing it has to be approved: `--approve-full-access`, or the question.
+fn needs_approval(entry: &CatalogEntry) -> bool {
+    entry.full_access || entry.expose
+}
+
+/// What `full_access` and `expose` say of an extension in a list, each after `gap`.
+fn access_words(entry: &CatalogEntry, gap: &str) -> String {
+    let words = [
+        (entry.full_access, "full access"),
+        (entry.expose, "reachable from the internet"),
+    ];
+    let words = words.iter().filter(|(has, _)| *has);
+    words.map(|(_, what)| format!("{gap}{what}")).collect()
+}
+
 /// `Ok(true)` sends the install. `Ok(false)` means ask on a terminal. A non-interactive
-/// full-access install without the flag is an error, `--json` included.
-pub fn full_access_gate(full_access: bool, flag: bool, interactive: bool) -> Result<bool, String> {
-    if !full_access || flag {
+/// install without the flag is an error when `asks` says what has to be approved, `--json` included.
+pub fn full_access_gate(asks: Option<&str>, flag: bool, interactive: bool) -> Result<bool, String> {
+    let Some(asks) = asks.filter(|_| !flag) else {
         return Ok(true);
-    }
+    };
     if interactive {
         return Ok(false);
     }
-    Err(format!("{FULL_ACCESS} Re-run with --approve-full-access."))
+    Err(format!("{asks} Re-run with --approve-full-access."))
 }
 
-/// Prints the full-access sentence whenever the package has it. Returns whether to send
+/// Prints what the package has to be approved for, whenever there is something. Returns whether to send
 /// the install.
 async fn approve(
     _client: &Client,
-    name: &str,
-    full_access: bool,
+    entry: &CatalogEntry,
     flag: bool,
     json: bool,
 ) -> Result<bool, String> {
     let interactive = !json && std::io::IsTerminal::is_terminal(&std::io::stdin());
-    if full_access {
-        eprintln!("{name} {FULL_ACCESS}");
+    let asks: Vec<String> = [(entry.full_access, FULL_ACCESS), (entry.expose, EXPOSE)]
+        .iter()
+        .filter(|(asks, _)| *asks)
+        .map(|(_, what)| format!("{} {what}", entry.name))
+        .collect();
+    let asks = asks.join("\n");
+    if !asks.is_empty() {
+        eprintln!("{asks}");
     }
-    match full_access_gate(full_access, flag, interactive)? {
+    let asks = Some(asks.as_str()).filter(|asks| !asks.is_empty());
+    match full_access_gate(asks, flag, interactive)? {
         true => Ok(true),
         false => prompt::confirm("Install anyway?", false, false),
     }
@@ -374,11 +387,7 @@ async fn uninstall(
                 .iter()
                 .map(|entry| {
                     let state = entry.state.as_deref().unwrap_or("installed");
-                    let access = if entry.full_access {
-                        "    full access"
-                    } else {
-                        ""
-                    };
+                    let access = access_words(entry, "    ");
                     format!("{:<10}  {:<12}  {state}{access}", entry.id, entry.name)
                 })
                 .collect::<Vec<_>>();
@@ -629,11 +638,11 @@ mod tests {
 
     #[test]
     fn json_without_the_flag_refuses_full_access() {
-        let error = full_access_gate(true, false, false).unwrap_err();
+        let error = full_access_gate(Some(FULL_ACCESS), false, false).unwrap_err();
         assert!(error.contains("full access to this machine"), "{error}");
         assert!(error.contains("--approve-full-access"), "{error}");
-        assert!(full_access_gate(true, true, false).unwrap());
-        assert!(full_access_gate(false, false, false).unwrap());
-        assert!(!full_access_gate(true, false, true).unwrap());
+        assert!(full_access_gate(Some(EXPOSE), true, false).unwrap());
+        assert!(full_access_gate(None, false, false).unwrap());
+        assert!(!full_access_gate(Some(EXPOSE), false, true).unwrap());
     }
 }

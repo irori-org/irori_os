@@ -52,6 +52,10 @@ pub struct Official {
     /// `the_catalog_says_full_access_exactly_when_the_manifest_does`.
     #[serde(default)]
     pub full_access: bool,
+    /// Whether it makes Irori reachable from the internet (`expose` in the manifest). Asked about
+    /// before an install as `full_access` is, and kept in step by the same test.
+    #[serde(default)]
+    pub expose: bool,
     /// The internet hosts it connects to, as its manifest's `permissions.network`: a cloud
     /// extension's card says so before it's installed (tenet 10). In the catalog for the same
     /// reason as `full_access`, and kept in step by the same test.
@@ -94,6 +98,13 @@ pub fn offered() -> Vec<Official> {
         crate::extension_index::resolve_all(official())
     } else {
         official()
+    }
+}
+
+impl Official {
+    /// Whether a person has to approve it before it is installed or updated.
+    pub fn needs_approval(&self) -> bool {
+        self.full_access || self.expose
     }
 }
 
@@ -710,6 +721,7 @@ pub(crate) mod tests {
                 "{}",
                 item.id
             );
+            assert_eq!(item.expose, manifest.permissions.expose, "{}", item.id);
             let network: Vec<String> = manifest
                 .permissions
                 .network
@@ -939,6 +951,7 @@ pub(crate) mod tests {
             crate_name: "irori-protocol-demo".to_owned(),
             bin: "irori-ext-demo".to_owned(),
             full_access: false,
+            expose: false,
             network: Vec::new(),
             release: None,
         };

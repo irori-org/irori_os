@@ -1183,7 +1183,7 @@ pub async fn reinstall_extensions(host: irori_core::ExtensionHost, data: PathBuf
                 .push(format!("{name}: not an official extension"));
             continue;
         };
-        if item.full_access {
+        if item.needs_approval() {
             done.awaiting_approval.push(name);
             continue;
         }

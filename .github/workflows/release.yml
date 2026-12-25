@@ -285,28 +285,19 @@ jobs:
           if [[ "$tag" == *-* ]]; then
             prerelease="--prerelease"
           fi
-          # A release started from the web UI published this tag already and holds it; upload the
-          # built assets into it instead of clobbering its notes with a second release. On a plain
-          # tag push there is no release yet, so create one.
-          if assets="$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null)"; then
-            # `extensions.json` goes up last, so a release that has it is complete. Running this
-            # again must not replace its files: homes hold their checksums from the index.
-            if grep -qx extensions.json <<<"$assets"; then
-              echo "$tag is published already; its files stay as they are"
-            else
-              gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS install/install.sh --clobber
-              gh release upload "$tag" dist/extensions.json
-            fi
-          else
-            # The notes start at the version of Irori before this one. Left to itself, GitHub could
-            # start them at an extension's tag.
-            since="$(.github/scripts/newest-irori.sh "$tag")"
-            gh release create "$tag" \
-              --title "Irori $tag" \
-              --generate-notes \
-              ${since:+--notes-start-tag "$since"} \
-              $prerelease \
-              dist/*.tar.gz dist/SHA256SUMS dist/extensions.json install/install.sh
+          # A release started from the web UI is there already, with its notes; it only gets the
+          # files. On a plain tag push one is made. Its notes start at the version of Irori before
+          # this one: left to itself, GitHub could start them at an extension's tag.
+          since="$(.github/scripts/newest-irori.sh "$tag")"
+          cp install/install.sh dist/
+          .github/scripts/upload-release.sh "$tag" dist \
+            --title "Irori $tag" \
+            --generate-notes \
+            ${since:+--notes-start-tag "$since"} \
+            $prerelease
+          # Published last, with all its files in it.
+          if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]; then
+            gh release edit "$tag" --draft=false
           fi
 
   index:

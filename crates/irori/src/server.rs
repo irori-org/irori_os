@@ -2870,6 +2870,7 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
                     version: item.version.to_string(),
                     official: true,
                     full_access: item.full_access,
+                    expose: item.expose,
                     network: item.network,
                     installed: overview.is_some(),
                     busy,
@@ -2929,6 +2930,9 @@ struct CatalogEntry {
     /// `host_shell`, or a `host_fs` path outside Irori's own folders. The page says "full
     /// access to this machine" and install is refused until that is approved.
     full_access: bool,
+    /// It makes Irori reachable from the internet. Approved the same way.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    expose: bool,
     /// The internet hosts it connects to. Empty for one that stays on the local network.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     network: Vec<String>,
@@ -3073,6 +3077,9 @@ fn still_as_shown(
     if now.full_access {
         return review(", and it has full access to this machine".to_owned());
     }
+    if now.expose {
+        return review(", and it makes Irori reachable from the internet".to_owned());
+    }
     let added: Vec<&str> = now
         .network
         .iter()
@@ -3127,9 +3134,13 @@ pub(crate) async fn place_official(
         // cannot check that the approver is the owner. It can refuse a request that never
         // acknowledged the warning. The page collects that acknowledgement; this is what stops
         // anything else.
-        if item.full_access && !approved {
-            return Err(refuse(full_access_refusal(&id)));
-        }
+        let approved = Approved {
+            full_access: approved && item.full_access,
+            expose: approved && item.expose,
+        };
+        approved
+            .covers(&id, item.full_access, item.expose)
+            .map_err(refuse)?;
         if let Placing::Update(Some(installed)) = &what {
             crate::extension_updates::not_older(&id, installed, &item.version).map_err(refuse)?;
         }
@@ -3185,8 +3196,42 @@ struct InstallUrl {
     approve_full_access: bool,
 }
 
-fn full_access_refusal(id: &ExtensionId) -> String {
-    format!("`{id}` has full access to this machine. Install it only by approving that.")
+/// What a person has said yes to. For an official extension that is what the page showed of it,
+/// so an approval of full access doesn't also open Irori to the internet unasked.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Approved {
+    pub full_access: bool,
+    pub expose: bool,
+}
+
+impl Approved {
+    /// Whatever the package asks for, or nothing.
+    fn all(yes: bool) -> Self {
+        Self {
+            full_access: yes,
+            expose: yes,
+        }
+    }
+
+    /// Refuses an extension that asks for more than this, in words that name all it asks for.
+    fn covers(self, id: &ExtensionId, full_access: bool, expose: bool) -> Result<(), String> {
+        if (!full_access || self.full_access) && (!expose || self.expose) {
+            return Ok(());
+        }
+        let asks = [
+            (full_access, "has full access to this machine"),
+            (expose, "makes Irori reachable from the internet"),
+        ];
+        let asks: Vec<&str> = asks
+            .iter()
+            .filter(|(asks, _)| *asks)
+            .map(|(_, what)| *what)
+            .collect();
+        Err(format!(
+            "`{id}` {}. Install it only by approving that.",
+            asks.join(" and ")
+        ))
+    }
 }
 
 /// Reads the staged package's manifest and refuses full access, and making Irori reachable from
@@ -3198,7 +3243,7 @@ fn full_access_refusal(id: &ExtensionId) -> String {
 pub(crate) fn unapproved_full_access(
     dir: &std::path::Path,
     expected: Option<&ExtensionId>,
-    approved: bool,
+    approved: Approved,
 ) -> Result<ExtensionId, (StatusCode, String)> {
     let path = dir.join("irori-extension.toml");
     let text = std::fs::read_to_string(&path)
@@ -3216,26 +3261,15 @@ pub(crate) fn unapproved_full_access(
             ),
         ));
     }
-    let id = &manifest.extension.id;
     let permissions = &manifest.permissions;
-    if !approved && permissions.expose {
-        let also = if permissions.full_access() {
-            "has full access to this machine and "
-        } else {
-            ""
-        };
-        Err((
-            StatusCode::CONFLICT,
-            format!(
-                "`{id}` {also}makes Irori reachable from the internet. Install it only by \
-                 approving that."
-            ),
-        ))
-    } else if !approved && permissions.full_access() {
-        Err((StatusCode::CONFLICT, full_access_refusal(id)))
-    } else {
-        Ok(manifest.extension.id)
-    }
+    approved
+        .covers(
+            &manifest.extension.id,
+            permissions.full_access(),
+            permissions.expose,
+        )
+        .map_err(|why| (StatusCode::CONFLICT, why))?;
+    Ok(manifest.extension.id)
 }
 
 async fn install_url(State(state): State<AppState>, Json(body): Json<InstallUrl>) -> Response {
@@ -3268,7 +3302,7 @@ async fn install_url(State(state): State<AppState>, Json(body): Json<InstallUrl>
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
             .map_err(|why| refused(StatusCode::BAD_GATEWAY, why))?;
-            let id = unapproved_full_access(&dest, None, body.approve_full_access)
+            let id = unapproved_full_access(&dest, None, Approved::all(body.approve_full_access))
                 .map_err(|(status, why)| refused(status, why))?;
             let _claim = host
                 .claim(&id, irori_core::PackageWork::Installing)
@@ -5546,6 +5580,10 @@ mod tests {
             let why = ok(offer("0.4.0", false, &["b.example"])).expect_err("refused");
             assert!(why.contains("b.example") && why.contains("0.4.0"), "{why}");
         }
+        let mut opens = offer("0.4.0", false, &["a.example"]);
+        opens.expose = true;
+        let why = still_as_shown(&before, &opens, Some(&shown)).expect_err("refused");
+        assert!(why.contains("reachable from the internet"), "{why}");
         // The page knew it already, or showed something that isn't on offer any more.
         let now = offer("0.4.0", true, &["b.example"]);
         assert!(still_as_shown(&before, &now, Some(&version("0.4.0"))).is_ok());
@@ -5577,16 +5615,17 @@ mod tests {
         )
         .expect("manifest");
 
-        let refused = unapproved_full_access(dir.path(), None, false).expect_err("needs approval");
+        let refused = unapproved_full_access(dir.path(), None, Approved::all(false))
+            .expect_err("needs approval");
         assert_eq!(refused.0, StatusCode::CONFLICT);
         assert!(
             refused.1.contains("full access to this machine"),
             "{}",
             refused.1
         );
-        assert!(unapproved_full_access(dir.path(), None, true).is_ok());
+        assert!(unapproved_full_access(dir.path(), None, Approved::all(true)).is_ok());
         let expected = ExtensionId::try_from("zigbee").expect("valid");
-        let wrong = unapproved_full_access(dir.path(), Some(&expected), true)
+        let wrong = unapproved_full_access(dir.path(), Some(&expected), Approved::all(true))
             .expect_err("the manifest is toolbox, not zigbee");
         assert_eq!(wrong.0, StatusCode::CONFLICT);
         assert!(wrong.1.contains("not `zigbee`"), "{}", wrong.1);
@@ -5610,7 +5649,7 @@ mod tests {
         )
         .expect("rewrite the manifest");
         assert!(
-            unapproved_full_access(dir.path(), None, false).is_ok(),
+            unapproved_full_access(dir.path(), None, Approved::all(false)).is_ok(),
             "lan alone is not full access"
         );
 
@@ -5618,7 +5657,7 @@ mod tests {
         let lan = std::fs::read_to_string(&path).expect("the manifest");
         for (asks, also) in [("", false), ("host_shell = true", true)] {
             std::fs::write(&path, format!("{lan}\nexpose = true\n{asks}")).expect("rewritten");
-            let refused = unapproved_full_access(dir.path(), None, false)
+            let refused = unapproved_full_access(dir.path(), None, Approved::all(false))
                 .expect_err("opening Irori to the internet is asked about");
             assert!(
                 refused.1.contains("reachable from the internet"),
@@ -5626,7 +5665,13 @@ mod tests {
                 refused.1
             );
             assert_eq!(refused.1.contains("full access"), also, "{}", refused.1);
-            assert!(unapproved_full_access(dir.path(), None, true).is_ok());
+            // Approving what the page showed doesn't approve what it didn't.
+            let shown = Approved {
+                full_access: true,
+                expose: false,
+            };
+            assert!(unapproved_full_access(dir.path(), None, shown).is_err());
+            assert!(unapproved_full_access(dir.path(), None, Approved::all(true)).is_ok());
         }
     }
 

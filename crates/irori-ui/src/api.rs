@@ -1159,6 +1159,9 @@ pub struct CatalogEntry {
     /// before it proceeds.
     #[serde(default)]
     pub full_access: bool,
+    /// It makes Irori reachable from the internet. The card says so, and Install asks.
+    #[serde(default)]
+    pub expose: bool,
     /// The internet hosts it connects to; empty when it stays on the local network.
     #[serde(default)]
     pub network: Vec<String>,

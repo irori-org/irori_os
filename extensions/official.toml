@@ -181,6 +181,7 @@ crate = "irori-protocol-cloudflared"
 bin = "irori-ext-cloudflared"
 # `host_shell` in the manifest: it downloads and runs Cloudflare's `cloudflared`.
 full_access = true
+expose = true
 
 [[extension]]
 id = "met_no"

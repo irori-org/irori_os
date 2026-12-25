@@ -62,6 +62,8 @@ struct Release {
     #[serde(default)]
     full_access: bool,
     #[serde(default)]
+    expose: bool,
+    #[serde(default)]
     network: Vec<String>,
     /// By build target, such as `aarch64-unknown-linux-musl`.
     packages: BTreeMap<String, Package>,
@@ -218,6 +220,7 @@ fn resolve(item: Official, releases: &[Release], core: &Version, target: &str) -
     Official {
         version: release.version.clone(),
         full_access: release.full_access,
+        expose: release.expose,
         network: release.network.clone(),
         release: Some(Download {
             tag: release.tag.clone(),
@@ -298,7 +301,7 @@ mod tests {
         let releases = parse(PUBLISHED).expect("readable");
         assert!(!tplink("0.3.0").full_access);
         let item = resolve(tplink("0.3.0"), &releases, &version("2.0.0"), TARGET);
-        assert!(item.full_access);
+        assert!(item.full_access && item.expose);
         assert_eq!(item.network, ["example.com"]);
     }
 

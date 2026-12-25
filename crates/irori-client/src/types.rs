@@ -124,6 +124,9 @@ pub struct CatalogEntry {
     pub official: bool,
     #[serde(default)]
     pub full_access: bool,
+    /// Whether it makes Irori reachable from the internet.
+    #[serde(default)]
+    pub expose: bool,
     pub installed: bool,
     /// `installing`, `updating` or `uninstalling` while the server is doing that.
     #[serde(default, skip_serializing_if = "Option::is_none")]

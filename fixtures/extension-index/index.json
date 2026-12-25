@@ -79,6 +79,7 @@
       "irori": ">=2.0.0",
       "tag": "ext-tplink-v0.10.0",
       "full_access": true,
+      "expose": true,
       "network": [
         "example.com"
       ],

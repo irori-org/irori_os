@@ -29,7 +29,7 @@ pub struct Offered {
     /// Whether to offer `latest` in place of `installed`.
     pub available: bool,
     /// Updating it is approved on the Extensions page, not sent from here.
-    pub full_access: bool,
+    pub needs_approval: bool,
 }
 
 /// Whether to offer `offered` in place of what is installed: when it's newer, or when it's any
@@ -85,7 +85,7 @@ pub fn offered(
                 installed: info.version.to_string(),
                 latest: item.version.to_string(),
                 available: update_available(overview, &item.version),
-                full_access: item.full_access,
+                needs_approval: item.needs_approval(),
             })
         })
         .collect()

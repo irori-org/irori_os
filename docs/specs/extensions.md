@@ -64,8 +64,8 @@ package and starts it again: its devices, settings and `extension-data` are unto
 the old package had that the new one doesn't (what it downloaded for itself) is carried over.
 Updating Irori doesn't update installed extensions. An update to an older version is refused
 unless the installed one cannot start. `"version"` in the request is the version the person was
-shown: when another one is on offer by then, or a newer one is found that has full access or
-connects to more internet hosts, the answer is 409 and nothing is installed. A third-party tarball URL uses the same machinery
+shown: when another one is on offer by then, or a newer one is found that has full access, makes
+Irori reachable from the internet (`expose`) or connects to more internet hosts, the answer is 409 and nothing is installed. A third-party tarball URL uses the same machinery
 (`POST /api/extensions/install`); how those URLs are discovered is later.
 
 An official extension's version is its own, not Irori's: the one in its manifest, which the
@@ -79,7 +79,8 @@ extension is released without Irori by a tag of its own, `ext-<id>-v<version>`
 (`ext-tplink-v0.3.1`), whose release holds that extension's packages only.
 
 Each of these releases also carries `extensions.json`, which lists the versions in it: id,
-version, the manifest's `irori` requirement, whether it has full access, its internet hosts, and
+version, the manifest's `irori` requirement, whether it has full access, whether it makes Irori
+reachable from the internet (`expose`), its internet hosts, and
 each package's file name and SHA-256. The release workflows merge those files into one index,
 `index.json` on the release `extension-index`. A version is listed once, from the release that
 published it first. Pre-releases, of Irori or of an extension, are published but not listed.
@@ -98,8 +99,10 @@ To release one extension:
    `irori` requirement names the oldest Irori it runs on. An extension that uses something no
    released Irori has yet must require the next release, and is not offered until then.
 2. Merge that to `main`, tag the commit `ext-<id>-v<version>` and push the tag. The
-   `Release an extension` workflow refuses a tag that disagrees with those files, or a version
-   already published.
+   `Release an extension` workflow refuses a tag that disagrees with those files, a version
+   already published, or a commit that is not on `main`. That check catches a mistake only: a
+   tagged commit brings its own copy of the workflow. Only a tag rule in the repository's
+   settings can limit who may create `ext-*` tags, so add one before the first release.
 
 A published version's files are never replaced: running a release workflow again leaves them as
 they are.
@@ -312,7 +315,8 @@ core stops the program and everything it started, as if the extension were turne
 believes the visitor's address in Cloudflare's headers, from a request that comes from this machine
 ([config.md](config.md) §3.5). Irori 1.10.0 is the first that knows `expose`, so a manifest that has it
 says `irori = ">=1.10.0"`. A built-in extension cannot have it: there is no program to hold back.
-A package from a URL that has it is installed only after an approval, as one with full access is.
+A package that has it is installed or updated only after an approval, as one with full access is. The
+page and the CLI say which of the two an extension has. An approval covers only what was shown.
 
 **Enforcement.** API scopes are enforced on every engine request over the wire
 ([automations.md](automations.md) §B2) and by the shell's bridge for app pages (§B4). `lan`, `bluetooth`,

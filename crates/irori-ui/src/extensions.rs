@@ -320,6 +320,9 @@ pub fn Extensions() -> impl IntoView {
                                 "programs, like a terminal."
                             </p>
                         })}
+                        {entry.expose.then(|| view! {
+                            <p class="ext-access">"Makes Irori reachable from the internet."</p>
+                        })}
                         {entry.reason.clone().map(|why| view! {
                             <p class="why">{why}</p>
                             {entry.installed.then(|| view! {
@@ -402,8 +405,8 @@ pub fn Extensions() -> impl IntoView {
             }
         })}
 
-        // Full access is the one install that has to be asked about (extensions.md §7). The
-        // words are the contract's own: "full access to this machine".
+        // Full access, and opening Irori to the internet, are the installs that have to be asked
+        // about (extensions.md §7). The words are the contract's own: "full access to this machine".
         {move || {
             let id = confirm_install.get()?;
             let entry = catalog.get().into_iter().find(|entry| entry.id == id)?;
@@ -421,13 +424,23 @@ pub fn Extensions() -> impl IntoView {
                     title=format!("{verb} {name}?")
                     on_close=move || confirm_install.set(None)
                 >
-                    <p>
-                        {name}
-                        " has "
-                        <strong>"full access to this machine"</strong>
-                        ". It can download and run other programs, the same as a terminal. "
-                        {format!("{verb} it only if that is what you want.")}
-                    </p>
+                    {entry.full_access.then(|| view! {
+                        <p>
+                            {name.clone()}
+                            " has "
+                            <strong>"full access to this machine"</strong>
+                            ". It can download and run other programs, the same as a terminal."
+                        </p>
+                    })}
+                    {entry.expose.then(|| view! {
+                        <p>
+                            {name.clone()}
+                            " makes Irori "
+                            <strong>"reachable from the internet"</strong>
+                            "."
+                        </p>
+                    })}
+                    <p>{format!("{verb} it only if that is what you want.")}</p>
                     <div class="ext-actions">
                         <button
                             type="button"
@@ -479,6 +492,8 @@ fn card(
     let id_marked = id.clone();
     let installed = entry.installed;
     let full_access = entry.full_access;
+    let expose = entry.expose;
+    let needs_approval = full_access || expose;
     let running = entry.state.as_deref() == Some("running");
     // Nothing is wrong with it — it just hasn't been told something it can't start without, and
     // the way out is the very button next to this.
@@ -537,6 +552,9 @@ fn card(
                 })}
                 {waiting_for.map(|why| view! { <span class="muted small">{why}</span> })}
                 {full_access.then(|| view! { <span class="chip quiet ext-full">"full access"</span> })}
+                {expose.then(|| view! {
+                    <span class="chip quiet ext-full">"reachable from the internet"</span>
+                })}
                 {(!entry.network.is_empty()).then(|| view! {
                     <span class="chip quiet" title=format!("Connects to {}", entry.network.join(", "))>
                         "uses the internet"
@@ -574,7 +592,7 @@ fn card(
                             class="add ext-btn"
                             disabled=move || is_busy.get()
                             on:click=move |_| {
-                                if full_access {
+                                if needs_approval {
                                     confirm_install.set(Some(id.clone()));
                                 } else {
                                     act(id.clone(), Do::Install, busy, watch, trouble, false, updating);
@@ -598,7 +616,7 @@ fn card(
                             disabled=move || is_busy.get()
                             title="Replaces this version with the newer one. Its devices, settings and data are kept."
                             on:click=move |_| {
-                                if full_access {
+                                if needs_approval {
                                     confirm_install.set(Some(id.clone()));
                                 } else {
                                     act(id.clone(), Do::Update, busy, watch, trouble, false, updating);

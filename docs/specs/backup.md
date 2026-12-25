@@ -183,7 +183,7 @@ only in that safety copy, and only the last three safety copies are kept.
 
 **After.** If the restore replaced who is signed in, the person signs in again with the
 backup's people and passwords. The official extensions the backup's home had installed are
-fetched again, except any that need full access to the machine, which wait for a person to
+fetched again, except any that need full access to the machine or make Irori reachable from the internet, which wait for a person to
 approve them from the Extensions page.
 
 **A home with no owner yet** can be restored instead of set up: `/api/setup/backup/upload`,

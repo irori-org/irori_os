@@ -48,6 +48,9 @@ struct Release {
     tag: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     full_access: bool,
+    /// Whether it makes Irori reachable from the internet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    expose: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     network: Vec<String>,
     packages: BTreeMap<String, Package>,
@@ -171,6 +174,7 @@ fn describe(root: &Path, tag: &str, dist: &Path) -> anyhow::Result<Index> {
                 .collect::<anyhow::Result<_>>()?;
             Ok(Release {
                 full_access: manifest.permissions.full_access(),
+                expose: manifest.permissions.expose,
                 network: manifest
                     .permissions
                     .network
@@ -347,6 +351,7 @@ mod tests {
             irori: CoreRequirement::try_from(irori).expect("a requirement"),
             tag: tag.to_owned(),
             full_access: false,
+            expose: false,
             network: Vec::new(),
             packages: packages.into(),
         }
@@ -383,6 +388,7 @@ mod tests {
     fn releases_merge_into_the_index_irori_reads() {
         let mut reaches_more = release("ext-tplink-v0.10.0", "0.10.0", ">=2.0.0");
         reaches_more.full_access = true;
+        reaches_more.expose = true;
         reaches_more.network = vec!["example.com".into()];
         let oldest_first = [
             release("v1.10.0", "0.3.0", ">=1.4.0"),

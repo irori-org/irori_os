@@ -503,9 +503,9 @@ impl Extensions {
             let _ = ctx.remove_entity(update_id(&extension)?).await;
         }
         for offered in offered {
-            // Full access to this machine is approved by a person, on the Extensions page, every
+            // Full access, and opening Irori to the internet, is approved by a person, on the Extensions page, every
             // time.
-            let installs = !offered.full_access;
+            let installs = !offered.needs_approval;
             if self.installs.get(&offered.id) != Some(&installs) {
                 ctx.describe_entity(EntityDescription {
                     room_of: None,
