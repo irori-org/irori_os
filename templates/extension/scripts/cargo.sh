@@ -7,6 +7,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if (($# == 0)); then
+  echo "usage: scripts/cargo.sh <command> [options], such as scripts/cargo.sh test" >&2
+  exit 2
+fi
 command="$1"
 shift
 if [[ -z "${IRORI_SOURCE:-}" ]]; then

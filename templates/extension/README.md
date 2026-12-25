@@ -115,7 +115,8 @@ to the people you give the address to.
 ## Stay compatible with Irori
 
 CI installs the extension into Irori's latest release and into its main branch, on each change and
-once a day. When only the main branch fails, a change that is not released yet affects the
+once a day. GitHub turns the daily run off in a public repository that has had no activity for 60
+days; turn it on again on the repository's **Actions** page. When only the main branch fails, a change that is not released yet affects the
 extension. To see it on your computer, build against a checkout of Irori:
 
 ```sh

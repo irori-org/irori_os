@@ -71,6 +71,22 @@ jobs:
         with:
           tool: cargo-zigbuild@0.25.1
       - run: scripts/package.sh ${{ matrix.target }} ${{ matrix.tool }}
+      # The one package that this kind of runner can also run. Nothing is published if it fails.
+      - name: Install the package into Irori's latest release
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/irori"
+          (
+            cd "$RUNNER_TEMP/irori"
+            gh release download --repo irori-org/irori_os \
+              --pattern irori-linux-x64.tar.gz --pattern SHA256SUMS
+            sha256sum --check --ignore-missing SHA256SUMS
+            tar -xzf irori-linux-x64.tar.gz
+          )
+          scripts/smoke.sh "$RUNNER_TEMP/irori/irori" dist/*.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.target }}

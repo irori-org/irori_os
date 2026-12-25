@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use irori_protocol::host::{self, HostEnd, Op};
-use irori_protocol::{Health, Protocol, ServiceErrorCode};
+use irori_protocol::{AvailabilityTarget, Health, Protocol, Rejected, ServiceErrorCode};
 use irori_types::{
     Availability, Context, ContextId, Origin, SensorState, SensorValue, Service, ServiceCall,
     State, StateReport, SwitchState, UniqueId,
@@ -19,14 +19,20 @@ use crate::{AirMonitor, NO_MONITORS, Settings, drive};
 
 const SWITCH: &str = "0a1b2c3d4e5f-send_data";
 const CO2: &str = "0a1b2c3d4e5f-co2";
+const FIRST: &str = "0a1b2c3d4e5f";
+const SECOND: &str = "0a1b2c3d4e60";
 
 /// What Irori was told.
 #[derive(Debug, Default)]
 struct Told {
     entities: Vec<String>,
     availability: Vec<Availability>,
+    /// Whether each device is shown as available. Describing a device also makes it available.
+    shown: BTreeMap<String, bool>,
     health: Vec<Health>,
     states: BTreeMap<String, StateReport>,
+    /// Refuse every device.
+    refuse: bool,
 }
 
 struct Irori {
@@ -57,13 +63,27 @@ fn start(monitors: &[&Fake]) -> Irori {
         loop {
             tokio::select! {
                 op = ops.recv() => match op {
-                    Some(Op::DescribeDevice(_, reply)) => { let _ = reply.send(Ok(())); }
+                    Some(Op::DescribeDevice(device, reply)) => {
+                        let mut log = log.lock().expect("log");
+                        let answer = if log.refuse {
+                            Err(Rejected("refused by the test".to_owned()))
+                        } else {
+                            log.shown.insert(device.unique_id.to_string(), true);
+                            Ok(())
+                        };
+                        let _ = reply.send(answer);
+                    }
                     Some(Op::DescribeEntity(entity, reply)) => {
                         log.lock().expect("log").entities.push(entity.unique_id.to_string());
                         let _ = reply.send(Ok(()));
                     }
-                    Some(Op::SetAvailability(_, availability, reply)) => {
-                        log.lock().expect("log").availability.push(availability);
+                    Some(Op::SetAvailability(target, availability, reply)) => {
+                        let mut log = log.lock().expect("log");
+                        if let AvailabilityTarget::Device(device) = target {
+                            let available = availability == Availability::Available;
+                            log.shown.insert(device.to_string(), available);
+                        }
+                        log.availability.push(availability);
                         let _ = reply.send(Ok(()));
                     }
                     Some(Op::SetHealth(health)) => log.lock().expect("log").health.push(health),
@@ -200,6 +220,84 @@ async fn a_silent_monitor_is_unavailable_until_it_answers() {
         .until("available", |told| {
             told.availability.last() == Some(&Availability::Available)
                 && told.health.last() == Some(&Health::Running)
+        })
+        .await;
+}
+
+/// Two monitors, both described.
+async fn two_monitors() -> (Fake, Fake, Irori) {
+    let one = Fake::start(0).await.expect("a free port");
+    let two = Fake::start(0).await.expect("a free port");
+    two.state().measures["serialno"] = json!(SECOND);
+    let irori = start(&[&one, &two]);
+    irori
+        .until("two devices", |told| {
+            told.shown.get(FIRST) == Some(&true) && told.shown.get(SECOND) == Some(&true)
+        })
+        .await;
+    (one, two, irori)
+}
+
+#[tokio::test]
+async fn a_monitor_that_moves_to_another_listed_address_stays_available() {
+    let (one, two, irori) = two_monitors().await;
+    two.state().measures["serialno"] = json!(FIRST);
+    irori
+        .until("the second monitor is gone", |told| {
+            told.shown.get(SECOND) == Some(&false)
+        })
+        .await;
+    one.state().gone = true;
+    irori
+        .until("the first address is silent", |told| {
+            matches!(told.health.last(), Some(Health::Degraded(_)))
+        })
+        .await;
+    assert_eq!(
+        irori.told.lock().expect("log").shown.get(FIRST),
+        Some(&true)
+    );
+
+    // A command goes to the address that answers.
+    irori
+        .call(SWITCH, Service::SwitchTurnOff)
+        .await
+        .expect("taken");
+    assert_eq!(two.state().config["postDataToAirGradient"], json!(false));
+}
+
+#[tokio::test]
+async fn monitors_that_swap_addresses_stay_available() {
+    let (one, two, irori) = two_monitors().await;
+    one.state().measures = json!({ "serialno": SECOND, "rco2": 700 });
+    two.state().measures = json!({ "serialno": FIRST, "rco2": 800 });
+    irori
+        .until("readings from the new addresses", |told| {
+            state(told, CO2) == number(800.0)
+                && state(told, &format!("{SECOND}-co2")) == number(700.0)
+        })
+        .await;
+    irori
+        .until("both available", |told| {
+            told.shown.values().all(|shown| *shown)
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_refused_monitor_is_said_until_irori_takes_it() {
+    let fake = Fake::start(0).await.expect("a free port");
+    let irori = start(&[&fake]);
+    irori.told.lock().expect("log").refuse = true;
+    irori
+        .until("the refusal", |told| {
+            matches!(told.health.last(), Some(Health::Degraded(why)) if why.contains("cannot be shown"))
+        })
+        .await;
+    irori.told.lock().expect("log").refuse = false;
+    irori
+        .until("running", |told| {
+            told.health.last() == Some(&Health::Running)
         })
         .await;
 }

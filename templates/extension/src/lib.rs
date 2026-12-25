@@ -51,8 +51,10 @@ impl Protocol for AirMonitor {
 struct Known {
     monitor: Arc<Monitor>,
     misses: u32,
-    /// Irori currently shows its device as available.
+    /// Its device is known to answer at this address.
     online: bool,
+    /// Irori refused its device or one of its entities, so its readings are not shown.
+    refused: bool,
     serial: Option<String>,
     described: Option<Described>,
     /// Every reading it has given since the extension started. A reading that is missing later
@@ -81,6 +83,7 @@ async fn drive(
             monitor: Arc::new(Monitor::new(*address)?),
             misses: 0,
             online: false,
+            refused: false,
             serial: None,
             described: None,
             seen: BTreeSet::new(),
@@ -113,9 +116,9 @@ async fn drive(
                 let done = done?;
                 match done.reading {
                     Some(Ok(reading)) => {
-                        heard(&ctx, &mut known[done.index], reading, done.answers).await;
+                        heard(&ctx, &mut known, done.index, reading, done.answers).await;
                     }
-                    Some(Err(why)) => missed(&ctx, &mut known[done.index], &why).await,
+                    Some(Err(why)) => missed(&ctx, &mut known, done.index, &why).await,
                     None => {}
                 }
                 let now = self::health(&known);
@@ -132,33 +135,40 @@ fn health(known: &[Known]) -> Health {
     if known.is_empty() {
         return Health::Degraded(NO_MONITORS.to_owned());
     }
-    match known.iter().filter(|one| one.misses >= MISSES).count() {
-        0 => Health::Running,
-        silent => Health::Degraded(format!(
-            "{silent} of {} monitors do not respond",
-            known.len()
-        )),
+    let all = known.len();
+    let silent = known.iter().filter(|one| one.misses >= MISSES).count();
+    let refused = known.iter().filter(|one| one.refused).count();
+    if silent > 0 {
+        Health::Degraded(format!("{silent} of {all} monitors do not respond"))
+    } else if refused > 0 {
+        Health::Degraded(format!(
+            "{refused} of {all} monitors cannot be shown: the log has the reason"
+        ))
+    } else {
+        Health::Running
     }
 }
 
 /// A monitor answered: describe it if it is new or has changed, then report its states.
 async fn heard(
     ctx: &ProtocolContext,
-    known: &mut Known,
+    all: &mut [Known],
+    index: usize,
     reading: Reading,
     answers: Option<(UniqueId, ContextId)>,
 ) {
-    known.misses = 0;
-    if known
+    all[index].misses = 0;
+    if all[index]
         .serial
         .as_ref()
         .is_some_and(|serial| *serial != reading.serial)
     {
         // Another monitor has this address now. The one that had it is no longer heard.
-        unavailable(ctx, known).await;
-        known.described = None;
-        known.seen.clear();
+        unavailable(ctx, all, index).await;
+        all[index].described = None;
+        all[index].seen.clear();
     }
+    let known = &mut all[index];
     known.serial = Some(reading.serial.clone());
     known.seen.extend(reading.values.keys().copied());
 
@@ -166,6 +176,7 @@ async fn heard(
         Ok(described) => described,
         Err(error) => {
             tracing::warn!("a monitor could not be described: {error}");
+            known.refused = true;
             return;
         }
     };
@@ -173,11 +184,13 @@ async fn heard(
         // The device goes first: an entity names the device it belongs to.
         if let Err(error) = ctx.describe_device(described.device.clone()).await {
             tracing::warn!("Irori refused a monitor: {error}");
+            known.refused = true;
             return;
         }
         for entity in &described.entities {
             if let Err(error) = ctx.describe_entity(entity.clone()).await {
                 tracing::warn!("Irori refused an entity of a monitor: {error}");
+                known.refused = true;
                 return;
             }
         }
@@ -189,6 +202,7 @@ async fn heard(
         let _ = ctx.set_availability(device, Availability::Available).await;
         known.online = true;
     }
+    known.refused = false;
 
     match map::reports(&reading, &known.seen, answers.as_ref()) {
         Ok(reports) => {
@@ -201,35 +215,52 @@ async fn heard(
 }
 
 /// A monitor did not answer, or its answer was not a reading.
-async fn missed(ctx: &ProtocolContext, known: &mut Known, why: &str) {
+async fn missed(ctx: &ProtocolContext, all: &mut [Known], index: usize, why: &str) {
+    let known = &mut all[index];
     known.misses = known.misses.saturating_add(1);
     if known.misses == MISSES {
         tracing::warn!(
             "the monitor at {} does not respond: {why}",
             known.monitor.address()
         );
-        unavailable(ctx, known).await;
+        unavailable(ctx, all, index).await;
     }
 }
 
-async fn unavailable(ctx: &ProtocolContext, known: &mut Known) {
-    if let Some(described) = known.described.as_ref().filter(|_| known.online) {
+/// The monitor no longer answers at this address. Its device becomes unavailable, unless it
+/// answers at another address in the settings: a router can give a monitor a new address.
+async fn unavailable(ctx: &ProtocolContext, all: &mut [Known], index: usize) {
+    let was_online = std::mem::replace(&mut all[index].online, false);
+    let known = &all[index];
+    let elsewhere = all
+        .iter()
+        .any(|other| other.online && other.serial == known.serial);
+    if let Some(described) = known
+        .described
+        .as_ref()
+        .filter(|_| was_online && !elsewhere)
+    {
         let device = AvailabilityTarget::Device(described.device.unique_id.clone());
         let _ = ctx
             .set_availability(device, Availability::Unavailable)
             .await;
     }
-    known.online = false;
 }
 
 /// Starts a command, or refuses it. Every call has to be answered: Irori waits for up to ten
 /// seconds, and the person sees the text of a refusal.
 fn command(call: IncomingCall, known: &[Known], tasks: &mut JoinSet<Done>) {
-    let found = known.iter().enumerate().find(|(_, one)| {
-        one.serial
-            .as_deref()
-            .is_some_and(|serial| map::is_switch(&call.call.unique_id, serial))
-    });
+    // After a change of address two entries can have the same serial number: use the one that
+    // answers.
+    let found = known
+        .iter()
+        .enumerate()
+        .filter(|(_, one)| {
+            one.serial
+                .as_deref()
+                .is_some_and(|serial| map::is_switch(&call.call.unique_id, serial))
+        })
+        .max_by_key(|(_, one)| one.online);
     let Some((index, one)) = found else {
         return call.reply(Err(ServiceError::failed("no monitor has that switch")));
     };
