@@ -151,6 +151,16 @@ bin = "irori-ext-switchbot"
 network = ["api.switch-bot.com"]
 
 [[extension]]
+id = "ecoflow"
+name = "EcoFlow"
+category = "protocol"
+description = "EcoFlow River 3 and River 3 Plus power stations over Bluetooth: battery level, input and output power, charge limits, and the AC output. Does not use the EcoFlow cloud."
+version = "0.1.0"
+source = "extensions/protocols/ecoflow"
+crate = "irori-protocol-ecoflow"
+bin = "irori-ext-ecoflow"
+
+[[extension]]
 id = "petkit"
 name = "PetKit"
 category = "protocol"

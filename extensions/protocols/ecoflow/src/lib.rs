@@ -38,8 +38,8 @@ use irori_protocol::{
     ServiceError,
 };
 use irori_types::{
-    Availability, Connection, ConnectionKind, ContextId, DeviceDescription, EntityDescription, Name, StateReport, UniqueId,
-    Waiting,
+    Availability, Connection, ConnectionKind, ContextId, DeviceDescription, EntityDescription,
+    Name, StateReport, UniqueId, Waiting,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -515,7 +515,7 @@ impl World {
             let target = AvailabilityTarget::Device(device_id);
             let _ = self
                 .ctx
-                .set_availability(target, Availability::Online)
+                .set_availability(target, Availability::Available)
                 .await;
         }
         for entity in entities {

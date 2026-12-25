@@ -122,8 +122,7 @@ pub struct Connection {
 
 impl std::fmt::Debug for Connection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Connection")
-            .finish_non_exhaustive()
+        f.debug_struct("Connection").finish_non_exhaustive()
     }
 }
 
@@ -176,7 +175,7 @@ impl Nearby {
 }
 
 impl Connection {
-    pub async fn send(&self, data: &[u8]) -> Result<(), String> {
+    pub async fn send(&mut self, data: &[u8]) -> Result<(), String> {
         self.peripheral
             .write(&self.write, data, WriteType::WithResponse)
             .await
@@ -192,7 +191,7 @@ impl Connection {
         Err("the Bluetooth connection was lost".to_owned())
     }
 
-    pub async fn close(&self) {
+    pub async fn close(&mut self) {
         disconnect(&self.peripheral).await;
     }
 }

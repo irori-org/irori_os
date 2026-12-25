@@ -147,9 +147,10 @@ impl World {
     }
 
     async fn unhealthy(&self, says: &str) {
-        self.until(says, |log| {
-            matches!(&log.health, Some(Health::Degraded(why)) if why.contains(says))
-        })
+        self.until(
+            says,
+            |log| matches!(&log.health, Some(Health::Degraded(why)) if why.contains(says)),
+        )
         .await;
     }
 
@@ -157,22 +158,29 @@ impl World {
     async fn reported(&self, key: &str, state: &State) -> StateReport {
         let id = format!("{SERIAL}:{key}");
         for _ in 0..1000 {
-            let mut kept = self.kept.lock().expect("kept");
-            kept.extend(self.reports.drain());
-            let at = kept
-                .iter()
-                .position(|r| r.unique_id.as_str() == id && r.state.as_ref() == Some(state));
-            if let Some(at) = at {
-                return kept.drain(..=at).next_back().expect("one");
+            if let Some(report) = self.take(&id, state) {
+                return report;
             }
-            drop(kept);
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("{key} is never {state:?}: {:?}", self.kept.lock());
     }
 
+    fn take(&self, id: &str, state: &State) -> Option<StateReport> {
+        let mut kept = self.kept.lock().expect("kept");
+        kept.extend(self.reports.drain());
+        let at = kept
+            .iter()
+            .position(|r| r.unique_id.as_str() == id && r.state.as_ref() == Some(state))?;
+        Some(kept.remove(at))
+    }
+
     async fn call(&self, key: &str, service: Service) -> (ContextId, Result<(), ServiceError>) {
-        let context = Context::new(Origin::System);
+        let context = Context {
+            id: ContextId::try_from("01JZ8Q4M7N3Y6T0V5W2X9A1BCD").expect("an id"),
+            parent_id: None,
+            origin: Origin::System,
+        };
         let id = context.id.clone();
         let (call, answer) = host::incoming_call(ServiceCall {
             unique_id: UniqueId::try_from(format!("{SERIAL}:{key}")).expect("an id"),
@@ -188,25 +196,42 @@ impl World {
 #[tokio::test]
 async fn a_station_is_read_through_a_proxy() {
     let world = normal();
-    world.reported("ac_output", &State::Switch(SwitchState { on: true })).await;
-    world.until("healthy", |log| log.health == Some(Health::Running)).await;
+    world
+        .reported("ac_output", &State::Switch(SwitchState { on: true }))
+        .await;
+    world
+        .until("healthy", |log| log.health == Some(Health::Running))
+        .await;
     {
         let log = world.log.lock().expect("log");
         assert_eq!(log.devices.len(), 1);
         assert_eq!(log.devices[0].model.as_deref(), Some("River 3"));
         assert_eq!(log.entities.len(), 11);
-        assert_eq!(log.availability, [Availability::Online]);
-        assert!(log.networks[0].links.iter().any(|link| link.from == SERIAL
-            && link.reading.as_deref() == Some("-60 dBm")));
+        assert_eq!(log.availability, [Availability::Available]);
+        assert!(
+            log.networks[0]
+                .links
+                .iter()
+                .any(|link| link.from == SERIAL && link.reading.as_deref() == Some("-60 dBm"))
+        );
     }
     // Only what changed is reported.
-    world.fake.update([float(3, 0.0), float(262, 74.0)].concat());
+    drop(world.reports.drain());
+    world.kept.lock().expect("kept").clear();
+    world
+        .fake
+        .update([float(3, 0.0), float(262, 74.0)].concat());
     world.reported("input_power", &watts(0.0)).await;
     world.reported("battery", &watts(74.0)).await;
-    assert!(world.kept.lock().expect("kept").iter().all(|r| !r.unique_id.as_str().ends_with("limit")));
+    let more = world.reports.drain();
+    let kept = world.kept.lock().expect("kept").clone();
+    assert!(kept.is_empty() && more.is_empty(), "{kept:?} {more:?}");
     // It asked for the time, and was told once: UTC, then Tokyo's.
     let clock = world.fake.with(|state| state.clock.clone());
-    assert_eq!(clock.iter().map(|p| p.id).collect::<Vec<_>>(), [0x55, 0x52, 0x53]);
+    assert_eq!(
+        clock.iter().map(|p| p.id).collect::<Vec<_>>(),
+        [0x55, 0x52, 0x53]
+    );
     assert_eq!(clock[1].payload, [0, 0, 0, 0, 9, 0]);
 }
 
@@ -219,14 +244,28 @@ async fn settings_are_changed_and_the_result_is_the_calls_doing() {
     let off = State::Switch(SwitchState { on: false });
     assert_eq!(world.reported("ac_output", &off).await.caused_by, Some(id));
     let set = |value| Service::NumberSetValue(NumberSetValue { value });
-    for (key, value) in [("max_charge", 80.0), ("min_discharge", 5.0), ("charging_power", 200.0)] {
+    for (key, value) in [
+        ("max_charge", 80.0),
+        ("min_discharge", 5.0),
+        ("charging_power", 200.0),
+    ] {
         world.call(key, set(value)).await.1.expect("done");
     }
     let changes = world.fake.with(|state| state.changes.clone());
-    assert_eq!(changes, [whole(76, 0), whole(33, 80), whole(34, 5), whole(54, 200)]);
+    assert_eq!(
+        changes,
+        [whole(76, 0), whole(33, 80), whole(34, 5), whole(54, 200)]
+    );
     // Above what the station takes: never sent.
-    let error = world.call("charging_power", set(400.0)).await.1.expect_err("refused");
-    assert!(error.message.contains("maximum charging power"), "{error:?}");
+    let error = world
+        .call("charging_power", set(400.0))
+        .await
+        .1
+        .expect_err("refused");
+    assert!(
+        error.message.contains("maximum charging power"),
+        "{error:?}"
+    );
     assert_eq!(world.fake.with(|state| state.changes.len()), 4);
 }
 
@@ -236,8 +275,15 @@ async fn an_unconfirmed_change_fails_and_is_sent_once() {
     let world = normal();
     world.reported("battery", &watts(73.0)).await;
     world.fake.with(|state| state.confirms = false);
-    let error = world.call("ac_output", Service::SwitchTurnOff).await.1.expect_err("fails");
-    assert_eq!(error.message, "the power station did not confirm the change");
+    let error = world
+        .call("ac_output", Service::SwitchTurnOff)
+        .await
+        .1
+        .expect_err("fails");
+    assert_eq!(
+        error.message,
+        "the power station did not confirm the change"
+    );
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(world.fake.with(|state| state.changes.len()), 1);
 }
@@ -247,11 +293,19 @@ async fn a_lost_station_is_unavailable_and_comes_back() {
     let world = normal();
     world.reported("battery", &watts(73.0)).await;
     world.fake.drop_connection();
-    let there = [Availability::Online, Availability::Unavailable, Availability::Online];
+    let there = [
+        Availability::Available,
+        Availability::Unavailable,
+        Availability::Available,
+    ];
     world.until("back", |log| log.availability == there).await;
     world.reported("battery", &watts(73.0)).await;
     assert_eq!(world.fake.with(|state| state.connections), 2);
-    assert_eq!(world.log.lock().expect("log").devices.len(), 1, "described once");
+    assert_eq!(
+        world.log.lock().expect("log").devices.len(),
+        1,
+        "described once"
+    );
 }
 
 #[tokio::test]
@@ -264,9 +318,17 @@ async fn a_refused_account_is_not_tried_again() {
     world.unhealthy("does not accept the user ID").await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     world.fake.with(|state| {
-        assert_eq!((state.connections, state.disconnections), (1, 1), "the way is free again");
+        assert_eq!(
+            (state.connections, state.disconnections),
+            (1, 1),
+            "the way is free again"
+        );
     });
-    let error = world.call("ac_output", Service::SwitchTurnOn).await.1.expect_err("refused");
+    let error = world
+        .call("ac_output", Service::SwitchTurnOn)
+        .await
+        .1
+        .expect_err("refused");
     assert_eq!(error.code, ServiceErrorCode::Unavailable);
 }
 
@@ -288,10 +350,12 @@ async fn a_station_not_listed_is_shown_and_left_alone() {
         settings(json!({ "stations": [] })),
         Some(key::made_up()),
     );
-    world.until("waiting", |log| {
-        matches!(log.waiting.as_slice(), [one] if one.reason.contains(SERIAL))
-    })
-    .await;
+    world
+        .until(
+            "waiting",
+            |log| matches!(log.waiting.as_slice(), [one] if one.reason.contains(SERIAL)),
+        )
+        .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(world.fake.with(|state| state.connections), 0);
 }

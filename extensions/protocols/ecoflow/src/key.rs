@@ -84,14 +84,22 @@ impl KeyTable {
     pub fn session_key(&self, seed: [u8; 2], random: [u8; 16]) -> Option<[u8; 16]> {
         let at = usize::from(seed[0]) * 0x10 + usize::from(seed[1].wrapping_sub(1)) * 0x100;
         let part = self.bytes.get(at..at + 16)?;
-        Some(Md5::new().chain_update(part).chain_update(random).finalize().into())
+        Some(
+            Md5::new()
+                .chain_update(part)
+                .chain_update(random)
+                .finalize()
+                .into(),
+        )
     }
 }
 
 /// A made-up table, for tests and the stand-in.
 #[cfg(test)]
 pub fn made_up() -> Vec<u8> {
-    (0..SIZE).map(|at| (at * 7 + (at >> 8) * 13 + 5) as u8).collect()
+    (0..SIZE)
+        .map(|at| (at * 7 + (at >> 8) * 13 + 5) as u8)
+        .collect()
 }
 
 #[cfg(test)]
@@ -109,11 +117,17 @@ mod tests {
             Md5::digest(data).into()
         };
         assert_eq!(table.session_key([0, 1], random), Some(expected(0)));
-        assert_eq!(table.session_key([0x21, 5], random), Some(expected(0x210 + 0x400)));
+        assert_eq!(
+            table.session_key([0x21, 5], random),
+            Some(expected(0x210 + 0x400))
+        );
         // A zero wraps to the last page.
         assert_eq!(table.session_key([0, 0], random), None);
         assert_eq!(table.session_key([0xFF, 0xFF], random), None);
-        assert_eq!(table.session_key([0xEF, 0xF0], random), Some(expected(0xEF0 + 0xEF00)));
+        assert_eq!(
+            table.session_key([0xEF, 0xF0], random),
+            Some(expected(0xEF0 + 0xEF00))
+        );
     }
 
     #[test]

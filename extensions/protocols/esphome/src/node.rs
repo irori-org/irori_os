@@ -441,7 +441,7 @@ async fn session(
                         pass_on(&mut client, send, address).await?;
                         continue;
                     }
-                    Err(other) => other,
+                    Err(other) => *other,
                 };
                 match message {
                     EspHomeMessage::PingRequest(_) => {

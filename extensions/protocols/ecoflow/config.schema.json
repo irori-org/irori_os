@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "bluetooth": {
+      "title": "Use this machine's Bluetooth",
+      "description": "Connect with the Bluetooth adapter of this machine. On Linux this requires BlueZ\n(`bluetoothd`). On a Mac, the app that runs Irori requires Bluetooth permission.",
+      "type": "boolean",
+      "default": true,
+      "x-irori-group": "Bluetooth"
+    },
+    "bluetooth_adapter": {
+      "title": "Bluetooth adapter",
+      "description": "The Bluetooth adapter on Linux: 0 for `hci0`. Ignored on a Mac.",
+      "type": "integer",
+      "format": "uint8",
+      "default": 0,
+      "maximum": 255,
+      "minimum": 0,
+      "x-irori-group": "Bluetooth"
+    },
+    "bluetooth_proxies": {
+      "title": "Use ESPHome Bluetooth proxies",
+      "description": "Connect through the ESPHome Bluetooth proxies listed in the ESPHome extension's settings.\nRequires the ESPHome extension 0.9.0 or later, with at least one proxy listed in its\nsettings; otherwise this setting has no effect.",
+      "type": "boolean",
+      "default": true,
+      "x-irori-group": "Bluetooth"
+    },
+    "stations": {
+      "title": "Power stations",
+      "description": "Serial numbers of the power stations to connect to, for example `R651ZXXXXXXX0000`. A\npower station accepts one Bluetooth connection at a time: while Irori is connected, the\nEcoFlow app and Home Assistant cannot use Bluetooth with it.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "user_id": {
+      "title": "User ID",
+      "description": "User ID of the EcoFlow account the power stations are bound to. This is a number, not the\nemail address. A power station accepts only the account it is bound to. The extension's\nREADME explains how to find it.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UserId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "UserId": {
+      "type": "string",
+      "writeOnly": true
+    }
+  }
+}

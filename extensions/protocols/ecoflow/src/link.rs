@@ -91,7 +91,7 @@ impl Link {
     }
 
     /// Sends, and waits for the station to confirm it over Bluetooth.
-    pub async fn send(&self, data: &[u8]) -> Result<(), String> {
+    pub async fn send(&mut self, data: &[u8]) -> Result<(), String> {
         match self {
             Link::Radio(connection) => connection.send(data).await,
             Link::Proxy { device, write, .. } => device.write(write, data, true).await,
@@ -112,7 +112,7 @@ impl Link {
         }
     }
 
-    pub async fn close(&self) {
+    pub async fn close(&mut self) {
         match self {
             Link::Radio(connection) => connection.close().await,
             Link::Proxy { device, .. } => {

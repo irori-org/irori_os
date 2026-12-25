@@ -574,7 +574,7 @@ impl Gatt {
         &mut self,
         message: EspHomeMessage,
         now: Instant,
-    ) -> Result<Vec<EspHomeMessage>, EspHomeMessage> {
+    ) -> Result<Vec<EspHomeMessage>, Box<EspHomeMessage>> {
         Ok(match message {
             EspHomeMessage::BluetoothDeviceConnectionResponse(said) => self.connection(said, now),
             EspHomeMessage::BluetoothGattGetServicesResponse(said) => {
@@ -619,7 +619,7 @@ impl Gatt {
             EspHomeMessage::BluetoothGattNotifyDataResponse(said) => {
                 self.notified(said.address, said.handle, said.data, now)
             }
-            other => return Err(other),
+            other => return Err(Box::new(other)),
         })
     }
 

@@ -1,6 +1,7 @@
 //! Four plaintext ESPHome boards, plus one encrypted board, announced on `_esphomelib._tcp`.
 //! The two "Bluetooth Proxy" boards are Bluetooth proxies too: subscribed to, each sends the
-//! adverts of the made-up SwitchBot meters it hears, every two seconds (`PROXIED`).
+//! adverts of the made-up SwitchBot meters it hears, every two seconds (`PROXIED`). The first
+//! also has a made-up EcoFlow River 3 near it (`river.rs`), and opens connections to it.
 //!
 //! Runs in the Pi container's network namespace (`dev/pi up --lab`). The ESPHome extension
 //! discovers them the same way it discovers a board on a desk. This crate is its own workspace
@@ -8,8 +9,10 @@
 //!
 //! `--loopback` runs it on this machine instead: the boards listen on 127.0.0.1 and are announced
 //! on the loopback interface only, so nothing on the home's network hears of them.
+//! `--key-table <file>` writes the key table the EcoFlow extension needs for the made-up River 3.
 
 mod frame;
+mod river;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -31,6 +34,7 @@ use esphome_client::types::{
     WaterHeaterStateResponse,
 };
 use mdns_sd::{IfKind, ServiceDaemon, ServiceInfo};
+use river::River;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -114,8 +118,11 @@ const BOARDS: &[Board] = &[
     },
 ];
 
-/// Proxy feature flags: passive scanning and raw adverts.
-const PROXY_FEATURES: u32 = 1 | (1 << 5);
+/// Proxy feature flags: passive scanning, connections, services left to the client, and raw
+/// adverts.
+const PROXY_FEATURES: u32 = 0b111 | (1 << 5);
+/// The proxy with the River 3 near it.
+const RIVER_NEAR: &str = "lab-bt-d82104";
 
 /// Made-up SwitchBot Meter Pro CO2s: which proxy hears each (by hostname), how loud, and the
 /// temperature it says in tenths of a degree. The second is heard by both proxies.
@@ -151,8 +158,9 @@ fn is_proxy(board: &Board) -> bool {
 }
 
 /// What a proxy hears: each meter's advert as ESPHome sends it raw, AD structures of the advert
-/// and its scan response.
-fn heard(board: &Board) -> EspHomeMessage {
+/// and its scan response. The River 3 too, where it's near.
+fn heard(board: &Board, river: &River) -> EspHomeMessage {
+    let station = (board.hostname == RIVER_NEAR).then(|| river.advert());
     let advertisements = PROXIED
         .iter()
         .filter(|(proxy, ..)| *proxy == board.hostname)
@@ -173,6 +181,7 @@ fn heard(board: &Board) -> EspHomeMessage {
                 data,
             }
         })
+        .chain(station.flatten())
         .collect();
     EspHomeMessage::BluetoothLeRawAdvertisementsResponse(BluetoothLeRawAdvertisementsResponse {
         advertisements,
@@ -182,6 +191,13 @@ fn heard(board: &Board) -> EspHomeMessage {
 #[tokio::main]
 async fn main() {
     let loopback = std::env::args().any(|arg| arg == "--loopback");
+    if let Some(file) = std::env::args()
+        .skip_while(|arg| arg != "--key-table")
+        .nth(1)
+    {
+        std::fs::write(&file, river::key_table()).expect("the key table is written");
+        println!("made-up EcoFlow key table written to {file}");
+    }
     let ip = if loopback {
         Ipv4Addr::LOCALHOST
     } else {
@@ -199,6 +215,12 @@ async fn main() {
         "encrypted device {} key {}",
         BOARDS[4].mac,
         base64_key(&LAB_KEY)
+    );
+
+    println!(
+        "River 3 near {RIVER_NEAR}: serial number {}, user ID {}",
+        river::SERIAL,
+        river::USER
     );
 
     let mut tasks = Vec::new();
@@ -274,13 +296,16 @@ async fn serve_plain(mut stream: TcpStream, board: Board) {
     let mut buffer = Vec::new();
     // A proxy someone subscribed to sends what it hears every two seconds.
     let mut subscribed = false;
+    let mut river = River::default();
     let mut every = tokio::time::interval(std::time::Duration::from_secs(2));
     loop {
         let message = tokio::select! {
             message = read_plain(&mut stream, &mut buffer) => message,
             _ = every.tick(), if subscribed => {
-                if stream.write_all(&frame::encode(heard(&board))).await.is_err() {
-                    return;
+                for message in [heard(&board, &river)].into_iter().chain(river.tick()) {
+                    if stream.write_all(&frame::encode(message)).await.is_err() {
+                        return;
+                    }
                 }
                 continue;
             }
@@ -295,7 +320,9 @@ async fn serve_plain(mut stream: TcpStream, board: Board) {
         {
             subscribed = true;
         }
-        for answer in answers(message, &board) {
+        let near = (board.hostname == RIVER_NEAR).then(|| river.answer(&message));
+        let answers = near.flatten().unwrap_or_else(|| answers(message, &board));
+        for answer in answers {
             if stream.write_all(&frame::encode(answer)).await.is_err() {
                 return;
             }

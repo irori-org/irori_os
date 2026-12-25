@@ -73,7 +73,9 @@ impl Change {
                 Err("the power station has not reported its maximum charging power".to_owned())
             }
             Change::ChargingPower(watts)
-                if readings.charging_power_limit.is_some_and(|most| watts > most) =>
+                if readings
+                    .charging_power_limit
+                    .is_some_and(|most| watts > most) =>
             {
                 Err("this is above the maximum charging power of the power station".to_owned())
             }
@@ -84,9 +86,7 @@ impl Change {
 
 /// The entities of a station. The charging power is there once the station said how much it takes.
 pub fn entities(readings: &Readings) -> Vec<Entity> {
-    let power = |key, name| {
-        measured(key, name, SensorClass::Power, "W")
-    };
+    let power = |key, name| measured(key, name, SensorClass::Power, "W");
     let limit = |key, name, range: std::ops::RangeInclusive<u32>, unit: &str, class, step| Entity {
         key,
         name,
@@ -124,7 +124,14 @@ pub fn entities(readings: &Readings) -> Vec<Entity> {
             category: None,
         },
         limit("max_charge", "Charge limit", MAX_CHARGE, "%", None, 1.0),
-        limit("min_discharge", "Discharge limit", MIN_DISCHARGE, "%", None, 1.0),
+        limit(
+            "min_discharge",
+            "Discharge limit",
+            MIN_DISCHARGE,
+            "%",
+            None,
+            1.0,
+        ),
     ];
     if let Some(most) = readings
         .charging_power_limit
@@ -263,7 +270,11 @@ mod tests {
             assert!(state.is_some(), "{} has a state", entity.key);
             assert!(super::state(entity.key, &Readings::default()).is_none());
         }
-        assert_eq!(entities(&Readings::default()).len(), 10, "no charging power yet");
+        assert_eq!(
+            entities(&Readings::default()).len(),
+            10,
+            "no charging power yet"
+        );
     }
 
     #[test]
@@ -278,7 +289,10 @@ mod tests {
     #[test]
     fn calls_become_changes_and_wrong_values_do_not() {
         assert_eq!(change("max_charge", &set(80.0)), Ok(Change::MaxCharge(80)));
-        assert_eq!(change("ac_output", &Service::SwitchTurnOff), Ok(Change::AcOutput(false)));
+        assert_eq!(
+            change("ac_output", &Service::SwitchTurnOff),
+            Ok(Change::AcOutput(false))
+        );
         for (key, value) in [
             ("max_charge", 49.0),
             ("max_charge", 101.0),
@@ -303,7 +317,11 @@ mod tests {
         assert!(Change::MaxCharge(60).check(&readings).is_ok());
         assert!(Change::ChargingPower(305).check(&readings).is_ok());
         assert!(Change::ChargingPower(306).check(&readings).is_err());
-        assert!(Change::ChargingPower(100).check(&Readings::default()).is_err());
+        assert!(
+            Change::ChargingPower(100)
+                .check(&Readings::default())
+                .is_err()
+        );
         let low = Readings {
             max_charge: Some(20),
             ..Readings::default()
@@ -318,6 +336,9 @@ mod tests {
         assert_eq!(Change::AcOutput(true).packet().payload, [0xE0, 0x04, 1]);
         assert_eq!(Change::MaxCharge(80).packet().payload, [0x88, 0x02, 80]);
         assert_eq!(Change::MinDischarge(5).packet().payload, [0x90, 0x02, 5]);
-        assert_eq!(Change::ChargingPower(200).packet().payload, [0xB0, 0x03, 0xC8, 0x01]);
+        assert_eq!(
+            Change::ChargingPower(200).packet().payload,
+            [0xB0, 0x03, 0xC8, 0x01]
+        );
     }
 }

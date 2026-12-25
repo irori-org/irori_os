@@ -2,7 +2,6 @@
 //! long as the extension runs.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use irori_protocol::{Asker, IncomingCall, ServiceError};
 use irori_types::ContextId;

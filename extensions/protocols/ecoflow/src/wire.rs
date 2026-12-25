@@ -11,7 +11,11 @@ use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 pub fn crc8(data: &[u8]) -> u8 {
     data.iter().fold(0, |crc, byte| {
         (0..8).fold(crc ^ byte, |crc, _| {
-            if crc & 0x80 == 0 { crc << 1 } else { crc << 1 ^ 0x07 }
+            if crc & 0x80 == 0 {
+                crc << 1
+            } else {
+                crc << 1 ^ 0x07
+            }
         })
     })
 }
@@ -20,7 +24,11 @@ pub fn crc8(data: &[u8]) -> u8 {
 pub fn crc16(data: &[u8]) -> u16 {
     data.iter().fold(0, |crc, byte| {
         (0..8).fold(crc ^ u16::from(*byte), |crc, _| {
-            if crc & 1 == 0 { crc >> 1 } else { crc >> 1 ^ 0xA001 }
+            if crc & 1 == 0 {
+                crc >> 1
+            } else {
+                crc >> 1 ^ 0xA001
+            }
         })
     })
 }
@@ -54,7 +62,7 @@ impl Cipher {
         let mut data = plain.to_vec();
         data.extend(std::iter::repeat_n(u8::try_from(pad).unwrap_or(0), pad));
         let mut before = self.iv;
-        for block in data.chunks_exact_mut(BLOCK) {
+        for block in data.as_chunks_mut::<BLOCK>().0 {
             for (byte, mask) in block.iter_mut().zip(before) {
                 *byte ^= mask;
             }
@@ -69,7 +77,7 @@ impl Cipher {
     pub fn decrypt(&self, data: &[u8]) -> Vec<u8> {
         let mut plain = Vec::with_capacity(data.len());
         let mut before = self.iv;
-        for block in data.chunks_exact(BLOCK) {
+        for block in data.as_chunks::<BLOCK>().0 {
             let mut out = GenericArray::clone_from_slice(block);
             self.aes.decrypt_block(&mut out);
             plain.extend(out.iter().zip(before).map(|(byte, mask)| byte ^ mask));
@@ -78,7 +86,9 @@ impl Cipher {
         let pad = plain.last().map_or(0, |last| usize::from(*last));
         if (1..=BLOCK).contains(&pad)
             && plain.len() >= pad
-            && plain[plain.len() - pad..].iter().all(|b| usize::from(*b) == pad)
+            && plain[plain.len() - pad..]
+                .iter()
+                .all(|b| usize::from(*b) == pad)
         {
             plain.truncate(plain.len() - pad);
         }
@@ -169,11 +179,6 @@ impl Frames {
             self.buffer.drain(..end);
         }
     }
-
-    /// Whether the start of a frame waits for its end.
-    pub fn is_waiting(&self) -> bool {
-        !self.buffer.is_empty()
-    }
 }
 
 /// The parts of a station that talk to the app, by address.
@@ -228,7 +233,11 @@ impl Packet {
 
     fn encode(&self, version: u8) -> Vec<u8> {
         let mut out = vec![0xAA, version];
-        out.extend(u16::try_from(self.payload.len()).unwrap_or(u16::MAX).to_le_bytes());
+        out.extend(
+            u16::try_from(self.payload.len())
+                .unwrap_or(u16::MAX)
+                .to_le_bytes(),
+        );
         out.push(crc8(&out));
         // A product byte, the sequence number and two unused bytes.
         out.extend([0x0D, 0, 0, 0, 0, 0, 0]);
@@ -258,7 +267,9 @@ impl Packet {
         if version & 0x10 != 0 && payload.ends_with(&CLOSE) {
             payload.truncate(payload.len() - CLOSE.len());
         }
-        Some(Self::new(header[12], header[13], header[16], header[17], payload))
+        Some(Self::new(
+            header[12], header[13], header[16], header[17], payload,
+        ))
     }
 }
 
@@ -388,9 +399,12 @@ mod tests {
             let mut frames = Frames::default();
             let got: Vec<Frame> = stream.chunks(size).flat_map(|c| frames.push(c)).collect();
             assert_eq!(got.len(), 2, "in pieces of {size}");
-            assert_eq!((got[0].kind, got[0].payload.as_slice()), (FrameKind::Login, &[1, 0, 9][..]));
+            assert_eq!(
+                (got[0].kind, got[0].payload.as_slice()),
+                (FrameKind::Login, &[1, 0, 9][..])
+            );
             assert_eq!(got[1].kind, FrameKind::Packet);
-            assert!(!frames.is_waiting());
+            assert!(frames.buffer.is_empty());
         }
     }
 
@@ -415,7 +429,11 @@ mod tests {
             sent[5..18],
             [0x0D, 0, 0, 0, 0, 0, 0, 0x20, 0x02, 1, 1, 0xFE, 0x11]
         );
-        assert_eq!(sent[18..21], [0xE0, 0x04, 0x00], "field 76, present and zero");
+        assert_eq!(
+            sent[18..21],
+            [0xE0, 0x04, 0x00],
+            "field 76, present and zero"
+        );
         assert_eq!(sent[21..], crc16(&sent[..21]).to_le_bytes());
         let plain = Packet::new(APP, RADIO, 0x35, 0x89, Vec::new()).plain();
         assert_eq!((plain[1], plain.len()), (3, 20));
@@ -450,7 +468,21 @@ mod tests {
     fn an_obscured_packet_is_read() {
         let mut data = vec![0xAA, 0x13, 2, 0];
         data.push(crc8(&data));
-        data.extend([0x0D, 0x5C, 1, 0, 0, 0, 0, MAIN, APP_SETTINGS, 1, 1, 0xFE, 0x15]);
+        data.extend([
+            0x0D,
+            0x5C,
+            1,
+            0,
+            0,
+            0,
+            0,
+            MAIN,
+            APP_SETTINGS,
+            1,
+            1,
+            0xFE,
+            0x15,
+        ]);
         data.extend([0x08, 0x05].map(|byte| byte ^ 0x5C));
         data.extend(CLOSE);
         let packet = Packet::decode(&data).expect("reads");

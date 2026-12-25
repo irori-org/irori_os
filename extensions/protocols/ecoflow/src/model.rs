@@ -118,14 +118,26 @@ mod tests {
         ]
         .concat();
         assert!(readings.update(&first));
-        assert_eq!((readings.battery, readings.input), (Some(73.0), Some(121.0)));
-        assert_eq!((readings.ac_output, readings.ac_on), (Some(45.0), Some(true)));
-        assert_eq!((readings.max_charge, readings.min_discharge), (Some(90), None));
+        assert_eq!(
+            (readings.battery, readings.input),
+            (Some(73.0), Some(121.0))
+        );
+        assert_eq!(
+            (readings.ac_output, readings.ac_on),
+            (Some(45.0), Some(true))
+        );
+        assert_eq!(
+            (readings.max_charge, readings.min_discharge),
+            (Some(90), None)
+        );
         // A zero is a value, and what isn't there stays.
         assert!(readings.update(&[float(3, 0.0), whole(367, 0)].concat()));
         assert_eq!((readings.input, readings.ac_on), (Some(0.0), Some(false)));
         assert_eq!(readings.battery, Some(73.0));
-        assert!(!readings.update(&float(262, 73.2)), "the same whole percent");
+        assert!(
+            !readings.update(&float(262, 73.2)),
+            "the same whole percent"
+        );
         assert!(!readings.update(&float(3, f32::NAN)));
     }
 
@@ -139,7 +151,14 @@ mod tests {
 
     #[test]
     fn the_output_is_on_by_its_lowest_two_bits() {
-        for (value, on) in [(0, false), (1, false), (2, true), (3, true), (4, false), (6, true)] {
+        for (value, on) in [
+            (0, false),
+            (1, false),
+            (2, true),
+            (3, true),
+            (4, false),
+            (6, true),
+        ] {
             let mut readings = Readings::default();
             readings.update(&whole(367, value));
             assert_eq!(readings.ac_on, Some(on), "{value}");

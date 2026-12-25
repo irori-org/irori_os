@@ -69,7 +69,9 @@ impl Curve {
     }
 
     fn has(&self, (x, y): &(BigUint, BigUint)) -> bool {
-        x < &self.p && y < &self.p && y * y % &self.p == (x * x * x + &self.a * x + &self.b) % &self.p
+        x < &self.p
+            && y < &self.p
+            && y * y % &self.p == (x * x * x + &self.a * x + &self.b) % &self.p
     }
 }
 
@@ -126,10 +128,11 @@ mod tests {
             .expect("a number");
         assert_eq!(CURVE.times(&order, &CURVE.g), None);
         // One short of it is the negative of the base point.
-        let (x, y) = CURVE
-            .times(&(order - 1u8), &CURVE.g)
-            .expect("not infinity");
-        assert_eq!((&x, (y + &CURVE.g.1) % &CURVE.p), (&CURVE.g.0, BigUint::ZERO));
+        let (x, y) = CURVE.times(&(order - 1u8), &CURVE.g).expect("not infinity");
+        assert_eq!(
+            (&x, (y + &CURVE.g.1) % &CURVE.p),
+            (&CURVE.g.0, BigUint::ZERO)
+        );
     }
 
     #[test]
@@ -145,7 +148,10 @@ mod tests {
     #[test]
     fn a_short_coordinate_keeps_its_zeros() {
         let short = padded(&BigUint::from(0x0102u32));
-        assert_eq!((short[..18].iter().max(), &short[18..]), (Some(&0), &[1, 2][..]));
+        assert_eq!(
+            (short[..18].iter().max(), &short[18..]),
+            (Some(&0), &[1, 2][..])
+        );
     }
 
     #[test]

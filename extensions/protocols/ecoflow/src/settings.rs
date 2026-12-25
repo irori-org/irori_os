@@ -111,7 +111,9 @@ impl TryFrom<&str> for Serial {
     fn try_from(text: &str) -> Result<Self, String> {
         let serial = text.trim().to_ascii_uppercase();
         if serial.len() != 16 || !serial.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-            return Err(format!("`{serial}` is not a serial number: it must have 16 letters and digits"));
+            return Err(format!(
+                "`{serial}` is not a serial number: it must have 16 letters and digits"
+            ));
         }
         if Model::of(&serial).is_none() {
             return Err(format!("`{serial}` is not a River 3 or River 3 Plus"));
@@ -183,7 +185,10 @@ mod tests {
         let settings = load(json!({})).expect("loads");
         assert!(settings.user_id.is_none() && settings.stations.is_empty());
         assert!(settings.bluetooth && settings.bluetooth_proxies);
-        assert_eq!(load(json!({ "user_id": " " })).expect("loads").user_id, None);
+        assert_eq!(
+            load(json!({ "user_id": " " })).expect("loads").user_id,
+            None
+        );
     }
 
     #[test]
@@ -208,7 +213,10 @@ mod tests {
     #[test]
     fn the_user_id_is_a_secret_and_not_an_email_address() {
         let settings = load(json!({ "user_id": " 1234567890 " })).expect("loads");
-        assert_eq!(settings.user_id.as_ref().map(UserId::expose), Some("1234567890"));
+        assert_eq!(
+            settings.user_id.as_ref().map(UserId::expose),
+            Some("1234567890")
+        );
         assert!(!format!("{settings:?}").contains("1234567890"));
         let schema = schemars::schema_for!(Settings).to_value();
         assert_eq!(schema["$defs"]["UserId"]["writeOnly"], json!(true));

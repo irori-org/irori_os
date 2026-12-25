@@ -153,6 +153,10 @@ mod tests {
         };
         assert_eq!(to("R651TEST00000001"), IRORI);
         assert_eq!(to("R631TEST00000002"), "proxy:02_00_00_00_00_AA");
-        assert!(map.nodes.iter().any(|n| n.host.as_deref() == Some("hall-proxy.local")));
+        assert!(
+            map.nodes
+                .iter()
+                .any(|n| n.host.as_deref() == Some("hall-proxy.local"))
+        );
     }
 }

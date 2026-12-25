@@ -84,7 +84,9 @@ impl std::fmt::Display for LoginError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LoginError::Link(why) => f.write_str(why),
-            LoginError::Key => f.write_str("it does not respond to the login; the key table may be wrong"),
+            LoginError::Key => {
+                f.write_str("it does not respond to the login; the key table may be wrong")
+            }
             LoginError::Refused(refusal) => refusal.fmt(f),
         }
     }
@@ -207,7 +209,7 @@ impl Session {
     }
 
     /// Sends an encoded packet.
-    pub async fn send(&self, packet: &[u8]) -> Result<(), String> {
+    pub async fn send(&mut self, packet: &[u8]) -> Result<(), String> {
         let frame = Frame::encode(FrameKind::Packet, &self.cipher.encrypt(packet));
         self.link.send(&frame).await
     }
@@ -232,7 +234,7 @@ impl Session {
         }
     }
 
-    pub async fn close(&self) {
+    pub async fn close(&mut self) {
         self.link.close().await;
     }
 }
@@ -264,7 +266,9 @@ async fn exchange(link: &mut Link, table: &KeyTable) -> Result<Cipher, String> {
     let plain = Cipher::new(first, iv).decrypt(&sealed[1..]);
     let (Some(number), Some(seed)) = (
         plain.first_chunk::<16>(),
-        plain.get(16..18).and_then(|seed| <[u8; 2]>::try_from(seed).ok()),
+        plain
+            .get(16..18)
+            .and_then(|seed| <[u8; 2]>::try_from(seed).ok()),
     ) else {
         return Err("the power station sent a login that is too short".to_owned());
     };
@@ -286,6 +290,9 @@ mod tests {
         }))
         .expect("loads");
         let user = settings.user_id.expect("a user");
-        assert_eq!(proof(&user, &settings.stations[0]), b"5B3553DC78081DA12F5EB4052E2B51D0");
+        assert_eq!(
+            proof(&user, &settings.stations[0]),
+            b"5B3553DC78081DA12F5EB4052E2B51D0"
+        );
     }
 }

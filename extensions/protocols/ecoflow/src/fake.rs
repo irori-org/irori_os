@@ -115,7 +115,9 @@ impl Fake {
 impl State {
     fn nothing_after(&self, params: &Value) -> bool {
         let since = params["since"].as_u64().unwrap_or(0) as usize;
-        self.open.as_ref().is_some_and(|open| open.sent.len() <= since)
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.sent.len() <= since)
     }
 
     fn answer(&mut self, method: &str, params: &Value) -> Result<Value, String> {
@@ -130,12 +132,18 @@ impl State {
                     "manufacturer": { "46517": hex(&data) }, "service": {},
                 });
                 // Connected to, a station stops advertising.
-                let adverts = if self.open.is_none() { vec![advert] } else { vec![] };
+                let adverts = if self.open.is_none() {
+                    vec![advert]
+                } else {
+                    vec![]
+                };
                 let proxy = json!({
                     "device": PROXY, "name": "Hall proxy", "host": "hall-proxy.local",
                     "online": true, "connects": self.connects,
                 });
-                return Ok(json!({ "run": 1, "cursor": 1, "proxies": [proxy], "adverts": adverts }));
+                return Ok(
+                    json!({ "run": 1, "cursor": 1, "proxies": [proxy], "adverts": adverts }),
+                );
             }
             "bluetooth.connect" => {
                 assert_eq!(params["address"], ADDRESS);
@@ -276,7 +284,11 @@ impl Open {
             0x86 => {
                 let digest = Md5::digest(format!("{USER}{SERIAL}"));
                 let proof: String = digest.iter().map(|b| format!("{b:02X}")).collect();
-                let code = refuses.unwrap_or(if packet.payload == proof.as_bytes() { 0 } else { 6 });
+                let code = refuses.unwrap_or(if packet.payload == proof.as_bytes() {
+                    0
+                } else {
+                    6
+                });
                 self.logged_in = code == 0;
                 vec![code]
             }
