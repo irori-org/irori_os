@@ -19,3 +19,9 @@ model first, the way Irori reads them, and then checked the same way.
   accepts it, so if the schema ever learns the rule, rename the file.
 
 Run with `cargo test -p irori-types`.
+
+## `outside-extension`
+
+A complete small extension, written the way somebody outside this repository writes one: its own
+workspace, with `irori-types` and `irori-protocol` by version. `cargo xtask check-crates` packages
+the two crates, copies this extension out of the repository and builds it against the packages.

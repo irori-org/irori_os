@@ -48,15 +48,19 @@ exclude = ["crates/irori-ui", "crates/irori-ui-kit", "extensions/automations/app
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
-# Not published to crates.io (ROADMAP D7); releases are binaries plus extensions.
+# Releases are binaries plus extensions. Only `irori-types` and `irori-protocol`, which extensions
+# outside this repository build against, are published and have a version of their own.
 publish = false
 repository = "https://github.com/nicosandller/irori_os"
 
 [workspace.dependencies]
 # Internal crates
-irori-types = { path = "crates/irori-types" }
+# These two are published, with one version for both (`crates/CHANGELOG.md`). A published crate
+# names the version it depends on, so it is here as well as in each crate's own `Cargo.toml`;
+# `cargo xtask check-crates` keeps them equal.
+irori-types = { path = "crates/irori-types", version = "0.1.0" }
 irori-core = { path = "crates/irori-core" }
-irori-protocol = { path = "crates/irori-protocol" }
+irori-protocol = { path = "crates/irori-protocol", version = "0.1.0" }
 # Just the document types by default; the flow engine asks for `engine` (CEL, evaluation).
 irori-rules = { path = "crates/irori-rules", default-features = false }
 irori-flow-types = { path = "crates/irori-flow-types" }
