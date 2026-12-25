@@ -1144,11 +1144,10 @@ struct SecretGiven<'a> {
     username: Option<&'a str>,
 }
 
-/// Hands an extension a secret it asked for. Irori writes it to `secrets.toml`, restarts the
-/// extension with it, and never sends it back.
 /// The official extension that Update puts in the place of an installed package that isn't it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Replacement {
+    pub name: String,
     #[serde(default)]
     pub author: Option<String>,
     #[serde(default)]
@@ -1499,6 +1498,8 @@ pub async fn import_history(
     read(response).await
 }
 
+/// Hands an extension a secret it asked for. Irori writes it to `secrets.toml`, restarts the
+/// extension with it, and never sends it back.
 pub async fn give_secret(
     extension: &ExtensionId,
     path: &[String],

@@ -325,7 +325,7 @@ fn install_archive(archive: &Path, dest: &Path) -> Result<(), String> {
             continue;
         }
         // Only an official install says a package is the catalog's; an archive can't.
-        if normalized == OFFICIAL_MARK {
+        if normalized.eq_ignore_ascii_case(OFFICIAL_MARK) {
             continue;
         }
         if name.ends_with('/') {
@@ -342,6 +342,11 @@ fn install_archive(archive: &Path, dest: &Path) -> Result<(), String> {
             fs::set_permissions(&out, PermissionsExt::from_mode(*mode))
                 .map_err(|e| e.to_string())?;
         }
+    }
+    // A Mac's file system takes other spellings for the same name, more than upper case (`ﬃ` is
+    // `ffi`). It is asked, rather than every one of them listed here.
+    if fs::symlink_metadata(dest.join(OFFICIAL_MARK)).is_ok() {
+        return Err(format!("the package has a file named `{OFFICIAL_MARK}`"));
     }
     Ok(())
 }
@@ -1052,6 +1057,27 @@ mod tests {
             "an archive cannot say it"
         );
         assert!(!is_official_install(packages.path(), &automations));
+
+        // Nor in another spelling, which on a Mac is the same file.
+        for (name, unpacks) in [
+            (".IRORI-Official", true),
+            (".irori-o\u{fb03}cial", !cfg!(target_os = "macos")),
+        ] {
+            let tree = tempfile::tempdir().expect("temp dir");
+            std::fs::write(tree.path().join(name), "automations").expect("write");
+            std::fs::write(tree.path().join("irori-extension.toml"), "x").expect("write");
+            let archive = tarball(tree.path(), "respelled.tar.gz");
+            let dest = tempfile::tempdir().expect("temp dir");
+            let unpacked = install_archive(&archive, dest.path());
+            // A case-sensitive volume on a Mac unpacks both, as Linux does.
+            assert!(
+                unpacked.is_err() || !dest.path().join(OFFICIAL_MARK).exists(),
+                "{name}"
+            );
+            if unpacks {
+                unpacked.expect("unpacks");
+            }
+        }
 
         // An official install does.
         std::fs::write(dest.join(OFFICIAL_MARK), "automations").expect("write");

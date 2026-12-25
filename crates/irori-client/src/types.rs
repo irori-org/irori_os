@@ -128,6 +128,7 @@ pub struct Origin {
 /// The official extension that takes the place of an installed package that isn't it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Replacement {
+    pub name: String,
     #[serde(flatten)]
     pub origin: Origin,
     #[serde(default)]

@@ -1,9 +1,15 @@
 //! Installing an extension by the address of its package (`docs/specs/extensions.md` §3).
 //!
 //! Nothing is known about such a package until it has been downloaded, so there are two steps:
-//! `inspect` downloads it, answers with what its manifest says, and deletes it; `install`
-//! downloads it and installs it. `inspect` answers with the package's SHA-256, and `install`
-//! refuses a package with another one, so what is installed is what the person was shown.
+//! `inspect` downloads it and answers with what its manifest says, and `install` installs it.
+//! `inspect` answers with the package's SHA-256 too, and keeps the package for a while: an
+//! `install` with that SHA-256 gets the very one the person was shown. An address may build its
+//! archive anew for each request, or answer only once, so a second download could be neither.
+//! Without the kept one, `install` downloads, and refuses a package with another SHA-256.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
@@ -66,6 +72,53 @@ impl Inspected {
     }
 }
 
+/// How long a package somebody was shown is kept for their yes.
+const KEPT: Duration = Duration::from_secs(15 * 60);
+
+/// The package last shown, unpacked in a folder of its own. One is enough: when two people look
+/// at the same time, the first one's is downloaded again. Irori's next start deletes one that
+/// was still here.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Shown(Arc<Mutex<Option<Package>>>);
+
+#[derive(Debug)]
+struct Package {
+    url: String,
+    sha256: String,
+    dir: PathBuf,
+}
+
+impl Shown {
+    fn swap(&self, package: Option<Package>) -> Option<Package> {
+        std::mem::replace(
+            &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner),
+            package,
+        )
+    }
+
+    /// Keeps `package` in place of the one before it, which is deleted, for [`KEPT`].
+    fn keep(&self, package: Package) {
+        let dir = package.dir.clone();
+        if let Some(before) = self.swap(Some(package)) {
+            let _ = std::fs::remove_dir_all(before.dir);
+        }
+        let shown = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(KEPT).await;
+            if let Some(package) = shown.take_if(|package| package.dir == dir) {
+                let _ = std::fs::remove_dir_all(package.dir);
+            }
+        });
+    }
+
+    fn take_if(&self, wanted: impl Fn(&Package) -> bool) -> Option<Package> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_if(|package| wanted(package))
+    }
+}
+
 /// Why a package wasn't shown or installed.
 type Refusal = (StatusCode, String);
 
@@ -116,7 +169,7 @@ pub(super) async fn inspect(State(state): State<AppState>, Json(body): Json<Insp
             Err(why) => return refused(StatusCode::INTERNAL_SERVER_ERROR, why),
         };
         let inspected = async {
-            let sha256 = fetch(url, &dest)
+            let sha256 = fetch(url.clone(), &dest)
                 .await
                 .map_err(|(status, why)| refused(status, why))?;
             packages::read_manifest(&dest)
@@ -124,10 +177,19 @@ pub(super) async fn inspect(State(state): State<AppState>, Json(body): Json<Insp
                 .map_err(|why| refused(StatusCode::BAD_REQUEST, why))
         }
         .await;
-        let _ = std::fs::remove_dir_all(&dest);
         match inspected {
-            Ok(inspected) => Json(inspected).into_response(),
-            Err(refusal) => refusal,
+            Ok(inspected) => {
+                state.0.shown.keep(Package {
+                    url,
+                    sha256: inspected.sha256.clone(),
+                    dir: dest,
+                });
+                Json(inspected).into_response()
+            }
+            Err(refusal) => {
+                let _ = std::fs::remove_dir_all(&dest);
+                refusal
+            }
         }
     })
     .await
@@ -141,21 +203,28 @@ pub(super) async fn install(State(state): State<AppState>, Json(body): Json<Inst
     let host = state.0.host.clone();
     // Its id isn't known until the package is in, so it's claimed only from then on.
     to_the_end(async move {
-        let dest = match host.new_stage() {
+        let shown = state
+            .0
+            .shown
+            .take_if(|package| package.url == url && body.sha256.as_ref() == Some(&package.sha256));
+        let fetched = shown.is_some();
+        let dest = match shown.map_or_else(|| host.new_stage(), |package| Ok(package.dir)) {
             Ok(dest) => dest,
             Err(why) => return refused(StatusCode::INTERNAL_SERVER_ERROR, why),
         };
         let placed = async {
-            let sha256 = fetch(url, &dest)
-                .await
-                .map_err(|(status, why)| refused(status, why))?;
-            if body.sha256.is_some_and(|shown| shown != sha256) {
-                return Err(refused(
-                    StatusCode::CONFLICT,
-                    "the package at that address has changed since its details were shown. \
-                     Look at it again before installing it."
-                        .into(),
-                ));
+            if !fetched {
+                let sha256 = fetch(url, &dest)
+                    .await
+                    .map_err(|(status, why)| refused(status, why))?;
+                if body.sha256.is_some_and(|shown| shown != sha256) {
+                    return Err(refused(
+                        StatusCode::CONFLICT,
+                        "the package at that address has changed since its details were shown. \
+                         Look at it again before installing it."
+                            .into(),
+                    ));
+                }
             }
             let id = unapproved_full_access(&dest, None, body.approve_full_access)
                 .map_err(|(status, why)| refused(status, why))?;

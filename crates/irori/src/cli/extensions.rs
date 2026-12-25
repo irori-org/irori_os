@@ -56,13 +56,13 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
                 .map_err(err)?;
             let entry = find(&catalog, &id)?;
             // What is about to be installed, which an installed package with the same id may not be.
-            let full_access = entry
-                .replacement
-                .as_ref()
-                .map_or(entry.full_access, |official| official.full_access);
+            let (name, full_access) = match &entry.replacement {
+                Some(official) => (&official.name, official.full_access),
+                None => (&entry.name, entry.full_access),
+            };
             let approved = approve(
                 &link.client,
-                &entry.name,
+                name,
                 full_access,
                 approve_full_access,
                 link.json,
@@ -340,9 +340,15 @@ fn permission_lines(permissions: &Permissions) -> Vec<String> {
         !host_fs.is_empty(),
         format!("files and folders: {}", list(host_fs)),
     );
+    // What is in the whole folder. A path inside one says for itself what it is.
+    let whole = |folder: &str| host_fs.iter().any(|path| path.as_str() == folder);
     asks(
-        host_fs.iter().any(|path| path.is_irori_folder()),
-        "Irori's own folders, which hold its settings, saved passwords and history".into(),
+        whole("$CONFIG"),
+        "Irori's settings and saved passwords, which are in $CONFIG".into(),
+    );
+    asks(
+        whole("$DATA"),
+        "Irori's history and its extensions' data, which are in $DATA".into(),
     );
     asks(
         *expose,
@@ -802,6 +808,16 @@ mod tests {
             "the list of every device",
         ] {
             assert!(said.contains(expected), "{expected}: {said}");
+        }
+        for (path, passwords, history) in [
+            ("$CONFIG/rules", false, false),
+            ("$DATA", false, true),
+            ("$CONFIG", true, false),
+        ] {
+            let permissions = serde_json::from_value(json!({ "host_fs": [path] })).unwrap();
+            let said = permission_lines(&permissions).join("\n");
+            assert_eq!(said.contains("saved passwords"), passwords, "{said}");
+            assert_eq!(said.contains("history"), history, "{said}");
         }
     }
 

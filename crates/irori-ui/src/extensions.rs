@@ -410,7 +410,11 @@ pub fn Extensions() -> impl IntoView {
         {move || {
             let id = confirm_install.get()?;
             let entry = catalog.get().into_iter().find(|entry| entry.id == id)?;
-            let name = entry.name.clone();
+            // The one that goes in: an installed package can have the id of another extension.
+            let name = entry
+                .replacement
+                .as_ref()
+                .map_or_else(|| entry.name.clone(), |official| official.name.clone());
             let id_install = id.clone();
             // The same question for a newer version of one that's installed: it's new code
             // being given the same reach.
@@ -1024,7 +1028,7 @@ mod tests {
         assert_eq!(unofficial_words(&official), None);
 
         let same_id = entry(serde_json::json!({
-            "official": false, "installed_version": "0.3.0", "replacement": {},
+            "official": false, "installed_version": "0.3.0", "replacement": { "name": "MQTT" },
         }));
         assert!(outdated(&same_id));
         let label = |entry| unofficial_words(entry).map(|(label, _)| label);

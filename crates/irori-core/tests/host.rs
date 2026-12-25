@@ -1603,6 +1603,14 @@ async fn updating_replaces_the_package_and_keeps_what_it_fetched_for_itself() {
     host.update_package(stage, false).await.expect("updates");
     assert!(package.join("bin/prog").is_file());
     assert!(!package.join("runtime").exists());
+    assert!(!package.join(".irori-not-carried").exists());
+    assert_eq!(
+        std::fs::read_dir(packages_dir.path())
+            .expect("readable")
+            .count(),
+        1,
+        "the replaced package is deleted"
+    );
 
     host.shutdown().await;
 }
@@ -1872,6 +1880,16 @@ async fn what_a_stopped_install_left_is_cleared_and_a_stopped_update_is_undone()
     write_manifest(&dir.join("download-4.old"), &other);
     std::fs::create_dir_all(dir.join("download-4.old/node/bin")).expect("made it");
     std::fs::write(dir.join("download-4.old/node/bin/node"), "#!").expect("written");
+    // The same, for an update that was to carry nothing over: the old one goes, all of it.
+    let fake = LAMP_MANIFEST
+        .replace(r#"id = "lamp""#, r#"id = "fake""#)
+        .replace(r#"name = "Lamp""#, r#"name = "Fake""#);
+    write_manifest(&dir.join("fake"), &fake);
+    write_manifest(&dir.join("download-6.old"), &fake);
+    std::fs::write(dir.join("download-6.old/.irori-not-carried"), "").expect("written");
+    std::fs::create_dir_all(dir.join("download-6.old/node")).expect("made it");
+    // One whose deletion stopped halfway is only a stale download.
+    write_manifest(&dir.join("download-7.gone"), &fake);
     // One that can't be read could be the only copy of a package: it stays.
     std::fs::create_dir_all(dir.join("download-5.old")).expect("made it");
     std::fs::write(
@@ -1896,7 +1914,14 @@ async fn what_a_stopped_install_left_is_cleared_and_a_stopped_update_is_undone()
         })
         .collect();
     left.sort();
-    assert_eq!(left, ["bridge", "download-5.old", "lamp", "notes", "other"]);
+    assert_eq!(
+        left,
+        ["bridge", "download-5.old", "fake", "lamp", "notes", "other"]
+    );
+    assert!(
+        !dir.join("fake/node").exists(),
+        "nothing of a package that was not to be carried over"
+    );
     assert!(
         dir.join("other/node/bin/node").is_file(),
         "what the old version had fetched is carried over"

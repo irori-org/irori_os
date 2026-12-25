@@ -108,6 +108,8 @@ struct Inner {
     readiness: crate::assistant::Readiness,
     /// Tickets for the terminal, and how many are open.
     terminals: terminal::Terminals,
+    /// The package by address somebody was last shown, until it's installed.
+    shown: by_address::Shown,
 }
 
 impl AppState {
@@ -147,6 +149,7 @@ impl AppState {
             #[cfg(feature = "assist")]
             readiness: crate::assistant::Readiness::default(),
             terminals: terminal::Terminals::default(),
+            shown: by_address::Shown::default(),
         }))
     }
 }
@@ -2826,6 +2829,7 @@ struct Listed {
 /// The official extension an Update puts in the place of an installed package that isn't it.
 #[derive(Debug, Serialize)]
 struct Replacement {
+    name: String,
     #[serde(flatten)]
     origin: crate::packages::Origin,
     full_access: bool,
@@ -2920,6 +2924,7 @@ fn listed<'a>(
             Some(installed) => Listed {
                 version: item.version.to_string(),
                 replacement: Some(Replacement {
+                    name: item.name.to_string(),
                     origin: origin.clone(),
                     full_access: item.full_access,
                 }),
@@ -2949,86 +2954,90 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
     }
     let secrets = state.0.config.secrets_set().await;
     Json(
-        listed(state.0.host.packages_dir(), running.keys())
-            .into_iter()
-            .map(|item| {
-                let overview = running.get(&item.id);
-                // Whether `extension_icon` has bytes to serve: the running extension's own, or
-                // the one this binary carries for every official extension, installed or not. A
-                // package that isn't the official one doesn't borrow its picture.
-                let icon = state.0.core.has_extension_icon(&item.id)
-                    || (item.official && crate::packages::official_icon(&item.id).is_some());
-                let busy = work.get(&item.id).map(|work| work.as_str());
-                // Secrets never come back out (§3.4). They live in `secrets.toml` and so aren't
-                // in this file at all, but a hand-written one could still name a `writeOnly`
-                // field, and it would be this response that leaked it.
-                let settings = configured.get(&item.id).map(|file| {
-                    let schema = overview
-                        .and_then(|o| o.info.as_ref())
-                        .and_then(|info| info.config_schema.as_ref());
-                    file.iter()
-                        .filter(|(key, _)| match schema {
-                            // A key the schema doesn't mention is not one this can vouch for, so
-                            // it stays here rather than going out.
-                            Some(schema) => schema
-                                .get("properties")
-                                .and_then(|properties| properties.get(key.as_str()))
-                                .is_some_and(|field| !is_write_only(field, schema)),
-                            None => false,
-                        })
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect()
-                });
-                let secrets_set = overview
+        listed(
+            state.0.host.packages_dir(),
+            // A folder can still be there from when a part of Irori was a package (helpers).
+            running.keys().filter(|id| !state.0.host.is_builtin(id)),
+        )
+        .into_iter()
+        .map(|item| {
+            let overview = running.get(&item.id);
+            // Whether `extension_icon` has bytes to serve: the running extension's own, or
+            // the one this binary carries for every official extension, installed or not. A
+            // package that isn't the official one doesn't borrow its picture.
+            let icon = state.0.core.has_extension_icon(&item.id)
+                || (item.official && crate::packages::official_icon(&item.id).is_some());
+            let busy = work.get(&item.id).map(|work| work.as_str());
+            // Secrets never come back out (§3.4). They live in `secrets.toml` and so aren't
+            // in this file at all, but a hand-written one could still name a `writeOnly`
+            // field, and it would be this response that leaked it.
+            let settings = configured.get(&item.id).map(|file| {
+                let schema = overview
                     .and_then(|o| o.info.as_ref())
-                    .and_then(|info| info.config_schema.as_ref())
-                    .map(|schema| {
-                        saved_secrets(secrets.get(&item.id).map_or(&[][..], Vec::as_slice), schema)
+                    .and_then(|info| info.config_schema.as_ref());
+                file.iter()
+                    .filter(|(key, _)| match schema {
+                        // A key the schema doesn't mention is not one this can vouch for, so
+                        // it stays here rather than going out.
+                        Some(schema) => schema
+                            .get("properties")
+                            .and_then(|properties| properties.get(key.as_str()))
+                            .is_some_and(|field| !is_write_only(field, schema)),
+                        None => false,
                     })
-                    .unwrap_or_default();
-                CatalogEntry {
-                    id: item.id,
-                    name: item.name,
-                    category: item.category,
-                    description: item.description,
-                    version: item.version,
-                    official: item.official,
-                    origin: item.origin,
-                    full_access: item.full_access,
-                    network: item.network,
-                    replacement: item.replacement,
-                    installed: overview.is_some(),
-                    busy,
-                    installed_version: overview
-                        .and_then(|o| o.info.as_ref())
-                        .map(|info| info.version.to_string()),
-                    icon,
-                    state: overview.map(|o| match &o.status {
-                        irori_core::ExtensionStatus::Disabled => "disabled",
-                        irori_core::ExtensionStatus::Starting => "starting",
-                        irori_core::ExtensionStatus::Running => "running",
-                        irori_core::ExtensionStatus::Degraded { .. } => "degraded",
-                        irori_core::ExtensionStatus::Failed { .. } => "failed",
-                        irori_core::ExtensionStatus::NeedsSetup { .. } => "needs_setup",
-                        irori_core::ExtensionStatus::Waiting { .. } => "waiting",
-                    }),
-                    reason: overview.and_then(|o| match &o.status {
-                        irori_core::ExtensionStatus::Degraded { reason }
-                        | irori_core::ExtensionStatus::Failed { reason, .. }
-                        | irori_core::ExtensionStatus::Waiting { reason } => Some(reason.clone()),
-                        irori_core::ExtensionStatus::NeedsSetup { missing } => {
-                            Some(needs_setup_reason(missing))
-                        }
-                        _ => None,
-                    }),
-                    config_schema: overview
-                        .and_then(|o| o.info.as_ref())
-                        .and_then(|info| info.config_schema.clone()),
-                    settings,
-                    secrets_set,
-                }
-            })
-            .collect(),
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            });
+            let secrets_set = overview
+                .and_then(|o| o.info.as_ref())
+                .and_then(|info| info.config_schema.as_ref())
+                .map(|schema| {
+                    saved_secrets(secrets.get(&item.id).map_or(&[][..], Vec::as_slice), schema)
+                })
+                .unwrap_or_default();
+            CatalogEntry {
+                id: item.id,
+                name: item.name,
+                category: item.category,
+                description: item.description,
+                version: item.version,
+                official: item.official,
+                origin: item.origin,
+                full_access: item.full_access,
+                network: item.network,
+                replacement: item.replacement,
+                installed: overview.is_some(),
+                busy,
+                installed_version: overview
+                    .and_then(|o| o.info.as_ref())
+                    .map(|info| info.version.to_string()),
+                icon,
+                state: overview.map(|o| match &o.status {
+                    irori_core::ExtensionStatus::Disabled => "disabled",
+                    irori_core::ExtensionStatus::Starting => "starting",
+                    irori_core::ExtensionStatus::Running => "running",
+                    irori_core::ExtensionStatus::Degraded { .. } => "degraded",
+                    irori_core::ExtensionStatus::Failed { .. } => "failed",
+                    irori_core::ExtensionStatus::NeedsSetup { .. } => "needs_setup",
+                    irori_core::ExtensionStatus::Waiting { .. } => "waiting",
+                }),
+                reason: overview.and_then(|o| match &o.status {
+                    irori_core::ExtensionStatus::Degraded { reason }
+                    | irori_core::ExtensionStatus::Failed { reason, .. }
+                    | irori_core::ExtensionStatus::Waiting { reason } => Some(reason.clone()),
+                    irori_core::ExtensionStatus::NeedsSetup { missing } => {
+                        Some(needs_setup_reason(missing))
+                    }
+                    _ => None,
+                }),
+                config_schema: overview
+                    .and_then(|o| o.info.as_ref())
+                    .and_then(|info| info.config_schema.clone()),
+                settings,
+                secrets_set,
+            }
+        })
+        .collect(),
     )
 }
 
@@ -5668,13 +5677,18 @@ mod tests {
         let (_, catalog) = ask("GET", "/api/catalog", serde_json::json!({})).await?;
         assert_eq!(listed(&catalog), None, "looking installs nothing");
 
-        // Somebody replaces the package between the look and the yes.
-        let install = serde_json::json!({ "url": url, "sha256": shown["sha256"] });
+        // Somebody replaces the package between the look and the yes. Another one than the
+        // person was shown is refused, and the one they were shown is still installed.
         pack(
             &LAMP_PACKAGE.replace("Sam Example", "Somebody Else"),
             &package,
         )?;
-        let (status, refusal) = ask("POST", "/api/extensions/install", install.clone()).await?;
+        let (status, refusal) = ask(
+            "POST",
+            "/api/extensions/install",
+            serde_json::json!({ "url": url, "sha256": "00" }),
+        )
+        .await?;
         assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
         assert!(
             refusal["error"]
@@ -5683,12 +5697,6 @@ mod tests {
             "{refusal}"
         );
 
-        let (_, shown) = ask(
-            "POST",
-            "/api/extensions/inspect",
-            serde_json::json!({ "url": url }),
-        )
-        .await?;
         let (status, refusal) = ask(
             "POST",
             "/api/extensions/install",
@@ -5700,8 +5708,10 @@ mod tests {
         let lamp = listed(&catalog).expect("an installed extension is listed");
         assert_eq!(lamp["official"], false, "{lamp}");
         assert_eq!(lamp["installed"], true, "{lamp}");
-        assert_eq!(lamp["author"], "Somebody Else", "{lamp}");
+        assert_eq!(lamp["author"], "Sam Example", "{lamp}");
         assert!(lamp.get("source").is_none(), "{lamp}");
+        let folders = std::fs::read_dir(home.path())?.count();
+        assert_eq!(folders, 1, "no download is left behind");
         host.shutdown().await;
         Ok(())
     }
@@ -5744,6 +5754,7 @@ mod tests {
             Some("Irori contributors")
         );
         assert!(!official.full_access);
+        assert_eq!(official.name, "MQTT");
 
         // Put there by an official install, it is the catalog's.
         std::fs::write(dir.join(".irori-official"), "")?;
@@ -5802,6 +5813,43 @@ mod tests {
         let (status, body) = ask("DELETE", "/api/extensions/lamp").await?;
         assert!(status.is_success(), "{status} {body}");
         assert!(!home.path().join("lamp").exists());
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// Helpers were a package once, and a home can still have its folder. They are part of Irori
+    /// now: listing them would offer to uninstall what is running.
+    #[tokio::test]
+    async fn a_folder_left_from_a_built_in_is_not_an_extension() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        std::fs::create_dir(home.path().join("helpers"))?;
+        std::fs::write(
+            home.path().join("helpers/irori-extension.toml"),
+            LAMP_PACKAGE.replace("id = \"lamp\"", "id = \"helpers\""),
+        )?;
+        let server = Server::new(core())?;
+        let host = irori_core::ExtensionHost::start_with_packages(
+            &server.core,
+            vec![irori_protocol::builtin::<irori_helpers::Helpers>().map_err(anyhow::Error::msg)?],
+            irori_core::Timing::default(),
+            home.path().to_owned(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let id = ExtensionId::try_from("helpers")?;
+        for _ in 0..500 {
+            if server.core.extensions().contains_key(&id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(server.core.extensions().contains_key(&id), "it is running");
+        let res = server
+            .app_with(host.clone())?
+            .oneshot(Request::get("/api/catalog").body(Body::empty())?)
+            .await?;
+        let bytes = res.into_body().collect().await?.to_bytes();
+        let catalog: Vec<serde_json::Value> = serde_json::from_slice(&bytes)?;
+        assert!(catalog.iter().all(|entry| entry["id"] != "helpers"));
         host.shutdown().await;
         Ok(())
     }

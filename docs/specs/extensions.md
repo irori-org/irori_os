@@ -63,11 +63,13 @@ Updating Irori doesn't update installed extensions. A third-party tarball URL us
 (`POST /api/extensions/install`); how those URLs are discovered is later.
 
 **By address, a person sees the package before it is installed.** `POST /api/extensions/inspect`
-with `{"url": …}` downloads the package, answers with what its manifest says, and deletes it: `id`,
+with `{"url": …}` downloads the package and answers with what its manifest says: `id`,
 `name`, `version`, `description`, `author`, `license`, `source`, `full_access`, `permissions` (the
-manifest's own table) and the package's `sha256`. Fields the manifest doesn't give are left out. The install request
-takes that `sha256` and is refused with 409 if the address now has another package, so what is
-installed is what was shown. `irori extensions install-url` does both and asks in between
+manifest's own table) and the package's `sha256`. Fields the manifest doesn't give are left out. Irori keeps
+the last package it showed for 15 minutes, and an install request with that address and `sha256`
+installs that copy, so what is installed is what was shown, also from an address that builds its
+archive for each request. Without the copy the package is downloaded again, and refused with 409 if
+its `sha256` is another one. `irori extensions install-url` does both and asks in between
 ([cli.md](cli.md)); the Extensions page has no install by address yet. What was installed this way
 is in the catalog (`GET /api/catalog`) with `"official": false`, and on the page, marked "not
 official". One whose manifest can't be read is there too, under its id and with the reason, so it can
@@ -76,7 +78,7 @@ be uninstalled.
 A package can call itself by an official extension's id. The catalog and the page then show the
 installed package's own name, author and access, not the official one's, and the page marks it "not
 confirmed official": an Irori from before 1.5.0 didn't record where a package came from, so it may be
-the official one after all. `version` and `replacement` (`author`, `license`, `source`,
+the official one after all. `version` and `replacement` (`name`, `author`, `license`, `source`,
 `full_access`) are what Update installs in its place. That update carries nothing over from the old
 package's folder, so nothing it left there is run by the official one; devices, settings and
 `extension-data` stay.
