@@ -24,8 +24,7 @@ const SEMVER_CHECKS_RUST: &str = "1.98.1";
 pub fn check() -> anyhow::Result<()> {
     let root = workspace_root();
     let version = crates_version(&root)?;
-    let changelog = read(&root, "crates/CHANGELOG.md")?;
-    let works_with = works_with(&changelog, &version)?;
+    let works_with = works_with(&read(&root, "crates/CHANGELOG.md")?, &version)?;
     let next = read(&root, "crates/irori-types/next-release")?;
     let next = Version::try_from(next.trim().to_owned())?;
     ensure!(
@@ -33,7 +32,16 @@ pub fn check() -> anyhow::Result<()> {
         "crates/CHANGELOG.md says {version} works with Irori {works_with}, which leaves out \
          {next}, the release this source is for"
     );
-    check_new_row(&changelog, &version, &works_with, &next)?;
+    // crates.io is asked only when the answer matters.
+    if starts_a_row_elsewhere(&version, &works_with, &next)? {
+        for name in CRATES {
+            ensure!(
+                lists_version(&published_versions(name)?, &version)?,
+                "crates/CHANGELOG.md says {version} works with Irori {works_with}, but {name} \
+                 {version} isn't on crates.io and this source is for {next}: start its row at {next}"
+            );
+        }
+    }
     check_outside_manifests(&root, &version, &works_with)?;
     build_outside(&root, &version)?;
     println!("crates OK ({version}, for Irori {works_with})");
@@ -46,7 +54,7 @@ pub fn check_changes() -> anyhow::Result<()> {
     // Asked of crates.io itself: nobody has to record what was published.
     let mut published = Vec::new();
     for name in CRATES {
-        if is_published(name)? {
+        if !published_versions(name)?.is_empty() {
             published.push(name);
         }
     }
@@ -76,28 +84,41 @@ pub fn check_changes() -> anyhow::Result<()> {
     })
 }
 
-/// Whether crates.io has any version of this crate. Failing to ask is an error, not a no: the
-/// check must not pass because the network was down.
-fn is_published(name: &str) -> anyhow::Result<bool> {
+/// What crates.io's index says about this crate: a line of JSON for each version, or nothing for a
+/// crate it doesn't have. Failing to ask is an error, not a no: the checks must not pass because
+/// the network was down.
+fn published_versions(name: &str) -> anyhow::Result<String> {
     let url = index_url(name);
-    let status = output(Command::new("curl").args([
+    let answer = output(Command::new("curl").args([
         "--silent",
         "--show-error",
         "--retry",
         "3",
         "--max-time",
         "30",
-        "--output",
-        if cfg!(windows) { "NUL" } else { "/dev/null" },
         "--write-out",
-        "%{http_code}",
+        "\n%{http_code}",
         &url,
     ]))?;
+    let (versions, status) = answer.rsplit_once('\n').unwrap_or_default();
     match status.trim() {
-        "200" => Ok(true),
-        "404" => Ok(false),
+        "200" => Ok(versions.to_owned()),
+        "404" => Ok(String::new()),
         other => bail!("crates.io answered {other} for {url}"),
     }
+}
+
+/// Whether the index lines of a crate have this version. A withdrawn one counts: its number can't
+/// be published again.
+fn lists_version(versions: &str, version: &str) -> anyhow::Result<bool> {
+    for line in versions.lines().filter(|line| !line.trim().is_empty()) {
+        let entry: serde_json::Value =
+            serde_json::from_str(line).context("can't read crates.io's index")?;
+        if entry["vers"] == version {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Where crates.io's index lists the versions of a crate whose name has four letters or more.
@@ -175,28 +196,18 @@ fn works_with(changelog: &str, version: &str) -> anyhow::Result<CoreRequirement>
     Ok(CoreRequirement::try_from(requirement.to_owned())?)
 }
 
-/// A new row that isn't published yet starts at the Irori release this source is for: the crates may
-/// already have something an older Irori refuses. A later version in the same row (`0.1.1`) keeps
-/// the row's start.
-fn check_new_row(
-    changelog: &str,
+/// Whether `version` is the first of its row and the row starts at another Irori release than the
+/// one this source is for. That is right only once it is published: until then the crates may still
+/// gain something an older Irori refuses. A later version in the same row (`0.1.1`) keeps the row's
+/// start.
+fn starts_a_row_elsewhere(
     version: &str,
     works_with: &CoreRequirement,
     next: &Version,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let (_, _, patch) = Version::try_from(version.to_owned())?.release();
-    let unpublished = format!("## {version} (not yet published)");
-    if patch != 0 || !changelog.lines().any(|line| line.trim_end() == unpublished) {
-        return Ok(());
-    }
     let start = works_with.as_str().split(',').next().unwrap_or_default();
-    ensure!(
-        start.trim() == format!(">={next}"),
-        "crates/CHANGELOG.md says {version} isn't published and works with Irori {works_with}, but \
-         this source is for {next}. If {version} is on crates.io, take \"(not yet published)\" out \
-         of its title; otherwise start its row at {next}"
-    );
-    Ok(())
+    Ok(patch == 0 && start != format!(">={next}"))
 }
 
 /// The outside extension asks for this version of the crates, and its manifest has the line the
@@ -358,20 +369,28 @@ mod tests {
     }
 
     #[test]
-    fn an_unpublished_row_starts_at_the_next_release() -> anyhow::Result<()> {
-        let check = |changelog: &str, version: &str, next: &str| -> anyhow::Result<()> {
+    fn a_new_row_starts_at_the_next_release_until_it_is_published() -> anyhow::Result<()> {
+        let elsewhere = |version: &str, next: &str| -> anyhow::Result<bool> {
             let next = Version::try_from(next.to_owned())?;
-            check_new_row(changelog, version, &works_with(changelog, version)?, &next)
+            starts_a_row_elsewhere(version, &works_with(CHANGELOG, version)?, &next)
         };
-        check(CHANGELOG, "0.2.0", "1.12.0")?;
-        // Irori moved on before it was published.
-        assert!(check(CHANGELOG, "0.2.0", "1.13.0").is_err());
-        // Published: the row stays as it was.
-        let published = CHANGELOG.replace(" (not yet published)", "");
-        check(&published, "0.2.0", "1.13.0")?;
+        assert!(!elsewhere("0.2.0", "1.12.0")?);
+        // Irori moved on.
+        assert!(elsewhere("0.2.0", "1.13.0")?);
         // Another version in a row that already exists.
-        let patch = CHANGELOG.replace("## 0.1.1", "## 0.1.1 (not yet published)");
-        check(&patch, "0.1.1", "1.11.0")
+        assert!(!elsewhere("0.1.1", "1.11.0")?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_is_published_if_the_index_lists_it() -> anyhow::Result<()> {
+        let index = "{\"name\":\"irori-types\",\"vers\":\"0.1.0\",\"yanked\":true}\n\
+                     {\"name\":\"irori-types\",\"vers\":\"0.1.10\",\"yanked\":false}\n";
+        assert!(lists_version(index, "0.1.0")?);
+        assert!(!lists_version(index, "0.1.1")?);
+        assert!(!lists_version("", "0.1.0")?);
+        assert!(lists_version("not json", "0.1.0").is_err());
+        Ok(())
     }
 
     #[test]

@@ -129,9 +129,9 @@ cargo publish -p irori-types -p irori-protocol --dry-run   # then again without 
 ```
 
 From then on CI compares every change with that version. Afterwards, take "(not yet published)" out
-of the version's title in the changelog on `main`. Do both before raising
-`crates/irori-types/next-release`: until then `check-crates` requires the new row to start at the
-release in that file.
+of the version's title in the changelog on `main`. Publish before raising
+`crates/irori-types/next-release`: until crates.io has the version, `check-crates` requires its new
+row to start at the release in that file.
 
 Publishing can't be undone: a version on crates.io can be withdrawn from new use, not replaced.
 
