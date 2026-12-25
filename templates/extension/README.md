@@ -65,7 +65,7 @@ Copy this repository (on GitHub, **Use this template**), then:
    `entity_kinds` you bring, and `iot_class`. Set `[permissions]` to what your program needs and
    no more: a device on the internet needs `network = ["api.example.com"]` in place of `lan`.
 5. In `src/main.rs` and `examples/fake_monitor.rs`, change `irori_ext_air_monitor` to your program
-   name, with `_` for each `-`.
+   name, with `_` for each `-`. Delete the `dist` folder, which holds the old package.
 6. Replace `icon.svg` with a square picture of your own.
 7. Rewrite `src/settings.rs`, then generate the form: `UPDATE_SCHEMA=1 scripts/cargo.sh test`.
 8. Rewrite `src/monitor.rs` for your device, `src/fake.rs` to answer as it does, and `src/map.rs`

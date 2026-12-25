@@ -6,6 +6,11 @@
 #
 # Everything is on this computer, on free ports, and is removed at the end.
 set -euo pipefail
+if (($# != 2)); then
+  echo "usage: scripts/smoke.sh <irori program> <package.tar.gz>" >&2
+  echo "Given $# arguments. If dist/ holds several packages, name one or delete the others." >&2
+  exit 2
+fi
 irori="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 package="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 cd "$(dirname "$0")/.."

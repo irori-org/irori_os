@@ -27,7 +27,19 @@ restore() {
   rm -rf "$saved"
 }
 trap restore EXIT
-cargo "$command" \
-  --config "patch.crates-io.irori-types.path=\"$crates/irori-types\"" \
-  --config "patch.crates-io.irori-protocol.path=\"$crates/irori-protocol\"" \
-  "$@"
+patch=(
+  --config "patch.crates-io.irori-types.path=\"$crates/irori-types\""
+  --config "patch.crates-io.irori-protocol.path=\"$crates/irori-protocol\""
+)
+# A lock file that names a published version would keep it.
+[[ ! -f Cargo.lock ]] || cargo update --quiet "${patch[@]}" irori-types irori-protocol
+status=0
+cargo "$command" "${patch[@]}" "$@" || status=$?
+# Cargo only warns when the checkout's crates do not fit the version in Cargo.toml, and then builds
+# against the published ones, which would test nothing.
+if grep -q '^\[\[patch.unused\]\]' Cargo.lock 2>/dev/null; then
+  echo "error: Cargo.toml does not accept the version of the crates in $crates." >&2
+  echo "Set irori-types and irori-protocol in Cargo.toml to that version, and update the code." >&2
+  exit 1
+fi
+exit "$status"
