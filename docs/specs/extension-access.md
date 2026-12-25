@@ -15,7 +15,7 @@ Only `api` scopes and `expose` are enforced today.
 | System | Isolation without root | Result |
 |---|---|---|
 | Raspberry Pi OS, Debian: systemd service or started by a user | User namespaces. The Pi kernels include them, but not Landlock ([request open](https://github.com/raspberrypi/linux/issues/7801)) | Enforced |
-| Ubuntu 24.04 and later | User namespaces are [restricted by AppArmor](https://documentation.ubuntu.com/release-notes/24.04/) unless the program has a profile | Enforced after `install.sh --system` adds a profile, which needs root once. Otherwise not |
+| Ubuntu 24.04 and later | User namespaces are [restricted by AppArmor](https://documentation.ubuntu.com/release-notes/24.04/) unless the program has a profile | Not enforced in the first version. Later, `install.sh --system` can add a profile, which needs root once |
 | Docker image | Docker's [default seccomp profile](https://github.com/moby/profiles/blob/main/seccomp/default.json) refuses new namespaces without `CAP_SYS_ADMIN` | Not enforced |
 | Home Assistant app | As Docker. Home Assistant OS's [kernel settings](https://github.com/home-assistant/operating-system/tree/dev/buildroot-external/kernel) enable AppArmor and do not mention Landlock | Not enforced |
 | macOS (development) | `sandbox-exec` works but is deprecated | Not enforced |
@@ -51,8 +51,12 @@ namespaces, builds the view below, and then runs the extension. No other program
 
 Details that the build must handle:
 
-- The proxy is reached through `HTTPS_PROXY`. The HTTP client that official extensions use already
-  reads it; an extension in another language must support it. Only TCP passes.
+- `HTTPS_PROXY` needs a TCP address, and the extension's network is empty. So the launcher keeps
+  running beside the extension, listens on a loopback port inside that network, and forwards to
+  Irori's proxy over a Unix socket. The HTTP client that official extensions use already reads the
+  variable; an extension in another language must support it. Only TCP passes.
+- The tests' stand-ins listen on `127.0.0.1` and are chosen with `IRORI_*` variables, which this
+  design blocks. Debug builds need an explicit exception for tests.
 - The workspace forbids `unsafe`, and the call that enters a namespace is `unsafe` in `rustix`. It
   goes in one very small crate of its own.
 - Extensions that connect to Irori themselves are not started by it, so they cannot be isolated.
@@ -62,8 +66,8 @@ Details that the build must handle:
 **Where it is not enforced,** Irori says so on the extension's card, before an install, and in the
 CLI: "This system cannot limit extensions. This extension can do anything Irori can do." For `lan`:
 "Can reach your local network, this machine's services and the internet." The clean environment
-applies everywhere; in the Home Assistant app it stops extensions from inheriting Home Assistant's
-own token.
+applies everywhere, but without isolation it only prevents accidental inheritance: an extension can
+still read Irori's own environment through `/proc`, including Home Assistant's token in its app.
 
 ## 4. Official extensions
 
@@ -75,7 +79,7 @@ own token.
 | switchbot | Declared host, D-Bus | Through the proxy, plus the D-Bus socket |
 | airgradient, bambu, cast, echonet, esphome, homeassistant, mqtt, onvif, tplink, tuya | Local network | Files and processes are isolated, the network is not |
 | ical | Local network, and any server the owner enters | Works because `lan` keeps the network. The host list alone would break it |
-| zigbee, matter, cloudflared | `host_shell` | Unchanged, full access |
+| zigbee, matter, cloudflared | `host_shell` | Not isolated. They get the fixed environment, which must keep what `curl`, Node.js and `pnpm` need (`PATH`, `HOME`) |
 
 Each one is run isolated against its stand-in device or service before this ships.
 
@@ -107,14 +111,15 @@ place of the launcher, a small test proxy, and the options of `install/irori.ser
 This was with Ubuntu's restriction turned off. With it on, as Ubuntu ships, the isolated program did
 not start.
 
-**Not tested:** a real Raspberry Pi, Docker, Home Assistant OS, serial and Bluetooth devices, and any
+**Not tested:** the loopback forwarder with an ordinary HTTP client (the test program spoke to the
+proxy's Unix socket directly), a real Raspberry Pi, Docker, Home Assistant OS, serial and Bluetooth devices, and any
 official extension under isolation. Those rows come from kernel settings and documentation. The Pi is
 the first thing to check when this is built.
 
 ## 7. Decisions for the owner
 
-1. **Where isolation is not available, may an extension from another author be installed?**
-   Recommended: yes, but only after the approval that full access already needs.
+1. **Where isolation is not available, may an extension from another author be installed?** In the
+   first version that is Docker, the Home Assistant app, Ubuntu and macOS. Recommended: yes, but only after the approval that full access already needs.
 2. **May `lan` include the internet in the first version, stated on the page?** Recommended: yes.
    Blocking it needs root or much more work.
 3. **Are official extensions isolated too?** Recommended: yes, except those with `host_shell`. The
