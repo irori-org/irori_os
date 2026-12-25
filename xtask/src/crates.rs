@@ -24,7 +24,8 @@ const SEMVER_CHECKS_RUST: &str = "1.98.1";
 pub fn check() -> anyhow::Result<()> {
     let root = workspace_root();
     let version = crates_version(&root)?;
-    let works_with = works_with(&read(&root, "crates/CHANGELOG.md")?, &version)?;
+    let changelog = read(&root, "crates/CHANGELOG.md")?;
+    let works_with = works_with(&changelog, &version)?;
     let next = read(&root, "crates/irori-types/next-release")?;
     let next = Version::try_from(next.trim().to_owned())?;
     ensure!(
@@ -32,6 +33,7 @@ pub fn check() -> anyhow::Result<()> {
         "crates/CHANGELOG.md says {version} works with Irori {works_with}, which leaves out \
          {next}, the release this source is for"
     );
+    check_new_row(&changelog, &version, &works_with, &next)?;
     check_outside_manifests(&root, &version, &works_with)?;
     build_outside(&root, &version)?;
     println!("crates OK ({version}, for Irori {works_with})");
@@ -171,6 +173,30 @@ fn works_with(changelog: &str, version: &str) -> anyhow::Result<CoreRequirement>
             format!("crates/CHANGELOG.md has no `{row} … | `irori = \">=…\"` |` row")
         })?;
     Ok(CoreRequirement::try_from(requirement.to_owned())?)
+}
+
+/// A new row that isn't published yet starts at the Irori release this source is for: the crates may
+/// already have something an older Irori refuses. A later version in the same row (`0.1.1`) keeps
+/// the row's start.
+fn check_new_row(
+    changelog: &str,
+    version: &str,
+    works_with: &CoreRequirement,
+    next: &Version,
+) -> anyhow::Result<()> {
+    let (_, _, patch) = Version::try_from(version.to_owned())?.release();
+    let unpublished = format!("## {version} (not yet published)");
+    if patch != 0 || !changelog.lines().any(|line| line.trim_end() == unpublished) {
+        return Ok(());
+    }
+    let start = works_with.as_str().split(',').next().unwrap_or_default();
+    ensure!(
+        start.trim() == format!(">={next}"),
+        "crates/CHANGELOG.md says {version} isn't published and works with Irori {works_with}, but \
+         this source is for {next}. If {version} is on crates.io, take \"(not yet published)\" out \
+         of its title; otherwise start its row at {next}"
+    );
+    Ok(())
 }
 
 /// The outside extension asks for this version of the crates, and its manifest has the line the
@@ -329,6 +355,23 @@ mod tests {
         assert!(works_with(CHANGELOG, "0.1.10").is_err());
         // A section and no row.
         assert!(works_with("## 0.3.0\n", "0.3.0").is_err());
+    }
+
+    #[test]
+    fn an_unpublished_row_starts_at_the_next_release() -> anyhow::Result<()> {
+        let check = |changelog: &str, version: &str, next: &str| -> anyhow::Result<()> {
+            let next = Version::try_from(next.to_owned())?;
+            check_new_row(changelog, version, &works_with(changelog, version)?, &next)
+        };
+        check(CHANGELOG, "0.2.0", "1.12.0")?;
+        // Irori moved on before it was published.
+        assert!(check(CHANGELOG, "0.2.0", "1.13.0").is_err());
+        // Published: the row stays as it was.
+        let published = CHANGELOG.replace(" (not yet published)", "");
+        check(&published, "0.2.0", "1.13.0")?;
+        // Another version in a row that already exists.
+        let patch = CHANGELOG.replace("## 0.1.1", "## 0.1.1 (not yet published)");
+        check(&patch, "0.1.1", "1.11.0")
     }
 
     #[test]

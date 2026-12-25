@@ -120,14 +120,18 @@ extension, such as a renamed JSON field; the fixtures and
 needs a newer Irori than the changelog's row says. That raises the middle number too.
 
 The crates go to [crates.io](https://crates.io). Nothing is published yet. A maintainer publishes a
-version by hand, from a commit on `main`, after the Irori release its changelog row names:
+version by hand. A new middle number is published from the tag of the Irori release its changelog
+row starts at, not from `main`, which may already have changes that release doesn't know:
 
 ```sh
+git switch --detach v1.10.0   # the release the row starts at
 cargo publish -p irori-types -p irori-protocol --dry-run   # then again without --dry-run
 ```
 
 From then on CI compares every change with that version. Afterwards, take "(not yet published)" out
-of the version's title in the changelog.
+of the version's title in the changelog on `main`. Do both before raising
+`crates/irori-types/next-release`: until then `check-crates` requires the new row to start at the
+release in that file.
 
 Publishing can't be undone: a version on crates.io can be withdrawn from new use, not replaced.
 
