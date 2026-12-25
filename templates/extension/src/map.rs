@@ -3,7 +3,7 @@
 //! A `unique_id` is permanent: names, rooms and history are kept by it. Build it from something
 //! the device reports for itself, and never change how it is built.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use irori_types::{
     Capabilities, ContextId, DeviceDescription, EntityCategory, EntityDescription, Name,
@@ -83,34 +83,23 @@ fn name(text: &str) -> Result<Name, String> {
 pub fn describe(reading: &Reading, seen: &BTreeSet<&'static str>) -> Result<Described, String> {
     let serial = reading.serial.as_str();
     let device_id = UniqueId::try_from(serial.to_owned()).map_err(|error| error.to_string())?;
-    let device = DeviceDescription {
-        unique_id: device_id.clone(),
-        // The end of the serial number distinguishes two monitors. A person can rename them.
-        name: name(&format!(
-            "Air monitor {}",
-            &serial[serial.len().saturating_sub(4)..]
-        ))?,
-        manufacturer: Some("AirGradient".to_owned()),
-        model: reading.model.clone(),
-        sw_version: reading.firmware.clone(),
-        hw_version: None,
-        serial_number: Some(serial.to_owned()),
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    };
+    // The end of the serial number distinguishes two monitors. A person can rename them.
+    let label = name(&format!(
+        "Air monitor {}",
+        &serial[serial.len().saturating_sub(4)..]
+    ))?;
+    let device = DeviceDescription::new(device_id.clone(), label)
+        .with_manufacturer(Some("AirGradient".to_owned()))
+        .with_model(reading.model.clone())
+        .with_sw_version(reading.firmware.clone())
+        .with_serial_number(Some(serial.to_owned()));
     let entity = |suffix: &str, label: &str, capabilities, entity_category| {
-        Ok::<_, String>(EntityDescription {
-            unique_id: id(serial, suffix)?,
-            name: Some(name(label)?),
-            device_unique_id: Some(device_id.clone()),
-            suggested_object_id: None,
-            capabilities,
-            entity_category,
-            description: None,
-            table: None,
-            room_of: None,
-        })
+        Ok::<_, String>(
+            EntityDescription::new(id(serial, suffix)?, capabilities)
+                .with_name(Some(name(label)?))
+                .with_device_unique_id(Some(device_id.clone()))
+                .with_entity_category(entity_category),
+        )
     };
     let mut entities = Vec::new();
     for sensor in SENSORS.iter().filter(|sensor| seen.contains(sensor.field)) {
@@ -162,13 +151,7 @@ pub fn reports(
             let caused_by = answers
                 .filter(|(changed, _)| *changed == unique_id)
                 .map(|(_, context)| context.clone());
-            Ok(StateReport {
-                unique_id,
-                state,
-                attributes: BTreeMap::new(),
-                caused_by,
-                replayed: false,
-            })
+            Ok(StateReport::new(unique_id, state).with_caused_by(caused_by))
         })
         .collect()
 }
