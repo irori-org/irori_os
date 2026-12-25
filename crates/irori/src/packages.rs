@@ -178,6 +178,9 @@ fn install_official_from(
                     version = %item.version,
                     "{why}; installing the version this Irori was released with"
                 );
+                // Unpacking can stop partway, and two versions must not end up in one package.
+                fs::remove_dir_all(dest).map_err(|e| e.to_string())?;
+                fs::create_dir_all(dest).map_err(|e| e.to_string())?;
                 shipped(item, dest)?;
             }
             placed => placed?,
@@ -277,7 +280,7 @@ pub fn install_url(url: &str, dest: &Path) -> Result<(), String> {
 }
 
 /// Install a package the index lists, once it matches the checksum the index gives for it.
-/// Nothing is unpacked, and nothing is left in `dest`, when it doesn't.
+/// Nothing is unpacked when it doesn't.
 fn install_release(base: &str, release: &Download, dest: &Path) -> Result<(), String> {
     let url = format!("{base}/{}/{}", release.tag, release.file);
     let archive = download(&url, dest).map_err(|why| format!("could not download {url}: {why}"))?;
@@ -985,6 +988,11 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&package).expect("mkdir");
         std::fs::write(package.join("irori-extension.toml"), "released").expect("write");
         let bytes = std::fs::read(tarball(&package, "package.tar.gz")).expect("the package");
+        released_as(bytes, sha256)
+    }
+
+    /// The same, for a release whose archive is `bytes`.
+    fn released_as(bytes: Vec<u8>, sha256: Option<String>) -> (String, Official) {
         let mut item = official()
             .into_iter()
             .find(|item| item.id.as_str() == "tplink")
@@ -1027,6 +1035,30 @@ pub(crate) mod tests {
         let (base, item) = released(Some("0".repeat(64)));
         let why = installed(&base, &item, true).expect_err("refused");
         assert!(why.contains("does not match"), "{why}");
+        assert_eq!(installed(&base, &item, false).as_deref(), Ok("shipped"));
+    }
+
+    #[test]
+    fn an_install_that_falls_back_keeps_nothing_of_a_release_unpacked_partway() {
+        let tree = tempfile::tempdir().expect("temp dir");
+        let package = tree.path().join("package");
+        std::fs::create_dir_all(&package).expect("mkdir");
+        std::fs::write(package.join("only-in-the-release"), "x").expect("write");
+        std::fs::write(tree.path().join("outside"), "x").expect("write");
+        let archive = tree.path().join("package.tar.gz");
+        // The first member is written before the second is refused.
+        let status = Command::new("tar")
+            .arg("-czPf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&package)
+            .args(["only-in-the-release", "../outside"])
+            .status()
+            .expect("tar is on PATH");
+        assert!(status.success());
+        let (base, item) = released_as(std::fs::read(&archive).expect("the package"), None);
+        let why = installed(&base, &item, true).expect_err("refused");
+        assert!(why.contains("suspicious"), "{why}");
         assert_eq!(installed(&base, &item, false).as_deref(), Ok("shipped"));
     }
 

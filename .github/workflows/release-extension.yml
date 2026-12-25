@@ -200,13 +200,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  release:
-    name: Publish the GitHub release
-    needs: [validate, build]
+  # Apart from the release job, because it compiles code and that one can write to the repository.
+  describe:
+    name: List the extension versions in this release
+    needs: build
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -220,10 +219,34 @@ jobs:
           pattern: extension-*
           merge-multiple: true
           path: dist
-      - name: Write what this release holds, and the checksums
+      - name: Write which extension versions this release holds
+        run: cargo xtask extension-index describe --tag "$GITHUB_REF_NAME" --dist dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: extension-versions
+          path: dist/extensions.json
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Publish the GitHub release
+    needs: [validate, build, describe]
+    if: ${{ !cancelled() && needs.describe.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: extension-*
+          merge-multiple: true
+          path: dist
+      - name: Write the checksums (so downloads can be verified)
         run: |
           set -euo pipefail
-          cargo xtask extension-index describe --tag "$GITHUB_REF_NAME" --dist dist
           cd dist
           sha256sum *.tar.gz >SHA256SUMS
           cat SHA256SUMS
@@ -239,9 +262,10 @@ jobs:
           tag="$GITHUB_REF_NAME"
           files=(dist/*.tar.gz dist/SHA256SUMS dist/extensions.json)
           if gh release view "$tag" >/dev/null 2>&1; then
-            # Started from the web page: the notes are written, and the marks may be wrong.
-            gh release edit "$tag" --prerelease="$PRERELEASE" --latest=false
+            # Started from the web page: the notes are written, and the marks may be wrong. It is
+            # published last, because a draft would never be offered.
             gh release upload "$tag" "${files[@]}" --clobber
+            gh release edit "$tag" --draft=false --prerelease="$PRERELEASE" --latest=false
           else
             irori="$(jq -r '.extensions[0].irori' dist/extensions.json)"
             gh release create "$tag" \

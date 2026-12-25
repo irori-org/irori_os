@@ -1,7 +1,7 @@
 name: Extension index
 
 # Writes the index of extension releases, the file Irori finds extension updates in
-# (.github/scripts/publish-extension-index.sh). Both release workflows end with it. Run it by hand
+# (.github/scripts/extension-index.sh). Both release workflows end with it. Run it by hand
 # after deleting a release, so that Irori stops offering it.
 on:
   workflow_call:
@@ -10,17 +10,18 @@ on:
 permissions:
   contents: read
 
+# One at a time over both release workflows, from reading the releases to publishing. The index is
+# made from every release each time, so when a waiting run is replaced by a later one, the later
+# one covers it.
+concurrency:
+  group: extension-index
+  cancel-in-progress: false
+
 jobs:
-  index:
-    name: Publish the index of extension releases
+  # Compiles the release tool, so it can only read.
+  make:
+    name: Make the index from every release
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    # One at a time over both workflows. The index is made from every release each time, so when a
-    # waiting run is replaced by a later one, the later one covers it.
-    concurrency:
-      group: extension-index
-      cancel-in-progress: false
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -29,10 +30,34 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: xtask
-      - name: Build the release tool (without a token in its environment)
-        run: cargo build --locked -p xtask
-      - name: Make the index from every release and publish it
+      - name: Read every release and merge what they hold
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: .github/scripts/publish-extension-index.sh
+        run: .github/scripts/extension-index.sh make index.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: index-of-extensions
+          path: index.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish the index of extension releases
+    needs: make
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: index-of-extensions
+      - name: Upload the index
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: .github/scripts/extension-index.sh publish index.json

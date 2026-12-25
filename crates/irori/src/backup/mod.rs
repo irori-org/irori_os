@@ -50,7 +50,8 @@ const MAX_ENTRIES: usize = 500_000;
 /// Top-level entries of the data directory that a backup leaves out: models and logs that are
 /// big or rebuilt, installed packages (fetched again for this machine's CPU), the CLI's pointer
 /// to a running server, the assistant's dashboard drafts (a draft is the chat's, not the home's),
-/// the index of extension releases (downloaded again), and the backups and a restore waiting to happen.
+/// the index of extension releases (downloaded again), and the backups and a restore waiting to
+/// happen.
 const SKIPPED_DATA: &[&str] = &[
     "ollama",
     "ollama.log",
