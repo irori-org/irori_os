@@ -2234,6 +2234,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "irori-protocol-ecoflow"
+version = "0.0.0"
+dependencies = [
+ "aes",
+ "btleplug",
+ "dbus",
+ "futures-util",
+ "getrandom 0.4.3",
+ "irori-protocol",
+ "irori-types",
+ "jiff",
+ "md-5",
+ "num-bigint",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "irori-protocol-esphome"
 version = "0.0.0"
 dependencies = [

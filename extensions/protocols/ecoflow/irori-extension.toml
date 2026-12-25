@@ -1,0 +1,21 @@
+[extension]
+id = "ecoflow"
+name = "EcoFlow"
+version = "0.1.0"
+irori = ">=1.9.0"
+# 1.9.0 is the first core that lets a protocol ask another (the ESPHome Bluetooth proxies).
+description = "EcoFlow River 3 and River 3 Plus power stations over Bluetooth: battery level, input and output power, charge limits, and the AC output. Does not use the EcoFlow cloud."
+config_schema = "config.schema.json"
+icon = "icon.svg"
+
+[[contributes.protocol]]
+iot_class = "local_push"
+entity_kinds = ["sensor", "binary_sensor", "switch", "number"]
+run = { command = "bin/irori-ext-ecoflow" }
+
+[permissions]
+bluetooth = true
+# Only the time zone of the home: a power station asks for the time.
+api = ["registry:read"]
+# The key table of the EcoFlow login, which the owner puts there (README.md).
+host_fs = ["$CONFIG/ecoflow"]
