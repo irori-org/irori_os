@@ -11,7 +11,7 @@
 // signed in.
 
 import { EventEmitter } from "node:events";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,6 +37,9 @@ export class FileSessionStore {
   }
   save(value) {
     writeFileSync(this.path, JSON.stringify(value), { mode: 0o600 });
+  }
+  clear() {
+    rmSync(this.path, { force: true });
   }
 }
 export class FileFcmStore extends FileSessionStore {}
@@ -99,6 +102,21 @@ function isKeyframe(unit, codec) {
 }
 
 let behaviour = { open_ms: 300, clips: ["big", "small"], mode: "ok" };
+
+/** The newest client: orders are for it. */
+let current;
+const orders = createServer((request, response) => {
+  let body = "";
+  request.on("data", (chunk) => (body += chunk));
+  request.on("end", () => {
+    current.order(JSON.parse(body));
+    response.end("ok");
+  });
+});
+orders.listen(0, "127.0.0.1", () =>
+  writeFileSync(join(here, "control-port"), String(orders.address().port)),
+);
+orders.unref();
 
 class FakeStream extends EventEmitter {
   constructor(sn, options) {
@@ -186,18 +204,14 @@ export class EufyMega extends EventEmitter {
     this.options = options;
     this.session = options.store.load();
     this.devices = new Map();
-    record("client", { openudid: options.openudid, country: options.countryCode, prewarm: options.prewarmEvents });
-    this.server = createServer((request, response) => {
-      let body = "";
-      request.on("data", (chunk) => (body += chunk));
-      request.on("end", () => {
-        this.order(JSON.parse(body));
-        response.end("ok");
-      });
+    this.registry = { lastRefreshPartial: false };
+    record("client", {
+      openudid: options.openudid,
+      country: options.countryCode,
+      prewarm: options.prewarmEvents,
+      password: Boolean(options.password),
     });
-    this.server.listen(0, "127.0.0.1", () =>
-      writeFileSync(join(here, "control-port"), String(this.server.address().port)),
-    );
+    current = this;
   }
 
   get loggedIn() {
@@ -218,6 +232,7 @@ export class EufyMega extends EventEmitter {
       this.emit("propertyChanged", { deviceSn, property, value });
     } else if (what === "expire") {
       this.session = null;
+      this.options.store.clear();
       this.emit("sessionExpired", named("SessionExpiredError", "expired", rest[0]));
     } else if (what === "emit") {
       this.emit(...rest);
@@ -234,6 +249,7 @@ export class EufyMega extends EventEmitter {
 
   async login() {
     record("login", { restored: this.loggedIn });
+    if (!this.loggedIn && !this.options.password) throw new Error("no password");
     if (this.loggedIn) return { status: LoginStatus.Ok, session: this.session };
     const [who] = this.options.email.split("@");
     if (who === "code") return { status: LoginStatus.TwoFactor, method: "email" };
@@ -257,9 +273,28 @@ export class EufyMega extends EventEmitter {
     return { state: "ready", push };
   }
 
+  /**
+   * Eufy rejects the session, as `behaviour.rejected` orders. With a password the library signs in
+   * again by itself, and the caller sees nothing. Without one, only the caller gets the error.
+   */
+  checkSession() {
+    if (!behaviour.rejected) return;
+    behaviour.rejected = false;
+    if (this.options.password) {
+      record("sign in again");
+      return;
+    }
+    this.session = null;
+    this.options.store.clear();
+    throw named("SessionExpiredError", "the session was rejected");
+  }
+
   async getDevices() {
     record("getDevices");
-    return HOUSE.map((entry) => entry.record);
+    this.checkSession();
+    // As the library does: a part that fails is left out, without an error.
+    this.registry.lastRefreshPartial = Boolean(behaviour.missing);
+    return HOUSE.map((entry) => entry.record).filter(({ sn }) => sn !== behaviour.missing);
   }
 
   async getDevice(sn) {
@@ -270,6 +305,7 @@ export class EufyMega extends EventEmitter {
 
   async setProperty(sn, name, value) {
     record("setProperty", sn, name, value);
+    this.checkSession();
     if (behaviour.mode === "refused") {
       throw named("CommandResultError", `${sn} refused command 1224 with code -104`, { code: -104 });
     }
@@ -282,6 +318,5 @@ export class EufyMega extends EventEmitter {
 
   async disconnect() {
     record("disconnect");
-    this.server.close();
   }
 }

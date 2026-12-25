@@ -46,7 +46,12 @@ const PROPERTIES = new Set([
 
 let socket;
 let sdk;
+/** The client that everything but a sign-in uses. It has no password: see `makeClient`. */
 let eufy;
+/** The client of the sign-in in progress. */
+let signer;
+/** What `start` gave. */
+let account;
 let secrets = [];
 let closing = false;
 /** Device objects by serial. The SDK holds them weakly, so they are held here. */
@@ -114,15 +119,29 @@ function failure(error) {
 function start(message) {
   secrets = [message.email, message.password].filter((secret) => secret.length > 3);
   mkdirSync(message.dir, { recursive: true, mode: 0o700 });
-  eufy = new sdk.EufyMega({
-    email: message.email,
-    password: message.password,
-    countryCode: message.country,
+  account = message;
+  eufy = makeClient("");
+  listen(eufy);
+  send({ type: "ready", signed_in: Boolean(eufy.loggedIn) });
+}
+
+/**
+ * A client of the library, which takes up the stored session if there is one.
+ *
+ * One that has the password signs in again by itself when Eufy rejects its session. The extension
+ * would not know, and could not limit it. So the password is only for the client that signs in,
+ * which is then replaced by one without it: that one reports a rejected session, and stops.
+ */
+function makeClient(password, more = {}) {
+  const client = new sdk.EufyMega({
+    email: account.email,
+    password,
+    countryCode: account.country,
     // One identity for this installation. The SDK's own default comes from the email address, so
     // two programs that use the SDK with one account would sign each other out.
-    openudid: message.identity,
-    store: new sdk.FileSessionStore(join(message.dir, "session.json")),
-    pushStore: new sdk.FileFcmStore(join(message.dir, "push.json")),
+    openudid: account.identity,
+    store: sessionStore(),
+    pushStore: new sdk.FileFcmStore(join(account.dir, "push.json")),
     // Nothing wakes a battery camera ahead of time.
     prewarmEvents: [],
     logger: {
@@ -132,15 +151,71 @@ function start(message) {
       warn: (text) => log("warning:", text),
       error: (text) => log("warning:", text),
     },
+    ...more,
   });
-  listen();
-  send({ type: "ready", signed_in: Boolean(eufy.loggedIn) });
+  // One that nobody listens for would end the process.
+  client.on("error", (error) => log("warning:", error?.message ?? error));
+  return client;
 }
 
-/** Runs one step of a sign-in and says how it ended. */
-async function signIn(step) {
+function sessionStore() {
+  return new sdk.FileSessionStore(join(account.dir, "session.json"));
+}
+
+/** Closes a client's connections. Nothing it still says is heard. */
+async function dispose(client) {
+  if (!client) return;
+  client.removeAllListeners();
+  client.on("error", () => {});
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(resolve, DISCONNECT_MS);
+  });
+  await Promise.race([client.disconnect().catch(() => {}), late]);
+  clearTimeout(timer);
+}
+
+/** Signs in anew, with the password. */
+async function login() {
+  const before = [eufy, signer];
+  eufy = undefined;
+  // It opens no connection for events: the client that replaces it does.
+  sessionStore().clear();
+  const mine = makeClient(account.password, { autoRealtime: false });
+  signer = mine;
+  for (const stream of [...streams.keys()]) endLive(stream, { code: "signed_out", detail: "" });
+  devices.clear();
+  await Promise.all(before.map(dispose));
+  await signIn(mine, () => mine.login());
+}
+
+async function enterCode(code) {
+  const mine = signer;
+  await signIn(mine, () => {
+    if (!mine) throw new Error("no sign-in waits for a code");
+    return mine.submitVerifyCode(code);
+  });
+}
+
+/** Takes up the stored session. Eufy is not asked, so this is not a sign-in. */
+async function resume() {
+  if (!eufy?.loggedIn) throw new Error("the session was not stored");
+  return eufy.login();
+}
+
+/** Runs one step of a sign-in by `client`, if any, and says how it ended. */
+async function signIn(client, step) {
   try {
-    const result = await step();
+    let result = await step();
+    // Another sign-in has started since.
+    if (client !== signer) return;
+    if (client && result.status === sdk.LoginStatus.Ok) {
+      signer = undefined;
+      await dispose(client);
+      eufy = makeClient("");
+      listen(eufy);
+      result = await resume();
+    }
     if (result.status === sdk.LoginStatus.Ok) {
       send({ type: "login", status: "ok" });
       void afterSignIn();
@@ -150,6 +225,7 @@ async function signIn(step) {
       send({ type: "login", status: "captcha" });
     }
   } catch (error) {
+    if (client && signer && client !== signer) return;
     // The server answered and said no, or nothing answered.
     const answered = error?.name === "MegaApiError" && !(error.status >= 500);
     send({
@@ -161,9 +237,11 @@ async function signIn(step) {
 }
 
 async function afterSignIn() {
+  const client = eufy;
   await list();
+  if (client !== eufy) return;
   try {
-    const ready = await eufy.waitForRealtime({ timeoutMs: EVENTS_CONNECT_MS });
+    const ready = await client.waitForRealtime({ timeoutMs: EVENTS_CONNECT_MS });
     if (ready.push.required > 0 && ready.push.ready === 0) {
       send({ type: "events", connected: false });
     }
@@ -172,7 +250,14 @@ async function afterSignIn() {
   }
 }
 
-function listen() {
+/** Tells the extension when an error means that Eufy rejected the session. */
+function rejected(error) {
+  if (error?.name !== "SessionExpiredError") return false;
+  send({ type: "signed_out" });
+  return true;
+}
+
+function listen(eufy) {
   eufy.on("push", (event) => {
     const raw = event.payload?.event_time ?? event.raw?.payload?.event_time;
     const at = Number(raw);
@@ -210,14 +295,7 @@ function listen() {
   });
   eufy.on("pushConnect", () => send({ type: "events", connected: true }));
   eufy.on("pushDisconnect", () => send({ type: "events", connected: false }));
-  eufy.on("sessionExpired", (error) => {
-    send({
-      type: "signed_out",
-      retry_after_ms: error.retryAfterMs ?? 0,
-      contended: Boolean(error.contended),
-    });
-  });
-  eufy.on("error", (error) => log("warning:", error?.message ?? error));
+  eufy.on("sessionExpired", () => send({ type: "signed_out" }));
 }
 
 // --- Cameras ------------------------------------------------------------------------------
@@ -229,6 +307,7 @@ async function list() {
     // In the account, but not readable now. The extension must not take these for removed.
     const unread = [];
     const listed = await eufy.getDevices();
+    const partial = eufy.registry?.lastRefreshPartial !== false;
     records.clear();
     for (const record of listed) records.set(record.sn, record);
     for (const record of listed) {
@@ -237,21 +316,30 @@ async function list() {
       // Irori shows only cameras, so another kind of device is not worth another try.
       else if (record.category === "eufy_security") unread.push(record.sn);
     }
-    send({ type: "devices", devices: found, unread });
+    // When a part of Eufy's cloud fails, the library answers with the rest and gives no error: a
+    // camera that is missing then may still be in the account. It keeps that fact in a private
+    // field. The version is fixed (`install.rs`), and without the field no list counts as whole.
+    send({ type: "devices", devices: found, unread, partial });
   } catch (error) {
-    send({ type: "devices_failed", detail: clean(error?.message ?? error) });
+    // The library announces a rejected session only for its own requests, not for this one.
+    if (!rejected(error)) send({ type: "devices_failed", detail: clean(error?.message ?? error) });
   }
 }
 
 /** Reads some devices again, without the others: reading one can wake it. */
 async function read(serials) {
   const unread = [];
-  for (const sn of serials) {
-    const record = records.get(sn);
-    if (!record) continue;
-    const device = await describe(record);
-    if (device) send({ type: "device", device });
-    else unread.push(sn);
+  try {
+    for (const sn of serials) {
+      const record = records.get(sn);
+      if (!record) continue;
+      const device = await describe(record);
+      if (device) send({ type: "device", device });
+      else unread.push(sn);
+    }
+  } catch (error) {
+    rejected(error);
+    return;
   }
   if (unread.length > 0) send({ type: "unread", serials: unread });
 }
@@ -261,6 +349,7 @@ async function add(record) {
   await read([record.sn]);
 }
 
+/** `undefined` when it does not answer. A rejected session is thrown: it concerns all of them. */
 async function describe(record) {
   try {
     const device = await eufy.getDevice(record.sn);
@@ -283,6 +372,7 @@ async function describe(record) {
       properties,
     };
   } catch (error) {
+    if (error?.name === "SessionExpiredError") throw error;
     log("warning: could not read a device:", error?.message);
     return undefined;
   }
@@ -295,6 +385,7 @@ async function setMode({ id, sn, mode }) {
     send({ type: "reply", id });
   } catch (error) {
     send({ type: "reply", id, error: failure(error) });
+    rejected(error);
   }
 }
 
@@ -309,6 +400,7 @@ async function picture({ id, sn }) {
     frame(PICTURE_FRAME, head, jpeg);
   } catch (error) {
     send({ type: "reply", id, error: failure(error) });
+    rejected(error);
   }
 }
 
@@ -360,6 +452,7 @@ async function live({ stream, sn, limit_ms: limit }) {
     handle.on("stop", () => endLive(stream, { code: "ended", detail: "" }));
   } catch (error) {
     endLive(stream, failure(error));
+    rejected(error);
   }
 }
 
@@ -385,9 +478,11 @@ function handle(message) {
     case "start":
       return start(message);
     case "login":
-      return void signIn(() => eufy.login());
+      return void login();
+    case "resume":
+      return void signIn(undefined, resume);
     case "code":
-      return void signIn(() => eufy.submitVerifyCode(message.code));
+      return void enterCode(message.code);
     case "list":
       return void list();
     case "read":
@@ -410,11 +505,7 @@ async function shutdown() {
   closing = true;
   setTimeout(() => process.exit(0), DISCONNECT_MS);
   for (const stream of [...streams.keys()]) endLive(stream);
-  try {
-    await eufy?.disconnect();
-  } catch {
-    // It is exiting anyway.
-  }
+  await Promise.all([eufy, signer].map(dispose));
   process.exit(0);
 }
 

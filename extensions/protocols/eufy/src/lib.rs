@@ -223,6 +223,8 @@ struct World {
     unread: BTreeSet<String>,
     next_read: Option<Instant>,
     read_wait: Duration,
+    /// How long after a partial list the next one is asked for.
+    partial_wait: Duration,
     events_away_since: Option<Instant>,
     watches: BTreeMap<String, Watch>,
     modes: BTreeMap<u32, ModeCall>,
@@ -278,6 +280,7 @@ async fn drive(
         unread: BTreeSet::new(),
         next_read: None,
         read_wait: timing.read_again,
+        partial_wait: timing.read_again,
         events_away_since: None,
         watches: BTreeMap::new(),
         modes: BTreeMap::new(),
@@ -561,8 +564,11 @@ impl World {
         }
     }
 
-    async fn signed_out(&mut self, wait: Duration, contended: bool) {
-        let gap = self.timing.sign_in_gap;
+    async fn signed_out(&mut self) {
+        // One that ends soon after a sign-in was probably ended by another program's sign-in. That
+        // is not worth fighting over: the wait is longer.
+        let lately = self.timing.sign_in_gap * 4;
+        let contended = self.ledger.tried_within(lately, (self.timing.now)());
         self.session = Session::Out(if contended {
             "Eufy ended Irori's session soon after the sign-in. Another program probably uses the \
              same account. Use a separate Eufy account for Irori"
@@ -570,9 +576,11 @@ impl World {
         } else {
             "Eufy ended Irori's session. Irori signs in again shortly".into()
         });
-        // One that keeps being ended is not worth fighting over: the wait is longer.
-        let wait = wait.max(if contended { gap * 4 } else { Duration::ZERO });
+        let wait = if contended { lately } else { Duration::ZERO };
         self.next_sign_in = Some(Instant::now() + wait);
+        self.next_list = None;
+        self.next_read = None;
+        self.list_trouble = None;
         self.set_all_available(Availability::Unavailable).await;
         for (sn, watch) in std::mem::take(&mut self.watches) {
             self.close_stream(&sn, watch, Some("Irori was signed out of Eufy"));
@@ -584,18 +592,20 @@ impl World {
     async fn heard(&mut self, message: Message) {
         match message {
             // A stored session is taken up without asking Eufy for a new one.
-            Message::Ready { signed_in: true } => self.request(Request::Login),
+            Message::Ready { signed_in: true } => self.request(Request::Resume),
             Message::Ready { signed_in: false } => self.sign_in(false).await,
             Message::Login { result } => self.signed_in(result).await,
-            Message::SignedOut {
-                retry_after_ms,
-                contended,
-            } => {
-                let wait = Duration::from_millis(retry_after_ms.clamp(0.0, 86_400_000.0) as u64);
-                self.signed_out(wait, contended).await;
-            }
-            Message::Devices { devices, unread } => self.listed(devices, unread).await,
-            Message::Unread { serials } => self.not_read(serials),
+            // Said once for each request that Eufy rejected.
+            Message::SignedOut if self.session != Session::SignedIn => {}
+            Message::SignedOut => self.signed_out().await,
+            Message::Devices {
+                devices,
+                unread,
+                partial,
+            } => self.listed(devices, unread, partial).await,
+            Message::Unread { serials } => self.not_read(serials).await,
+            // The next sign-in lists them again.
+            Message::DevicesFailed { .. } if self.session != Session::SignedIn => {}
             Message::DevicesFailed { detail } => {
                 self.list_trouble = Some(format!("Could not read the camera list: {detail}"));
                 self.next_list = Some(Instant::now() + self.listing.failed());
@@ -667,7 +677,7 @@ impl World {
 
     // --- Devices -----------------------------------------------------------------------------
 
-    async fn listed(&mut self, devices: Vec<Listed>, unread: Vec<String>) {
+    async fn listed(&mut self, devices: Vec<Listed>, unread: Vec<String>, partial: bool) {
         self.listing.succeeded();
         self.next_list = None;
         self.list_trouble = None;
@@ -696,8 +706,17 @@ impl World {
         self.ctx.set_unmodeled(unmodeled).await;
         self.unread.clear();
         self.read_wait = self.timing.read_again;
-        self.not_read(unread);
-        if usable.is_empty() && self.unread.is_empty() {
+        self.not_read(unread).await;
+        if partial {
+            self.list_trouble =
+                Some("Eufy gave only a part of the camera list. Irori tries again later".into());
+            // Listing wakes the cameras, so this is not tried often.
+            self.next_list = Some(Instant::now() + self.partial_wait);
+            self.partial_wait = (self.partial_wait * 2).min(READ_AGAIN_MOST);
+        } else {
+            self.partial_wait = self.timing.read_again;
+        }
+        if !partial && usable.is_empty() && self.unread.is_empty() {
             // Not taken as "every camera was removed": the wrong country looks the same.
             self.list_trouble = Some(
                 "The Eufy account has no cameras. Check the country in the settings, and that the \
@@ -717,7 +736,11 @@ impl World {
         self.known.extend(before);
         // Only what the account doesn't list any more. One that didn't answer, or that the
         // library knows too little about today, stays.
-        let gone: Vec<String> = self.known.difference(&in_account).cloned().collect();
+        let gone: Vec<String> = if partial {
+            Vec::new()
+        } else {
+            self.known.difference(&in_account).cloned().collect()
+        };
         for sn in gone {
             self.remove(&sn).await;
         }
@@ -729,9 +752,12 @@ impl World {
     }
 
     /// These are in the account but didn't answer: they are tried again, less and less often.
-    fn not_read(&mut self, serials: Vec<String>) {
+    async fn not_read(&mut self, serials: Vec<String>) {
         if serials.is_empty() {
             return;
+        }
+        for sn in &serials {
+            self.set_available(sn, Availability::Unavailable).await;
         }
         self.unread.extend(serials);
         self.next_read = Some(Instant::now() + self.read_wait);
@@ -806,7 +832,8 @@ impl World {
     }
 
     async fn set_all_available(&self, availability: Availability) {
-        for sn in self.devices.keys() {
+        // One that did not answer stays unavailable until it does.
+        for sn in self.devices.keys().filter(|sn| !self.unread.contains(*sn)) {
             self.set_available(sn, availability).await;
         }
     }

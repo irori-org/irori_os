@@ -43,8 +43,10 @@ pub enum Request {
         /// Where the session and the push registration are kept.
         dir: String,
     },
-    /// Signs in, or takes up the stored session.
+    /// Signs in with the password.
     Login,
+    /// Takes up the stored session.
+    Resume,
     Code {
         code: String,
     },
@@ -97,6 +99,9 @@ pub enum Message {
         /// The serial numbers of those that are in the account but could not be read.
         #[serde(default)]
         unread: Vec<String>,
+        /// Eufy's cloud gave only a part of the list: one that is missing may still be there.
+        #[serde(default)]
+        partial: bool,
     },
     /// These still can't be read.
     Unread {
@@ -131,10 +136,8 @@ pub enum Message {
     Events {
         connected: bool,
     },
-    SignedOut {
-        retry_after_ms: f64,
-        contended: bool,
-    },
+    /// Eufy rejected the session. The script doesn't sign in again by itself.
+    SignedOut,
     Reply {
         id: u32,
         error: Option<Failure>,

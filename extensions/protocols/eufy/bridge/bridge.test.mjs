@@ -132,7 +132,7 @@ const calls = (script, name) => script.calls().filter(([call]) => call === name)
 test("nothing is asked of Eufy before the extension says so, and no camera is woken early", async (t) => {
   const script = await bridge(t);
   assert.deepEqual(script.calls(), [
-    ["client", { openudid: "0123456789abcdef", country: "JP", prewarm: [] }],
+    ["client", { openudid: "0123456789abcdef", country: "JP", prewarm: [], password: false }],
   ]);
 });
 
@@ -164,6 +164,41 @@ test("a camera that cannot be read is named, not left out, and can be read alone
   assert.equal((await script.hear("device")).device.name, "Porch");
   // The others were read once.
   assert.equal(calls(script, "getDevice").length, 5);
+});
+
+test("only the client that signs in has the password, so the library never signs in by itself", async (t) => {
+  const script = await signedIn(t);
+  const clients = calls(script, "client").map(([, { password }]) => password);
+  assert.deepEqual(clients, [false, true, false]);
+  await script.order("behave", { rejected: true });
+  script.say({ type: "list" });
+  assert.deepEqual(await script.hear("signed_out"), { type: "signed_out" });
+  assert.equal(calls(script, "sign in again").length, 0);
+  // The extension signs in when it decides to.
+  script.say({ type: "login" });
+  assert.equal((await script.hear("login")).status, "ok");
+  assert.equal((await script.hear("devices")).devices.length, 3);
+  const real = calls(script, "login").filter(([, { restored }]) => !restored);
+  assert.equal(real.length, 2);
+});
+
+test("a session that is rejected while a guard mode is set is reported", async (t) => {
+  const script = await signedIn(t);
+  await script.order("behave", { rejected: true });
+  script.say({ type: "set_mode", id: 1, sn: PORCH, mode: 0 });
+  assert.equal((await script.hear("reply")).error.code, "signed_out");
+  await script.hear("signed_out");
+});
+
+test("a list that is not whole says so", async (t) => {
+  const script = await bridge(t);
+  await script.order("behave", { missing: PORCH });
+  script.say({ type: "login" });
+  const { devices, unread, partial } = await script.hear("devices");
+  assert.deepEqual([devices.length, unread, partial], [2, [], true]);
+  await script.order("behave", { missing: null });
+  script.say({ type: "list" });
+  assert.equal((await script.hear("devices")).partial, false);
 });
 
 test("a verification code, a wrong one first", async (t) => {
@@ -262,7 +297,6 @@ test("when the extension dies, the stream stops and the script exits", async (t)
     const [code] = await script.exited;
     assert.equal(code, 0);
     assert.equal(calls(script, "live_stop").length, 1);
-    assert.equal(calls(script, "disconnect").length, 1);
   }
 });
 

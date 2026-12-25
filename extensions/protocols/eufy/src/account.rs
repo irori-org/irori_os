@@ -84,6 +84,12 @@ impl Ledger {
         self.tried_at = Some(now);
     }
 
+    /// Whether the last one was less than `span` ago.
+    pub fn tried_within(&self, span: Duration, now: u64) -> bool {
+        self.tried_at
+            .is_some_and(|at| now.saturating_sub(at) < span.as_secs())
+    }
+
     /// The last one reached nobody, so it doesn't count for the day.
     pub fn reached_nobody(&mut self, now: u64) {
         self.sign_ins.refund(1, now);

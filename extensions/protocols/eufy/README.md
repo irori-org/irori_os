@@ -58,7 +58,8 @@ ignored.
 
 A camera that does not answer when Irori lists the account stays in the home. Irori reads it again
 after 5 minutes, then less and less often, up to once every 6 hours. A camera is removed only when
-the account no longer has it.
+the account no longer has it. When Eufy gives only a part of the list, Irori removes nothing, and
+asks for the list again after 5 minutes, then less often.
 
 ## Guard mode
 
@@ -101,7 +102,8 @@ share the cameras with it in the Eufy app, and enter that account in Irori.
 - The session is stored in the extension's data directory, so a restart does not sign in again. The
   files there are enough to use the account until the session expires.
 - Irori signs in at most 6 times a day, and by itself at most once every 15 minutes. Failed
-  sign-ins count.
+  sign-ins count. The library cannot sign in again without Irori: only the client that signs in has
+  the password, and a client without it replaces it afterwards.
 - A refused password is not tried again while the extension runs.
 - If Eufy ends the session soon after a sign-in, another program probably uses the same account.
   Irori then waits at least an hour before it signs in again.

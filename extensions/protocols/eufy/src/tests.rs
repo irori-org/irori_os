@@ -373,7 +373,7 @@ async fn a_stored_session_is_used_without_a_sign_in() {
     script
         .say(json!({ "type": "ready", "signed_in": true }))
         .await;
-    assert_eq!(script.next().await, Request::Login);
+    assert_eq!(script.next().await, Request::Resume);
     script.say(json!({ "type": "login", "status": "ok" })).await;
     script.list().await;
     world.running().await;
@@ -501,9 +501,7 @@ async fn a_session_another_program_ends_is_not_fought_over() {
     let (mut world, mut script) = signed_in(LIMIT).await;
     let mut chunks = world.watch(PORCH, &["avc1"]).await;
     assert!(matches!(script.next().await, Request::Live { .. }));
-    script
-        .say(json!({ "type": "signed_out", "retry_after_ms": 60_000.0, "contended": true }))
-        .await;
+    script.say(json!({ "type": "signed_out" })).await;
     world.degraded("Another program").await;
     assert!(matches!(script.next().await, Request::Stop { .. }));
     assert!(
@@ -689,6 +687,54 @@ async fn a_camera_that_left_the_account_is_removed_and_an_empty_account_removes_
 }
 
 #[tokio::test]
+async fn an_old_session_that_ends_is_renewed_once_and_counted() {
+    let (world, mut script) = world_with(LIMIT, BTreeMap::new());
+    script.next().await;
+    script
+        .say(json!({ "type": "ready", "signed_in": true }))
+        .await;
+    assert_eq!(script.next().await, Request::Resume);
+    script.say(json!({ "type": "login", "status": "ok" })).await;
+    // Two requests found out.
+    for _ in 0..2 {
+        script.say(json!({ "type": "signed_out" })).await;
+    }
+    assert_eq!(script.next().await, Request::Login);
+    script.nothing().await;
+    let stored = world.log.lock().expect("log").stored["sign_ins"].clone();
+    assert_eq!(stored["tried_at"], json!(1_798_200_000));
+}
+
+#[tokio::test]
+async fn a_partial_list_removes_none_and_is_asked_for_again() {
+    let stored = BTreeMap::from([("devices".to_owned(), json!([PORCH, GARDEN]))]);
+    let (world, mut script) = world_with(LIMIT, stored);
+    script.sign_in().await;
+    for devices in [json!([]), json!([porch()])] {
+        script
+            .say(json!({ "type": "devices", "devices": devices, "partial": true }))
+            .await;
+        world.degraded("only a part").await;
+        assert_eq!(script.next().await, Request::List);
+    }
+    {
+        let log = world.log.lock().expect("log");
+        assert!(log.removed.is_empty());
+        assert_eq!(log.stored["devices"], json!([PORCH, GARDEN]));
+    }
+    script
+        .say(json!({ "type": "devices", "devices": [porch()], "partial": false }))
+        .await;
+    world.running().await;
+    script.nothing().await;
+    let removed = world.log.lock().expect("log").removed.clone();
+    assert_eq!(
+        removed.iter().map(UniqueId::as_str).collect::<Vec<_>>(),
+        [GARDEN]
+    );
+}
+
+#[tokio::test]
 async fn a_camera_that_does_not_answer_stays_and_is_read_again_alone() {
     let stored = BTreeMap::from([("devices".to_owned(), json!([PORCH, GARDEN, WALL]))]);
     let (world, mut script) = world_with(LIMIT, stored);
@@ -701,6 +747,13 @@ async fn a_camera_that_does_not_answer_stays_and_is_read_again_alone() {
         .say(json!({ "type": "devices", "devices": [unknown], "unread": [PORCH] }))
         .await;
     world.degraded("1 camera did not answer").await;
+    let porch_is = |world: &World| {
+        let log = world.log.lock().expect("log");
+        let of_porch = |target: &AvailabilityTarget| matches!(target, AvailabilityTarget::Device(id) if id.as_str() == PORCH);
+        let last = log.availability.iter().rev().find(|(t, _)| of_porch(t));
+        last.map(|(_, availability)| *availability)
+    };
+    assert_eq!(porch_is(&world), Some(Availability::Unavailable));
     for _ in 0..2 {
         assert_eq!(
             script.next().await,
@@ -723,6 +776,7 @@ async fn a_camera_that_does_not_answer_stays_and_is_read_again_alone() {
         .await;
     world.running().await;
     script.nothing().await;
+    assert_eq!(porch_is(&world), Some(Availability::Available));
     let log = world.log.lock().expect("log");
     assert_eq!(log.stored["devices"], json!([PORCH, GARDEN]));
 }
