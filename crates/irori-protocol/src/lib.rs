@@ -16,10 +16,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use irori_types::{
     Availability, DeviceDescription, EntityDescription, ExtensionManifest, ServiceCall,
-    StateReport, UniqueId, Unmodeled, Waiting,
+    StateReport, UniqueId, Unmodeled, UserId, Waiting,
 };
 use schemars::JsonSchema;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 pub use irori_types as types;
@@ -353,12 +353,33 @@ enum ActionReply {
     Answer(oneshot::Sender<Result<serde_json::Value, String>>),
 }
 
+/// Who is asking on the engine's page, as the core saw it (`docs/specs/access.md` §4.1). The
+/// core puts this on every question; the page cannot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Caller {
+    /// The person signed in. Absent while Irori is open and nobody has been set up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<UserId>,
+    /// Whether they may change how the home is set up. A regular user's flows are theirs alone.
+    pub owner: bool,
+}
+
+impl Caller {
+    /// The home's own: an owner, or anybody in a home that has no sign-in.
+    pub fn owner() -> Self {
+        Self {
+            user: None,
+            owner: true,
+        }
+    }
+}
+
 /// What the extension's page asked: a method of its own naming, its parameters, and who asked.
 #[derive(Debug)]
 struct PageAsk {
     method: String,
     params: serde_json::Value,
-    caller: engine::Caller,
+    caller: Caller,
 }
 
 /// What a person filled in for an action with ways: which way, and its fields by id. Empty for a
@@ -687,7 +708,7 @@ pub struct IncomingPage {
     pub method: String,
     pub params: serde_json::Value,
     /// Who asked, as the core saw it. The page can't set this.
-    pub caller: engine::Caller,
+    pub caller: Caller,
     reply: oneshot::Sender<Result<serde_json::Value, String>>,
 }
 
@@ -1531,7 +1552,7 @@ pub mod host {
     pub fn incoming_page(
         method: String,
         params: serde_json::Value,
-        caller: crate::engine::Caller,
+        caller: Caller,
     ) -> (
         IncomingAction,
         oneshot::Receiver<Result<serde_json::Value, String>>,
