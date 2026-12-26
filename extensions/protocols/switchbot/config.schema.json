@@ -36,6 +36,41 @@
       "maximum": 10000,
       "minimum": 100
     },
+    "lock_keys": {
+      "title": "Lock keys",
+      "description": "The Bluetooth key of each lock, as `MAC address=key ID:encryption key` pairs separated by\ncommas, for example `AA:BB:CC:DD:EE:FF=5a:0123…`. Not needed when you sign in: Irori then\ngets the keys from your account, and uses those first.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "writeOnly": true,
+      "x-irori-group": "Manual setup"
+    },
+    "remote_buttons": {
+      "title": "Infrared remote buttons",
+      "description": "The names of the buttons you added to infrared remotes in the SwitchBot app, as\n`remote name=button, button` entries separated by semicolons. SwitchBot does not list these\nbuttons, so Irori cannot find them. Type each name exactly as in the app. A remote of the\ntype \"Others\" has no other buttons.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "secret": {
       "title": "Secret key",
       "description": "The secret key shown beside the token in Developer Options.",
@@ -46,11 +81,12 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "x-irori-group": "Manual setup"
     },
     "token": {
       "title": "Token",
-      "description": "The account's API token. In the SwitchBot app, open Profile → Preferences → About, tap App\nVersion ten times, then open Developer Options.",
+      "description": "The account's API token, for use without signing in. In the SwitchBot app, open Profile →\nPreferences → About, tap App Version ten times, then open Developer Options. Ignored while\nyou are signed in.",
       "anyOf": [
         {
           "$ref": "#/$defs/Secret"
@@ -58,6 +94,15 @@
         {
           "type": "null"
         }
+      ],
+      "x-irori-group": "Manual setup"
+    },
+    "webhook_address": {
+      "title": "Public address for events",
+      "description": "The address that opens Irori from the internet, for example `https://home.example.com`.\nSwitchBot then sends each change to Irori as it happens, and contact sensors use almost no\nAPI calls. Requires an owner password and, for example, the Cloudflare Tunnel extension.\nLeave it empty to turn this off. A SwitchBot account sends its events to one address only:\nif another app such as Home Assistant already receives them, Irori does not replace it.",
+      "type": [
+        "string",
+        "null"
       ]
     }
   },

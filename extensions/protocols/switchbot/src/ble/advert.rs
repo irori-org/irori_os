@@ -519,7 +519,7 @@ fn round(value: f64) -> f64 {
 
 /// A lock's state, the way Home Assistant reads it: half locked is locked, a stop on the way is
 /// jammed, and the latch states of the EU locks are unlocked.
-fn bolt(status: u8) -> Option<Bolt> {
+pub(super) fn bolt(status: u8) -> Option<Bolt> {
     Some(match status {
         0 | 7 => Bolt::Locked,
         2 => Bolt::Locking,

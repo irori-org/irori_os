@@ -611,7 +611,7 @@ async fn an_action_gets_its_text_and_as_long_as_it_says_it_takes() {
     // Thirty seconds is past the usual ten, and within the sixty this action asked for.
     let started = tokio::time::Instant::now();
     let paired = core.call_action(&pairer, "pair", code("1234")).await;
-    assert_eq!(paired, Ok(()));
+    assert_eq!(paired, Ok(irori_protocol::ActionAnswer::default()));
     assert_eq!(started.elapsed(), Duration::from_secs(30));
 
     let wrong = core.call_action(&pairer, "pair", code("9999")).await;

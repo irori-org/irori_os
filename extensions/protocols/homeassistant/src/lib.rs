@@ -143,6 +143,8 @@ fn turn_away(incoming: Incoming) {
         Incoming::History(history) => history.reply(Err(NOT_CONNECTED.into())),
         Incoming::Ask(ask) => ask.reply(Err(NOT_CONNECTED.into())),
         Incoming::Removing(removing) => removing.reply(Err(NOT_CONNECTED.into())),
+        // Never sent: its manifest doesn't say `webhook`.
+        Incoming::Webhook(hook) => hook.reply(Err(NOT_CONNECTED.into())),
         Incoming::Call(_) | Incoming::Picture(_) | Incoming::Live(_) => {}
     }
 }

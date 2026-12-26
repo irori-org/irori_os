@@ -176,7 +176,8 @@ Installing one of these brings the clash back:
   Zigbee2MQTT then loses it. Give each its own dongle. Handing devices over from Home Assistant
   to Irori is #168.
 - **SwitchBot** reads nearby devices over Bluetooth by default. Next to Home Assistant's
-  Bluetooth, turn off "Read nearby devices over Bluetooth" in its settings.
+  Bluetooth, turn off "Read nearby devices over Bluetooth" in its settings. A SwitchBot account sends
+  its events to one address: if Home Assistant receives them, Irori leaves that as it is.
 
 ## Memory and CPU
 

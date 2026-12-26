@@ -92,6 +92,9 @@ pub const ASK_TIMEOUT: Duration = Duration::from_secs(20);
 /// §5.6): it may have to reach the system it bridges, once per thing it undoes.
 pub const TIDY_UP_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long an extension has to say whether it takes a webhook message.
+const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// How long an extension's page waits for its engine to answer. Longer than a service call: a
 /// backtest replays a day of history (`docs/specs/automations.md` §B3).
 pub const APP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -243,6 +246,10 @@ pub struct ExtensionInfo {
     /// served: it's the core's to act on.
     #[serde(skip)]
     pub tidies_up: bool,
+    /// Whether messages from outside may be passed to it, with nobody signed in (the manifest's
+    /// `webhook`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub webhook: bool,
     /// Whether it makes Irori reachable from the internet (the manifest's `expose`). Not sent:
     /// what the page needs to know about it is in the extension's status.
     #[serde(skip)]
@@ -1631,10 +1638,42 @@ impl Core {
         extension: &ExtensionId,
         action_id: &str,
         filled: irori_protocol::Filled,
-    ) -> Result<(), CallActionError> {
-        let wait = self.action_wait(extension, action_id);
-        let asked = irori_protocol::host::incoming_action_with(action_id.to_owned(), filled);
-        self.ask(extension, asked, wait).await
+    ) -> Result<irori_protocol::ActionAnswer, CallActionError> {
+        self.told(extension, action_id, filled, false).await
+    }
+
+    /// Asks what came of the QR code an action answered with, for the page that shows it
+    /// (`docs/specs/protocols.md` §5.1). `way` is the one that answered with it.
+    pub async fn wait_for_action(
+        &self,
+        extension: &ExtensionId,
+        action_id: &str,
+        way: Option<String>,
+    ) -> Result<irori_protocol::ActionAnswer, CallActionError> {
+        let filled = irori_protocol::Filled {
+            way,
+            ..Default::default()
+        };
+        self.told(extension, action_id, filled, true).await
+    }
+
+    async fn told(
+        &self,
+        extension: &ExtensionId,
+        action_id: &str,
+        filled: irori_protocol::Filled,
+        waiting: bool,
+    ) -> Result<irori_protocol::ActionAnswer, CallActionError> {
+        let within = self.action_wait(extension, action_id);
+        let asked =
+            irori_protocol::host::incoming_action_told(action_id.to_owned(), filled, waiting);
+        let answer = self.ask(extension, asked, within).await?;
+        if !answer.fits() {
+            return Err(CallActionError::Failed(
+                "the extension's answer is too long to show".into(),
+            ));
+        }
+        Ok(answer)
     }
 
     /// How long to wait for an action's answer: what its manifest says, or the usual.
@@ -1689,6 +1728,30 @@ impl Core {
                 ),
                 CallActionError::Failed(why) => why,
             })
+    }
+
+    /// Passes a webhook message to an extension whose manifest says `webhook`
+    /// (`docs/specs/protocols.md` §5.8), and says whether it took it: at most
+    /// [`WEBHOOK_TIMEOUT`]. The extension checks the token. One that is busy isn't waited for, so
+    /// a crowd outside can't hold up what the home itself asks of it.
+    pub async fn webhook(&self, extension: &ExtensionId, token: String, body: String) -> bool {
+        let takes = read(&self.0.extensions)
+            .get(extension)
+            .and_then(|overview| overview.info.as_ref())
+            .is_some_and(|info| info.webhook);
+        let Some(sender) = read(&self.0.action_links)
+            .get(extension)
+            .filter(|_| takes)
+            .cloned()
+        else {
+            return false;
+        };
+        let (incoming, result) = irori_protocol::host::incoming_webhook(token, body);
+        sender.try_send(incoming).is_ok()
+            && matches!(
+                tokio::time::timeout(WEBHOOK_TIMEOUT, result).await,
+                Ok(Ok(Ok(())))
+            )
     }
 
     /// Whether removing this device has to unpair it: its protocol's manifest says `unpairs`.
@@ -2318,15 +2381,15 @@ impl Core {
             .map_err(|_| "the extension did not answer")?
     }
 
-    async fn ask(
+    async fn ask<T>(
         &self,
         extension: &ExtensionId,
         (incoming, result): (
             IncomingAction,
-            tokio::sync::oneshot::Receiver<Result<(), String>>,
+            tokio::sync::oneshot::Receiver<Result<T, String>>,
         ),
         wait: Duration,
-    ) -> Result<(), CallActionError> {
+    ) -> Result<T, CallActionError> {
         let sender = read(&self.0.action_links)
             .get(extension)
             .cloned()
@@ -2341,7 +2404,7 @@ impl Core {
         }
         match tokio::time::timeout_at(deadline, result).await {
             Err(_) => Err(CallActionError::Timeout),
-            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Ok(answer))) => Ok(answer),
             Ok(Ok(Err(why))) => Err(CallActionError::Failed(why)),
             Ok(Err(_)) => Err(CallActionError::Failed(
                 "the extension dropped the call without answering".into(),

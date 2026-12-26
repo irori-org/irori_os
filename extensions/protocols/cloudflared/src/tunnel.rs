@@ -22,7 +22,34 @@ const STYLE: LogStyle = LogStyle {
     name: "cloudflared",
     error: error_sentence,
     ordinary: below_error,
+    clean: without_webhook_secrets,
 };
+
+/// Blanks the secret in each webhook address (`/api/webhooks/<extension>/<secret>`) of a line:
+/// `cloudflared` logs the whole address of a request that failed.
+fn without_webhook_secrets(line: String) -> String {
+    const WEBHOOKS: &str = "/api/webhooks/";
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line.as_str();
+    while let Some(at) = rest.find(WEBHOOKS) {
+        let (before, address) = rest.split_at(at + WEBHOOKS.len());
+        out.push_str(before);
+        let end = address
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\\'))
+            .unwrap_or(address.len());
+        let (address, after) = address.split_at(end);
+        match address.split_once('/') {
+            Some((extension, _)) => {
+                out.push_str(extension);
+                out.push_str("/…");
+            }
+            None => out.push_str(address),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
 
 /// A line of its log is `<time> <level> <message>`.
 fn level(line: &str) -> Option<(&str, &str)> {
@@ -208,6 +235,34 @@ mod tests {
         assert!(below_error(line));
         // Not in its format: a crash.
         assert!(!below_error("panic: runtime error"));
+    }
+
+    #[test]
+    fn a_webhooks_secret_stays_out_of_the_log() {
+        let secret = "0123456789abcdef".repeat(4);
+        let line = |address: &str| {
+            format!(
+                "2026-12-24T01:02:03Z ERR Request failed error=\"stream closed\" dest={address} type=http"
+            )
+        };
+        let before = line(&format!(
+            "https://home.example.com/api/webhooks/switchbot/{secret}?a={secret}"
+        ));
+        let after = line("https://home.example.com/api/webhooks/switchbot/…");
+        assert_eq!(without_webhook_secrets(before.clone()), after);
+        assert_eq!(
+            without_webhook_secrets(format!("{before} {before}")),
+            format!("{after} {after}")
+        );
+        let quoted = format!("Post \"http://localhost:8480/api/webhooks/a/{secret}\": EOF");
+        assert_eq!(
+            without_webhook_secrets(quoted),
+            "Post \"http://localhost:8480/api/webhooks/a/…\": EOF"
+        );
+        let other = line("https://home.example.com/api/home");
+        assert_eq!(without_webhook_secrets(other.clone()), other);
+        let bare = "at /api/webhooks/".to_owned();
+        assert_eq!(without_webhook_secrets(bare.clone()), bare);
     }
 
     /// The shape `cloudflared` 2026.12.2 answers `/config` with (`orchestration/orchestrator.go`,

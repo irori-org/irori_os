@@ -563,6 +563,14 @@
     .action-form .action-settings { display: flex; flex-direction: column; gap: .6rem; }
     .action-form > .add { align-self: flex-start; }
     .action-form p { margin: 0; }
+    .action-scan { display: flex; flex-direction: column; align-items: flex-start; gap: .6rem; }
+    .action-scan .qr { width: min(15rem, 100%); height: auto; border-radius: .4rem; }
+    /* In the settings window: signing in comes before the settings themselves. */
+    .settings-account .action-form > .add { background: var(--ember); border-color: var(--ember);
+      color: var(--card); }
+    .settings-account .action-form > .add:hover { background: #ab4717; border-color: #ab4717; }
+    .settings-account { padding-bottom: .9rem; margin-bottom: .9rem;
+      border-bottom: 1px solid var(--line); }
     .name { font-weight: 500; }
     .state { color: var(--muted); font: .7rem var(--mono); letter-spacing: .08em;
              text-transform: uppercase; }

@@ -22,6 +22,8 @@ gloo-net = { version = "0.7.0", default-features = false, features = ["http", "j
 futures-util = { version = "0.3.32", default-features = false, features = ["std", "sink"] }
 gloo-timers = { version = "0.3.0", features = ["futures"] }
 leptos = { version = "0.8.20", features = ["csr"] }
+# The code a vendor's app scans to sign in (qr.rs). It has no dependencies of its own.
+qrcodegen = "1.8.0"
 leptos_router = { version = "0.8.15", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 # Already in the bundle transitively (irori-types uses it); this is only so this crate's own

@@ -363,6 +363,11 @@ pub struct ProtocolContribution {
     /// answers keeps it installed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tidies_up: bool,
+    /// Whether a vendor's cloud may send it messages (`docs/specs/protocols.md` §5.8). With this
+    /// set, a `POST` to `/api/webhooks/{id}/{token}` reaches it, from anyone who can reach
+    /// Irori: it has to check the token itself, and refuse one it did not make.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub webhook: bool,
 }
 
 impl ProtocolContribution {
@@ -452,8 +457,9 @@ pub struct ProtocolAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 300))]
     pub answer_within_seconds: Option<u32>,
-    /// Where its button is: on "+ Add device" (the default), or on the network map, for one
-    /// that's about the network rather than adding to it (Zigbee's scan).
+    /// Where its button is: on "+ Add device" (the default), on the network map, for one that's
+    /// about the network rather than adding to it (Zigbee's scan), or in the extension's
+    /// settings, for signing in to a vendor's account.
     #[serde(default, skip_serializing_if = "ActionPlace::is_add_device")]
     pub place: ActionPlace,
     /// Run once each time this protocol's "+ Add device" page opens, with no button: a search
@@ -471,6 +477,9 @@ pub enum ActionPlace {
     AddDevice,
     /// On the network map (the Devices page's Network map tab), beside the networks it draws.
     Network,
+    /// At the top of the extension's settings: signing in to a vendor's account, or out of it.
+    /// One with `ways` is on "+ Add device" as well, since signing in is what finds the devices.
+    Account,
 }
 
 impl ActionPlace {
@@ -539,6 +548,10 @@ pub struct ActionField {
     /// Example text shown in the empty field, e.g. "3497-011-2332".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
+    /// It is a password: the page hides what is typed, and it reaches the protocol exactly as
+    /// typed, spaces included.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
 }
 
 /// An action's ways, each way's fields and settings: ids slugs and unique, labels said, within
