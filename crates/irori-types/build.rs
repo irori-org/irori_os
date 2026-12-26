@@ -52,7 +52,8 @@ fn version() -> String {
             return version.to_owned();
         }
     }
-    // Only release tags: a commit can carry other tags too, and `describe` names just one.
+    // Only Irori's own tags: one commit can also carry an extension's (`ext-tplink-v0.3.1`), and
+    // `git describe` names just one of them.
     if let Some(tag) = git(&["describe", "--tags", "--exact-match", "--match", "v[0-9]*"]) {
         let version = tag.strip_prefix('v').unwrap_or(tag.as_str());
         if release_version::is_release_version(version) {

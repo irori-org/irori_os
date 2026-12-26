@@ -37,7 +37,7 @@ jobs:
       - name: Check code formatting
         run: cargo fmt --all --check
       - name: Check the shell scripts have no syntax errors
-        run: for f in install/install.sh dev/pi dev/smoke-test.sh; do bash -n "$f"; done
+        run: for f in install/install.sh dev/pi dev/smoke-test.sh .github/scripts/*.sh; do bash -n "$f"; done
       - name: Check the code for common mistakes (full build)
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Check the code for common mistakes (minimal build)

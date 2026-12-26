@@ -4,7 +4,7 @@
 //! waiting to be added (`irori_core::SYSTEM_PROTOCOL`).
 //!
 //! Its installed extensions are here too, each as an update (`update.irori_mqtt`) that says
-//! when this build has a newer version of it and installs it (`extension_updates`). And so is
+//! when a newer version of it is out and installs it (`extension_updates`). And so is
 //! Irori (`update.irori`): whether a newer release is out, and, where this Irori can replace
 //! itself, installing it (`self_update`).
 //!
@@ -208,6 +208,10 @@ async fn run(mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
         }
         looked = Some(Instant::now());
         tokio::spawn(async move {
+            // Read by `extension_updates::offered_now` the next time the extensions are synced.
+            if let Err(why) = crate::extension_index::refresh().await {
+                tracing::info!("{why}");
+            }
             let _ = heard
                 .send(Heard::Latest(crate::self_update::latest().await))
                 .await;
@@ -398,6 +402,9 @@ impl Own {
 struct Extensions {
     /// What was last reported for each, so a report is only sent when it says something new.
     known: BTreeMap<ExtensionId, Option<UpdateState>>,
+    /// Whether each was described as one to install from here. The version on offer decides that,
+    /// and it changes when a release is found.
+    installs: BTreeMap<ExtensionId, bool>,
     updating: BTreeMap<ExtensionId, Updating>,
     /// Why the last update of each failed, until it's tried again or its version changes.
     failed: BTreeMap<ExtensionId, (String, String)>,
@@ -479,19 +486,21 @@ impl Extensions {
                 continue;
             }
             self.known.remove(&extension);
+            self.installs.remove(&extension);
             self.failed.remove(&extension);
             let _ = ctx.remove_entity(update_id(&extension)?).await;
         }
         for offered in offered {
-            if !self.known.contains_key(&offered.id) {
+            // Full access, and opening Irori to the internet, is approved by a person, on the
+            // Extensions page, every time.
+            let installs = !offered.needs_approval;
+            if self.installs.get(&offered.id) != Some(&installs) {
                 ctx.describe_entity(
                     EntityDescription::new(
                         update_id(&offered.id)?,
                         Capabilities::Update(UpdateCapabilities {
                             device_class: None,
-                            // Full access to this machine is approved by a person, on the
-                            // Extensions page, every time.
-                            install: !offered.full_access,
+                            install: installs,
                             check: false,
                         }),
                     )
@@ -505,6 +514,7 @@ impl Extensions {
                 )
                 .await?;
                 self.known.insert(offered.id.clone(), None);
+                self.installs.insert(offered.id.clone(), installs);
             }
             if let Some(updating) = self.updating.get(&offered.id) {
                 let arrived = updating.from.as_deref() != Some(offered.installed.as_str());
@@ -523,7 +533,7 @@ impl Extensions {
                 self.failed.remove(&offered.id);
             }
             let state = UpdateState {
-                available: offered.installed != offered.latest,
+                available: offered.available,
                 in_progress: self.updating.contains_key(&offered.id),
                 title: Some(format!("{} extension", offered.name)),
                 last_error: self.failed.get(&offered.id).map(|(_, why)| why.clone()),
