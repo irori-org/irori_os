@@ -1,8 +1,5 @@
-//! What the EcoFlow extension can be told: the account's user ID, which stations to connect to,
-//! and which Bluetooth to use.
-//!
-//! A station takes one Bluetooth connection at a time, so connecting to it keeps the EcoFlow app
-//! and Home Assistant out. That's why nothing is connected to until its serial number is listed.
+//! What the EcoFlow extension can be told: which Bluetooth to use, and the account's user ID for
+//! an owner who can't sign in with a password.
 
 use std::str::FromStr;
 
@@ -15,15 +12,11 @@ use crate::model::Model;
 #[derive(Debug, Clone, PartialEq, Eq, JsonSchema)]
 pub struct Settings {
     /// User ID of the EcoFlow account the power stations are bound to. This is a number, not the
-    /// email address. A power station accepts only the account it is bound to. The extension's
-    /// README explains how to find it.
-    #[schemars(title = "User ID")]
+    /// email address. Not needed when you sign in: Irori then gets it from EcoFlow, and uses that
+    /// one. Only for an account that signs in with Apple or Google. The extension's README
+    /// explains how to find it.
+    #[schemars(title = "User ID", extend("x-irori-group" = "Manual setup"))]
     pub user_id: Option<UserId>,
-    /// Serial numbers of the power stations to connect to, for example `R651ZXXXXXXX0000`. A
-    /// power station accepts one Bluetooth connection at a time: while Irori is connected, the
-    /// EcoFlow app and Home Assistant cannot use Bluetooth with it.
-    #[schemars(title = "Power stations", with = "Vec<String>", default)]
-    pub stations: Vec<Serial>,
     /// Connect with the Bluetooth adapter of this machine. On Linux this requires BlueZ
     /// (`bluetoothd`). On a Mac, the app that runs Irori requires Bluetooth permission.
     #[schemars(
@@ -63,6 +56,13 @@ fn first_adapter() -> u8 {
 pub struct UserId(String);
 
 impl UserId {
+    /// `None` when it can't be one.
+    pub fn new(id: &str) -> Option<Self> {
+        let id = id.trim();
+        let good = (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric());
+        good.then(|| Self(id.to_owned()))
+    }
+
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -129,8 +129,6 @@ impl FromStr for Serial {
 struct Raw {
     #[serde(default)]
     user_id: Option<String>,
-    #[serde(default)]
-    stations: Vec<String>,
     #[serde(default = "yes")]
     bluetooth: bool,
     #[serde(default)]
@@ -144,28 +142,17 @@ impl<'de> Deserialize<'de> for Settings {
         let raw = Raw::deserialize(deserializer)?;
         let user_id = raw
             .user_id
-            .map(|id| id.trim().to_owned())
-            .filter(|id| !id.is_empty());
-        if user_id
-            .as_ref()
-            .is_some_and(|id| id.len() > 64 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-        {
-            return Err(serde::de::Error::custom(
-                "the user ID has only digits; it is not the email address of the account",
-            ));
-        }
-        let mut stations = raw
-            .stations
-            .iter()
-            .filter(|serial| !serial.trim().is_empty())
-            .map(|serial| serial.parse())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(serde::de::Error::custom)?;
-        stations.sort();
-        stations.dedup();
+            .filter(|id| !id.trim().is_empty())
+            .map(|id| {
+                UserId::new(&id).ok_or_else(|| {
+                    serde::de::Error::custom(
+                        "the user ID has only digits; it is not the email address of the account",
+                    )
+                })
+            })
+            .transpose()?;
         Ok(Settings {
-            user_id: user_id.map(UserId),
-            stations,
+            user_id,
             bluetooth: raw.bluetooth,
             bluetooth_adapter: raw.bluetooth_adapter,
             bluetooth_proxies: raw.bluetooth_proxies,
@@ -183,9 +170,9 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_required_and_nothing_is_connected_to_by_default() {
+    fn nothing_is_required() {
         let settings = load(json!({})).expect("loads");
-        assert!(settings.user_id.is_none() && settings.stations.is_empty());
+        assert!(settings.user_id.is_none());
         assert!(settings.bluetooth && settings.bluetooth_proxies);
         assert_eq!(
             load(json!({ "user_id": " " })).expect("loads").user_id,
@@ -195,19 +182,15 @@ mod tests {
 
     #[test]
     fn serial_numbers_are_tidied_and_checked() {
-        let settings = load(json!({
-            "stations": [" r651test00000001 ", "R631TEST00000002", "", "R651TEST00000001"],
-        }))
-        .expect("loads");
-        let serials: Vec<&str> = settings.stations.iter().map(Serial::as_str).collect();
-        assert_eq!(serials, ["R631TEST00000002", "R651TEST00000001"]);
-        assert_eq!(settings.stations[1].short(), "0001");
+        let serial: Serial = " r651test00000001 ".parse().expect("a serial number");
+        assert_eq!(serial.as_str(), "R651TEST00000001");
+        assert_eq!(serial.short(), "0001");
         for (wrong, says) in [
             ("R651", "16 letters and digits"),
             ("R651TEST0000000é", "16 letters and digits"),
             ("P231TEST00000001", "not a River 3"),
         ] {
-            let error = load(json!({ "stations": [wrong] })).expect_err("refused");
+            let error = wrong.parse::<Serial>().expect_err("refused");
             assert!(error.contains(says), "{wrong}: {error}");
         }
     }

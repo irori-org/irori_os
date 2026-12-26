@@ -91,7 +91,8 @@ enum Ended {
 const LOST: &str = "not connected to the power station";
 
 impl Station {
-    /// Runs until the extension stops, which is when `commands` closes.
+    /// Runs until the station leaves the home or the extension stops, which is when `commands`
+    /// closes.
     pub async fn run(mut self) {
         let mut wait = self.timing.retry;
         let mut tries = 0;
@@ -133,7 +134,7 @@ impl Station {
                 }
                 Some(Err(LoginError::Refused(refusal))) if refusal.lasts() => {
                     self.say(Said::Refused(refusal)).await;
-                    // New settings start the extension again.
+                    // Signing in again starts it anew.
                     self.refusing(std::future::pending::<()>()).await;
                     return;
                 }

@@ -4,7 +4,7 @@ name = "EcoFlow"
 version = "0.1.0"
 irori = ">=1.10.0"
 # 1.9.0 is the first core that lets a protocol ask another (the ESPHome Bluetooth proxies).
-description = "EcoFlow River 3 and River 3 Plus power stations over Bluetooth: battery level, input and output power, charge limits, and the AC output. Does not use the EcoFlow cloud."
+description = "EcoFlow River 3 and River 3 Plus power stations over Bluetooth: battery level, input and output power, charge limits, and the AC output. Connects to EcoFlow's servers only to sign in."
 author = "Irori contributors"
 license = "Apache-2.0"
 source = "https://github.com/irori-org/irori_os"
@@ -18,8 +18,34 @@ icon = "icon.svg"
 iot_class = "local_push"
 entity_kinds = ["sensor", "binary_sensor", "switch", "number"]
 run = { command = "bin/irori-ext-ecoflow" }
+missing_hint = "Check that you are signed in, that the power station is on and near a Bluetooth adapter or proxy, and that the EcoFlow app and Home Assistant are not connected to it over Bluetooth."
+
+# Signing in once gets the user ID a power station checks. The password is used for the sign-in and
+# not kept.
+[[contributes.protocol.actions]]
+id = "sign_in"
+label = "Sign in to EcoFlow"
+place = "account"
+answer_within_seconds = 40
+
+[[contributes.protocol.actions.ways]]
+id = "password"
+label = "With a password"
+hint = "Irori sends the password to EcoFlow once and does not save it. A power station accepts one Bluetooth connection at a time: after you add one to Irori, the EcoFlow app and Home Assistant cannot use Bluetooth with it."
+fields = [
+  { id = "email", label = "EcoFlow email address" },
+  { id = "password", label = "EcoFlow password", secret = true },
+]
+
+[[contributes.protocol.actions]]
+id = "sign_out"
+label = "Sign out of EcoFlow"
+place = "account"
 
 [permissions]
 bluetooth = true
-# Only the time zone of the home: a power station asks for the time.
+# Only for the sign-in.
+network = ["api.ecoflow.com"]
+# The time zone of the home, since a power station asks for the time, and which power stations are
+# in the home: it connects to no other.
 api = ["registry:read"]

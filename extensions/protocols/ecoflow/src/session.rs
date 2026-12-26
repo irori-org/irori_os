@@ -68,11 +68,11 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Refusal::WrongUser => f.write_str(
-                "it does not accept the user ID. Check the user ID in the EcoFlow settings",
+                "it does not accept this EcoFlow account. Sign in with the account it is bound to",
             ),
             Refusal::BoundToAnother => f.write_str("it is bound to another EcoFlow account"),
             Refusal::NotBound => f.write_str(
-                "it is not bound to an EcoFlow account. Add it in the EcoFlow app, then save the EcoFlow settings again",
+                "it is not bound to an EcoFlow account. Add it in the EcoFlow app, then sign in to EcoFlow again",
             ),
             Refusal::TooMany => f.write_str("it already has the maximum number of users"),
             Refusal::Other(code) => write!(f, "it refused the login (code {code})"),
@@ -285,14 +285,8 @@ mod tests {
     /// `md5("1234567890" + "R651TEST00000001")`, worked out with another program (`md5 -s`).
     #[test]
     fn the_proof_is_a_digest_in_upper_case() {
-        let settings: crate::settings::Settings = serde_json::from_value(serde_json::json!({
-            "user_id": "1234567890", "stations": ["R651TEST00000001"],
-        }))
-        .expect("loads");
-        let user = settings.user_id.expect("a user");
-        assert_eq!(
-            proof(&user, &settings.stations[0]),
-            b"5B3553DC78081DA12F5EB4052E2B51D0"
-        );
+        let user = UserId::new("1234567890").expect("a user");
+        let serial: Serial = "R651TEST00000001".parse().expect("a serial number");
+        assert_eq!(proof(&user, &serial), b"5B3553DC78081DA12F5EB4052E2B51D0");
     }
 }

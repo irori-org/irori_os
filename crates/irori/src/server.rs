@@ -2623,8 +2623,13 @@ fn check_filled(
         fields: BTreeMap::new(),
     };
     for field in &chosen.fields {
-        let text = fields.get(&field.id).map(|t| t.trim()).unwrap_or_default();
-        if text.is_empty() {
+        let typed = fields
+            .get(&field.id)
+            .map(String::as_str)
+            .unwrap_or_default();
+        // A password can begin or end with a space.
+        let text = if field.secret { typed } else { typed.trim() };
+        if text.trim().is_empty() {
             return Err(format!("fill in \"{}\" first", field.label));
         }
         if text.len() > irori_types::MAX_ACTION_INPUT {
@@ -2641,7 +2646,9 @@ fn check_filled(
 
 /// What can come with an action that has ways: which way, what was typed into its fields, and
 /// any of the settings it lists. No body at all is a plain press.
-#[derive(Debug, Default, Deserialize)]
+///
+/// It has no `Debug`: what was typed may be a password.
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ActionBody {
     #[serde(default)]
@@ -6848,6 +6855,11 @@ mod tests {
             label = "Relabel the door, then dial"
             settings = ["label"]
             fields = [{ id = "combination", label = "Combination" }]
+
+            [[contributes.protocol.actions.ways]]
+            id = "whisper"
+            label = "Whisper it"
+            fields = [{ id = "word", label = "Password", secret = true }]
         "#;
         async fn run(
             settings: SafeSettings,
@@ -6912,6 +6924,10 @@ mod tests {
                 let dialled = incoming.field("combination");
                 let answer = match (incoming.action_id.as_str(), incoming.way.as_deref()) {
                     ("open", None) => Ok(()),
+                    ("dial", Some("whisper")) => match incoming.field("word") {
+                        Some(" open sesame ") => Ok(()),
+                        word => Err(format!("heard {} letters", word.unwrap_or("").len())),
+                    },
                     ("dial", Some(_)) if dialled != settings.code.as_deref() => {
                         Err("that is not the combination".to_owned())
                     }
@@ -8416,6 +8432,36 @@ mod tests {
 
     /// An action nobody declared, one that isn't available yet, and an unknown extension are
     /// all refused rather than reaching the extension.
+    /// A password can begin or end with a space, so it isn't tidied like other fields.
+    #[tokio::test]
+    async fn a_password_reaches_an_action_as_typed() -> anyhow::Result<()> {
+        let (core, host) = safe().await?;
+        let server = Server::new(core.clone())?;
+        server
+            .json(
+                "PUT",
+                "/api/extensions/safe/secrets",
+                serde_json::json!({"path": ["code"], "value": "1234-5678"}),
+            )
+            .await?;
+        waiting_for(&core, 0).await?;
+        available_actions_for(&core, 2).await?;
+        let whisper = |word: &str| serde_json::json!({"way": "whisper", "fields": {"word": word}});
+        for (word, answers) in [
+            (" open sesame ", StatusCode::NO_CONTENT),
+            ("open sesame", StatusCode::BAD_REQUEST),
+            ("  ", StatusCode::BAD_REQUEST),
+        ] {
+            let (status, body) = server
+                .json("POST", "/api/extensions/safe/actions/dial", whisper(word))
+                .await?;
+            assert_eq!(status, answers, "{body}");
+            assert!(!body.to_string().contains("sesame"), "{body}");
+        }
+        host.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn an_undeclared_or_unavailable_action_is_refused() -> anyhow::Result<()> {
         let (core, host) = safe().await?;

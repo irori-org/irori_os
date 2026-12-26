@@ -1,7 +1,7 @@
 # irori-protocol-ecoflow
 
-EcoFlow River 3 and River 3 Plus power stations over Bluetooth, without the EcoFlow cloud: battery
-level, input and output power, charge limits, and the AC output. A home that uses them as UPSes can
+EcoFlow River 3 and River 3 Plus power stations over Bluetooth. EcoFlow's servers are used once, to
+sign in, and not after that. It shows battery level, input and output power, charge limits, and the AC output, and changes the last two. A home that uses them as UPSes can
 charge them when power is cheap, and read what they feed.
 
 EcoFlow publishes no Bluetooth API. The protocol was worked out by the authors of
@@ -19,8 +19,9 @@ does not cover it.
 
 - **A power station accepts one Bluetooth connection at a time.** While Irori is connected, the
   EcoFlow app and Home Assistant cannot use Bluetooth with it. The app still reaches it through the
-  EcoFlow cloud if the power station is on Wi-Fi. Irori connects only to the serial numbers in its
-  settings; one it finds and that is not listed is shown under **+ Add device**, and left alone.
+  EcoFlow cloud if the power station is on Wi-Fi. Irori connects only to the
+  power stations you add. One it finds is shown under **+ Add device** and left alone until then,
+  and removing one from Irori disconnects it.
 - **The power station must be bound to your EcoFlow account**, in the EcoFlow app.
 - **The login does not prove that a power station is genuine.** A device nearby that pretends to be
   yours, with its serial number, receives a digest of your user ID and that number, from which the
@@ -32,20 +33,26 @@ does not cover it.
 1. **Bluetooth.** Use this machine's Bluetooth adapter, or an ESPHome Bluetooth proxy listed in
    the settings of the ESPHome extension (0.9.0 or later). The proxy must allow connections:
    `active: true` under `bluetooth_proxy:`, which is ESPHome's default.
-2. **User ID.** The number of your EcoFlow account, not its email address. The setup form of
-   `ha-ef-ble` in Home Assistant can look it up from your EcoFlow sign-in, and shows it.
-3. **Settings:**
+2. **Sign in.** On the Extensions page, press **Sign in** on EcoFlow and enter the email address and
+   password of your EcoFlow account. Irori sends them once to `api.ecoflow.com`, which answers with
+   the number of your account (its user ID). Irori keeps only that number: a power station checks it
+   at each connection.
+3. **Add.** Power stations nearby are shown under **+ Add device**. Add yours, and Irori connects
+   within a few seconds.
 
-   ```toml
-   [ecoflow]
-   # A secret: kept in secrets.toml and never shown again.
-   user_id = "…"
-   # The serial numbers of the power stations to connect to.
-   stations = ["R651ZXXXXXXX0000"]
-   # This machine's adapter, and ESPHome's proxies. Both are on by default.
-   bluetooth = true
-   bluetooth_proxies = true
-   ```
+An account that signs in with Apple or Google has no password. Enter its user ID under **Manual
+setup** in the settings instead. The setup form of `ha-ef-ble` in Home Assistant shows it.
+
+The settings, all optional:
+
+```toml
+[ecoflow]
+# This machine's adapter, and ESPHome's proxies. Both are on by default.
+bluetooth = true
+bluetooth_proxies = true
+# Only without a sign-in. A secret: kept in secrets.toml and never shown again.
+user_id = "…"
+```
 
 ## What it shows
 
@@ -74,14 +81,13 @@ Power is rounded to whole watts. An automation changes these with `switch.turn_o
   report within 8 seconds it fails, and the change may still have been made: the entity shows what
   the power station says. If sending it takes that long, Irori also closes the connection, so that
   the command does not arrive later, and connects again.
-- **A refused login is not tried again** when the user ID is wrong, or when the power station is
-  bound to another account or to none. After correcting it, save the extension's settings to try
-  again.
+- **A refused login is not tried again** when the account is the wrong one, or when the power station
+  is bound to another account or to none. After correcting it, sign in again.
 - **It answers when the power station asks for the time**, with the time zone of the home. A power
   station that does not get an answer does not send its settings.
 - **The connection is closed when the extension stops**, so other apps can use it.
   On Linux, a connection can outlive an extension that was killed. When it starts, it therefore
-  closes any connection this machine still has to a power station in its settings, also one of
+  closes any connection this machine still has to a power station you added, also one of
   another program.
 
 ## Not yet

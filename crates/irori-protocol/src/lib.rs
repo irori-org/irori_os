@@ -7,7 +7,7 @@
 //!
 //! The other end of the context lives in the core ([`host`]); protocols never see it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -356,16 +356,25 @@ enum ActionReply {
 
 /// What a person filled in for an action with ways: which way, and its fields by id. Empty for a
 /// plain button.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Filled {
     pub way: Option<String>,
     pub fields: BTreeMap<String, String>,
 }
 
+impl fmt::Debug for Filled {
+    /// What was typed may be a password.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Filled")
+            .field("way", &self.way)
+            .field("fields", &self.fields.keys())
+            .finish()
+    }
+}
+
 /// A UI-triggered action waiting for its result (`docs/specs/protocols.md` §5, the manifest's
 /// `contributes.protocol.actions`). Reply exactly once; dropping it without replying reports a
 /// failure.
-#[derive(Debug)]
 pub struct IncomingAction {
     pub action_id: String,
     /// Asked to end early an action it said is open (`set_action_open`): close the window
@@ -375,7 +384,8 @@ pub struct IncomingAction {
     /// `None` for a plain button.
     pub way: Option<String>,
     /// What the person typed into that way's fields, by field id: `code`, say. Every field the
-    /// way declares is here, trimmed and not empty; nothing else is.
+    /// way declares is here, trimmed (one marked `secret` is as typed) and not empty; nothing
+    /// else is.
     pub fields: BTreeMap<String, String>,
     /// Set when this isn't an action at all but an unpair, which travels the same way.
     /// [`ProtocolContext::next`] hands those out as [`Incoming::Unpair`].
@@ -409,6 +419,18 @@ struct Question {
     from: String,
     method: String,
     params: serde_json::Value,
+}
+
+impl fmt::Debug for IncomingAction {
+    /// What was typed may be a password.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IncomingAction")
+            .field("action_id", &self.action_id)
+            .field("stop", &self.stop)
+            .field("way", &self.way)
+            .field("fields", &self.fields.keys())
+            .finish_non_exhaustive()
+    }
 }
 
 impl IncomingAction {
@@ -761,6 +783,25 @@ impl ProtocolContext {
     /// kept; without the scope the core refuses. Nothing says when the place changes, so ask
     /// again now and then.
     pub async fn place(&self) -> Result<irori_types::HomeSettings, Rejected> {
+        Ok(self.at_home().await?.place)
+    }
+
+    /// Which of the entities of `protocol`, which is this one, are in the home: what a person
+    /// added, and not what is only found. For a device that may be connected to only once
+    /// somebody wants it. Asks for `registry:read` like [`place`](Self::place), and nothing says
+    /// when it changes, so ask again.
+    pub async fn in_home(
+        &self,
+        protocol: &irori_types::ProtocolId,
+    ) -> Result<BTreeSet<UniqueId>, Rejected> {
+        let entities = self.at_home().await?.entities;
+        Ok(entities
+            .into_iter()
+            .filter_map(|(of, id)| (of == *protocol).then_some(id))
+            .collect())
+    }
+
+    async fn at_home(&self) -> Result<host::AtHome, Rejected> {
         let (reply, answer) = oneshot::channel();
         self.ops
             .send(host::Op::Place(reply))
@@ -1302,8 +1343,25 @@ pub mod host {
             serde_json::Value,
             oneshot::Sender<Result<serde_json::Value, String>>,
         ),
-        /// Where the home is and its time zone.
-        Place(oneshot::Sender<Result<irori_types::HomeSettings, Rejected>>),
+        /// Where the home is and its time zone, and which entities are in it.
+        Place(oneshot::Sender<Result<AtHome, Rejected>>),
+    }
+
+    /// What a protocol reads of the registry.
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct AtHome {
+        pub place: irori_types::HomeSettings,
+        /// Every entity in the home, whichever protocol brings it.
+        pub entities: Vec<(irori_types::ProtocolId, UniqueId)>,
+    }
+
+    impl From<irori_types::HomeSettings> for AtHome {
+        fn from(place: irori_types::HomeSettings) -> Self {
+            Self {
+                place,
+                entities: Vec::new(),
+            }
+        }
     }
 
     /// Bounded, so a runaway protocol waits instead of growing the core's memory.

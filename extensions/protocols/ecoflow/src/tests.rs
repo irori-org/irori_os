@@ -1,20 +1,25 @@
 //! The extension against a stand-in proxy and power station. Nothing here uses Bluetooth or the
 //! network.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use irori_protocol::host::{self, Op, Reports};
-use irori_protocol::{Health, IncomingCall, ProtocolError, ServiceError, ServiceErrorCode};
+use irori_protocol::host::{self, AtHome, Op, Reports};
+use irori_protocol::{
+    Filled, Health, IncomingAction, IncomingCall, ProtocolError, ServiceError, ServiceErrorCode,
+};
 use irori_types::{
-    Availability, Context, ContextId, HomeSettings, NumberSetValue, Origin, SensorState,
-    SensorValue, Service, ServiceCall, State, StateReport, SwitchState, UniqueId,
+    Availability, Context, ContextId, HomeSettings, NumberSetValue, Origin, ProtocolId,
+    SensorState, SensorValue, Service, ServiceCall, State, StateReport, SwitchState, UniqueId,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use crate::fake::{Fake, SERIAL, USER};
 use crate::key::KeyTable;
+use crate::signin::SignIn;
+use crate::signin::tests::servers;
 use crate::wire::{float, whole};
 use crate::{Timing, drive};
 
@@ -31,6 +36,9 @@ const QUICK: Timing = Timing {
     catch_up: Duration::from_millis(50),
     silent: Duration::from_secs(30),
     check: Duration::from_millis(50),
+    look: Duration::from_millis(20),
+    look_idle: Duration::from_millis(20),
+    offered: Duration::from_secs(60),
     now: || jiff::Timestamp::UNIX_EPOCH,
 };
 
@@ -40,22 +48,28 @@ struct Log {
     availability: Vec<Availability>,
     devices: Vec<irori_types::DeviceDescription>,
     entities: Vec<String>,
-    waiting: Vec<irori_types::Waiting>,
     networks: Vec<irori_types::Network>,
+    actions: Vec<String>,
+    removed: Vec<String>,
+    /// The serial numbers a person added to the home.
+    home: BTreeSet<String>,
+    /// What the extension keeps.
+    stored: BTreeMap<String, Value>,
 }
 
 struct World {
     fake: Fake,
     calls: mpsc::Sender<IncomingCall>,
+    actions: mpsc::Sender<IncomingAction>,
     reports: Reports,
-    kept: Mutex<Vec<StateReport>>,
+    waiting: Mutex<Vec<StateReport>>,
     log: Arc<Mutex<Log>>,
     stop: watch::Sender<bool>,
     drive: tokio::task::JoinHandle<Result<(), ProtocolError>>,
 }
 
 fn settings(more: Value) -> Value {
-    let mut settings = json!({ "user_id": USER, "stations": [SERIAL], "bluetooth": false });
+    let mut settings = json!({ "user_id": USER, "bluetooth": false });
     let fields = settings.as_object_mut().expect("an object");
     for (field, value) in more.as_object().expect("an object") {
         fields.insert(field.clone(), value.clone());
@@ -67,9 +81,33 @@ fn world(fake: Fake, settings: Value, table: KeyTable) -> World {
     timed(fake, settings, table, QUICK)
 }
 
+/// A home the station was added to.
 fn timed(fake: Fake, settings: Value, table: KeyTable, timing: Timing) -> World {
+    let log = Log {
+        home: BTreeSet::from([SERIAL.to_owned()]),
+        ..Log::default()
+    };
+    let nowhere = SignIn::at("http://127.0.0.1:1").expect("a client");
+    start(fake, settings, table, timing, log, nowhere)
+}
+
+/// A home nothing was added to.
+fn empty(fake: Fake, settings: Value) -> World {
+    let nowhere = SignIn::at("http://127.0.0.1:1").expect("a client");
+    let log = Log::default();
+    start(fake, settings, KeyTable::ECOFLOW, QUICK, log, nowhere)
+}
+
+fn start(
+    fake: Fake,
+    settings: Value,
+    table: KeyTable,
+    timing: Timing,
+    log: Log,
+    sign_in: SignIn,
+) -> World {
     let (ctx, host) = host::connect();
-    let log = Arc::new(Mutex::new(Log::default()));
+    let log = Arc::new(Mutex::new(log));
     let (recorded, asked) = (Arc::clone(&log), fake.clone());
     let mut ops = host.ops;
     tokio::spawn(async move {
@@ -97,12 +135,40 @@ fn timed(fake: Fake, settings: Value, table: KeyTable, timing: Timing) -> World 
                     let _ = reply.send(Ok(()));
                 }
                 Op::SetHealth(health) => log.health = Some(health),
-                Op::SetWaiting(waiting) => log.waiting = waiting,
+                Op::SetAvailableActions(actions) => log.actions = actions,
+                Op::RemoveDevice(id, reply) => {
+                    log.removed.push(id.to_string());
+                    let _ = reply.send(Ok(()));
+                }
+                Op::Load(key, reply) => {
+                    let _ = reply.send(Ok(log.stored.get(&key).cloned()));
+                }
+                Op::Store(key, value, reply) => {
+                    match value {
+                        Some(value) => log.stored.insert(key, value),
+                        None => log.stored.remove(&key),
+                    };
+                    let _ = reply.send(Ok(()));
+                }
                 Op::SetNetworks(networks) => log.networks = networks,
                 Op::Place(reply) => {
-                    let _ = reply.send(Ok(HomeSettings {
-                        time_zone: Some("Asia/Tokyo".try_into().expect("a zone")),
-                        ..HomeSettings::default()
+                    // As in the core, an entity is in the home once it's described and added.
+                    let here = |id: &&String| {
+                        let serial = id.split_once(':').map(|(serial, _)| serial);
+                        serial.is_some_and(|serial| log.home.contains(serial))
+                    };
+                    let ours = ProtocolId::try_from("ecoflow").expect("an id");
+                    let _ = reply.send(Ok(AtHome {
+                        place: HomeSettings {
+                            time_zone: Some("Asia/Tokyo".try_into().expect("a zone")),
+                            ..HomeSettings::default()
+                        },
+                        entities: log
+                            .entities
+                            .iter()
+                            .filter(here)
+                            .map(|id| (ours.clone(), id.as_str().try_into().expect("an id")))
+                            .collect(),
                     }));
                 }
                 other => panic!("not expected: {other:?}"),
@@ -113,11 +179,12 @@ fn timed(fake: Fake, settings: Value, table: KeyTable, timing: Timing) -> World 
     World {
         fake,
         calls: host.calls,
+        actions: host.actions,
         reports: host.reports,
-        kept: Mutex::new(Vec::new()),
+        waiting: Mutex::new(Vec::new()),
         log,
         stop: host.stop,
-        drive: tokio::spawn(drive(settings, ctx, table, timing)),
+        drive: tokio::spawn(drive(settings, ctx, table, timing, sign_in)),
     }
 }
 
@@ -131,7 +198,33 @@ fn watts(value: f64) -> State {
     })
 }
 
+const PASSWORD: &str = "open sesame";
+
 impl World {
+    fn edit<T>(&self, change: impl FnOnce(&mut Log) -> T) -> T {
+        change(&mut self.log.lock().expect("log"))
+    }
+
+    fn kept(&self, key: &str) -> Option<Value> {
+        self.edit(|log| log.stored.get(key).cloned())
+    }
+
+    /// Presses one of the extension's buttons, with everything the sign-in asks for.
+    async fn press(&self, action: &str) -> Result<(), String> {
+        let typed = [("email", "me@example.com"), ("password", PASSWORD)];
+        let filled = Filled {
+            way: Some("password".to_owned()),
+            fields: typed
+                .map(|(id, text)| (id.to_owned(), text.to_owned()))
+                .into(),
+        };
+        let (action, answer) = host::incoming_action_with(action.to_owned(), filled);
+        assert!(!format!("{action:?}").contains(PASSWORD));
+        self.actions.send(action).await.expect("running");
+        let answer = tokio::time::timeout(Duration::from_secs(10), answer);
+        answer.await.expect("in time").expect("answered")
+    }
+
     async fn until(&self, what: &str, check: impl Fn(&Log) -> bool) {
         for _ in 0..1000 {
             if check(&self.log.lock().expect("log")) {
@@ -159,11 +252,11 @@ impl World {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        panic!("{key} is never {state:?}: {:?}", self.kept.lock());
+        panic!("{key} is never {state:?}: {:?}", self.waiting.lock());
     }
 
     fn take(&self, id: &str, state: &State) -> Option<StateReport> {
-        let mut kept = self.kept.lock().expect("kept");
+        let mut kept = self.waiting.lock().expect("kept");
         kept.extend(self.reports.drain());
         let at = kept
             .iter()
@@ -203,7 +296,10 @@ async fn a_station_is_read_through_a_proxy() {
         assert_eq!(log.devices.len(), 1);
         assert_eq!(log.devices[0].model.as_deref(), Some("River 3"));
         assert_eq!(log.entities.len(), 11);
-        assert_eq!(log.availability, [Availability::Available]);
+        assert_eq!(
+            log.availability,
+            [Availability::Unavailable, Availability::Available]
+        );
         assert!(
             log.networks[0]
                 .links
@@ -213,14 +309,14 @@ async fn a_station_is_read_through_a_proxy() {
     }
     // Only what changed is reported.
     drop(world.reports.drain());
-    world.kept.lock().expect("kept").clear();
+    world.waiting.lock().expect("kept").clear();
     world
         .fake
         .update([float(3, 0.0), float(262, 74.0)].concat());
     world.reported("input_power", &watts(0.0)).await;
     world.reported("battery", &watts(74.0)).await;
     let more = world.reports.drain();
-    let kept = world.kept.lock().expect("kept").clone();
+    let kept = world.waiting.lock().expect("kept").clone();
     assert!(kept.is_empty() && more.is_empty(), "{kept:?} {more:?}");
     // It asked for the time, and was told once: UTC, then Tokyo's.
     let clock = world.fake.with(|state| state.clock.clone());
@@ -290,6 +386,7 @@ async fn a_lost_station_is_unavailable_and_comes_back() {
     world.reported("battery", &watts(73.0)).await;
     world.fake.drop_connection();
     let there = [
+        Availability::Unavailable,
         Availability::Available,
         Availability::Unavailable,
         Availability::Available,
@@ -311,7 +408,12 @@ async fn a_refused_account_is_not_tried_again() {
         settings(json!({ "user_id": "42" })),
         KeyTable::ECOFLOW,
     );
-    world.unhealthy("does not accept the user ID").await;
+    world
+        .unhealthy("does not accept this EcoFlow account")
+        .await;
+    world
+        .until("offered again", |log| log.actions == ["sign_in"])
+        .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     world.fake.with(|state| {
         assert_eq!(
@@ -338,32 +440,191 @@ async fn a_station_that_refuses_for_now_is_tried_again() {
     world.reported("battery", &watts(73.0)).await;
 }
 
-/// Connecting takes a station from the EcoFlow app, so it waits for its owner to list it.
+/// Connecting takes a station from the EcoFlow app and Home Assistant, and shows a stranger's
+/// station a digest of the user ID. So it waits for a person to add it.
 #[tokio::test]
-async fn a_station_not_listed_is_shown_and_left_alone() {
-    let world = world(
-        Fake::new(),
-        settings(json!({ "stations": [] })),
-        KeyTable::ECOFLOW,
-    );
+async fn a_station_is_connected_to_once_added_and_until_removed() {
+    let world = empty(Fake::new(), settings(json!({})));
+    world.until("offered", |log| log.entities.len() == 10).await;
     world
-        .until(
-            "waiting",
-            |log| matches!(log.waiting.as_slice(), [one] if one.reason.contains(SERIAL)),
-        )
+        .until("healthy", |log| log.health == Some(Health::Running))
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(world.fake.with(|state| state.connections), 0);
+
+    world.edit(|log| log.home.insert(SERIAL.to_owned()));
+    world.reported("battery", &watts(73.0)).await;
+    assert_eq!(world.kept("stations"), Some(json!([SERIAL])));
+
+    world.edit(|log| log.home.clear());
+    world
+        .until("forgotten", |log| {
+            log.stored.get("stations") == Some(&json!([]))
+        })
+        .await;
+    for _ in 0..200 {
+        if world.fake.with(|state| state.disconnections) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    world.fake.with(|state| {
+        assert_eq!((state.connections, state.disconnections), (1, 1));
+    });
+    let error = world.call("ac_output", Service::SwitchTurnOff).await.1;
+    assert_eq!(
+        error.expect_err("not connected").code,
+        ServiceErrorCode::Unavailable
+    );
+}
+
+/// The core forgets what an extension described when that stops, and a station that is off
+/// doesn't advertise.
+#[tokio::test]
+async fn a_station_in_the_home_is_there_after_a_restart_although_it_is_off() {
+    let fake = Fake::new();
+    fake.with(|state| state.connects = false);
+    let log = Log {
+        home: BTreeSet::from([SERIAL.to_owned()]),
+        stored: BTreeMap::from([("stations".to_owned(), json!([SERIAL]))]),
+        ..Log::default()
+    };
+    let nowhere = SignIn::at("http://127.0.0.1:1").expect("a client");
+    let settings = settings(json!({}));
+    let world = start(fake, settings, KeyTable::ECOFLOW, QUICK, log, nowhere);
+    world
+        .until("there", |log| {
+            log.devices.len() == 1 && log.availability == [Availability::Unavailable]
+        })
         .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(world.fake.with(|state| state.connections), 0);
+    assert_eq!(world.kept("stations"), Some(json!([SERIAL])));
+    world.fake.with(|state| state.connects = true);
+    world.reported("battery", &watts(73.0)).await;
+}
+
+#[tokio::test]
+async fn a_found_station_that_went_away_is_no_longer_offered() {
+    let fake = Fake::new();
+    let nowhere = SignIn::at("http://127.0.0.1:1").expect("a client");
+    let timing = Timing {
+        offered: Duration::from_millis(200),
+        ..QUICK
+    };
+    let world = start(
+        fake,
+        settings(json!({})),
+        KeyTable::ECOFLOW,
+        timing,
+        Log::default(),
+        nowhere,
+    );
+    world.until("offered", |log| log.devices.len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let removed = |log: &Log| log.removed == [SERIAL];
+    assert!(!removed(&world.log.lock().expect("log")), "still heard");
+    world.fake.with(|state| state.connects = false);
+    world.until("gone", removed).await;
+}
+
+const SIGNED_IN: &str =
+    r#"{"code":"0","message":"Success","data":{"user":{"userId":"1234567890"}}}"#;
+
+/// The whole setup: sign in, add what's found, and it's read.
+#[tokio::test]
+async fn signing_in_is_all_the_setup_there_is() {
+    let (base, mut asked) = servers("200 OK", SIGNED_IN).await;
+    let sign_in = SignIn::at(&base).expect("a client");
+    let bare = json!({ "bluetooth": false });
+    let log = Log::default();
+    let world = start(Fake::new(), bare, KeyTable::ECOFLOW, QUICK, log, sign_in);
+    world.unhealthy("Sign in to EcoFlow").await;
+    world
+        .until("offered", |log| log.actions == ["sign_in"])
+        .await;
+
+    world.press("sign_in").await.expect("signed in");
+    assert!(asked.recv().await.is_some());
+    assert!(asked.try_recv().is_err(), "asked once");
+    // Neither the email address nor the password is kept.
+    assert_eq!(world.kept("account"), Some(json!({ "user_id": USER })));
+    world
+        .until("signed in", |log| log.actions == ["sign_out"])
+        .await;
+    world.until("found", |log| log.devices.len() == 1).await;
+    world.edit(|log| log.home.insert(SERIAL.to_owned()));
+    world.reported("battery", &watts(73.0)).await;
+
+    world.press("sign_out").await.expect("signed out");
+    assert_eq!(world.kept("account"), None);
+    world.unhealthy("Sign in to EcoFlow").await;
+    assert_eq!(world.fake.with(|state| state.disconnections), 1);
+    // A question on its way is still answered.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let quiet = world.fake.with(|state| state.asked);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(world.fake.with(|state| state.asked), quiet);
+}
+
+#[tokio::test]
+async fn a_failed_sign_in_says_why_and_changes_nothing() {
+    let (base, _asked) = servers("200 OK", r#"{"code":"2026","message":"Wrong password"}"#).await;
+    let log = Log {
+        home: BTreeSet::from([SERIAL.to_owned()]),
+        ..Log::default()
+    };
+    let sign_in = SignIn::at(&base).expect("a client");
+    let settings = settings(json!({}));
+    let world = start(
+        Fake::new(),
+        settings,
+        KeyTable::ECOFLOW,
+        QUICK,
+        log,
+        sign_in,
+    );
+    world.reported("battery", &watts(73.0)).await;
+    let error = world.press("sign_in").await.expect_err("refused");
+    assert!(error.contains("Wrong password"), "{error}");
+    assert!(!error.contains(PASSWORD), "{error}");
+    assert_eq!(world.kept("account"), None);
+    assert_eq!(world.fake.with(|state| state.disconnections), 0);
+}
+
+/// The account in the settings was the wrong one.
+#[tokio::test]
+async fn signing_in_mends_a_refused_account() {
+    let (base, _asked) = servers("200 OK", SIGNED_IN).await;
+    let log = Log {
+        home: BTreeSet::from([SERIAL.to_owned()]),
+        ..Log::default()
+    };
+    let sign_in = SignIn::at(&base).expect("a client");
+    let settings = settings(json!({ "user_id": "42" }));
+    let world = start(
+        Fake::new(),
+        settings,
+        KeyTable::ECOFLOW,
+        QUICK,
+        log,
+        sign_in,
+    );
+    world
+        .unhealthy("does not accept this EcoFlow account")
+        .await;
+    world.press("sign_in").await.expect("signed in");
+    world.reported("battery", &watts(73.0)).await;
 }
 
 #[tokio::test]
 async fn without_an_account_nothing_is_asked() {
     let world = world(
         Fake::new(),
-        json!({ "stations": [SERIAL], "bluetooth": false }),
+        json!({ "bluetooth": false }),
         KeyTable::ECOFLOW,
     );
-    world.unhealthy("Enter the user ID").await;
+    world.unhealthy("Sign in to EcoFlow").await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(world.fake.with(|state| state.asked), 0);
 }
@@ -394,12 +655,16 @@ async fn an_esphome_that_does_not_answer_holds_nothing_up() {
     world.reported("battery", &watts(73.0)).await;
     world.fake.with(|state| state.never_closes = true);
     world.fake.drop_connection();
-    let gone = [Availability::Available, Availability::Unavailable];
+    let gone = [
+        Availability::Unavailable,
+        Availability::Available,
+        Availability::Unavailable,
+    ];
     let unavailable = world.until("gone", |log| log.availability.starts_with(&gone));
     tokio::time::timeout(Duration::from_millis(500), unavailable)
         .await
         .expect("said before the connection is closed");
-    world.until("back", |log| log.availability.len() == 3).await;
+    world.until("back", |log| log.availability.len() == 4).await;
     world.stop.send(true).expect("running");
     tokio::time::timeout(Duration::from_millis(2500), world.drive)
         .await
@@ -432,15 +697,11 @@ async fn stopping_during_a_login_closes_the_connection() {
 async fn only_so_many_stations_are_shown_as_found() {
     let fake = Fake::new();
     fake.with(|state| state.others = (0..100).map(|n| format!("R651TEST{n:08}")).collect());
-    let world = world(fake, settings(json!({ "stations": [] })), KeyTable::ECOFLOW);
-    world
-        .until("full", |log| log.waiting.len() == crate::MAX_FOUND)
-        .await;
+    let world = empty(fake, settings(json!({})));
+    let full = |log: &Log| log.devices.len() == crate::MAX_FOUND;
+    world.until("full", full).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(
-        world.log.lock().expect("log").waiting.len(),
-        crate::MAX_FOUND
-    );
+    assert!(full(&world.log.lock().expect("log")));
 }
 
 /// The core tells a caller after 10 seconds that a command failed. One still waiting for its turn

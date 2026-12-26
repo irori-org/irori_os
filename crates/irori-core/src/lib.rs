@@ -2513,7 +2513,11 @@ impl Core {
             // From a built-in only: a process asks with `get_registry`, which needs its scope.
             // A built-in reads the place without one, as `irori_protocol::home::Home` does.
             Op::Place(reply) => {
-                let _ = reply.send(Ok(self.place()));
+                let entities = self.entities().into_iter();
+                let _ = reply.send(Ok(irori_protocol::host::AtHome {
+                    place: self.place(),
+                    entities: entities.map(|e| (e.protocol, e.unique_id)).collect(),
+                }));
                 return;
             }
             // A built-in asking another extension (`docs/specs/protocols.md` §5.5): answered on

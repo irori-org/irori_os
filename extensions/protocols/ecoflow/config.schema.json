@@ -27,17 +27,9 @@
       "default": true,
       "x-irori-group": "Bluetooth"
     },
-    "stations": {
-      "title": "Power stations",
-      "description": "Serial numbers of the power stations to connect to, for example `R651ZXXXXXXX0000`. A\npower station accepts one Bluetooth connection at a time: while Irori is connected, the\nEcoFlow app and Home Assistant cannot use Bluetooth with it.",
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    },
     "user_id": {
       "title": "User ID",
-      "description": "User ID of the EcoFlow account the power stations are bound to. This is a number, not the\nemail address. A power station accepts only the account it is bound to. The extension's\nREADME explains how to find it.",
+      "description": "User ID of the EcoFlow account the power stations are bound to. This is a number, not the\nemail address. Not needed when you sign in: Irori then gets it from EcoFlow, and uses that\none. Only for an account that signs in with Apple or Google. The extension's README\nexplains how to find it.",
       "anyOf": [
         {
           "$ref": "#/$defs/UserId"
@@ -45,7 +37,8 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "x-irori-group": "Manual setup"
     }
   },
   "$defs": {

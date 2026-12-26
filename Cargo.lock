@@ -2238,10 +2238,12 @@ name = "irori-protocol-ecoflow"
 version = "0.0.0"
 dependencies = [
  "aes",
+ "base64 0.22.1",
  "btleplug",
  "dbus",
  "futures-util",
  "getrandom 0.4.3",
+ "irori-cloud",
  "irori-protocol",
  "irori-types",
  "jiff",

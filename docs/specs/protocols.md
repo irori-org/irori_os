@@ -80,10 +80,18 @@ call that caused them as their parent. Each needs its scope, as an engine's requ
 
 **Where the home is.** A protocol that needs the home's location and time zone, such as a weather
 forecast, asks for `api = ["registry:read"]` and calls `ProtocolContext::place()`. From a process
-that is `get_registry` on the wire, of which the SDK keeps only `place`. Either part is absent
+that is `get_registry` on the wire, of which the SDK keeps only `place` here. Either part is absent
 until the owner sets it, and nothing says when it changes: ask again now and then. The
 coordinates are somebody's address, so a protocol never logs them, rounds what it sends to a
 service, and names that service in its `network` permission.
+
+**What a person added.** A device that is only found is not in the home (§6). Where connecting to
+one has a cost, such as an EcoFlow power station that then refuses every other app, a protocol
+describes what it finds, asks for `api = ["registry:read"]` and calls `ProtocolContext::in_home()`
+now and then: the `unique_id`s of its own entities that are in the home. It connects once a device's
+entities are there, and disconnects when they no longer are. The core forgets what a protocol
+described when that stops, so the protocol keeps which devices were in the home and describes them
+again first. From a process this is `get_registry` too.
 
 **Isolation.** Built-in protocols run in their own task, and **must never block**: no
 long computation, blocking I/O, or `std::thread::sleep`, in `run` or before it returns its
@@ -178,12 +186,15 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
   switch opens the same network, and that shows as the same countdown.
 - An open action can be **stopped** early. The protocol receives the same action with `stop` set.
 - An action can have **ways**, each a small form: `[[...actions.ways]]` with `id`, `label`, an
-  optional `hint`, `fields = [{ id, label, hint?, placeholder? }]` (lines of text) and
+  optional `hint`, `fields = [{ id, label, hint?, placeholder?, secret? }]` (lines of text) and
   `settings = [...]` (names from the extension's `config_schema`). At most 4 ways, 4 fields and 8
   settings each. Matter's "Add device" has two: *It is set up in another app* (a pairing code) and
   *It is new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
   - The page shows a choice of way when there's more than one, then that way's settings,
     prefilled the way the settings form is, then its fields.
+  - A field with `secret = true` is a password: the page hides it, it arrives exactly as typed, and
+    the SDK leaves every field out of its debug output. A protocol uses a password for the sign-in
+    it was typed for and does not keep it.
   - The call carries the way and every one of its fields, trimmed, not empty and at most 512 bytes.
     The API refuses a missing way when there's more than one, a blank or unknown field, a setting
     the way doesn't list, and anything at all for an action without ways.
@@ -195,6 +206,10 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
   `answer_within_seconds` (1 to 300). The core waits that long for it instead of the usual ten
   seconds. Adding a Matter device takes up to two minutes, about five over Bluetooth. While it waits, the protocol keeps
   serving everything else: it answers the action from a task of its own.
+- `place = "account"` is for signing in to a vendor's account and out of it. The action is at the top
+  of the extension's settings, and the settings button on its card says "Sign in" while an action
+  with ways is offered. One with ways is also on "+ Add device". The protocol offers signing in while
+  nobody is signed in, and signing out otherwise.
 
 A protocol whose devices are paired to a network it keeps declares `unpairs = true`. Removing one
 of its devices then asks the protocol to unpair it first ([config.md](config.md) §3.2):

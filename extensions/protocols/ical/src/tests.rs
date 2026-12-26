@@ -155,7 +155,7 @@ fn start_looking(
                     *stored.lock().expect("kept") = value;
                     let _ = reply.send(Ok(()));
                 }
-                Op::Place(reply) => drop(reply.send(Ok(home.clone()))),
+                Op::Place(reply) => drop(reply.send(Ok(home.clone().into()))),
                 other => panic!("not expected: {other:?}"),
             }
         }

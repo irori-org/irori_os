@@ -1,12 +1,13 @@
-//! EcoFlow River 3 and River 3 Plus power stations, over Bluetooth, without EcoFlow's cloud.
+//! EcoFlow River 3 and River 3 Plus power stations, over Bluetooth, without EcoFlow's cloud
+//! but for one sign-in (`signin`).
 //!
 //! One device is one power station, keyed by its serial number. Irori connects to those the owner
-//! lists, with this machine's adapter or through an ESPHome Bluetooth proxy (whichever hears the
+//! added to the home, with this machine's adapter or through an ESPHome Bluetooth proxy (whichever hears the
 //! station best), logs in, and stays connected: the station then sends what changes, about once a
 //! second.
 //!
-//! A station takes one connection at a time. One that's found and not listed is left alone, and
-//! shown as waiting for its owner.
+//! A station takes one connection at a time, so one that's found and not in the home is described
+//! and left alone. Removing it from the home ends its connection.
 //!
 //! A command is sent once and never repeated. It succeeds when the station reports the new value.
 
@@ -19,6 +20,7 @@ mod network;
 mod radio;
 mod session;
 pub mod settings;
+mod signin;
 mod station;
 mod wire;
 
@@ -33,12 +35,12 @@ use std::time::Duration;
 
 use irori_protocol::bluetooth::{Advert, Adverts, Proxy};
 use irori_protocol::{
-    Asker, AvailabilityTarget, Health, IncomingCall, Protocol, ProtocolContext, ProtocolError,
-    ServiceError,
+    Asker, AvailabilityTarget, Health, Incoming, IncomingAction, IncomingCall, Protocol,
+    ProtocolContext, ProtocolError, ServiceError,
 };
 use irori_types::{
     Availability, Capabilities, Connection, ConnectionKind, ContextId, DeviceDescription,
-    EntityDescription, Name, StateReport, UniqueId, Waiting,
+    EntityDescription, Name, ProtocolId, StateReport, UniqueId,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -50,7 +52,8 @@ use crate::link::Route;
 use crate::model::{COMPANY, Readings};
 use crate::radio::Radio;
 use crate::session::Refusal;
-use crate::settings::{Serial, Settings};
+use crate::settings::{Serial, Settings, UserId};
+use crate::signin::SignIn;
 use crate::station::{Command, Heard, Login, Said, Station};
 
 /// The EcoFlow protocol.
@@ -63,7 +66,9 @@ impl Protocol for EcoFlow {
     const ICON: Option<&'static str> = Some(include_str!("../icon.svg"));
 
     async fn run(settings: Settings, ctx: ProtocolContext) -> Result<(), ProtocolError> {
-        drive(settings, ctx, KeyTable::ECOFLOW, Timing::REAL).await
+        let sign_in = SignIn::new()
+            .map_err(|error| ProtocolError::new(format!("cannot use HTTPS: {error}")))?;
+        drive(settings, ctx, KeyTable::ECOFLOW, Timing::REAL, sign_in).await
     }
 }
 
@@ -94,6 +99,13 @@ pub(crate) struct Timing {
     /// How long a station may be looked for before it's reported as missing, and how often the
     /// rest is looked over.
     pub check: Duration,
+    /// Between looking which stations are in the home, while one was found lately that isn't.
+    pub look: Duration,
+    /// The same otherwise.
+    pub look_idle: Duration,
+    /// How long after it was found a station counts as found lately, and how long after it was
+    /// last heard it's no longer offered.
+    pub offered: Duration,
     /// The time. Tests fix it.
     pub now: fn() -> Timestamp,
 }
@@ -113,16 +125,29 @@ impl Timing {
         catch_up: Duration::from_secs(1),
         silent: Duration::from_secs(90),
         check: Duration::from_secs(30),
+        look: Duration::from_secs(2),
+        look_idle: Duration::from_secs(15),
+        offered: Duration::from_secs(600),
         now: Timestamp::now,
     };
 }
 
 /// For the stations to close their connections when the extension stops. The core gives 5.
 const STOP_WITHIN: Duration = Duration::from_secs(4);
-/// Stations shown as found. Anyone near can advertise any serial number, so there's a limit.
+/// Stations offered as found. Anyone near can advertise any serial number, so there's a limit.
 const MAX_FOUND: usize = 32;
 /// Commands waiting for one station.
 const COMMANDS: usize = 8;
+
+const SIGN_IN: &str = "sign_in";
+const SIGN_OUT: &str = "sign_out";
+/// Where the user ID of the account is kept once signed in.
+const ACCOUNT: &str = "account";
+/// Where the serial numbers of the stations in the home are kept: they are described again when
+/// the extension starts, heard or not.
+const ADDED: &str = "stations";
+/// The entity that says whether its station is in the home.
+const BATTERY: &str = "battery";
 
 /// What is heard around the home.
 #[derive(Debug)]
@@ -141,20 +166,53 @@ enum Standing {
     Refused(Refusal),
 }
 
+/// A station heard, or in the home.
 #[derive(Debug)]
 struct Known {
     /// The ways it was heard, by proxy (`None` is this machine's adapter).
     ways: BTreeMap<Option<String>, Heard>,
-    routes: watch::Sender<Vec<Heard>>,
-    commands: mpsc::Sender<Command>,
-    task: tokio::task::JoinHandle<()>,
-    standing: Standing,
-    /// The way of the last connection. The outer `None` is no connection yet.
-    connected_by: Option<Option<String>>,
+    /// When it was first and last heard. The start of the extension for one not heard yet.
+    found: Instant,
+    heard: Instant,
+    /// Only for a station in the home, while there's an account to log in with.
+    link: Option<Running>,
     readings: Readings,
     /// The entities the core knows, as they were last described.
     described: BTreeMap<&'static str, Capabilities>,
     available: bool,
+}
+
+/// The task that connects to a station. It ends, and closes the connection, when this is dropped.
+#[derive(Debug)]
+struct Running {
+    routes: watch::Sender<Vec<Heard>>,
+    commands: mpsc::Sender<Command>,
+    task: tokio::task::JoinHandle<()>,
+    since: Instant,
+    standing: Standing,
+    /// The way of the last connection. The outer `None` is no connection yet.
+    connected_by: Option<Option<String>>,
+}
+
+impl Known {
+    fn new() -> Self {
+        Self {
+            ways: BTreeMap::new(),
+            found: Instant::now(),
+            heard: Instant::now(),
+            link: None,
+            readings: Readings::default(),
+            described: BTreeMap::new(),
+            available: false,
+        }
+    }
+
+    /// The ways it was heard, best first.
+    fn ways(&self) -> Vec<Heard> {
+        let mut ways: Vec<Heard> = self.ways.values().cloned().collect();
+        ways.sort_by_key(|way| std::cmp::Reverse(way.rssi.unwrap_or(i32::MIN)));
+        ways
+    }
 }
 
 struct World {
@@ -162,15 +220,29 @@ struct World {
     settings: Settings,
     table: KeyTable,
     timing: Timing,
+    protocol: ProtocolId,
+    /// The user ID of the account signed in to.
+    signed_in: Option<UserId>,
+    sign_in: SignIn,
+    /// A sign-in going on. One at a time.
+    signing: Option<tokio::task::JoinHandle<()>>,
+    signed: mpsc::Sender<(IncomingAction, Result<UserId, String>)>,
+    /// What listens for stations. Nothing does until there's an account: an extension just
+    /// installed leaves the adapter alone.
+    listeners: tokio::task::JoinSet<()>,
+    air: mpsc::Sender<Air>,
     began: Instant,
     stations: BTreeMap<Serial, Known>,
-    /// Stations heard and not listed.
-    found: BTreeSet<Serial>,
+    /// Those in the home.
+    added: BTreeSet<Serial>,
+    /// Tasks of stations that left the home, closing their connection.
+    ending: Vec<tokio::task::JoinHandle<()>>,
     proxies: Vec<Proxy>,
     /// Why the adapter can't be used, once it said so.
     radio_failed: Option<String>,
     proxies_failed: Option<String>,
     health: Option<Health>,
+    offered: Option<Vec<String>>,
     said: mpsc::Sender<(Serial, Said)>,
 }
 
@@ -179,62 +251,67 @@ pub(crate) async fn drive(
     ctx: ProtocolContext,
     table: KeyTable,
     timing: Timing,
+    sign_in: SignIn,
 ) -> Result<(), ProtocolError> {
     let (said, mut hears) = mpsc::channel(64);
     let (air, mut heard) = mpsc::channel(64);
-    // Nothing is listened for until there's an account: an extension just installed leaves the
-    // adapter alone.
-    let mut listeners = tokio::task::JoinSet::new();
-    if settings.user_id.is_some() {
-        if settings.bluetooth {
-            let number = usize::from(settings.bluetooth_adapter);
-            let (radio, mut from) = mpsc::channel(64);
-            let listed = settings.stations.clone();
-            listeners.spawn(radio::keep_listening(number, listed, radio));
-            let air = air.clone();
-            listeners.spawn(async move {
-                while let Some(news) = from.recv().await {
-                    if air.send(Air::Radio(news)).await.is_err() {
-                        return;
-                    }
-                }
-            });
-        }
-        if settings.bluetooth_proxies {
-            listeners.spawn(ask_proxies(ctx.asker(), air, timing));
-        }
-    }
+    let (signed, mut signs) = mpsc::channel(1);
+    let protocol = ProtocolId::try_from("ecoflow")
+        .map_err(|_| ProtocolError::new("the extension's id is not valid"))?;
     let mut world = World {
         ctx,
         settings,
         table,
         timing,
+        protocol,
+        signed_in: None,
+        sign_in,
+        signing: None,
+        signed,
+        listeners: tokio::task::JoinSet::new(),
+        air,
         began: Instant::now(),
         stations: BTreeMap::new(),
-        found: BTreeSet::new(),
+        added: BTreeSet::new(),
+        ending: Vec::new(),
         proxies: Vec::new(),
         radio_failed: None,
         proxies_failed: None,
         health: None,
+        offered: None,
         said,
     };
-    world.start_stations().await;
+    world.remember().await;
+    world.look().await;
+    world.start_listening();
     let mut check = tokio::time::interval(timing.check);
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut looked = Instant::now();
     loop {
+        world.report_health().await;
+        world.offer_actions().await;
+        let look = looked + world.look_every();
         tokio::select! {
-            call = world.ctx.next_call() => {
-                let Some(call) = call else { break };
-                world.command(call);
+            incoming = world.ctx.next() => {
+                match incoming {
+                    None => break,
+                    Some(Incoming::Call(call)) => world.command(call),
+                    Some(Incoming::Action(action)) => world.act(action).await,
+                    // The manifest asks for nothing else. What's dropped is answered as failed.
+                    Some(_) => {}
+                }
             }
             Some((serial, said)) = hears.recv() => world.hear(&serial, said).await,
             Some(news) = heard.recv() => world.listen(news).await,
-            // Stations not heard for a while are reported below.
+            Some((action, user)) = signs.recv() => world.signed_in(action, user).await,
+            () = tokio::time::sleep_until(look) => {
+                world.look().await;
+                looked = Instant::now();
+            }
+            // Stations not heard for a while are reported above.
             _ = check.tick() => {}
         }
-        world.report_health().await;
     }
-    listeners.abort_all();
     // A station with something left to say stops at once.
     drop(hears);
     world.stop().await;
@@ -258,12 +335,139 @@ async fn ask_proxies(asker: Asker, air: mpsc::Sender<Air>, timing: Timing) {
 }
 
 impl World {
-    /// Starts a task for each station listed, when there's an account to log in with.
-    async fn start_stations(&mut self) {
-        let Some(user) = self.settings.user_id.clone() else {
+    /// Reads what was kept: the account, and the stations in the home, which are described again.
+    async fn remember(&mut self) {
+        match self.ctx.load(ACCOUNT).await {
+            Ok(kept) => {
+                self.signed_in = kept
+                    .as_ref()
+                    .and_then(|kept| kept["user_id"].as_str())
+                    .and_then(UserId::new);
+            }
+            Err(error) => tracing::warn!("the EcoFlow sign-in cannot be read: {error}"),
+        }
+        let kept = match self.ctx.load(ADDED).await {
+            Ok(kept) => kept.and_then(|kept| serde_json::from_value::<Vec<String>>(kept).ok()),
+            Err(error) => {
+                tracing::warn!("the power stations cannot be read: {error}");
+                None
+            }
+        };
+        for serial in kept.unwrap_or_default() {
+            if let Ok(serial) = serial.parse::<Serial>() {
+                self.stations.insert(serial.clone(), Known::new());
+                self.describe(&serial, &Readings::default()).await;
+                self.added.insert(serial);
+            }
+        }
+    }
+
+    /// The account to log in with: the one signed in to, or else the one in the settings.
+    fn user(&self) -> Option<&UserId> {
+        self.signed_in.as_ref().or(self.settings.user_id.as_ref())
+    }
+
+    fn start_listening(&mut self) {
+        if self.user().is_none() || !self.listeners.is_empty() {
+            return;
+        }
+        if self.settings.bluetooth {
+            let number = usize::from(self.settings.bluetooth_adapter);
+            let (radio, mut from) = mpsc::channel(64);
+            let added = self.added.iter().cloned().collect();
+            self.listeners
+                .spawn(radio::keep_listening(number, added, radio));
+            let air = self.air.clone();
+            self.listeners.spawn(async move {
+                while let Some(news) = from.recv().await {
+                    if air.send(Air::Radio(news)).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        if self.settings.bluetooth_proxies {
+            let asking = ask_proxies(self.ctx.asker(), self.air.clone(), self.timing);
+            self.listeners.spawn(asking);
+        }
+    }
+
+    /// How long until the next [`look`](Self::look): soon while someone may be adding a station.
+    fn look_every(&self) -> Duration {
+        let lately = self.stations.iter().any(|(serial, known)| {
+            !self.added.contains(serial) && known.found.elapsed() < self.timing.offered
+        });
+        if lately {
+            self.timing.look
+        } else {
+            self.timing.look_idle
+        }
+    }
+
+    /// Looks which stations are in the home, and connects to those and no others.
+    async fn look(&mut self) {
+        // Every station is described before this, so one that isn't in the answer isn't in the
+        // home.
+        let home = match self.ctx.in_home(&self.protocol).await {
+            Ok(home) => home,
+            Err(error) => {
+                tracing::warn!("cannot read which power stations are in the home: {error}");
+                return;
+            }
+        };
+        let added: BTreeSet<Serial> = self
+            .stations
+            .keys()
+            .filter(|serial| entity_id(serial, BATTERY).is_some_and(|id| home.contains(&id)))
+            .cloned()
+            .collect();
+        if added != self.added {
+            let kept: Vec<&str> = added.iter().map(Serial::as_str).collect();
+            if let Err(error) = self.ctx.store(ADDED, serde_json::json!(kept)).await {
+                tracing::warn!("the power stations cannot be saved: {error}");
+            }
+            for gone in self.added.difference(&added) {
+                if let Some(known) = self.stations.get_mut(gone) {
+                    tracing::info!("power station …{} was removed", gone.short());
+                    self.ending.extend(known.link.take().map(|link| link.task));
+                    known.available = false;
+                }
+            }
+            self.added = added;
+            self.draw().await;
+        }
+        self.ending.retain(|task| !task.is_finished());
+        self.connect().await;
+        let stale: Vec<Serial> = self
+            .stations
+            .iter()
+            .filter(|(serial, known)| {
+                !self.added.contains(serial) && known.heard.elapsed() >= self.timing.offered
+            })
+            .map(|(serial, _)| serial.clone())
+            .collect();
+        for serial in stale {
+            self.stations.remove(&serial);
+            if let Some(id) = serial.unique_id() {
+                let _ = self.ctx.remove_device(id).await;
+            }
+        }
+    }
+
+    /// Starts a task for each station in the home that has none, when there's an account.
+    async fn connect(&mut self) {
+        let Some(user) = self.user().cloned() else {
             return;
         };
-        self.began = Instant::now();
+        let waiting: Vec<Serial> = self
+            .added
+            .iter()
+            .filter(|serial| self.stations.get(serial).is_some_and(|k| k.link.is_none()))
+            .cloned()
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
         let zone = self
             .ctx
             .place()
@@ -276,11 +480,14 @@ impl World {
             table: self.table,
             user,
         });
-        for serial in self.settings.stations.clone() {
-            let (routes, routes_rx) = watch::channel(Vec::new());
+        for serial in waiting {
+            let Some(known) = self.stations.get_mut(&serial) else {
+                continue;
+            };
+            let (routes, routes_rx) = watch::channel(known.ways());
             let (commands, commands_rx) = mpsc::channel(COMMANDS);
             let station = Station {
-                serial: serial.clone(),
+                serial,
                 login: login.clone(),
                 asker: self.ctx.asker(),
                 zone: zone.clone(),
@@ -289,18 +496,111 @@ impl World {
                 commands: commands_rx,
                 out: self.said.clone(),
             };
-            let known = Known {
-                ways: BTreeMap::new(),
+            known.link = Some(Running {
                 routes,
                 commands,
                 task: tokio::spawn(station.run()),
+                since: Instant::now(),
                 standing: Standing::Looking,
                 connected_by: None,
-                readings: Readings::default(),
-                described: BTreeMap::new(),
-                available: false,
-            };
-            self.stations.insert(serial, known);
+            });
+        }
+    }
+
+    /// Ends every connection, to start again with another account or none.
+    async fn disconnect(&mut self) {
+        let (mut closed, mut tasks) = (Vec::new(), Vec::new());
+        for (serial, known) in &mut self.stations {
+            if let Some(link) = known.link.take() {
+                tasks.push(link.task);
+                closed.push(serial.clone());
+            }
+        }
+        // A station takes one connection, so the next login waits for these to close.
+        finished(tasks).await;
+        for serial in closed {
+            self.unavailable(&serial).await;
+        }
+        self.draw().await;
+    }
+
+    async fn act(&mut self, action: IncomingAction) {
+        match action.action_id.as_str() {
+            SIGN_IN => {
+                if self
+                    .signing
+                    .as_ref()
+                    .is_some_and(|task| !task.is_finished())
+                {
+                    return action.reply(Err("Irori is already signing in".to_owned()));
+                }
+                let typed = |field| action.field(field).unwrap_or_default().to_owned();
+                let (email, password) = (typed("email"), typed("password"));
+                let (sign_in, signed) = (self.sign_in.clone(), self.signed.clone());
+                // Of its own, so the stations go on meanwhile.
+                self.signing = Some(tokio::spawn(async move {
+                    let user = sign_in.with_password(&email, &password).await;
+                    let _ = signed.send((action, user)).await;
+                }));
+            }
+            SIGN_OUT => {
+                if let Err(error) = self.ctx.forget(ACCOUNT).await {
+                    return action.reply(Err(format!("the sign-in cannot be removed: {error}")));
+                }
+                self.change_account(None).await;
+                action.reply(Ok(()));
+            }
+            other => {
+                let why = format!("there is no action `{other}`");
+                action.reply(Err(why));
+            }
+        }
+    }
+
+    async fn signed_in(&mut self, action: IncomingAction, user: Result<UserId, String>) {
+        let user = match user {
+            Ok(user) => user,
+            Err(why) => return action.reply(Err(why)),
+        };
+        let kept = serde_json::json!({ "user_id": user.expose() });
+        if let Err(error) = self.ctx.store(ACCOUNT, kept).await {
+            return action.reply(Err(format!("the sign-in cannot be saved: {error}")));
+        }
+        tracing::info!("signed in to EcoFlow");
+        self.change_account(Some(user)).await;
+        action.reply(Ok(()));
+    }
+
+    async fn change_account(&mut self, user: Option<UserId>) {
+        self.signed_in = user;
+        self.disconnect().await;
+        if self.user().is_none() {
+            self.listeners.abort_all();
+            self.listeners = tokio::task::JoinSet::new();
+        } else {
+            self.began = Instant::now();
+            self.start_listening();
+            self.connect().await;
+        }
+    }
+
+    /// Signing in is offered while it would help, and signing out once signed in.
+    async fn offer_actions(&mut self) {
+        let refused = self
+            .stations
+            .values()
+            .filter_map(|known| known.link.as_ref())
+            .any(|link| matches!(link.standing, Standing::Refused(_)));
+        let mut offered = Vec::new();
+        if self.signed_in.is_none() || refused {
+            offered.push(SIGN_IN.to_owned());
+        }
+        if self.signed_in.is_some() {
+            offered.push(SIGN_OUT.to_owned());
+        }
+        if self.offered.as_ref() != Some(&offered) {
+            self.ctx.set_available_actions(offered.clone()).await;
+            self.offered = Some(offered);
         }
     }
 
@@ -370,40 +670,38 @@ impl World {
         let Ok(serial) = serial.parse::<Serial>() else {
             return;
         };
-        if let Some(known) = self.stations.get_mut(&serial) {
-            let way = heard.route.proxy().map(str::to_owned);
-            known.ways.insert(way, heard);
-            let mut ways: Vec<Heard> = known.ways.values().cloned().collect();
-            ways.sort_by_key(|way| std::cmp::Reverse(way.rssi.unwrap_or(i32::MIN)));
-            known.routes.send_replace(ways);
-        } else if !self.settings.stations.contains(&serial)
-            && self.found.len() < MAX_FOUND
-            && self.found.insert(serial)
-        {
-            let waiting = self.found.iter().filter_map(|serial| {
-                Some(Waiting {
-                    unique_id: serial.unique_id()?,
-                    name: Name::try_from(serial.model().name()).ok()?,
-                    reason: format!(
-                        "To connect, add serial number {} to Power stations in the EcoFlow settings. While Irori is connected, the EcoFlow app and Home Assistant cannot use Bluetooth with it",
-                        serial.as_str()
-                    ),
-                    secret: None,
-                })
-            });
-            self.ctx.set_waiting(waiting.collect()).await;
+        if !self.stations.contains_key(&serial) {
+            if self.stations.len() - self.added.len() >= MAX_FOUND {
+                return;
+            }
+            // Offered under "+ Add device", and not connected to until it's added.
+            tracing::info!("found power station …{}", serial.short());
+            self.stations.insert(serial.clone(), Known::new());
+            self.describe(&serial, &Readings::default()).await;
+        }
+        let Some(known) = self.stations.get_mut(&serial) else {
+            return;
+        };
+        known.heard = Instant::now();
+        known
+            .ways
+            .insert(heard.route.proxy().map(str::to_owned), heard);
+        let ways = known.ways();
+        if let Some(link) = &known.link {
+            link.routes.send_replace(ways);
         }
     }
 
     async fn hear(&mut self, serial: &Serial, said: Said) {
-        let Some(known) = self.stations.get_mut(serial) else {
+        // One that was removed may have had something left to say.
+        let Some(link) = self.stations.get_mut(serial).and_then(|k| k.link.as_mut()) else {
             return;
         };
         match said {
             Said::Connected { proxy } => {
                 tracing::info!("connected to power station …{}", serial.short());
-                known.standing = Standing::Connected;
-                known.connected_by = Some(proxy);
+                link.standing = Standing::Connected;
+                link.connected_by = Some(proxy);
                 self.draw().await;
             }
             Said::Readings {
@@ -411,12 +709,12 @@ impl World {
                 caused_by,
             } => self.report(serial, readings, caused_by).await,
             Said::Lost(why) => {
-                known.standing = Standing::Lost(why);
+                link.standing = Standing::Lost(why);
                 self.unavailable(serial).await;
             }
             Said::Refused(refusal) => {
                 tracing::warn!("power station …{}: {refusal}", serial.short());
-                known.standing = Standing::Refused(refusal);
+                link.standing = Standing::Refused(refusal);
                 self.unavailable(serial).await;
             }
         }
@@ -437,16 +735,17 @@ impl World {
         }
     }
 
-    /// Describes what's new in the station, and reports what changed.
-    async fn report(&mut self, serial: &Serial, new: Readings, caused_by: Option<ContextId>) {
+    /// Describes what the core doesn't know yet of a station. Whether there was something.
+    async fn describe(&mut self, serial: &Serial, new: &Readings) -> bool {
         let (Some(known), Some(device_id)) = (self.stations.get_mut(serial), serial.unique_id())
         else {
-            return;
+            return false;
         };
         let model = serial.model().name();
-        if known.described.is_empty() {
+        let first = known.described.is_empty();
+        if first {
             let Ok(name) = Name::try_from(model) else {
-                return;
+                return false;
             };
             let device = DeviceDescription::new(device_id.clone(), name)
                 .with_manufacturer(Some("EcoFlow".into()))
@@ -460,11 +759,11 @@ impl World {
                 );
             if self.ctx.describe_device(device).await.is_err() {
                 tracing::warn!("power station …{} couldn't be added", serial.short());
-                return;
+                return false;
             }
         }
-        let mut fresh = !known.available;
-        for entity in map::entities(&new) {
+        let mut fresh = false;
+        for entity in map::entities(new) {
             let Some(unique_id) = entity_id(serial, entity.key) else {
                 continue;
             };
@@ -483,6 +782,24 @@ impl World {
                 tracing::warn!("the entity `{}` couldn't be added", entity.key);
             }
         }
+        if first {
+            let target = AvailabilityTarget::Device(device_id);
+            let _ = self
+                .ctx
+                .set_availability(target, Availability::Unavailable)
+                .await;
+        }
+        fresh
+    }
+
+    /// Describes what's new in the station, and reports what changed.
+    async fn report(&mut self, serial: &Serial, new: Readings, caused_by: Option<ContextId>) {
+        let described = self.describe(serial, &new).await;
+        let (Some(known), Some(device_id)) = (self.stations.get_mut(serial), serial.unique_id())
+        else {
+            return;
+        };
+        let fresh = described || !known.available;
         if !known.available {
             known.available = true;
             let target = AvailabilityTarget::Device(device_id);
@@ -512,11 +829,11 @@ impl World {
         let id = call.call.unique_id.to_string();
         let found = id.split_once(':').and_then(|(serial, key)| {
             let serial = serial.parse::<Serial>().ok()?;
-            Some((self.stations.get(&serial)?, key))
+            Some((self.stations.get(&serial)?.link.as_ref()?, key))
         });
-        let Some((known, key)) = found else {
+        let Some((link, key)) = found else {
             return call.reply(Err(ServiceError::unavailable(
-                "this power station is not in the EcoFlow settings",
+                "not connected to the power station",
             )));
         };
         let change = match map::change(key, &call.call.service) {
@@ -528,7 +845,7 @@ impl World {
             call,
             at: Instant::now(),
         };
-        match known.commands.try_send(command) {
+        match link.commands.try_send(command) {
             Ok(()) => {}
             Err(mpsc::error::TrySendError::Full(command)) => {
                 command.call.reply(Err(ServiceError::unavailable(
@@ -548,7 +865,7 @@ impl World {
             .stations
             .iter()
             .filter_map(|(serial, known)| {
-                let way = known.connected_by.as_ref()?;
+                let way = known.link.as_ref()?.connected_by.as_ref()?;
                 Some(network::Drawn {
                     serial,
                     proxy: way.as_deref(),
@@ -566,18 +883,16 @@ impl World {
 
     /// What keeps the extension from working as it should, most basic first.
     fn trouble(&self) -> Option<String> {
-        if self.settings.user_id.is_none() {
-            return Some("Enter the user ID of the EcoFlow account in the settings".to_owned());
+        if self.user().is_none() {
+            return Some("Sign in to EcoFlow".to_owned());
         }
-        if self.settings.stations.is_empty() {
-            return Some(
-                "Add the serial number of a power station to Power stations in the settings"
-                    .to_owned(),
-            );
+        if self.stations.is_empty() {
+            return (self.began.elapsed() >= self.timing.check)
+                .then(|| format!("Power stations: {}", self.not_found()));
         }
-        let missing = |known: &Known| match &known.standing {
+        let missing = |link: &Running| match &link.standing {
             Standing::Connected => None,
-            Standing::Looking if self.began.elapsed() < self.timing.check => None,
+            Standing::Looking if link.since.elapsed() < self.timing.check => None,
             Standing::Looking => Some(self.not_found()),
             Standing::Lost(why) => Some(why.clone()),
             Standing::Refused(refusal) => Some(refusal.to_string()),
@@ -586,7 +901,7 @@ impl World {
             .stations
             .iter()
             .filter_map(|(serial, known)| {
-                let why = missing(known)?;
+                let why = missing(known.link.as_ref()?)?;
                 Some(format!(
                     "{} …{}: {why}",
                     serial.model().name(),
@@ -630,20 +945,28 @@ impl World {
     }
 
     /// Has every station close its connection, so other apps can use it.
-    async fn stop(self) {
+    async fn stop(mut self) {
+        self.listeners.abort_all();
+        if let Some(signing) = self.signing.take() {
+            signing.abort();
+        }
         drop(self.said);
-        let tasks: Vec<_> = self
-            .stations
-            .into_values()
-            .map(|known| known.task)
-            .collect();
-        let stopped = async {
-            for task in tasks {
-                let _ = task.await;
-            }
-        };
-        let _ = tokio::time::timeout(STOP_WITHIN, stopped).await;
+        let mut tasks = self.ending;
+        // Its other end closes with the rest of the station, which is what tells it to stop.
+        let links = self.stations.into_values().filter_map(|known| known.link);
+        tasks.extend(links.map(|link| link.task));
+        finished(tasks).await;
     }
+}
+
+/// Waits for stations to close their connections, but not for long.
+async fn finished(tasks: Vec<tokio::task::JoinHandle<()>>) {
+    let all = async {
+        for task in tasks {
+            let _ = task.await;
+        }
+    };
+    let _ = tokio::time::timeout(STOP_WITHIN, all).await;
 }
 
 fn entity_id(serial: &Serial, key: &str) -> Option<UniqueId> {
