@@ -70,6 +70,8 @@ pub struct State {
     pub webhook_query: Option<Answer>,
     /// How long an answer about them takes.
     pub webhook_delay: std::time::Duration,
+    /// How long the device list takes.
+    pub devices_delay: std::time::Duration,
     pub requests: Vec<Request>,
     /// The account's email address and password. Any other is refused.
     pub login: Option<(String, String)>,
@@ -136,6 +138,8 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
                 state.status_delay
             } else if request.path.ends_with("/commands") {
                 state.command_delay
+            } else if request.path == "/v1.1/devices" {
+                state.devices_delay
             } else if request.path.contains("/webhook/") {
                 state.webhook_delay
             } else {

@@ -3162,3 +3162,16 @@ async fn a_hub_with_only_remotes_is_back_with_a_list_that_comes_later() {
         .await;
     world.shutdown().await;
 }
+
+/// With no device known yet, the next poll is a long way off. A list that takes longer than that
+/// first moment is read from at once all the same.
+#[tokio::test]
+async fn devices_of_a_slow_list_are_read_at_once() {
+    let fake = home().await;
+    fake.with(|state| state.devices_delay = Duration::from_millis(300));
+    let mut world = world(Some(&fake), BTreeMap::new(), FAST).await;
+    world
+        .state(&format!("{LOCK}:main"), |r| lock_status(r).is_some())
+        .await;
+    world.shutdown().await;
+}

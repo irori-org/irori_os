@@ -666,6 +666,10 @@ pub(crate) async fn drive(
                     world.worked().await;
                     world.adopt(list).await;
                     next_list = Some(Instant::now() + timing.relist);
+                    // With nothing to read until now, the next poll was a long way off.
+                    if !world.sweep.is_empty() {
+                        next_poll = next_poll.min(Instant::now() + timing.min_gap);
+                    }
                 }
                 Done::Listed { result: Err(error), .. } => {
                     world.listing = false;
