@@ -206,7 +206,9 @@ pub fn ActivityCard(
     });
     let waiting = StoredValue::new(None::<TimeoutHandle>);
     Effect::new(move |before: Option<()>| {
-        newest.track();
+        // Read, not only tracked: a memo nobody has read watches nothing yet, so it never says it
+        // changed.
+        newest.with(|_| ());
         // A press changes no state. It is a command, and those are told apart from states.
         live.stirred.track();
         // What there was before the card was there is in its first answer.
