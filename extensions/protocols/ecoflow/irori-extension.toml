@@ -2,9 +2,15 @@
 id = "ecoflow"
 name = "EcoFlow"
 version = "0.1.0"
-irori = ">=1.9.0"
+irori = ">=1.10.0"
 # 1.9.0 is the first core that lets a protocol ask another (the ESPHome Bluetooth proxies).
 description = "EcoFlow River 3 and River 3 Plus power stations over Bluetooth: battery level, input and output power, charge limits, and the AC output. Does not use the EcoFlow cloud."
+author = "Irori contributors"
+license = "Apache-2.0"
+source = "https://github.com/irori-org/irori_os"
+# Of Irori's code. The program also holds a table of 65,280 bytes that every known power station
+# uses for its login. That is EcoFlow's data, taken from its app and published by `ef-ble-reverse`
+# (https://github.com/rabits/ef-ble-reverse); this licence does not cover it.
 config_schema = "config.schema.json"
 icon = "icon.svg"
 

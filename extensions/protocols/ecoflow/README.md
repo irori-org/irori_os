@@ -22,6 +22,10 @@ does not cover it.
   EcoFlow cloud if the power station is on Wi-Fi. Irori connects only to the serial numbers in its
   settings; one it finds and that is not listed is shown under **+ Add device**, and left alone.
 - **The power station must be bound to your EcoFlow account**, in the EcoFlow app.
+- **The login does not prove that a power station is genuine.** A device nearby that pretends to be
+  yours, with its serial number, receives a digest of your user ID and that number, from which the
+  user ID can be worked out. With it, someone in Bluetooth range can log in to your power station.
+  This is how EcoFlow's protocol works; Irori cannot prevent it.
 
 ## Setup
 
@@ -65,15 +69,19 @@ Power is rounded to whole watts. An automation changes these with `switch.turn_o
   tries again after 5 seconds, then less and less often, up to every 5 minutes. With more than one
   way to reach a power station, it starts with the one that hears it best and then tries the
   others in turn.
-- **A command is sent once and never repeated.** It succeeds when the power station reports the
-  new value. Without that report within 8 seconds it fails, and the change may still have been
-  made: the entity shows what the power station says.
+- **A command is sent once and never repeated.** One that waits more than 5 seconds for earlier
+  commands is not sent. It succeeds when the power station reports the new value. Without that
+  report within 8 seconds it fails, and the change may still have been made: the entity shows what
+  the power station says.
 - **A refused login is not tried again** when the user ID is wrong, or when the power station is
   bound to another account or to none. After correcting it, save the extension's settings to try
   again.
 - **It answers when the power station asks for the time**, with the time zone of the home. A power
   station that does not get an answer does not send its settings.
 - **The connection is closed when the extension stops**, so other apps can use it.
+  On Linux, a connection can outlive an extension that was killed. When it starts, it therefore
+  closes any connection this machine still has to a power station in its settings, also one of
+  another program.
 
 ## Not yet
 

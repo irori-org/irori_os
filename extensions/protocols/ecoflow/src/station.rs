@@ -34,8 +34,14 @@ pub struct Heard {
     pub at: Instant,
 }
 
-/// A command for a station, and the call to answer.
-pub type Command = (Change, IncomingCall);
+/// A command for a station.
+#[derive(Debug)]
+pub struct Command {
+    pub change: Change,
+    pub call: IncomingCall,
+    /// When it arrived. Its caller is told that it failed some seconds after that.
+    pub at: Instant,
+}
 
 /// What a station's task says.
 #[derive(Debug)]
@@ -187,9 +193,12 @@ impl Station {
         let mut pending: Vec<Pending> = Vec::new();
         let mut clock_told: Option<Instant> = None;
         let mut heard = Instant::now();
-        let mut tick = tokio::time::interval(self.timing.tick);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let out = self.out.clone();
         let ended = loop {
+            let due = pending
+                .iter()
+                .map(|waiting| waiting.until)
+                .fold(heard + self.timing.silent, Instant::min);
             tokio::select! {
                 packet = session.receive() => {
                     let packet = match packet {
@@ -218,20 +227,39 @@ impl Station {
                             }
                             Ok(())
                         };
-                        if let Err(why) = sent.await {
-                            break Ended::Lost(why);
+                        // Sending can take a while; stopping doesn't wait for it.
+                        tokio::select! {
+                            sent = sent => if let Err(why) = sent {
+                                break Ended::Lost(why);
+                            },
+                            () = out.closed() => break Ended::Stopping,
                         }
                     }
                 }
                 command = self.commands.recv() => {
-                    let Some((change, call)) = command else {
+                    let Some(Command { change, call, at }) = command else {
                         break Ended::Stopping;
                     };
+                    // It waited for others to be sent. Its caller may be told by now that it
+                    // failed, and must not see it happen after that.
+                    if at.elapsed() >= self.timing.fresh {
+                        call.reply(Err(ServiceError::unavailable(
+                            "not sent: the power station was busy with earlier commands",
+                        )));
+                        continue;
+                    }
                     if let Err(why) = change.check(&readings) {
                         call.reply(Err(ServiceError::failed(why)));
                         continue;
                     }
-                    let sent = session.send(&change.packet().protobuf()).await;
+                    let packet = change.packet().protobuf();
+                    let sent = tokio::select! {
+                        sent = session.send(&packet) => sent,
+                        () = out.closed() => {
+                            call.reply(Err(ServiceError::unavailable("Irori is stopping")));
+                            break Ended::Stopping;
+                        }
+                    };
                     if let Err(why) = sent {
                         call.reply(Err(ServiceError::failed(format!(
                             "the command may not have reached the power station: {why}"
@@ -252,10 +280,10 @@ impl Station {
                         change,
                         context: call.call.context.id.clone(),
                         call: Some(call),
-                        until: Instant::now() + self.timing.confirm,
+                        until: at + self.timing.confirm,
                     });
                 }
-                _ = tick.tick() => {
+                () = tokio::time::sleep_until(due) => {
                     let now = Instant::now();
                     for late in pending.extract_if(.., |waiting| waiting.until <= now) {
                         if let Some(call) = late.call {
@@ -281,8 +309,8 @@ impl Station {
     }
 }
 
-fn refuse((_, call): Command) {
-    call.reply(Err(ServiceError::unavailable(LOST)));
+fn refuse(command: Command) {
+    command.call.reply(Err(ServiceError::unavailable(LOST)));
 }
 
 /// Answers the calls whose change the station now reports, and returns whose doing it was.

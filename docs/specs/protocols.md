@@ -451,9 +451,10 @@ proxy named by its board as able to (`connects` in `proxies`) takes 3 at a time 
   owner connects again. An owner that falls 512 notifications behind loses the connection rather
   than some of them.
 - **One operation at a time** goes to the device, in the order asked; others wait their turn, at
-  most 16. A write without response is done once it is sent. The device has 10 seconds to answer an
-  operation, from when it is sent; without an answer the connection is closed. One that waits more
-  than 8 seconds for its turn fails and is never sent.
+  most 16. A write without response is answered once it is sent, and the next operation waits until
+  the board says it is out. The device has 10 seconds to answer an operation, from when it is sent;
+  without an answer the connection is closed. One that waits more than 8 seconds for its turn fails
+  and is never sent.
 - `irori_protocol::bluetooth::Proxied` in the SDK asks these for a Rust protocol.
 
 **What it can't do:** see or change other protocols' devices and entities (without the `api`

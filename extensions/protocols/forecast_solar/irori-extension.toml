@@ -2,8 +2,11 @@
 id = "forecast_solar"
 name = "Forecast.Solar"
 version = "0.1.0"
-irori = ">=1.9.0"
+irori = ">=1.10.0"
 description = "Expected solar energy for today and tomorrow, for one or two solar arrays. No account needed. The location of the home, rounded to about 1 km, and the array settings are sent to api.forecast.solar. Data from Forecast.Solar (https://forecast.solar/), the restful API for solar production forecast data."
+author = "Irori contributors"
+license = "Apache-2.0"
+source = "https://github.com/irori-org/irori_os"
 icon = "icon.svg"
 config_schema = "config.schema.json"
 

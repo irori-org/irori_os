@@ -234,7 +234,7 @@ enum Kind {
     Write {
         handle: u32,
         data: Vec<u8>,
-        /// Without one, it's done once it's sent.
+        /// Without one, its asker is answered once it's sent.
         response: bool,
     },
     Read {
@@ -586,7 +586,7 @@ impl Gatt {
             });
         }
         if idle {
-            link.next_messages(address, now)
+            link.next_message(address, now).into_iter().collect()
         } else {
             Vec::new()
         }
@@ -757,7 +757,7 @@ impl Gatt {
                 Err(error) => Err(failed(error)),
             });
         }
-        link.next_messages(address, now)
+        link.next_message(address, now).into_iter().collect()
     }
 
     fn notified(
@@ -908,46 +908,40 @@ impl Link {
         Ok(())
     }
 
-    /// What to send now that the board has nothing of this device: the operations whose turn it
-    /// is, up to the first that the device answers. One that waited too long is not sent.
-    fn next_messages(&mut self, address: u64, now: Instant) -> Vec<EspHomeMessage> {
-        let mut send = Vec::new();
-        while let Some(next) = self.operations.front_mut() {
+    /// What to send now that the board has nothing of this device: the operation whose turn it is.
+    /// One that waited too long is not sent.
+    fn next_message(&mut self, address: u64, now: Instant) -> Option<EspHomeMessage> {
+        loop {
+            let next = self.operations.front_mut()?;
             // The second half of a subscription goes with the first.
-            let late = next.until <= now && !matches!(next.kind, Kind::SwitchOn { .. });
-            let answered = !matches!(
-                next.kind,
-                Kind::Write {
-                    response: false,
-                    ..
+            if next.until > now || matches!(next.kind, Kind::SwitchOn { .. }) {
+                next.until = now + OPERATION_WITHIN;
+                // Its asker waits for nothing more, but it keeps its turn: the board tells of
+                // these writes too, and that must not be taken for the answer to the next one.
+                if matches!(
+                    next.kind,
+                    Kind::Write {
+                        response: false,
+                        ..
+                    }
+                ) && let Some(ask) = next.ask.take()
+                {
+                    ask.reply(Ok(json!({})));
                 }
-            );
-            if !late {
-                send.push(next.kind.message(address));
-                if answered {
-                    next.until = now + OPERATION_WITHIN;
-                    break;
-                }
+                return Some(next.kind.message(address));
             }
-            let Some(done) = self.operations.pop_front() else {
-                break;
-            };
+            let late = self.operations.pop_front()?;
             let why = "not sent: the device was busy with earlier requests";
-            if let Kind::Listen { handle } = done.kind {
+            if let Kind::Listen { handle } = late.kind {
                 self.operations.pop_front();
                 if let Some(waiting) = self.inboxes.remove(&handle).and_then(|had| had.waiting) {
                     waiting.ask.reply(Err(why.to_owned()));
                 }
             }
-            if let Some(ask) = done.ask {
-                ask.reply(if late {
-                    Err(why.to_owned())
-                } else {
-                    Ok(json!({}))
-                });
+            if let Some(ask) = late.ask {
+                ask.reply(Err(why.to_owned()));
             }
         }
-        send
     }
 
     fn due(&self) -> Instant {
@@ -1438,9 +1432,17 @@ mod tests {
             assert!(sent.is_empty(), "waits for the first");
             waiting.push(answer);
         }
-        assert_eq!(written(&wrote(&mut gatt, now)), [2, 3, 4]);
+        assert_eq!(written(&wrote(&mut gatt, now)), [2]);
+        assert_eq!(written(&wrote(&mut gatt, now)), [3]);
+        assert_eq!(written(&wrote(&mut gatt, now)), [4]);
+        let [second, third, mut fourth, fifth] =
+            <[Answer; 4]>::try_from(waiting).expect("four of them");
+        for answer in [second, third] {
+            assert_eq!(answer.await.expect("answered"), Ok(json!({})));
+        }
+        assert!(fourth.try_recv().is_err(), "the board spoke of the third");
         assert_eq!(written(&wrote(&mut gatt, now)), [5]);
-        for answer in waiting {
+        for answer in [fourth, fifth] {
             assert_eq!(answer.await.expect("answered"), Ok(json!({})));
         }
     }

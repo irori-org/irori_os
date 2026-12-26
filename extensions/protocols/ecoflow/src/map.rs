@@ -164,20 +164,22 @@ fn measured(key: &'static str, name: &'static str, class: SensorClass, unit: &st
     }
 }
 
-/// The state of the entity with `key`; `None` until the station said it.
-pub fn state(key: &str, readings: &Readings) -> Option<State> {
+/// The state of the entity with `key`; `None` until the station said it. The inner `None` is a
+/// limit outside of what the entity can show, set by something else.
+pub fn state(key: &str, readings: &Readings) -> Option<Option<State>> {
     let sensor = |value: Option<f64>| {
         value.map(|value| {
-            State::Sensor(SensorState {
+            Some(State::Sensor(SensorState {
                 value: SensorValue::Number(value),
-            })
+            }))
         })
     };
-    // A limit set outside of what the app offers can't be shown by an entity with that range.
     let number = |value: Option<u32>, range: std::ops::RangeInclusive<u32>| {
-        value.filter(|value| range.contains(value)).map(|value| {
-            State::Number(NumberState {
-                value: f64::from(value),
+        value.map(|value| {
+            range.contains(&value).then(|| {
+                State::Number(NumberState {
+                    value: f64::from(value),
+                })
             })
         })
     };
@@ -190,8 +192,10 @@ pub fn state(key: &str, readings: &Readings) -> Option<State> {
         "solar_input_power" => sensor(readings.solar_input),
         "plugged_in" => readings
             .plugged_in
-            .map(|on| State::BinarySensor(BinarySensorState { on })),
-        "ac_output" => readings.ac_on.map(|on| State::Switch(SwitchState { on })),
+            .map(|on| Some(State::BinarySensor(BinarySensorState { on }))),
+        "ac_output" => readings
+            .ac_on
+            .map(|on| Some(State::Switch(SwitchState { on }))),
         "max_charge" => number(readings.max_charge, MAX_CHARGE),
         "min_discharge" => number(readings.min_discharge, MIN_DISCHARGE),
         "charging_power" => number(
@@ -267,7 +271,7 @@ mod tests {
         assert_eq!(list.len(), 11);
         for entity in &list {
             let state = state(entity.key, &readings);
-            assert!(state.is_some(), "{} has a state", entity.key);
+            assert!(matches!(state, Some(Some(_))), "{} has a state", entity.key);
             assert!(super::state(entity.key, &Readings::default()).is_none());
         }
         assert_eq!(
@@ -283,7 +287,7 @@ mod tests {
             max_charge: Some(40),
             ..Readings::default()
         };
-        assert_eq!(state("max_charge", &readings), None);
+        assert_eq!(state("max_charge", &readings), Some(None));
     }
 
     #[test]

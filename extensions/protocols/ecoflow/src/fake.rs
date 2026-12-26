@@ -26,6 +26,12 @@ const ADDRESS: &str = "02:00:00:00:00:01";
 pub struct State {
     /// Other stations the proxy hears.
     pub others: Vec<String>,
+    /// How long the station takes to confirm a write.
+    pub slow: std::time::Duration,
+    /// ESPHome refuses every question.
+    pub too_old: bool,
+    /// Questions for notifications.
+    pub polls: usize,
     /// The proxy says it can open connections.
     pub connects: bool,
     /// The station reports the changes it's asked for.
@@ -106,8 +112,21 @@ impl Fake {
 
     /// Answers a question for ESPHome.
     pub async fn answer(&self, method: &str, params: &Value) -> Result<Value, String> {
-        if method == "bluetooth.notifications" && self.with(|state| state.nothing_after(params)) {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        if self.with(|state| state.too_old) {
+            return Err("`esphome` does not accept requests from `ecoflow`".to_owned());
+        }
+        if method == "bluetooth.write" {
+            tokio::time::sleep(self.with(|state| state.slow)).await;
+        }
+        if method == "bluetooth.notifications" {
+            self.with(|state| state.polls += 1);
+            let wait = std::time::Duration::from_millis(params["wait_ms"].as_u64().unwrap_or(0));
+            let until = tokio::time::Instant::now() + wait;
+            while self.with(|state| state.nothing_after(params))
+                && tokio::time::Instant::now() < until
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
         }
         if method == "bluetooth.disconnect" && self.with(|state| state.never_closes) {
             std::future::pending::<()>().await;

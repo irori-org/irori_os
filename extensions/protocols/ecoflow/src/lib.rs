@@ -37,8 +37,8 @@ use irori_protocol::{
     ServiceError,
 };
 use irori_types::{
-    Availability, Connection, ConnectionKind, ContextId, DeviceDescription, EntityDescription,
-    Name, StateReport, UniqueId, Waiting,
+    Availability, Capabilities, Connection, ConnectionKind, ContextId, DeviceDescription,
+    EntityDescription, Name, StateReport, UniqueId, Waiting,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -81,10 +81,11 @@ pub(crate) struct Timing {
     pub longest_retry: Duration,
     /// A connection that lasted this long starts the retries over.
     pub steady: Duration,
-    pub tick: Duration,
+    /// How long a command may wait for earlier ones to be sent.
+    pub fresh: Duration,
     /// Between answers to a station that asks for the time.
     pub clock: Duration,
-    /// For a station to report a change that was asked for.
+    /// For a station to report a change, from when the command arrived.
     pub confirm: Duration,
     /// A station that sends nothing for this long is gone.
     pub silent: Duration,
@@ -103,7 +104,7 @@ impl Timing {
         retry: Duration::from_secs(5),
         longest_retry: Duration::from_secs(300),
         steady: Duration::from_secs(120),
-        tick: Duration::from_millis(500),
+        fresh: Duration::from_secs(5),
         clock: Duration::from_secs(30),
         // The core waits 10 seconds for a command.
         confirm: Duration::from_secs(8),
@@ -148,8 +149,8 @@ struct Known {
     /// The way of the last connection. The outer `None` is no connection yet.
     connected_by: Option<Option<String>>,
     readings: Readings,
-    /// The entities the core knows.
-    described: BTreeSet<&'static str>,
+    /// The entities the core knows, as they were last described.
+    described: BTreeMap<&'static str, Capabilities>,
     available: bool,
 }
 
@@ -185,7 +186,8 @@ pub(crate) async fn drive(
         if settings.bluetooth {
             let number = usize::from(settings.bluetooth_adapter);
             let (radio, mut from) = mpsc::channel(64);
-            listeners.spawn(radio::keep_listening(number, radio));
+            let listed = settings.stations.clone();
+            listeners.spawn(radio::keep_listening(number, listed, radio));
             let air = air.clone();
             listeners.spawn(async move {
                 while let Some(news) = from.recv().await {
@@ -292,7 +294,7 @@ impl World {
                 standing: Standing::Looking,
                 connected_by: None,
                 readings: Readings::default(),
-                described: BTreeSet::new(),
+                described: BTreeMap::new(),
                 available: false,
             };
             self.stations.insert(serial, known);
@@ -439,7 +441,6 @@ impl World {
             return;
         };
         let model = serial.model().name();
-        let entities = map::entities(&new);
         if known.described.is_empty() {
             let Ok(name) = Name::try_from(model) else {
                 return;
@@ -465,11 +466,12 @@ impl World {
             }
         }
         let mut fresh = !known.available;
-        for entity in &entities {
+        for entity in map::entities(&new) {
             let Some(unique_id) = entity_id(serial, entity.key) else {
                 continue;
             };
-            if known.described.contains(entity.key) {
+            // The range of the charging power follows what the station says.
+            if known.described.get(entity.key) == Some(&entity.capabilities) {
                 continue;
             }
             let description = EntityDescription {
@@ -484,7 +486,7 @@ impl World {
                 table: None,
             };
             if self.ctx.describe_entity(description).await.is_ok() {
-                known.described.insert(entity.key);
+                known.described.insert(entity.key, entity.capabilities);
                 fresh = true;
             } else {
                 tracing::warn!("the entity `{}` couldn't be added", entity.key);
@@ -498,12 +500,14 @@ impl World {
                 .set_availability(target, Availability::Available)
                 .await;
         }
-        for entity in entities {
-            let state = map::state(entity.key, &new);
-            if state.is_none() || (!fresh && state == map::state(entity.key, &known.readings)) {
+        for key in known.described.keys() {
+            let Some(state) = map::state(key, &new) else {
+                continue;
+            };
+            if !fresh && map::state(key, &known.readings).as_ref() == Some(&state) {
                 continue;
             }
-            let Some(unique_id) = entity_id(serial, entity.key) else {
+            let Some(unique_id) = entity_id(serial, key) else {
                 continue;
             };
             self.ctx.report_state(StateReport {
@@ -533,15 +537,20 @@ impl World {
             Ok(change) => change,
             Err(why) => return call.reply(Err(ServiceError::failed(why))),
         };
-        match known.commands.try_send((change, call)) {
+        let command = Command {
+            change,
+            call,
+            at: Instant::now(),
+        };
+        match known.commands.try_send(command) {
             Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full((_, call))) => {
-                call.reply(Err(ServiceError::unavailable(
+            Err(mpsc::error::TrySendError::Full(command)) => {
+                command.call.reply(Err(ServiceError::unavailable(
                     "too many commands are waiting for the power station",
                 )));
             }
-            Err(mpsc::error::TrySendError::Closed((_, call))) => {
-                call.reply(Err(ServiceError::unavailable(
+            Err(mpsc::error::TrySendError::Closed(command)) => {
+                command.call.reply(Err(ServiceError::unavailable(
                     "not connected to the power station",
                 )));
             }
@@ -602,21 +611,28 @@ impl World {
         (!missing.is_empty()).then(|| missing.join(". "))
     }
 
-    /// Why a station wasn't heard: usually there's nothing to hear it with.
+    /// Why a station wasn't heard. Every way that doesn't work is named: which one the owner
+    /// meant to use isn't known.
     fn not_found(&self) -> String {
-        let able = |proxy: &&Proxy| proxy.online && proxy.connects;
+        let mut why = Vec::new();
+        let able = self.proxies.iter().any(|p| p.online && p.connects);
         let radio = self.settings.bluetooth && self.radio_failed.is_none();
-        if radio || self.proxies.iter().any(|proxy| able(&proxy)) {
-            return "not found over Bluetooth. Another app may be connected to it".to_owned();
+        if radio || able {
+            why.push("not found over Bluetooth. Another app may be connected to it".to_owned());
         }
-        if self.proxies.iter().any(|proxy| proxy.online) {
-            return "the ESPHome Bluetooth proxies do not allow connections. Update the ESPHome extension, and set `active: true` in the proxy's configuration".to_owned();
+        why.extend(self.radio_failed.clone());
+        if !able && self.proxies.iter().any(|proxy| proxy.online) {
+            why.push("the ESPHome Bluetooth proxies do not allow connections. Update the ESPHome extension, and set `active: true` in the proxy's configuration".to_owned());
         }
-        match (&self.radio_failed, &self.proxies_failed) {
-            (Some(why), _) => why.clone(),
-            (None, Some(why)) => format!("ESPHome Bluetooth proxies are unavailable: {why}"),
-            (None, None) => "there is no Bluetooth adapter or proxy to connect with".to_owned(),
+        if let Some(failed) = &self.proxies_failed {
+            why.push(format!(
+                "ESPHome Bluetooth proxies are unavailable: {failed}. To use them, install the ESPHome extension 0.9.0 or later, or update it"
+            ));
         }
+        if why.is_empty() {
+            why.push("there is no Bluetooth adapter or proxy to connect with".to_owned());
+        }
+        why.join(". ")
     }
 
     async fn report_health(&mut self) {

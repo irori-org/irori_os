@@ -25,7 +25,7 @@ const QUICK: Timing = Timing {
     retry: Duration::from_millis(30),
     longest_retry: Duration::from_millis(100),
     steady: Duration::from_secs(60),
-    tick: Duration::from_millis(10),
+    fresh: Duration::from_millis(150),
     clock: Duration::from_secs(30),
     confirm: Duration::from_millis(300),
     silent: Duration::from_secs(30),
@@ -436,4 +436,101 @@ async fn only_so_many_stations_are_shown_as_found() {
         world.log.lock().expect("log").waiting.len(),
         crate::MAX_FOUND
     );
+}
+
+/// The core tells a caller after 10 seconds that a command failed. One still waiting for its turn
+/// must not be sent after that.
+#[tokio::test]
+async fn a_command_that_waited_too_long_is_not_sent() {
+    let world = normal();
+    world.reported("battery", &watts(73.0)).await;
+    world
+        .fake
+        .with(|state| state.slow = Duration::from_millis(200));
+    let set = Service::NumberSetValue(NumberSetValue { value: 80.0 });
+    let late = async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        world.call("ac_output", Service::SwitchTurnOff).await.1
+    };
+    let (first, late) = tokio::join!(world.call("max_charge", set), late);
+    first.1.expect("done");
+    let error = late.expect_err("too late");
+    assert!(error.message.starts_with("not sent"), "{error:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let changes = world.fake.with(|state| state.changes.clone());
+    assert_eq!(changes, [whole(33, 80)], "the output stays on");
+}
+
+/// Stopping doesn't wait for a station that is slow to confirm.
+#[tokio::test]
+async fn stopping_during_a_slow_command_closes_the_connection() {
+    let world = normal();
+    world.reported("battery", &watts(73.0)).await;
+    world
+        .fake
+        .with(|state| state.slow = Duration::from_secs(60));
+    let command = world.call("ac_output", Service::SwitchTurnOff);
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        world.stop.send(true).expect("running");
+    };
+    let ((_, answer), ()) = tokio::join!(command, stop);
+    assert!(answer.is_err());
+    let stopped = tokio::time::timeout(Duration::from_secs(2), world.drive);
+    let stopped = stopped.await.expect("sooner than by force");
+    stopped.expect("no panic").expect("stops well");
+    assert_eq!(world.fake.with(|state| state.disconnections), 1);
+}
+
+/// A question waits for news up to 10 seconds, so a quiet station costs few of them.
+#[tokio::test]
+async fn a_quiet_station_is_not_asked_again_and_again() {
+    let world = normal();
+    world.reported("battery", &watts(73.0)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let before = world.fake.with(|state| state.polls);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(world.fake.with(|state| state.polls), before);
+}
+
+#[tokio::test]
+async fn the_range_of_the_charging_power_follows_the_station() {
+    let world = normal();
+    world.reported("battery", &watts(73.0)).await;
+    let number = |value| State::Number(irori_types::NumberState { value });
+    world.reported("charging_power", &number(100.0)).await;
+    world
+        .fake
+        .update([whole(458, 600), whole(209, 500)].concat());
+    world.reported("charging_power", &number(500.0)).await;
+    let id = format!("{SERIAL}:charging_power");
+    let described = |log: &Log| log.entities.iter().filter(|e| **e == id).count();
+    assert_eq!(described(&world.log.lock().expect("log")), 2);
+}
+
+/// Set to something the entity can't show, by something else.
+#[tokio::test]
+async fn a_limit_outside_the_range_is_no_longer_known() {
+    let world = normal();
+    let number = State::Number(irori_types::NumberState { value: 90.0 });
+    world.reported("max_charge", &number).await;
+    world.fake.update(whole(270, 40));
+    let id = format!("{SERIAL}:max_charge");
+    for _ in 0..500 {
+        let unknown = |r: &StateReport| r.unique_id.as_str() == id && r.state.is_none();
+        if world.reports.drain().iter().any(unknown) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("still shows the old value");
+}
+
+/// As an ESPHome from before connections is refused by the core.
+#[tokio::test]
+async fn an_esphome_that_refuses_is_named_with_what_to_do() {
+    let fake = Fake::new();
+    fake.with(|state| state.too_old = true);
+    let world = world(fake, settings(json!({})), KeyTable::ECOFLOW);
+    world.unhealthy("ESPHome extension 0.9.0 or later").await;
 }

@@ -3,6 +3,7 @@
 //! connects to the stations heard.
 
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use btleplug::api::{
@@ -11,13 +12,16 @@ use btleplug::api::{
 };
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures_util::{Stream, StreamExt as _};
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, mpsc};
 
 use crate::link::PROFILES;
 use crate::model::{COMPANY, serial_of};
+use crate::settings::Serial;
 
 const CONNECT_WITHIN: Duration = Duration::from_secs(20);
 const DISCONNECT_WITHIN: Duration = Duration::from_secs(3);
+/// For a station to confirm one write. BlueZ itself waits up to 30 seconds.
+const SENT_WITHIN: Duration = Duration::from_secs(10);
 
 /// What the adapter has to say.
 #[derive(Debug)]
@@ -37,14 +41,19 @@ pub enum Radio {
 pub struct Nearby {
     adapter: Adapter,
     peripheral: Peripheral,
+    /// Held while a connection is opened: one at a time, since each stops the scan and starts it
+    /// again.
+    opening: Arc<Mutex<()>>,
 }
 
 /// How long until an adapter that failed is tried again.
 const AGAIN: Duration = Duration::from_secs(60);
 
-/// [`listen`], again and again.
-pub async fn keep_listening(number: usize, out: mpsc::Sender<Radio>) {
-    while let Err(why) = listen(number, out.clone()).await {
+/// [`listen`], again and again. `listed` are the stations to connect to.
+pub async fn keep_listening(number: usize, listed: Vec<Serial>, out: mpsc::Sender<Radio>) {
+    let opening = Arc::new(Mutex::new(()));
+    let mut left = Some(listed);
+    while let Err(why) = listen(number, &mut left, &opening, out.clone()).await {
         if out.send(Radio::Failed(why)).await.is_err() {
             return;
         }
@@ -53,9 +62,18 @@ pub async fn keep_listening(number: usize, out: mpsc::Sender<Radio>) {
 }
 
 /// Listens with adapter number `number` until `out` closes. An `Err` says why Bluetooth can't be
-/// used, in words for a person.
-async fn listen(number: usize, out: mpsc::Sender<Radio>) -> Result<(), String> {
+/// used, in words for a person. The first time, it frees the stations in `left`.
+async fn listen(
+    number: usize,
+    left: &mut Option<Vec<Serial>>,
+    opening: &Arc<Mutex<()>>,
+    out: mpsc::Sender<Radio>,
+) -> Result<(), String> {
     let adapter = open(number).await?;
+    // Only before this run has connections of its own.
+    if let Some(listed) = left.take() {
+        free(&adapter, &listed).await;
+    }
     let mut events = adapter
         .events()
         .await
@@ -90,6 +108,7 @@ async fn listen(number: usize, out: mpsc::Sender<Radio>) -> Result<(), String> {
             nearby: Nearby {
                 adapter: adapter.clone(),
                 peripheral,
+                opening: Arc::clone(opening),
             },
             rssi,
         };
@@ -99,6 +118,30 @@ async fn listen(number: usize, out: mpsc::Sender<Radio>) -> Result<(), String> {
         }
     }
     Err("the Bluetooth adapter stopped scanning".into())
+}
+
+/// Closes connections to the stations in `listed` that this machine still has from before. BlueZ
+/// keeps the connection of a program that was killed, and a connected station doesn't advertise,
+/// so it would never be found again.
+async fn free(adapter: &Adapter, listed: &[Serial]) {
+    for peripheral in adapter.peripherals().await.unwrap_or_default() {
+        if !peripheral.is_connected().await.unwrap_or(false) {
+            continue;
+        }
+        // BlueZ keeps the last advert of a device it knows.
+        let Ok(Some(known)) = peripheral.properties().await else {
+            continue;
+        };
+        let serial = known.manufacturer_data.get(&COMPANY);
+        let serial = serial.and_then(|data| serial_of(data)?.parse::<Serial>().ok());
+        if let Some(serial) = serial.filter(|serial| listed.contains(serial)) {
+            tracing::info!(
+                "closing an earlier Bluetooth connection to power station …{}",
+                serial.short()
+            );
+            disconnect(&peripheral).await;
+        }
+    }
 }
 
 async fn open(number: usize) -> Result<Adapter, String> {
@@ -133,6 +176,7 @@ impl Nearby {
     }
 
     pub async fn connect(&self) -> Result<Connection, String> {
+        let _one = self.opening.lock().await;
         // Many adapters can't open a connection while they scan.
         let _ = self.adapter.stop_scan().await;
         let connected = tokio::time::timeout(CONNECT_WITHIN, self.open()).await;
@@ -181,9 +225,12 @@ impl Nearby {
 
 impl Connection {
     pub async fn send(&mut self, data: &[u8]) -> Result<(), String> {
-        self.peripheral
-            .write(&self.write, data, WriteType::WithResponse)
+        let sent = self
+            .peripheral
+            .write(&self.write, data, WriteType::WithResponse);
+        tokio::time::timeout(SENT_WITHIN, sent)
             .await
+            .map_err(|_| "the power station did not respond over Bluetooth".to_owned())?
             .map_err(|error| format!("cannot send over Bluetooth: {error}"))
     }
 
