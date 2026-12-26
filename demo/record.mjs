@@ -95,6 +95,9 @@ const ROOMS = {
   "Weather station": "garden",
 };
 
+/** What the machine that runs the demo home says of itself, in percent. */
+const HUB = { "sensor.irori_cpu": 7, "sensor.irori_disk": 31, "sensor.irori_memory": 38 };
+
 /** The home's list, made with the helper builder as a person would. */
 const LIST = { name: "Shopping list", items: ["Milk", "Coffee", "Dishwasher tablets", "Cat food"], bought: "Coffee" };
 
@@ -282,6 +285,10 @@ try {
     helpers: await ask("GET", "/api/helpers"),
     home: await ask("GET", "/api/home"),
   };
+  // How busy and how full the machine it is recorded on was stays out of it.
+  for (const { entity_id, state } of snapshot.home.states) {
+    if (entity_id in HUB) state.value = HUB[entity_id];
+  }
   await writeFile(join(here, "snapshot.json"), `${JSON.stringify(snapshot, null, 1)}\n`);
   console.log(`recorded ${snapshot.home.devices.length} devices, ${snapshot.home.entities.length} entities`);
 } finally {
