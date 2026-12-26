@@ -1634,7 +1634,10 @@
                  white-space: normal; pointer-events: none; opacity: 0;
                  transform-origin: .95rem 100%; transform: translateY(.35rem) scale(.85);
                  transition: opacity 140ms var(--ease-out),
-                             transform 260ms cubic-bezier(.34, 1.56, .64, 1); }
+                             transform 260ms cubic-bezier(.34, 1.56, .64, 1),
+                             display 260ms allow-discrete; }
+    /* Closed, it isn't laid out: one that only can't be seen still makes the page wider. */
+    .about-wrap:not(:hover) .about-pop:not(.open) { display: none; }
     /* Its tail, pointing at the "?". */
     .about-pop::after { content: ""; position: absolute; left: .78rem; top: 100%;
                         width: .5rem; height: .5rem; margin-top: -.25rem;
@@ -1642,8 +1645,33 @@
                         border-width: 0 1px 1px 0; transform: rotate(45deg); }
     .about-wrap:hover .about-pop, .about-pop.open {
                  opacity: 1; transform: none; pointer-events: auto; }
+    @starting-style {
+      .about-wrap:hover .about-pop, .about-pop.open {
+                 opacity: 0; transform: translateY(.35rem) scale(.85); }
+    }
+    /* With little room to the right of the "?", the bubble starts where the name does, and
+       reaches at least to the "?". The tail stays at the "?", so it is drawn from there. */
+    @media (max-width: 60rem) {
+      .name-line { position: relative; }
+      .about-wrap { position: static; }
+      .about-pop { min-width: calc(100% + 1.2rem); }
+      .about-pop::after { content: none; }
+      .about-wrap::after { content: ""; position: absolute; bottom: calc(100% + .3rem); z-index: 31;
+                           width: .5rem; height: .5rem; margin-left: .2rem;
+                           background: var(--card); border: solid var(--line);
+                           border-width: 0 1px 1px 0; pointer-events: none; opacity: 0;
+                           transform: translateY(.35rem) rotate(45deg);
+                           transition: opacity 140ms var(--ease-out),
+                                       transform 260ms cubic-bezier(.34, 1.56, .64, 1); }
+      .about-wrap:hover::after, .about-wrap:has(.about-pop.open)::after {
+                           opacity: 1; transform: rotate(45deg); }
+    }
     @media (prefers-reduced-motion: reduce) {
       .about-pop, button.about { transition: opacity 120ms linear; transform: none; }
+      .about-wrap::after { transition: opacity 120ms linear; transform: rotate(45deg); }
+      @starting-style {
+        .about-wrap:hover .about-pop, .about-pop.open { transform: none; }
+      }
     }
     /* Entities that share a table, drawn as one grid. */
     .entity-table { margin: .5rem 0 .75rem; }
