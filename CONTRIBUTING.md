@@ -83,6 +83,17 @@ with `bash -n`, and in a job of its own formats, lints, tests and builds the web
 (`cargo xtask ui`) and checks its download size against a budget. That job needs `trunk`, which
 the Pi container doesn't carry, so run `cargo xtask ui` on the host after changing the UI.
 
+If you changed `irori-types`, `irori-protocol` or how packages are installed, check that an
+extension from another repository still works. CI does this as well:
+
+```sh
+export IRORI_SOURCE="$PWD"                                # build it against this checkout
+templates/extension/scripts/cargo.sh test
+templates/extension/scripts/package.sh                    # writes templates/extension/dist/
+cargo build -p irori
+templates/extension/scripts/smoke.sh target/debug/irori templates/extension/dist/*.tar.gz
+```
+
 If you changed `irori-types` or `irori-protocol`, which extensions outside this repository build
 against, run these too. CI runs both in a job of its own:
 
@@ -110,7 +121,8 @@ musl binaries, smoke-tests the `aarch64` one under QEMU, and uploads them as wor
    version is published.
 2. Add a section and, for a new middle number, a row to
    [crates/CHANGELOG.md](crates/CHANGELOG.md), and set the same Irori requirement and crate
-   version in `fixtures/outside-extension/`.
+   version in `fixtures/outside-extension/`. Set the crate version in
+   `templates/extension/Cargo.toml` as well: its CI job fails until the two agree.
 3. Run `cargo check` in the workspace, `crates/irori-ui`, `crates/irori-ui-kit`,
    `extensions/automations/app` and `demo/rules`, so each `Cargo.lock` has the new version.
 
@@ -160,6 +172,8 @@ crates/        irori-types, irori-core, irori-protocol, irori-rules, irori-recor
 extensions/    first-party extensions: automations, demo, and protocols/{airgradient, bambu,
                cast, cloudflared, echonet, esphome, forecast_solar, homeassistant, matter, met_no,
                mqtt, onvif, petkit, switchbot, tplink, tuya, zigbee}
+templates/     templates/extension: a complete extension for authors elsewhere to copy, outside the
+               workspace, with its own CI and release workflows
 android/       the Android app: Irori's page full screen, at home and away (Kotlin, its own build)
 demo/          the web UI with its server faked in the browser (`cargo xtask demo`)
 extras/        irori-assist (providers and prompts; the control plane is in the default build, weights are not)

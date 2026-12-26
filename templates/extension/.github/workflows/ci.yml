@@ -1,0 +1,82 @@
+name: CI
+
+# Every day as well as on each change: Irori changes when this repository does not.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+# Actions are pinned to commits; the comment names the version.
+jobs:
+  released:
+    name: Works with Irori's latest release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - run: cargo fmt --check
+      - run: scripts/cargo.sh clippy --all-targets -- -D warnings
+      - run: scripts/cargo.sh test
+      - name: Pack the extension
+        run: scripts/package.sh x86_64-unknown-linux-gnu
+      - name: Download Irori's latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/irori"
+          cd "$RUNNER_TEMP/irori"
+          gh release download --repo irori-org/irori_os \
+            --pattern irori-linux-x64.tar.gz --pattern SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar -xzf irori-linux-x64.tar.gz
+      - name: Install the extension into it
+        run: scripts/smoke.sh "$RUNNER_TEMP/irori/irori" dist/*-x86_64-unknown-linux-gnu.tar.gz
+
+  main:
+    name: Works with Irori's main branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: irori-org/irori_os
+          path: irori
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: |
+            .
+            irori
+      - name: Build Irori
+        working-directory: irori
+        run: cargo build --locked -p irori --no-default-features
+      # From here the extension is built against the crates in that checkout.
+      - run: echo "IRORI_SOURCE=$GITHUB_WORKSPACE/irori" >>"$GITHUB_ENV"
+      - run: scripts/cargo.sh test
+      - name: Pack the extension
+        run: scripts/package.sh x86_64-unknown-linux-gnu
+      - name: Install the extension into it
+        run: scripts/smoke.sh irori/target/debug/irori dist/*-x86_64-unknown-linux-gnu.tar.gz
