@@ -33,6 +33,8 @@ struct Told {
     states: BTreeMap<String, StateReport>,
     /// Refuse every device.
     refuse: bool,
+    /// Refuse the entity with this id.
+    refuse_entity: Option<&'static str>,
 }
 
 struct Irori {
@@ -45,7 +47,7 @@ struct Irori {
 fn start(monitors: &[&Fake]) -> Irori {
     let settings = Settings {
         monitors: monitors.iter().map(|fake| fake.address).collect(),
-        poll_seconds: None,
+        ..Settings::default()
     };
     let (
         ctx,
@@ -74,8 +76,15 @@ fn start(monitors: &[&Fake]) -> Irori {
                         let _ = reply.send(answer);
                     }
                     Some(Op::DescribeEntity(entity, reply)) => {
-                        log.lock().expect("log").entities.push(entity.unique_id.to_string());
-                        let _ = reply.send(Ok(()));
+                        let mut log = log.lock().expect("log");
+                        let id = entity.unique_id.to_string();
+                        let answer = if log.refuse_entity == Some(id.as_str()) {
+                            Err(Rejected("refused by the test".to_owned()))
+                        } else {
+                            log.entities.push(id);
+                            Ok(())
+                        };
+                        let _ = reply.send(answer);
                     }
                     Some(Op::SetAvailability(target, availability, reply)) => {
                         let mut log = log.lock().expect("log");
@@ -299,6 +308,22 @@ async fn a_refused_monitor_is_said_until_irori_takes_it() {
         .until("running", |told| {
             told.health.last() == Some(&Health::Running)
         })
+        .await;
+}
+
+#[tokio::test]
+async fn a_monitor_with_a_refused_entity_still_becomes_unavailable() {
+    let fake = Fake::start(0).await.expect("a free port");
+    let irori = start(&[&fake]);
+    irori.told.lock().expect("log").refuse_entity = Some(SWITCH);
+    irori
+        .until("the refusal", |told| {
+            matches!(told.health.last(), Some(Health::Degraded(why)) if why.contains("cannot be shown"))
+        })
+        .await;
+    fake.state().gone = true;
+    irori
+        .until("unavailable", |told| told.shown.get(FIRST) == Some(&false))
         .await;
 }
 

@@ -56,6 +56,9 @@ struct Known {
     /// Irori refused its device or one of its entities, so its readings are not shown.
     refused: bool,
     serial: Option<String>,
+    /// The device Irori has for it, also when Irori refused one of the entities.
+    device: Option<UniqueId>,
+    /// What Irori took, once it has taken all of it.
     described: Option<Described>,
     /// Every reading it has given since the extension started. A reading that is missing later
     /// becomes unknown; its entity stays.
@@ -85,6 +88,7 @@ async fn drive(
             online: false,
             refused: false,
             serial: None,
+            device: None,
             described: None,
             seen: BTreeSet::new(),
         });
@@ -165,6 +169,7 @@ async fn heard(
     {
         // Another monitor has this address now. The one that had it is no longer heard.
         unavailable(ctx, all, index).await;
+        all[index].device = None;
         all[index].described = None;
         all[index].seen.clear();
     }
@@ -187,6 +192,9 @@ async fn heard(
             known.refused = true;
             return;
         }
+        known.device = Some(described.device.unique_id.clone());
+        // Describing an entity also marks it available.
+        known.online = true;
         for entity in &described.entities {
             if let Err(error) = ctx.describe_entity(entity.clone()).await {
                 tracing::warn!("Irori refused an entity of a monitor: {error}");
@@ -195,8 +203,6 @@ async fn heard(
             }
         }
         known.described = Some(described);
-        // Describing an entity also marks it available.
-        known.online = true;
     } else if !known.online {
         let device = AvailabilityTarget::Device(described.device.unique_id.clone());
         let _ = ctx.set_availability(device, Availability::Available).await;
@@ -235,12 +241,8 @@ async fn unavailable(ctx: &ProtocolContext, all: &mut [Known], index: usize) {
     let elsewhere = all
         .iter()
         .any(|other| other.online && other.serial == known.serial);
-    if let Some(described) = known
-        .described
-        .as_ref()
-        .filter(|_| was_online && !elsewhere)
-    {
-        let device = AvailabilityTarget::Device(described.device.unique_id.clone());
+    if let Some(device) = known.device.clone().filter(|_| was_online && !elsewhere) {
+        let device = AvailabilityTarget::Device(device);
         let _ = ctx
             .set_availability(device, Availability::Unavailable)
             .await;

@@ -59,21 +59,24 @@ Copy this repository (on GitHub, **Use this template**), then:
 1. **Choose an id**, in lowercase letters, digits and `_`, such as `acme_thermostat`. It is
    permanent: devices and settings are kept by it. Do not use the id of an official extension.
 2. **Choose a program name**, such as `irori-ext-acme-thermostat`.
-3. In `Cargo.toml`, set `name` to the program name, and set `description` and `license`. Replace
-   the `LICENSE` file if you change the licence.
+3. In `Cargo.toml`, set `name` to the program name, and set `description`. What you copied stays
+   under Apache-2.0, so keep that text in `LICENSE`. For another licence on your own code, add its
+   text to the same file and set `license` to both, such as `MIT AND Apache-2.0`.
 4. In `irori-extension.toml`, set `id`, `name`, `description`, the program name in `run`, the
    `entity_kinds` you bring, and `iot_class`. Set `[permissions]` to what your program needs and
    no more: a device on the internet needs `network = ["api.example.com"]` in place of `lan`.
 5. In `src/main.rs` and `examples/fake_monitor.rs`, change `irori_ext_air_monitor` to your program
    name, with `_` for each `-`. Delete the `dist` folder, which holds the old package.
 6. Replace `icon.svg` with a square picture of your own.
-7. Rewrite `src/settings.rs`, then generate the form: `UPDATE_SCHEMA=1 scripts/cargo.sh test`.
-8. Rewrite `src/monitor.rs` for your device, `src/fake.rs` to answer as it does, and `src/map.rs`
-   for its entities. `src/lib.rs` can stay much as it is for a device that is polled.
+7. Rewrite the code: `src/settings.rs` for what a person can set, `src/monitor.rs` for your
+   device, `src/fake.rs` to answer as it does, and `src/map.rs` for its entities. `src/lib.rs` can
+   stay much as it is for a device that is polled. Change `src/tests.rs` to match.
+8. When that compiles, generate the settings form: `UPDATE_SCHEMA=1 scripts/cargo.sh test`. Do this
+   after each change to `src/settings.rs`.
 9. In `scripts/smoke.sh`, change the settings it writes and the serial number it looks for.
 10. Replace this README.
 
-Run the three commands under [Try it](#try-it) after each step from 5 on.
+Run the three commands under [Try it](#try-it) after step 6, and again after step 9.
 
 Three rules keep a home working:
 
