@@ -747,7 +747,9 @@ pub fn NetworkMap() -> impl IntoView {
             match api::fetch_networks().await {
                 Ok(fresh) => {
                     trouble.set(None);
-                    if networks.get_untracked().as_ref() != Some(&fresh) {
+                    if networks.try_with_untracked(|shown| shown.as_ref() != Some(&fresh))
+                        == Some(true)
+                    {
                         networks.set(Some(fresh));
                     }
                 }

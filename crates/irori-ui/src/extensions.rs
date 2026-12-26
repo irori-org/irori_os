@@ -371,7 +371,9 @@ pub fn Extensions() -> impl IntoView {
                     spawn_local(async move {
                         let newest = match api::fetch_extension_log(&id).await {
                             Ok(lines) => crate::log_window::last_error(&lines).map(str::to_owned),
-                            Err(_) => log_errors.with_untracked(|errors| errors.get(&id).cloned()),
+                            Err(_) => log_errors
+                                .try_with_untracked(|errors| errors.get(&id).cloned())
+                                .flatten(),
                         };
                         log_errors.update(|errors| match &newest {
                             Some(error) => {

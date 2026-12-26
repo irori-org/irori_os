@@ -92,11 +92,15 @@ pub fn Section(
         spawn_local(async move {
             match api::save_recorder(&sent).await {
                 Ok(saved) => {
-                    let still = draft_from(
-                        retain.get_untracked(),
-                        kept.get_untracked(),
-                        summary_days.get_untracked(),
-                    );
+                    let (Some(retain), Some(kept), Some(summary_days)) = (
+                        retain.try_get_untracked(),
+                        kept.try_get_untracked(),
+                        summary_days.try_get_untracked(),
+                    ) else {
+                        // The page has gone; what was saved is saved.
+                        return;
+                    };
+                    let still = draft_from(retain, kept, summary_days);
                     // They kept editing while this was in flight: the answer is for the older
                     // numbers, so the form stays where their hands are and the check waits.
                     let settled = still == sent;

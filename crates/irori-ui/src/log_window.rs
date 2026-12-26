@@ -569,9 +569,15 @@ pub fn LogView(
         spawn_local(async move {
             match source.lines().await {
                 Ok(said) => {
-                    let old: Vec<String> = rows.with_untracked(|rows| {
-                        rows.iter().map(|(_, line)| line.raw.clone()).collect()
+                    let old = rows.try_with_untracked(|rows| {
+                        rows.iter()
+                            .map(|(_, line)| line.raw.clone())
+                            .collect::<Vec<_>>()
                     });
+                    // Closed while it was being read.
+                    let Some(old) = old else {
+                        return;
+                    };
                     // Nothing new, nothing to redraw.
                     if old != said {
                         let gone = fell_off(&old, &said);
@@ -590,7 +596,7 @@ pub fn LogView(
                         if pinned.get_value() {
                             // After the new rows are drawn.
                             request_animation_frame(move || {
-                                if let Some(log) = scroller.get_untracked() {
+                                if let Some(log) = scroller.try_get_untracked().flatten() {
                                     log.set_scroll_top(log.scroll_height());
                                 }
                             });

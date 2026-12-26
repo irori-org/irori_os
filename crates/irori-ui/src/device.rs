@@ -1409,7 +1409,7 @@ fn HourlyHistory(entity: Entity, window: RwSignal<Window>) -> impl IntoView {
         let id = id.clone();
         spawn_local(async move {
             let got = crate::api::entity_summary(&id, &since_iso(days)).await;
-            if ticket.get_untracked() == mine {
+            if ticket.try_get_untracked() == Some(mine) {
                 points.set(Some(got));
             }
         });
