@@ -750,6 +750,13 @@
         "run_id": {
           "$ref": "#/$defs/ContextId"
         },
+        "run_name": {
+          "description": "What the run is called, for people: the flow's name. A device's activity says it\nbeside the change the call made.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "type": {
           "type": "string",
           "const": "call_service"

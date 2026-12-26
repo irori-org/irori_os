@@ -1601,6 +1601,69 @@ pub struct Borrowed {
     pub until: irori_types::Timestamp,
 }
 
+/// What happened on a device in the last day, newest first.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct DeviceActivity {
+    pub changes: Vec<ActivityChange>,
+    /// The day had more than the answer holds, and the oldest were left out.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ActivityChange {
+    pub what: What,
+    pub state: EntityState,
+    /// Who or what caused it, when Irori knows.
+    #[serde(default)]
+    pub by: Option<Cause>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum What {
+    Changed,
+    Pressed,
+    Offline,
+    Online,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Cause {
+    pub kind: CauseKind,
+    /// Absent when this person isn't told who or which.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CauseKind {
+    Person,
+    Program,
+    Flow,
+    Extension,
+}
+
+/// What happened on `device`, with its measurements and diagnostics when `readings` is set.
+pub async fn device_activity(
+    device: &irori_types::DeviceId,
+    readings: bool,
+) -> Result<DeviceActivity, String> {
+    let asked = if readings { "?readings=true" } else { "" };
+    let response = Request::get(&format!("/api/devices/{device}/activity{asked}"))
+        .send()
+        .await
+        .map_err(unreachable)?;
+    if !response.ok() {
+        return Err(format!("Irori refused that ({})", response.status()));
+    }
+    response
+        .json::<DeviceActivity>()
+        .await
+        .map_err(|e| format!("The response from Irori could not be read: {e}"))
+}
+
 /// The last day of an entity's changes, for the page's expandable table. The server keeps that
 /// day in the database, so a restart does not blank it.
 pub async fn entity_history(entity_id: &EntityId) -> Result<EntityHistory, String> {

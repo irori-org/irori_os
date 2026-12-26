@@ -355,7 +355,8 @@ impl EngineClient {
         .map(|_| ())
     }
 
-    /// Calls a service as run `run_id` of this engine. The error starts with a code
+    /// Calls a service as run `run_id` of this engine. `run_name` is what people know the run
+    /// by, such as the flow's name. The error starts with a code
     /// (`unavailable: …`, see the spec).
     pub async fn call_service(
         &self,
@@ -363,6 +364,7 @@ impl EngineClient {
         command: WireCommand,
         data: Option<serde_json::Map<String, serde_json::Value>>,
         run_id: ContextId,
+        run_name: Option<String>,
         parent_id: Option<ContextId>,
     ) -> Result<(), EngineError> {
         self.ask(|id| FromExt::CallService {
@@ -371,6 +373,7 @@ impl EngineClient {
             command,
             data,
             run_id,
+            run_name,
             parent_id,
         })
         .await

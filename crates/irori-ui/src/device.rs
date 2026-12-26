@@ -59,6 +59,7 @@ pub fn DevicePage() -> impl IntoView {
     let controls = expect_context::<Controls>();
     let params = use_params_map();
     let trouble = RwSignal::new(None::<String>);
+    provide_context(crate::device_activity::ShowHistory(RwSignal::new(None)));
     // Created here, once, rather than inside what redraws: a field being typed in has to
     // survive a reading arriving underneath it.
     let editing = Editing {
@@ -323,6 +324,14 @@ fn page(
             )
         });
     let has_camera = !cameras.is_empty();
+    // A camera's card and a table's cells have no history to open from the Activity card.
+    let opens: Vec<EntityId> = entities
+        .iter()
+        .filter(|entity| entity.table.is_none())
+        .map(|entity| entity.id.clone())
+        .collect();
+    let all_entities = shape.entities.clone();
+    let active = device.id.clone();
     let also_has = also_has(&shape.unmodeled);
     let crate::Session(session) = expect_context::<crate::Session>();
     let owner = session.with_untracked(|s| s.as_ref().is_none_or(|s| s.owner));
@@ -761,6 +770,13 @@ fn page(
             }}
             {also_has.map(|text| view! { <p class="muted small">{text}</p> })}
         </section>
+        {(!all_entities.is_empty()).then(|| view! {
+            <crate::device_activity::ActivityCard
+                device=active
+                entities=all_entities
+                opens=opens
+            />
+        })}
         {show_as.map(ShowAs::window)}
     }
 }
@@ -1120,6 +1136,30 @@ fn EntityRow(
     let histories = crate::history::Histories::new();
     let unroll = (!fixed).then(|| histories.unroll(&id));
     let history = histories.day(&id);
+    // A line of the Activity card asks for this entity's history: it opens, in sight.
+    let row = NodeRef::<leptos::html::Div>::new();
+    if let (Some(unroll), Some(crate::device_activity::ShowHistory(show))) =
+        (unroll, use_context::<crate::device_activity::ShowHistory>())
+    {
+        let id = id.clone();
+        Effect::new(move |before: Option<Option<u32>>| {
+            let asked = show.with(|show| {
+                show.as_ref()
+                    .filter(|(_, asked)| asked == &id)
+                    .map(|(count, _)| *count)
+            });
+            // Not for an ask from before this row was drawn (the page redraws itself).
+            if let (Some(_), Some(_)) = (before, asked) {
+                if !unroll.open.get_untracked() {
+                    unroll.toggle.run(());
+                }
+                if let Some(row) = row.get_untracked() {
+                    crate::device_activity::bring_into_sight(&row);
+                }
+            }
+            asked
+        });
+    }
     // A player, a lock or a cover is drawn once and follows its state; everything else is
     // drawn again from each reading.
     let control = match devices::kept(&entity, state.into(), offline.into(), controls) {
@@ -1152,7 +1192,7 @@ fn EntityRow(
         .map(|text| about(format!("About {name}"), text));
 
     view! {
-        <div class="entity-row">
+        <div class="entity-row" node_ref=row>
             <div class="entity" class:offline=move || offline.get()>
                 {crate::icons::entity(&entity.capabilities)}
                 <span class="names">

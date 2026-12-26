@@ -110,6 +110,7 @@ impl Home for CoreHome {
                 run_id: run,
             });
             context.parent_id = caused_by;
+            core.note_automation_call(&context, None, context.parent_id.as_ref());
             core.call_service(&entity_id, Command { action, data }, context)
                 .await
                 .map_err(|e| e.to_string())

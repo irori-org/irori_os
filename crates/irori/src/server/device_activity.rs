@@ -1,0 +1,662 @@
+//! `GET /api/devices/{id}/activity`: what happened on one device in the last day, newest first,
+//! each change with who or what made it (issue #234).
+//!
+//! It is the history of the device's entities put together, less what would fill it without
+//! telling anybody anything: readings, unless they're asked for, and changes that only repeat
+//! what the change before them said. That is done here and not on the page, because the answer is
+//! limited, and a sensor that reports every second would leave no room for the door that opened.
+
+use std::collections::{BTreeMap, HashMap};
+
+use axum::Json;
+use axum::extract::{Extension, Path, RawQuery, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use irori_core::Reach;
+use irori_types::{
+    AuditActor, Availability, Capabilities, ContextId, DeviceId, Entity, EntityCategory, EntityId,
+    EntityKind, EntityState, SensorValueType,
+};
+use serde::Serialize;
+
+use super::{AppState, auth, query_value, refused};
+
+/// The most changes one answer holds.
+const MOST: usize = 200;
+
+/// The most changes read of one entity. More than an answer holds, because the ones that say
+/// nothing new are left out after they are read.
+const MOST_OF_ONE: usize = 400;
+
+/// How far a call is followed back to what started it: a person's command to a group, whose
+/// member is a group.
+const HOPS: usize = 4;
+
+#[derive(Debug, Serialize)]
+struct ActivityView {
+    device: DeviceId,
+    /// Newest first.
+    changes: Vec<ChangeView>,
+    /// The day had more than this: the oldest were left out. Absent when nothing was.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct ChangeView {
+    what: What,
+    state: EntityState,
+    /// Who or what caused it, when Irori knows. Absent says only that: a device may change by
+    /// itself, or answer a command without saying which.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    by: Option<Cause>,
+}
+
+/// What kind of change it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum What {
+    /// It has another value.
+    Changed,
+    /// A button was pressed, or a scene turned on: it has no value.
+    Pressed,
+    /// It can't be reached any more.
+    Offline,
+    /// It can be reached again, with the value it had.
+    Online,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Cause {
+    kind: CauseKind,
+    /// Left out for somebody who isn't told: a person with some rooms is told their own name
+    /// and nobody else's, nor the names of the home's flows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CauseKind {
+    Person,
+    /// A program with an access token.
+    Program,
+    Flow,
+    /// An extension that didn't say which flow, or has none, such as the room thermostat of
+    /// the helpers.
+    Extension,
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    Extension(reach): Extension<Reach>,
+    Extension(who): Extension<auth::Actor>,
+    Path(id): Path<DeviceId>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let seen = state.0.core.seen(&reach);
+    // Outside a person's rooms it is answered as a device that was never there.
+    if seen.device(&id).is_none() {
+        return refused(StatusCode::NOT_FOUND, format!("there is no device `{id}`"));
+    }
+    let readings = query_value(query.as_deref(), "readings").as_deref() == Some("true");
+    let entities: Vec<Entity> = seen
+        .entities()
+        .into_iter()
+        .filter(|entity| entity.device_id.as_ref() == Some(&id))
+        .filter(|entity| readings || !is_reading(entity))
+        .collect();
+    let (mut changes, mut truncated) = changes(&state, &entities, readings);
+    changes.sort_by_key(|(_, change)| std::cmp::Reverse(change.last_updated));
+    if changes.len() > MOST {
+        changes.truncate(MOST);
+        truncated = true;
+    }
+
+    let causes = causes(&state, changes.iter().filter_map(|(_, c)| call_of(c))).await;
+    let me = who.user.as_ref().map(|user| user.id.clone());
+    let told = |cause: &Found| -> Cause {
+        let whole = reach.is_whole();
+        match cause {
+            Found::Actor(actor) => Cause {
+                kind: match actor {
+                    AuditActor::Token { .. } => CauseKind::Program,
+                    AuditActor::Extension { .. } => CauseKind::Extension,
+                    _ => CauseKind::Person,
+                },
+                name: (whole || (me.is_some() && actor.person() == me.as_ref())).then(
+                    || match actor {
+                        // The kind says it is a program; the name is the token's own.
+                        AuditActor::Token { name, .. } => name.clone(),
+                        other => other.to_string(),
+                    },
+                ),
+            },
+            Found::Flow(name) => Cause {
+                kind: CauseKind::Flow,
+                name: whole.then(|| name.clone()),
+            },
+            Found::Extension(id) => Cause {
+                kind: CauseKind::Extension,
+                name: whole.then(|| extension_name(&state, id)),
+            },
+        }
+    };
+    let changes = changes
+        .into_iter()
+        .map(|(what, state)| ChangeView {
+            what,
+            by: call_of(&state).and_then(|call| causes.get(call)).map(told),
+            state,
+        })
+        .collect();
+    Json(ActivityView {
+        device: id,
+        changes,
+        truncated,
+    })
+    .into_response()
+}
+
+/// What an extension calls itself, or its id when it isn't in the home any more.
+fn extension_name(state: &AppState, id: &irori_types::ExtensionId) -> String {
+    state
+        .0
+        .core
+        .extensions()
+        .get(id)
+        .and_then(|extension| extension.info.as_ref())
+        .map(|info| info.name.to_string())
+        .unwrap_or_else(|| id.to_string())
+}
+
+/// Whether an entity only measures: a number that moves by itself, how the device is doing, the
+/// weather. Everything else is something that happens.
+fn is_reading(entity: &Entity) -> bool {
+    entity.entity_category == Some(EntityCategory::Diagnostic)
+        || match &entity.capabilities {
+            Capabilities::Sensor(sensor) => sensor.value_type == SensorValueType::Number,
+            Capabilities::Weather(_) => true,
+            _ => false,
+        }
+}
+
+/// Each entity's changes worth a line, and whether there were more than were read.
+fn changes(
+    state: &AppState,
+    entities: &[Entity],
+    readings: bool,
+) -> (Vec<(What, EntityState)>, bool) {
+    // While another device stood for this one, what it recorded is this one's history, and what
+    // this one recorded meanwhile isn't: as `entity_history` has it.
+    let mut asked: Vec<EntityId> = entities.iter().map(|entity| entity.id.clone()).collect();
+    let mut stood_for = BTreeMap::new();
+    for entity in entities {
+        let earlier = state.0.core.took_over_from(&entity.id);
+        asked.extend(earlier.iter().map(|(id, _)| id.clone()));
+        if !earlier.is_empty() {
+            stood_for.insert(entity.id.clone(), earlier);
+        }
+    }
+    let mut read: HashMap<EntityId, irori_recorder::Newest> = asked
+        .iter()
+        .cloned()
+        .zip(state.0.history.newest(asked.clone(), MOST_OF_ONE))
+        .collect();
+    let mut worth = Vec::new();
+    let mut truncated = false;
+    for entity in entities {
+        let own = read.remove(&entity.id).unwrap_or_default();
+        truncated |= own.changes.truncated;
+        let mut states = own.changes.states;
+        let mut before = own.before;
+        for (earlier, handover) in stood_for.remove(&entity.id).unwrap_or_default() {
+            states.retain(|change| !handover.spans(change.last_updated));
+            let theirs = read.remove(&earlier).unwrap_or_default();
+            truncated |= theirs.changes.truncated;
+            // What it was before is told by the same rule: by whichever stood for it then.
+            before = before
+                .filter(|state| !handover.spans(state.last_updated))
+                .into_iter()
+                .chain(
+                    theirs
+                        .before
+                        .filter(|state| handover.spans(state.last_updated)),
+                )
+                .max_by_key(|state| state.last_updated);
+            states.extend(
+                theirs
+                    .changes
+                    .states
+                    .into_iter()
+                    .filter(|change| handover.spans(change.last_updated))
+                    .map(|mut change| {
+                        change.entity_id = entity.id.clone();
+                        change
+                    }),
+            );
+            states.sort_by_key(|change| change.last_updated);
+        }
+        worth.extend(worth_a_line(
+            entity.id.kind(),
+            before.as_ref(),
+            states,
+            readings,
+        ));
+    }
+    (worth, truncated)
+}
+
+/// Of one entity's changes, oldest first, those that say something the one before didn't.
+/// `before` is what it was when they began.
+fn worth_a_line(
+    kind: EntityKind,
+    before: Option<&EntityState>,
+    states: Vec<EntityState>,
+    readings: bool,
+) -> Vec<(What, EntityState)> {
+    let mut kept = Vec::new();
+    // What it last said, and whether it could be reached.
+    let mut said = before.and_then(|state| gist(kind, state));
+    let mut reachable = before.is_none_or(|state| state.availability != Availability::Unavailable);
+    for state in states {
+        if is_press(&state) {
+            kept.push((What::Pressed, state));
+            continue;
+        }
+        if state.availability == Availability::Unavailable {
+            if reachable {
+                kept.push((What::Offline, state));
+            }
+            reachable = false;
+            continue;
+        }
+        // Reachable without a value yet: it is back once it says something.
+        let Some(now) = gist(kind, &state) else {
+            continue;
+        };
+        let was_reachable = std::mem::replace(&mut reachable, true);
+        let same = said.as_ref() == Some(&now);
+        // With nothing older to compare with, whether the value is new isn't known, and that it
+        // came back is.
+        let came_back = !was_reachable && (same || said.is_none());
+        said = Some(now);
+        if came_back {
+            kept.push((What::Online, state));
+            continue;
+        }
+        // An event's every report is something that happened, even the same thing again.
+        let repeats = if kind.counts_every_report() {
+            state.last_changed < state.last_updated
+        } else {
+            // Only an attribute moved (a signal strength), or a part that drifts by itself.
+            same || state.last_changed < state.last_updated
+        };
+        // A device's own clock, said every minute. One that somebody set has a call behind it.
+        let ticks = !readings
+            && matches!(
+                kind,
+                EntityKind::Date | EntityKind::Time | EntityKind::Datetime
+            )
+            && state.context.parent_id.is_none();
+        if !repeats && !ticks {
+            kept.push((What::Changed, state));
+        }
+    }
+    kept
+}
+
+/// A state without the parts that move by themselves, to tell a change from a drift: the room's
+/// temperature on a thermostat isn't something that happened to it, nor is where a player is in
+/// a song, nor each step of a blind on its way.
+fn gist(kind: EntityKind, state: &EntityState) -> Option<serde_json::Value> {
+    let mut value = serde_json::to_value(state.state.as_ref()?).ok()?;
+    if let Some(parts) = value.as_object_mut() {
+        let moving = matches!(
+            parts.get("state").and_then(serde_json::Value::as_str),
+            Some("opening" | "closing")
+        );
+        let drifting: &[&str] = match kind {
+            EntityKind::Climate | EntityKind::WaterHeater | EntityKind::Humidifier => {
+                &["current_temperature", "current_humidity"]
+            }
+            EntityKind::MediaPlayer => &["position", "duration"],
+            EntityKind::Update => &["progress"],
+            EntityKind::Schedule => &["next_change"],
+            EntityKind::Calendar => &["next"],
+            EntityKind::Cover | EntityKind::Valve if moving => &["position", "tilt"],
+            _ => &[],
+        };
+        for part in drifting {
+            parts.remove(*part);
+        }
+    }
+    Some(value)
+}
+
+/// Whether a row is a press and not a state (`crate::history::PRESSED`). A press has no value;
+/// an entity that has one may call an attribute of its own `pressed`.
+fn is_press(state: &EntityState) -> bool {
+    state.state.is_none()
+        && state.attributes.iter().any(|(key, value)| {
+            key.as_str() == crate::history::PRESSED && value == &serde_json::Value::Bool(true)
+        })
+}
+
+/// The call a row answers. A press is kept with the call's own context; a change of state has
+/// one of its own, whose parent is the call.
+fn call_of(state: &EntityState) -> Option<&ContextId> {
+    if is_press(state) {
+        Some(&state.context.id)
+    } else {
+        state.context.parent_id.as_ref()
+    }
+}
+
+/// What a call turned out to be.
+#[derive(Debug, Clone)]
+enum Found {
+    Actor(AuditActor),
+    /// A flow, by the name it had.
+    Flow(String),
+    Extension(irori_types::ExtensionId),
+}
+
+/// Who or what sent each call. A person's or a program's is in the activity log, a flow's is
+/// kept beside history. A helper sends its calls for somebody (a group passes a command on to its
+/// members), so those are followed to who that was; a flow is where following stops, because
+/// what comes before it is only what triggered it.
+async fn causes<'a>(
+    state: &AppState,
+    calls: impl Iterator<Item = &'a ContextId>,
+) -> HashMap<ContextId, Found> {
+    let mut found = HashMap::new();
+    // Each call still looked for, by the call it is followed to now.
+    let mut open: BTreeMap<ContextId, ContextId> =
+        calls.map(|call| (call.clone(), call.clone())).collect();
+    for _ in 0..HOPS {
+        if open.is_empty() {
+            break;
+        }
+        let mut now: Vec<ContextId> = open.values().cloned().collect();
+        now.sort();
+        now.dedup();
+        let audit = state.0.audit.clone();
+        let asked = now.clone();
+        let actors = tokio::task::spawn_blocking(move || audit.who_for(&asked))
+            .await
+            .unwrap_or_default();
+        let automations = state.0.history.calls(now);
+        open = open
+            .into_iter()
+            .filter_map(|(call, at)| {
+                if let Some(actor) = actors.get(&at) {
+                    // In a home nobody has signed in to yet, the log knows only that.
+                    if *actor != AuditActor::Nobody {
+                        found.insert(call, Found::Actor(actor.clone()));
+                    }
+                    return None;
+                }
+                let sent = automations.get(&at)?;
+                if let Some(name) = &sent.run_name {
+                    found.insert(call, Found::Flow(name.clone()));
+                    return None;
+                }
+                // Said if nothing further back is found.
+                found.insert(call.clone(), Found::Extension(sent.extension.clone()));
+                sent.parent_id.clone().map(|parent| (call, parent))
+            })
+            .collect();
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use irori_types::{
+        BinarySensorState, ClimateState, Context, HvacMode, Origin, State, SwitchState, Timestamp,
+    };
+
+    use super::*;
+
+    fn at(second: u8) -> Timestamp {
+        format!("2026-12-26T10:00:{second:02}Z")
+            .parse()
+            .expect("a valid timestamp")
+    }
+
+    fn row(entity: &str, second: u8, state: Option<State>) -> EntityState {
+        EntityState {
+            entity_id: entity.parse().expect("id"),
+            availability: Availability::Available,
+            state,
+            attributes: Default::default(),
+            last_changed: at(second),
+            last_updated: at(second),
+            last_reported: at(second),
+            context: Context {
+                id: "01K5B2Q9A1B2C3D4E5F6G7H8J9".parse().expect("id"),
+                parent_id: None,
+                origin: Origin::System,
+            },
+        }
+    }
+
+    fn lines(entity: &str, states: Vec<EntityState>) -> Vec<(What, String)> {
+        lines_after(entity, None, states)
+    }
+
+    fn lines_after(
+        entity: &str,
+        before: Option<&EntityState>,
+        states: Vec<EntityState>,
+    ) -> Vec<(What, String)> {
+        let kind = states[0].entity_id.kind();
+        assert_eq!(states[0].entity_id.as_str(), entity);
+        worth_a_line(kind, before, states, false)
+            .into_iter()
+            .map(|(what, state)| (what, state.last_updated.to_string()[17..19].to_owned()))
+            .collect()
+    }
+
+    fn line(what: What, second: &str) -> (What, String) {
+        (what, second.to_owned())
+    }
+
+    /// Going out of reach and coming back are said once each, and a value that is new when it
+    /// comes back is said as the change it is.
+    #[test]
+    fn out_of_reach_and_back_is_two_lines() {
+        let plug = |second, on| {
+            row(
+                "switch.plug",
+                second,
+                Some(State::Switch(SwitchState { on })),
+            )
+        };
+        let away = |second| EntityState {
+            availability: Availability::Unavailable,
+            ..plug(second, true)
+        };
+        assert_eq!(
+            lines(
+                "switch.plug",
+                vec![
+                    plug(1, true),
+                    away(2),
+                    away(3),
+                    plug(4, true),
+                    away(5),
+                    plug(6, false)
+                ],
+            ),
+            [
+                line(What::Changed, "01"),
+                line(What::Offline, "02"),
+                line(What::Online, "04"),
+                line(What::Offline, "05"),
+                line(What::Changed, "06"),
+            ]
+        );
+    }
+
+    /// A device that connects before it knows its value is back when it says it, and one that
+    /// goes away again in between has not been back.
+    #[test]
+    fn back_without_a_value_is_not_back_yet() {
+        let plug = |second, state| row("switch.plug", second, state);
+        let on = || Some(State::Switch(SwitchState { on: true }));
+        let away = |second| EntityState {
+            availability: Availability::Unavailable,
+            ..plug(second, on())
+        };
+        assert_eq!(
+            lines(
+                "switch.plug",
+                vec![
+                    plug(1, on()),
+                    away(2),
+                    plug(3, None),
+                    away(4),
+                    plug(5, None),
+                    plug(6, on())
+                ],
+            ),
+            [
+                line(What::Changed, "01"),
+                line(What::Offline, "02"),
+                line(What::Online, "06"),
+            ]
+        );
+    }
+
+    /// Only an entity without a value is pressed: a switch may have an attribute of that name.
+    #[test]
+    fn an_attribute_called_pressed_is_not_a_press() {
+        let mut plug = row(
+            "switch.plug",
+            1,
+            Some(State::Switch(SwitchState { on: true })),
+        );
+        plug.attributes.insert(
+            crate::history::PRESSED.to_owned().try_into().expect("key"),
+            serde_json::Value::Bool(true),
+        );
+        assert_eq!(
+            lines("switch.plug", vec![plug]),
+            [line(What::Changed, "01")]
+        );
+    }
+
+    /// An attribute that moved, and the room's temperature on a thermostat, are not things that
+    /// happened; the mode it was put in is.
+    #[test]
+    fn what_drifts_by_itself_is_not_a_line() {
+        let mut signal = row(
+            "binary_sensor.door",
+            2,
+            Some(State::BinarySensor(BinarySensorState { on: true })),
+        );
+        signal.last_changed = at(1);
+        assert_eq!(
+            lines(
+                "binary_sensor.door",
+                vec![
+                    row(
+                        "binary_sensor.door",
+                        1,
+                        Some(State::BinarySensor(BinarySensorState { on: true })),
+                    ),
+                    signal,
+                ],
+            ),
+            [line(What::Changed, "01")]
+        );
+        let climate = |second, mode, warmth| {
+            let state: ClimateState = serde_json::from_value(serde_json::json!({
+                "hvac_mode": mode, "current_temperature": warmth,
+            }))
+            .expect("a climate state");
+            row("climate.hall", second, Some(State::Climate(state)))
+        };
+        assert_eq!(
+            lines_after(
+                "climate.hall",
+                Some(&climate(0, HvacMode::Heat, 19.5)),
+                vec![
+                    climate(1, HvacMode::Heat, 20.0),
+                    climate(2, HvacMode::Heat, 20.5),
+                    climate(3, HvacMode::Off, 20.5),
+                ],
+            ),
+            [line(What::Changed, "03")]
+        );
+        // The first change of the day is told from a drift by what it was the day before, whoever
+        // made it: here somebody at the thermostat itself.
+        assert_eq!(
+            lines_after(
+                "climate.hall",
+                Some(&climate(0, HvacMode::Off, 19.5)),
+                vec![climate(1, HvacMode::Heat, 19.5)],
+            ),
+            [line(What::Changed, "01")]
+        );
+    }
+
+    /// One that was out of reach when the day began is not said to go out of reach in it.
+    #[test]
+    fn out_of_reach_since_before_is_said_when_it_is_back() {
+        let plug = |second| {
+            row(
+                "switch.plug",
+                second,
+                Some(State::Switch(SwitchState { on: true })),
+            )
+        };
+        let away = |second| EntityState {
+            availability: Availability::Unavailable,
+            ..plug(second)
+        };
+        assert_eq!(
+            lines_after("switch.plug", Some(&away(0)), vec![away(1), plug(2)]),
+            [line(What::Online, "02")]
+        );
+    }
+
+    /// A press has no value, and each one counts.
+    #[test]
+    fn every_press_is_a_line() {
+        let press = |second| {
+            let mut press = row("button.restart", second, None);
+            press.attributes.insert(
+                crate::history::PRESSED.to_owned().try_into().expect("key"),
+                serde_json::Value::Bool(true),
+            );
+            press
+        };
+        assert_eq!(
+            lines("button.restart", vec![press(1), press(2)]),
+            [line(What::Pressed, "01"), line(What::Pressed, "02")]
+        );
+    }
+
+    /// A clock that says the time every minute is left out; one a person set is not.
+    #[test]
+    fn a_devices_own_clock_is_not_activity() {
+        let clock = |second, time: &str| {
+            let state =
+                serde_json::from_value(serde_json::json!({ "kind": "time", "value": time }))
+                    .expect("a time");
+            row("time.bath_clock", second, Some(state))
+        };
+        let mut set = clock(3, "11:54:00");
+        set.context.parent_id = Some("01K5B2Q9A1B2C3D4E5F6G7H8JA".parse().expect("id"));
+        assert_eq!(
+            lines(
+                "time.bath_clock",
+                vec![clock(1, "11:52:00"), clock(2, "11:53:00"), set],
+            ),
+            [line(What::Changed, "03")]
+        );
+    }
+}

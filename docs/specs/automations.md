@@ -144,7 +144,7 @@ instead:
 | `subscribe { id, states: bool, registry: bool }` | `events:read` | `null`. Afterwards the core pushes the events asked for |
 | `get_reach { id, user }` | — (needs `users = true`, §B1) | Where a person stands now: `{ here: bool, name, owner: bool, entities?: [EntityId] }`. `here: false` is a person who was removed. `entities` is what they can see; left out, the whole home. Answered only to an extension that limits what people can do (`docs/specs/access.md` §4.1), and an error to any other |
 | `note { action, target, detail }` | — (needs `users = true`) | No answer. Asks the core to write a line in the activity log as Irori itself: `flow_turned_off` (a flow was running and the home changed under it; `detail` says why) or `flow_handed_over` (its owner was removed). Any other `action` is dropped |
-| `call_service { id, entity_id, command, data?, run_id, parent_id? }` | `services:call` | `null`, or an error |
+| `call_service { id, entity_id, command, data?, run_id, run_name?, parent_id? }` | `services:call` | `null`, or an error |
 | `ask_extension { id, extension, method, params? }` | — (the one asked names this extension in `answers`) | What that extension answers, or an error. Asks another extension about what it bridges: the Automations extension asks the Home Assistant extension for Home Assistant's automations ([protocols.md](protocols.md) §5.5). Sent only when the home has that extension. A core older than 1.9.0 doesn't know it, so an engine that sends it needs `irori = ">=1.9.0"` |
 | `app_answer { id, value?, error? }` | — | (answers `app_request`) |
 
@@ -175,7 +175,9 @@ for a kind added after it was built.
 People-facing spellings such as `brightness_pct` are the engine's to convert. The core builds the call's context itself:
 `Origin::Automation { extension: <this extension>, run_id }`, with `parent_id` if given (the
 context of the state change that started the run). An engine can't claim to be another
-extension or a person.
+extension or a person. `run_name` is what the engine calls what is running, such as the flow's
+name: the core keeps it with the call, without line breaks and at most 100 characters, and the
+device page says it ("by the flow Hall lights"). A core older than 1.10.0 ignores it.
 
 Errors of `call_service` begin with a code so an engine can branch without parsing prose:
 `unknown_entity:`, `not_supported:`, `not_running:`, `unavailable:`, `failed:`, `timeout:`.

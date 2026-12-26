@@ -264,6 +264,22 @@ impl History {
         off_the_runtime(move || recorder.changes_since(&entity_id, day_ago()))
     }
 
+    /// The last day of several entities, each cut to its newest `each`
+    /// ([`irori_recorder::Recorder::newest`]).
+    pub fn newest(&self, entities: Vec<EntityId>, each: usize) -> Vec<irori_recorder::Newest> {
+        let recorder = self.recorder.clone();
+        off_the_runtime(move || recorder.newest(entities, day_ago(), each))
+    }
+
+    /// The commands extensions sent with these contexts ([`irori_recorder::Recorder::calls`]).
+    pub fn calls(
+        &self,
+        contexts: Vec<irori_types::ContextId>,
+    ) -> HashMap<irori_types::ContextId, irori_recorder::AutomationCall> {
+        let recorder = self.recorder.clone();
+        off_the_runtime(move || recorder.calls(contexts))
+    }
+
     /// How many state changes were dropped since this start because the recorder was behind.
     pub fn dropped(&self) -> u64 {
         self.recorder.dropped()
@@ -291,6 +307,17 @@ impl irori_core::HistorySource for History {
 
     fn forget(&self, entity_id: &EntityId) {
         self.recorder.forget(entity_id);
+    }
+
+    fn called(&self, call: irori_core::AutomationCall) {
+        self.recorder.called(irori_recorder::AutomationCall {
+            context_id: call.context_id,
+            at: call.at,
+            extension: call.extension,
+            run_id: call.run_id,
+            run_name: call.run_name,
+            parent_id: call.parent_id,
+        });
     }
 
     /// A button's press row isn't a state it was in: a button has none to come back to.

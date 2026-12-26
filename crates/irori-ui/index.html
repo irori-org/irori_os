@@ -1789,6 +1789,35 @@
     table.history time { font: .8rem var(--mono); font-variant-numeric: tabular-nums;
                          white-space: nowrap; }
     .history-note { margin: 0; padding: .5rem .75rem; }
+    /* A device's Activity card (device_activity.rs): a line of dots, each a change. */
+    .happened-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem;
+                     margin-bottom: .6rem; }
+    .happened-head h2 { flex: 1; margin: 0; }
+    .happened { list-style: none; margin: 0 0 .8rem; padding: 0; }
+    .happened-day { margin: .6rem 0 .2rem; font-size: .8rem; font-weight: 500;
+                    color: var(--muted); }
+    .happened-day:first-child { margin-top: 0; }
+    .happened-row { position: relative; padding-left: 1.4rem; }
+    .happened-row::before { content: ""; position: absolute; left: .3rem; top: .95rem;
+                            width: .5rem; height: .5rem; border-radius: 50%;
+                            background: var(--muted); }
+    .happened-row:has(+ .happened-row)::after { content: ""; position: absolute; left: .5rem;
+                            top: 1.7rem; bottom: -.7rem; width: 1px; background: var(--line); }
+    .happened-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+                     gap: .1rem 1rem; width: 100%; padding: .5rem .4rem; font: inherit;
+                     text-align: left; color: var(--fg); background: none; border: 0;
+                     border-radius: .4rem; }
+    button.happened-line { cursor: pointer;
+                           transition: background-color var(--dur-fast) var(--ease-out); }
+    button.happened-line:hover { background: var(--sunk); }
+    button.happened-line:focus-visible { outline: 2px solid var(--ember); outline-offset: -2px; }
+    .happened-row:has(+ .happened-row) .happened-line { border-bottom: 1px solid var(--line);
+                           border-radius: .4rem .4rem 0 0; }
+    .happened-name, .happened-value { overflow-wrap: anywhere; }
+    .happened-value, .happened-at { text-align: right; }
+    .happened-by, .happened-at { font-size: .85rem; color: var(--muted); }
+    .happened-by { overflow-wrap: anywhere; }
+    .happened-at { font-variant-numeric: tabular-nums; }
 
     /* A protocol's icon, or its initial. */
     .protocol-icon { display: inline-block; width: 20px; height: 20px; vertical-align: middle;
