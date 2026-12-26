@@ -66,6 +66,7 @@ pub fn DevicePage() -> impl IntoView {
         field: RwSignal::new(None),
         draft: RwSignal::new(String::new()),
     };
+    let choices = crate::device_activity::Choices::new();
 
     // Once a device is ignored it has no page any more: go back to the list, which says where it went.
     let navigate = leptos_router::hooks::use_navigate();
@@ -90,7 +91,9 @@ pub fn DevicePage() -> impl IntoView {
                 shape.any_devices,
             )
             .into_any(),
-            Some(device) => page(device, shape, leave, controls, trouble, editing).into_any(),
+            Some(device) => {
+                page(device, shape, leave, controls, trouble, editing, choices).into_any()
+            }
         }
     }
 }
@@ -311,6 +314,7 @@ fn page(
     controls: Controls,
     trouble: RwSignal<Option<String>>,
     editing: Editing,
+    choices: crate::device_activity::Choices,
 ) -> impl IntoView {
     let live = expect_context::<crate::Live>();
     let areas = shape.areas.clone();
@@ -775,6 +779,7 @@ fn page(
                 device=active
                 entities=all_entities
                 opens=opens
+                choices=choices
             />
         })}
         {show_as.map(ShowAs::window)}

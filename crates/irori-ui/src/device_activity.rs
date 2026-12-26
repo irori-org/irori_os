@@ -9,7 +9,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use irori_types::{Capabilities, DeviceId, Entity, EntityCategory, EntityId, SensorValueType};
+use irori_types::{
+    Capabilities, DeviceId, Entity, EntityCategory, EntityId, EntityState, SensorValueType,
+    Timestamp,
+};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use web_sys::js_sys::Date;
@@ -22,6 +25,39 @@ use crate::api::{self, ActivityChange, Cause, CauseKind, What};
 #[derive(Debug, Clone, Copy)]
 pub struct ShowHistory(pub RwSignal<Option<(u32, EntityId)>>);
 
+/// What was chosen on the card. It is kept by the page, above what redraws: the card is drawn
+/// again when anything about the device is edited, and a new name is no reason to forget these.
+#[derive(Debug, Clone, Copy)]
+pub struct Choices {
+    /// The device they were made for.
+    device: StoredValue<Option<DeviceId>>,
+    readings: RwSignal<bool>,
+    shown: RwSignal<usize>,
+}
+
+impl Choices {
+    pub fn new() -> Self {
+        Self {
+            device: StoredValue::new(None),
+            readings: RwSignal::new(false),
+            shown: RwSignal::new(AT_FIRST),
+        }
+    }
+
+    /// The choices for `device`: those made before, or for another device the ones it starts with.
+    fn of(self, device: &DeviceId, readings: bool) -> Self {
+        if self
+            .device
+            .with_value(|before| before.as_ref() != Some(device))
+        {
+            self.device.set_value(Some(device.clone()));
+            self.readings.set(readings);
+            self.shown.set(AT_FIRST);
+        }
+        self
+    }
+}
+
 /// Lines shown at first, and how many more each time.
 const AT_FIRST: usize = 8;
 const MORE: usize = 25;
@@ -31,6 +67,13 @@ const MORE: usize = 25;
 const AFTER_CHANGE: Duration = Duration::from_millis(1_200);
 /// The same with readings on, when something changes all the time.
 const AFTER_READING: Duration = Duration::from_secs(5);
+
+/// A person's command is written down when it has ended, and Irori gives one ten seconds. The
+/// change may come well before that, so for a change this new whose cause isn't known yet the
+/// list is asked for again, a few times.
+const CAUSE_FOLLOWS_MS: f64 = 12_000.0;
+const ASK_FOR_CAUSE: Duration = Duration::from_secs(4);
+const ASKS_FOR_CAUSE: u32 = 3;
 
 /// Entities of one device that go offline within this long of each other are one line.
 const TOGETHER_MS: f64 = 5_000.0;
@@ -114,6 +157,49 @@ fn is_reading(entity: &Entity) -> bool {
         }
 }
 
+/// Whether the card shows measurements from the start: on a device that only measures it would
+/// otherwise say that nothing happened while it works.
+fn starts_with_readings<'a>(mut entities: impl Iterator<Item = &'a Entity>) -> bool {
+    entities.all(is_reading)
+}
+
+/// What the card watches: when each entity whose changes are in the list last changed.
+fn watched(
+    states: &[EntityState],
+    entities: &BTreeMap<EntityId, Entity>,
+    readings: bool,
+) -> Vec<(EntityId, Timestamp)> {
+    states
+        .iter()
+        .filter(|state| {
+            entities
+                .get(&state.entity_id)
+                .is_some_and(|entity| readings || !is_reading(entity))
+        })
+        .map(|state| (state.entity_id.clone(), state.last_updated))
+        .collect()
+}
+
+/// Whether a change in the list answers a call that nothing is known about, and is so new that
+/// the call may still be running.
+fn cause_may_follow(changes: &[ActivityChange], now_ms: f64) -> bool {
+    changes.iter().any(|change| {
+        let at_ms = change.state.last_updated.as_jiff().as_millisecond() as f64;
+        change.by.is_none()
+            && (change.what == What::Pressed || change.state.context.parent_id.is_some())
+            && (now_ms - at_ms).abs() < CAUSE_FOLLOWS_MS
+    })
+}
+
+/// What an empty list says. `hidden` is whether the device has measurements that aren't shown.
+fn nothing(hidden: bool) -> &'static str {
+    if hidden {
+        "No activity in the last 24 hours. Measurements are hidden."
+    } else {
+        "No activity in the last 24 hours."
+    }
+}
+
 fn date(ms: f64) -> Date {
     Date::new(&JsValue::from_f64(ms))
 }
@@ -146,6 +232,7 @@ pub fn ActivityCard(
     entities: Vec<Entity>,
     /// Those with a row on this page that a line can open.
     opens: Vec<EntityId>,
+    choices: Choices,
 ) -> impl IntoView {
     let live = expect_context::<crate::Live>();
     let ShowHistory(show) = expect_context::<ShowHistory>();
@@ -154,31 +241,37 @@ pub fn ActivityCard(
         .map(|entity| (entity.id.clone(), entity))
         .collect();
     let has_readings = entities.values().any(is_reading);
-    // A device that only measures would otherwise say that nothing happened while it works.
-    let only_readings = has_readings && entities.values().all(is_reading);
+    let Choices {
+        readings, shown, ..
+    } = choices.of(&device, starts_with_readings(entities.values()));
     let entities = StoredValue::new(entities);
     let opens = StoredValue::new(opens);
 
-    let readings = RwSignal::new(only_readings);
     let answer = RwSignal::new(None::<Result<api::DeviceActivity, String>>);
-    let shown = RwSignal::new(AT_FIRST);
-    // Which question is the latest: an answer to an earlier one is dropped when it lands.
-    let latest = StoredValue::new(0_u32);
+    // Questions are counted, and so is the one whose answer is shown: an answer older than that is
+    // dropped when it lands. One that is only not the latest is shown, or a device that changes
+    // faster than Irori answers would never have a list.
+    let asked = StoredValue::new(0_u32);
+    let answered = StoredValue::new(0_u32);
     let device = StoredValue::new(device);
     let ask = move || {
-        latest.update_value(|latest| *latest += 1);
-        let mine = latest.get_value();
-        let (device, readings) = (device.get_value(), readings.get_untracked());
+        asked.update_value(|asked| *asked += 1);
+        let mine = asked.get_value();
+        let (device, with_readings) = (device.get_value(), readings.get_untracked());
         spawn_local(async move {
-            let said = api::device_activity(&device, readings).await;
-            // Gone with the page while the answer was on its way, or asked again since.
-            if latest.try_get_value() != Some(mine) {
+            let said = api::device_activity(&device, with_readings).await;
+            // Gone with the page while the answer was on its way, answered by a later question
+            // already, or about the other list.
+            if answered.try_get_value().is_none_or(|shown| shown > mine)
+                || readings.try_get_untracked() != Some(with_readings)
+            {
                 return;
             }
             // One question that fails doesn't take away a list that is already there.
             if said.is_err() && answer.with_untracked(|there| matches!(there, Some(Ok(_)))) {
                 return;
             }
+            answered.set_value(mine);
             answer.set(Some(said));
         });
     };
@@ -189,50 +282,66 @@ pub fn ActivityCard(
 
     // Something on the device changed: ask again in a moment, once for everything until then.
     // Told from the states themselves and not from the last one heard: several arrive at once,
-    // and after the connection was lost they come as one new picture of the home.
-    let newest = Memo::new(move |_| {
-        let all = readings.get();
-        live.home.with(|home| {
-            entities.with_value(|entities| {
-                home.states
-                    .iter()
-                    .filter(|state| {
-                        entities
-                            .get(&state.entity_id)
-                            .is_some_and(|entity| all || !is_reading(entity))
-                    })
-                    .map(|state| (state.entity_id.clone(), state.last_updated))
-                    .collect::<Vec<_>>()
-            })
-        })
-    });
+    // and after the connection was lost they come as one new picture of the home. A press changes
+    // no state. It is a command, and those are told apart from states.
     let waiting = StoredValue::new(None::<TimeoutHandle>);
-    Effect::new(move |before: Option<()>| {
-        // Read, not only tracked: a memo nobody has read watches nothing yet, so it never says it
-        // changed.
-        newest.with(|_| ());
-        // A press changes no state. It is a command, and those are told apart from states.
-        live.stirred.track();
+    let asks_for_cause = StoredValue::new(0_u32);
+    Effect::new(move |before: Option<(Vec<(EntityId, Timestamp)>, u32)>| {
+        let all = readings.get();
+        let now = (
+            live.home
+                .with(|home| entities.with_value(|entities| watched(&home.states, entities, all))),
+            live.stirred.get(),
+        );
         // What there was before the card was there is in its first answer.
-        if before.is_none() || waiting.with_value(Option::is_some) {
+        if before.is_none_or(|before| before == now) {
+            return now;
+        }
+        asks_for_cause.set_value(0);
+        if waiting.with_value(Option::is_none) {
+            let after = if all { AFTER_READING } else { AFTER_CHANGE };
+            waiting.set_value(
+                set_timeout_with_handle(
+                    move || {
+                        waiting.set_value(None);
+                        ask();
+                    },
+                    after,
+                )
+                .ok(),
+            );
+        }
+        now
+    });
+    // Who sent a command is known only when it has ended.
+    let following = StoredValue::new(None::<TimeoutHandle>);
+    Effect::new(move |_| {
+        let unknown = answer.with(|answer| {
+            matches!(answer, Some(Ok(said)) if cause_may_follow(&said.changes, Date::now()))
+        });
+        if !unknown
+            || asks_for_cause.get_value() >= ASKS_FOR_CAUSE
+            || following.with_value(Option::is_some)
+        {
             return;
         }
-        let all = readings.get_untracked();
-        let after = if all { AFTER_READING } else { AFTER_CHANGE };
-        waiting.set_value(
+        asks_for_cause.update_value(|asks| *asks += 1);
+        following.set_value(
             set_timeout_with_handle(
                 move || {
-                    waiting.set_value(None);
+                    following.set_value(None);
                     ask();
                 },
-                after,
+                ASK_FOR_CAUSE,
             )
             .ok(),
         );
     });
     on_cleanup(move || {
-        if let Some(Some(timer)) = waiting.try_get_value() {
-            timer.clear();
+        for timer in [waiting, following] {
+            if let Some(Some(timer)) = timer.try_get_value() {
+                timer.clear();
+            }
         }
     });
 
@@ -256,7 +365,7 @@ pub fn ActivityCard(
         });
         if lines.is_empty() {
             return view! {
-                <p class="muted small">"No activity in the last 24 hours."</p>
+                <p class="muted small">{nothing(has_readings && !readings.get())}</p>
             }
             .into_any();
         }
@@ -449,5 +558,87 @@ mod tests {
             "by the flow Hall lights"
         );
         assert_eq!(cause(CauseKind::Flow, None), "by a flow");
+    }
+
+    fn of_kind(id: &str, more: serde_json::Value) -> (EntityId, Entity) {
+        let mut entity = serde_json::json!({
+            "id": id, "unique_id": id, "protocol": "demo", "name": id,
+        });
+        if let (Some(entity), Some(more)) = (entity.as_object_mut(), more.as_object()) {
+            entity.extend(more.clone());
+        }
+        let entity: Entity = serde_json::from_value(entity).expect("an entity");
+        (entity.id.clone(), entity)
+    }
+
+    /// Measurements and what tells how the device is doing are shown and hidden together.
+    fn diagnostic() -> (EntityId, Entity) {
+        of_kind(
+            "switch.led",
+            serde_json::json!({
+                "capabilities": { "kind": "switch" }, "entity_category": "diagnostic",
+            }),
+        )
+    }
+
+    /// Only a device with nothing but measurements shows them from the start, and one that hides
+    /// them says so when nothing else happened.
+    #[test]
+    fn a_device_that_only_measures_starts_with_its_measurements() {
+        let warmth = of_kind(
+            "sensor.warmth",
+            serde_json::json!({ "capabilities": { "kind": "sensor", "value_type": "number" } }),
+        );
+        let (signal, plug) = (diagnostic(), entity("switch.a", "Left"));
+        assert!(starts_with_readings([&warmth.1, &signal.1].into_iter()));
+        assert!(!starts_with_readings([&warmth.1, &plug.1].into_iter()));
+        assert!(nothing(true).contains("hidden"));
+        assert!(!nothing(false).contains("hidden"));
+    }
+
+    /// Any change of an entity in the list is seen, whoever made it; a reading only while they are
+    /// shown, and another device's never.
+    #[test]
+    fn a_change_the_device_makes_by_itself_is_watched() {
+        let entities: BTreeMap<EntityId, Entity> =
+            [entity("switch.a", "Left"), diagnostic()].into();
+        let states = |plug, led, other| {
+            [
+                change("switch.a", "changed", plug).state,
+                change("switch.led", "changed", led).state,
+                change("switch.other", "changed", other).state,
+            ]
+        };
+        let saw = |readings, states: [EntityState; 3]| watched(&states, &entities, readings);
+        let before = states(1, 1, 1);
+        assert_ne!(saw(false, before.clone()), saw(false, states(2, 1, 1)));
+        assert_eq!(saw(false, before.clone()), saw(false, states(1, 2, 2)));
+        assert_ne!(saw(true, before.clone()), saw(true, states(1, 2, 1)));
+        assert_eq!(saw(true, before), saw(true, states(1, 1, 2)));
+    }
+
+    /// The list is asked for again for a new change that answers a call nobody is named for, and
+    /// for nothing else.
+    #[test]
+    fn a_cause_is_waited_for_only_while_it_may_come() {
+        let at = "2026-12-26T10:00:10Z"
+            .parse::<Timestamp>()
+            .expect("a timestamp")
+            .as_jiff()
+            .as_millisecond() as f64;
+        let by_itself = change("switch.a", "changed", 10);
+        let mut called = by_itself.clone();
+        called.state.context.parent_id = Some("01K5B2Q9A1B2C3D4E5F6G7H8JA".parse().expect("id"));
+        let mut named = called.clone();
+        named.by = Some(Cause {
+            kind: CauseKind::Person,
+            name: None,
+        });
+        assert!(cause_may_follow(
+            std::slice::from_ref(&called),
+            at + 2_000.0
+        ));
+        assert!(!cause_may_follow(&[called], at + 60_000.0));
+        assert!(!cause_may_follow(&[by_itself, named], at + 2_000.0));
     }
 }
