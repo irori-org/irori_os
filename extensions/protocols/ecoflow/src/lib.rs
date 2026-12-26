@@ -445,21 +445,16 @@ impl World {
             let Ok(name) = Name::try_from(model) else {
                 return;
             };
-            let device = DeviceDescription {
-                unique_id: device_id.clone(),
-                name,
-                manufacturer: Some("EcoFlow".into()),
-                model: Some(model.to_owned()),
-                sw_version: None,
-                hw_version: None,
-                serial_number: Some(serial.as_str().to_owned()),
-                suggested_area: None,
-                via_device_unique_id: None,
+            let device = DeviceDescription::new(device_id.clone(), name)
+                .with_manufacturer(Some("EcoFlow".into()))
+                .with_model(Some(model.to_owned()))
+                .with_serial_number(Some(serial.as_str().to_owned()))
                 // What Home Assistant knows it by too, so the two are matched.
-                connections: Connection::new(ConnectionKind::Serial, serial.as_str())
-                    .into_iter()
-                    .collect(),
-            };
+                .with_connections(
+                    Connection::new(ConnectionKind::Serial, serial.as_str())
+                        .into_iter()
+                        .collect(),
+                );
             if self.ctx.describe_device(device).await.is_err() {
                 tracing::warn!("power station …{} couldn't be added", serial.short());
                 return;
@@ -474,17 +469,10 @@ impl World {
             if known.described.get(entity.key) == Some(&entity.capabilities) {
                 continue;
             }
-            let description = EntityDescription {
-                room_of: None,
-                unique_id,
-                name: Name::try_from(entity.name).ok(),
-                device_unique_id: Some(device_id.clone()),
-                suggested_object_id: None,
-                capabilities: entity.capabilities.clone(),
-                entity_category: entity.category,
-                description: None,
-                table: None,
-            };
+            let description = EntityDescription::new(unique_id, entity.capabilities.clone())
+                .with_name(Name::try_from(entity.name).ok())
+                .with_device_unique_id(Some(device_id.clone()))
+                .with_entity_category(entity.category);
             if self.ctx.describe_entity(description).await.is_ok() {
                 known.described.insert(entity.key, entity.capabilities);
                 fresh = true;
@@ -510,13 +498,8 @@ impl World {
             let Some(unique_id) = entity_id(serial, key) else {
                 continue;
             };
-            self.ctx.report_state(StateReport {
-                unique_id,
-                state,
-                attributes: BTreeMap::new(),
-                caused_by: caused_by.clone(),
-                replayed: false,
-            });
+            self.ctx
+                .report_state(StateReport::new(unique_id, state).with_caused_by(caused_by.clone()));
         }
         known.readings = new;
     }
