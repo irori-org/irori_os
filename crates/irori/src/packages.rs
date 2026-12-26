@@ -188,6 +188,30 @@ pub fn packages_dir(data: &Path) -> PathBuf {
 /// does: what says a package came from the catalog and not from whoever chose its id.
 const OFFICIAL_MARK: &str = ".irori-official";
 
+/// The same for an install from the list of extensions from other authors
+/// (`docs/specs/extensions.md` §3.1). It says that the package was the reviewed one. A package can
+/// name any id and any author, so those can't say it.
+const LISTED_MARK: &str = ".irori-listed";
+
+const MARKS: [&str; 2] = [OFFICIAL_MARK, LISTED_MARK];
+
+/// Whether the package installed as `id` was put there by an install from the list.
+pub fn is_listed_install(packages: &Path, id: &ExtensionId) -> bool {
+    packages.join(id.as_str()).join(LISTED_MARK).is_file()
+}
+
+/// Installs the reviewed package at `url` into `dest` and marks it as such. Nothing is unpacked
+/// from a download that isn't `size` bytes with this SHA-256.
+pub fn install_listed(url: &str, sha256: &str, size: u64, dest: &Path) -> Result<(), String> {
+    let archive = download(url, dest, Some(size))?;
+    if digest(&archive)? != sha256 {
+        return Err("the package is not the one that was reviewed: its SHA-256 differs".into());
+    }
+    install_archive(&archive, dest)?;
+    let _ = fs::remove_file(&archive);
+    fs::write(dest.join(LISTED_MARK), "").map_err(|e| e.to_string())
+}
+
 /// Whether the package installed as `id` under `packages` is the catalog's: the id is one the
 /// catalog has, and the package was put there by an official install. Trusted with regular users
 /// (`docs/specs/access.md` §4.1) on this and not on the name, which anything can be called.
@@ -347,8 +371,8 @@ pub fn install_url(url: &str, dest: &Path) -> Result<String, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("only http:// and https:// URLs are allowed".into());
     }
-    let archive = download(url, dest)?;
-    let digest = sha256(&archive).map_err(|e| format!("could not read the download: {e}"))?;
+    let archive = download(url, dest, None)?;
+    let digest = digest(&archive)?;
     install_archive(&archive, dest)?;
     let _ = fs::remove_file(&archive);
     Ok(digest)
@@ -358,9 +382,9 @@ pub fn install_url(url: &str, dest: &Path) -> Result<String, String> {
 /// Nothing is unpacked when it doesn't.
 fn install_release(base: &str, release: &Download, dest: &Path) -> Result<(), String> {
     let url = format!("{base}/{}/{}", release.tag, release.file);
-    let archive = download(&url, dest).map_err(|why| format!("could not download {url}: {why}"))?;
-    let digest = sha256(&archive).map_err(|e| format!("could not read the download: {e}"))?;
-    if digest != release.sha256 {
+    let archive =
+        download(&url, dest, None).map_err(|why| format!("could not download {url}: {why}"))?;
+    if digest(&archive)? != release.sha256 {
         let _ = fs::remove_file(&archive);
         return Err(format!(
             "the download from {url} does not match its published checksum"
@@ -371,32 +395,64 @@ fn install_release(base: &str, release: &Download, dest: &Path) -> Result<(), St
     Ok(())
 }
 
-/// Downloads `url` into `dest` and answers with the file's path.
-fn download(url: &str, dest: &Path) -> Result<PathBuf, String> {
+/// Downloads `url` into `dest` and answers with the file's path. When its `size` is known, a
+/// download of another size is an error, and one that is larger is stopped there: it can't fill
+/// the disk.
+fn download(url: &str, dest: &Path, size: Option<u64>) -> Result<PathBuf, String> {
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let archive = dest.join("download.tar.gz");
     // A download that stalls gives up instead of hanging: the install holds its extension's
     // claim until it ends, so a hang would refuse every Install, Update and Uninstall of it
     // until Irori restarts. Slow is fine; under 1 kB/s for a whole minute isn't.
-    run(
-        "curl",
-        &[
-            "-fsSL",
-            "--connect-timeout",
-            "30",
-            "--speed-limit",
-            "1024",
-            "--speed-time",
-            "60",
-            "--output",
-            archive.to_str().ok_or("package path is not UTF-8")?,
-            url,
-        ],
-    )
-    .inspect_err(|_| {
-        let _ = fs::remove_file(&archive);
-    })?;
+    let args = [
+        "-fsSL",
+        "--connect-timeout",
+        "30",
+        "--speed-limit",
+        "1024",
+        "--speed-time",
+        "60",
+        url,
+    ];
+    let Some(size) = size else {
+        run_to_file("curl", &args, &archive).inspect_err(|_| {
+            let _ = fs::remove_file(&archive);
+        })?;
+        return Ok(archive);
+    };
+    // Counted here: `curl --max-filesize` did not stop a download of unknown length before 8.4.
+    let mut curl = Command::new("curl")
+        .args(args)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run curl: {e}"))?;
+    let copied = curl.stdout.take().map_or(Ok(0), |out| {
+        let mut file = fs::File::create(&archive)?;
+        std::io::copy(
+            &mut std::io::Read::take(out, size.saturating_add(1)),
+            &mut file,
+        )
+    });
+    let larger = matches!(copied, Ok(read) if read > size);
+    if larger || copied.is_err() {
+        let _ = curl.kill();
+    }
+    let status = curl.wait().map_err(|e| format!("curl: {e}"))?;
+    let read = copied.map_err(|e| format!("could not save the download: {e}"))?;
+    if !larger && !status.success() {
+        return Err("curl failed".into());
+    }
+    if read != size {
+        let found = if larger { "larger" } else { "smaller" };
+        return Err(format!(
+            "the package is not the one that was reviewed: it is {found} than {size} bytes"
+        ));
+    }
     Ok(archive)
+}
+
+fn digest(archive: &Path) -> Result<String, String> {
+    sha256(archive).map_err(|e| format!("could not read the download: {e}"))
 }
 
 fn sha256(path: &Path) -> std::io::Result<String> {
@@ -435,8 +491,11 @@ fn install_archive(archive: &Path, dest: &Path) -> Result<(), String> {
         if normalized.is_empty() {
             continue;
         }
-        // Only an official install says a package is the catalog's; an archive can't.
-        if normalized.eq_ignore_ascii_case(OFFICIAL_MARK) {
+        // Only an install says where a package came from; an archive can't.
+        if MARKS
+            .iter()
+            .any(|mark| normalized.eq_ignore_ascii_case(mark))
+        {
             continue;
         }
         if name.ends_with('/') {
@@ -456,8 +515,10 @@ fn install_archive(archive: &Path, dest: &Path) -> Result<(), String> {
     }
     // A Mac's file system takes other spellings for the same name, more than upper case (`ﬃ` is
     // `ffi`). It is asked, rather than every one of them listed here.
-    if fs::symlink_metadata(dest.join(OFFICIAL_MARK)).is_ok() {
-        return Err(format!("the package has a file named `{OFFICIAL_MARK}`"));
+    for mark in MARKS {
+        if fs::symlink_metadata(dest.join(mark)).is_ok() {
+            return Err(format!("the package has a file named `{mark}`"));
+        }
     }
     Ok(())
 }
@@ -475,8 +536,7 @@ fn member_modes(archive: &str) -> Result<std::collections::BTreeMap<String, u32>
             .split_whitespace()
             .next_back()
             .unwrap_or("")
-            .strip_prefix("./")
-            .unwrap_or("")
+            .trim_start_matches("./")
             .trim_end_matches('/');
         let Some(mode) = tar_mode(line) else {
             continue;
@@ -488,11 +548,13 @@ fn member_modes(archive: &str) -> Result<std::collections::BTreeMap<String, u32>
     Ok(modes)
 }
 
-/// The `-rwxrwxrwx` part of a verbose tar line, as the raw bits. Anything outside a regular
-/// file, a directory, or a link (a device node, say) is left out; we never write those.
+/// The `-rwxrwxrwx` part of a verbose tar line, as the raw bits, without the write bits of other
+/// accounts: none of them may replace a program Irori runs. Anything other than a regular file or
+/// a directory is left out, because we never write those. For a link it matters: its line ends
+/// with the name of its target, which would get the link's `rwxrwxrwx`.
 fn tar_mode(line: &str) -> Option<u32> {
     let mode = line.chars().take(10).collect::<String>();
-    if mode.len() != 10 || !mode.starts_with(['-', 'd', 'l']) {
+    if mode.len() != 10 || !mode.starts_with(['-', 'd']) {
         return None;
     }
     let mut bits = 0u32;
@@ -508,7 +570,7 @@ fn tar_mode(line: &str) -> Option<u32> {
         }
         bits |= value << ((2 - group) * 3);
     }
-    Some(bits)
+    Some(bits & 0o755)
 }
 
 /// The path a member must land on under `dest`: its name with a leading root and a trailing
@@ -730,18 +792,6 @@ fn copy_dir(from: &Path, dest: &Path) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
-    let status = Command::new(cmd)
-        .args(args)
-        .status()
-        .map_err(|e| format!("could not run {cmd}: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{cmd} failed"))
-    }
 }
 
 fn run_captured(cmd: &str, args: &[&str]) -> Result<String, String> {
@@ -1267,6 +1317,124 @@ pub(crate) mod tests {
             .permissions()
             .mode();
         assert_eq!(manifest & 0o777, 0o644, "the manifest stays a plain file");
+    }
+
+    /// `tar -czf package.tar.gz irori-extension.toml bin` names its members without the `./` that
+    /// the release pipeline's archives have. The program in one has to be able to start too.
+    #[test]
+    fn an_executable_member_named_without_a_leading_dot_keeps_its_exec_bit() {
+        let tree = tempfile::tempdir().expect("a temp dir");
+        std::fs::create_dir_all(tree.path().join("bin")).expect("the package's folder");
+        let program = tree.path().join("bin/demo");
+        std::fs::write(&program, "elf-bytes").expect("the binary");
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).expect("executable");
+        let archive = tree.path().join("package.tar.gz");
+        let made = Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(tree.path())
+            .arg("bin/demo")
+            .status()
+            .expect("tar is on PATH");
+        assert!(made.success());
+        let dest = tree.path().join("dest");
+        std::fs::create_dir_all(&dest).expect("the destination");
+
+        install_archive(&archive, &dest).expect("a clean archive installs");
+
+        let mode = std::fs::metadata(dest.join("bin/demo"))
+            .expect("the binary is extracted")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+
+    /// Nothing is unpacked from a package that is another one than was reviewed, and a much larger
+    /// one is not even downloaded to its end. The reviewed one is marked, and an archive that
+    /// brings the mark itself is not.
+    #[test]
+    fn only_the_reviewed_package_is_installed_from_the_list() {
+        use std::io::{BufRead as _, Write as _};
+        let tree = tempfile::tempdir().expect("a temp dir");
+        let package = tree.path().join("package");
+        std::fs::create_dir_all(&package).expect("the package's folder");
+        std::fs::write(package.join("irori-extension.toml"), "reviewed").expect("written");
+        std::fs::write(package.join(LISTED_MARK), "").expect("written");
+        let bytes = std::fs::read(tarball(&package, "package.tar.gz")).expect("the package");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        let served = bytes.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut lines = std::io::BufReader::new(&stream).lines();
+                let first = lines.next().and_then(Result::ok).unwrap_or_default();
+                while lines
+                    .next()
+                    .is_some_and(|line| line.is_ok_and(|l| !l.is_empty()))
+                {}
+                // No length is given, and `/endless` doesn't stop until nobody reads it.
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(&served);
+                while first.contains("/endless") && stream.write_all(&[0; 4096]).is_ok() {}
+            }
+        });
+        let archive = tree.path().join("reference");
+        std::fs::write(&archive, &bytes).expect("written");
+        let sum = digest(&archive).expect("its SHA-256");
+        let size = bytes.len() as u64;
+        let dest = |name: &str| tree.path().join(name);
+
+        for (name, path, sum, size, said) in [
+            ("a", "package", "0".repeat(64), size, "SHA-256"),
+            ("b", "package", sum.clone(), size + 1, "smaller"),
+            ("c", "package", sum.clone(), size - 1, "larger"),
+            ("d", "endless", sum.clone(), size, "larger"),
+        ] {
+            let why =
+                install_listed(&format!("{base}/{path}"), &sum, size, &dest(name)).expect_err(said);
+            assert!(why.contains(said), "{why}");
+            assert!(!dest(name).join("irori-extension.toml").exists(), "{said}");
+        }
+
+        install_listed(&format!("{base}/package"), &sum, size, &dest("example")).expect("reviewed");
+        let id = ExtensionId::try_from("example").expect("an id");
+        assert!(is_listed_install(tree.path(), &id));
+
+        install_url(&format!("{base}/package"), &dest("other")).expect("by its address");
+        let other = ExtensionId::try_from("other").expect("an id");
+        assert!(dest("other").join("irori-extension.toml").exists());
+        assert!(!is_listed_install(tree.path(), &other));
+    }
+
+    /// A link's line in the listing ends with its target's name. Its own `rwxrwxrwx` must not
+    /// become the program's, and neither may write access an archive gives to everyone.
+    #[test]
+    fn no_other_account_can_write_to_an_installed_program() {
+        for (mode, link) in [(0o755, true), (0o777, false)] {
+            let tree = tempfile::tempdir().expect("a temp dir");
+            std::fs::create_dir_all(tree.path().join("bin")).expect("the package's folder");
+            let program = tree.path().join("bin/demo");
+            std::fs::write(&program, "elf-bytes").expect("the binary");
+            std::fs::set_permissions(&program, PermissionsExt::from_mode(mode)).expect("mode");
+            symlink("bin/demo", tree.path().join("run")).expect("a link");
+            let archive = tree.path().join("package.tar.gz");
+            let mut tar = Command::new("tar");
+            tar.arg("-czf").arg(&archive).arg("-C").arg(tree.path());
+            tar.arg("bin/demo");
+            if link {
+                tar.arg("run");
+            }
+            assert!(tar.status().expect("tar is on PATH").success());
+            let dest = tree.path().join("dest");
+            std::fs::create_dir_all(&dest).expect("the destination");
+
+            install_archive(&archive, &dest).expect("it installs");
+
+            let installed = std::fs::metadata(dest.join("bin/demo")).expect("extracted");
+            assert_eq!(installed.permissions().mode() & 0o777, 0o755, "{mode:o}");
+        }
     }
 
     /// A package is the catalog's because an official install put it there, not because of the

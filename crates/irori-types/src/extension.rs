@@ -680,7 +680,105 @@ impl Permissions {
         self.host_shell || self.host_fs.iter().any(|p| !p.is_irori_folder())
     }
 
-    fn validate(&self) -> Result<(), InvariantError> {
+    /// Every permission, a line each, for a person to read before they approve it.
+    pub fn in_words(&self) -> Vec<String> {
+        // Every field by name, so a permission added later can't be left out here.
+        let Permissions {
+            api,
+            lan,
+            bluetooth,
+            network,
+            serial,
+            host_fs,
+            host_shell,
+            expose,
+        } = self;
+        fn list<T: ToString>(items: &[T]) -> String {
+            let items: Vec<String> = items.iter().map(ToString::to_string).collect();
+            items.join(", ")
+        }
+        let mut lines = Vec::new();
+        let mut asks = |asked: bool, line: String| {
+            if asked {
+                lines.push(line);
+            }
+        };
+        asks(*host_shell, "running commands on this machine".into());
+        asks(
+            !host_fs.is_empty(),
+            format!("files and folders: {}", list(host_fs)),
+        );
+        // What is in the whole folder. A path inside one says for itself what it is.
+        let whole = |folder: &str| host_fs.iter().any(|path| path.as_str() == folder);
+        asks(
+            whole("$CONFIG"),
+            "Irori's settings and saved passwords, which are in $CONFIG".into(),
+        );
+        asks(
+            whole("$DATA"),
+            "Irori's history and its extensions' data, which are in $DATA".into(),
+        );
+        asks(
+            *expose,
+            "Irori itself, to make it reachable from the internet".into(),
+        );
+        asks(*lan, "devices on the local network".into());
+        asks(*bluetooth, "Bluetooth devices near this machine".into());
+        asks(
+            !network.is_empty(),
+            format!("the internet: {}", list(network)),
+        );
+        asks(
+            !serial.is_empty(),
+            format!("serial or USB devices: {}", list(serial)),
+        );
+        for scope in api {
+            asks(
+                true,
+                match scope {
+                    ApiScope::RegistryRead => "the list of every device, entity and room",
+                    ApiScope::StatesRead => "the current state of every entity",
+                    ApiScope::EventsRead => "every event in the home, as it happens",
+                    ApiScope::ServicesCall => "control of every device in the home",
+                    ApiScope::HistoryRead => "the history of every entity",
+                }
+                .into(),
+            );
+        }
+        lines
+    }
+
+    /// What this asks for that `reviewed` doesn't have, in words.
+    pub fn beyond(&self, reviewed: &Self) -> Vec<String> {
+        // Every field by name, so a permission added later can't be left out here.
+        let Self {
+            api,
+            lan,
+            bluetooth,
+            network,
+            serial,
+            host_fs,
+            host_shell,
+            expose,
+        } = self;
+        fn added<T: PartialEq + Clone>(asked: &[T], reviewed: &[T]) -> Vec<T> {
+            let new = asked.iter().filter(|item| !reviewed.contains(item));
+            new.cloned().collect()
+        }
+        Self {
+            api: added(api, &reviewed.api),
+            lan: *lan && !reviewed.lan,
+            bluetooth: *bluetooth && !reviewed.bluetooth,
+            network: added(network, &reviewed.network),
+            serial: added(serial, &reviewed.serial),
+            host_fs: added(host_fs, &reviewed.host_fs),
+            host_shell: *host_shell && !reviewed.host_shell,
+            expose: *expose && !reviewed.expose,
+        }
+        .in_words()
+    }
+
+    pub fn validate(&self) -> Result<(), InvariantError> {
         no_duplicates("permissions.api", &self.api)?;
         no_duplicates("permissions.network", &self.network)?;
         no_duplicates("permissions.serial", &self.serial)?;

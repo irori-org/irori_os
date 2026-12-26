@@ -1144,10 +1144,18 @@ struct SecretGiven<'a> {
     username: Option<&'a str>,
 }
 
-/// The official extension that Update puts in the place of an installed package that isn't it.
+/// What Update puts in the place of an installed package that has its id without being it: the
+/// official extension, or the reviewed one from the list of extensions from other authors.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Replacement {
     pub name: String,
+    /// From the list, and so from another author too.
+    #[serde(default)]
+    pub listed: bool,
+    #[serde(default)]
+    pub releases: Option<String>,
+    #[serde(default)]
+    pub permissions: Option<irori_types::Permissions>,
     #[serde(default)]
     pub author: Option<String>,
     #[serde(default)]
@@ -1171,6 +1179,19 @@ pub struct CatalogEntry {
     /// Whether this is the catalog's extension, rather than a package installed by its address
     /// or by an Irori from before 1.5.0.
     pub official: bool,
+    /// On the reviewed list of extensions from other authors, and not another package that has
+    /// the id of one.
+    #[serde(default)]
+    pub listed: bool,
+    /// The page that lists the releases of one from the list.
+    #[serde(default)]
+    pub releases: Option<String>,
+    /// Why this Irori can't install it, when it can't.
+    #[serde(default)]
+    pub unavailable: Option<String>,
+    /// Everything one that isn't official asks for.
+    #[serde(default)]
+    pub permissions: Option<irori_types::Permissions>,
     /// Who wrote it, its licence (an SPDX expression) and the https address of its source: its
     /// author's own words. The core checks their form and leaves out what isn't given.
     #[serde(default)]

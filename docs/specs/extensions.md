@@ -66,7 +66,7 @@ Updating Irori doesn't update installed extensions. An update to an older versio
 unless the installed one cannot start. `"version"` in the request is the version the person was
 shown: when another one is on offer by then, or a newer one is found that has full access, makes
 Irori reachable from the internet (`expose`) or connects to more internet hosts, the answer is 409 and nothing is installed. A third-party tarball URL uses the same machinery
-(`POST /api/extensions/install`); how those URLs are discovered is later.
+(`POST /api/extensions/install`); §3.1 is how a person finds one.
 
 **By address, a person sees the package before it is installed.** `POST /api/extensions/inspect`
 with `{"url": …}` downloads the package and answers with what its manifest says: `id`,
@@ -155,6 +155,61 @@ warning: it may be the only copy. Uninstalling an extension also deletes any old
 an update kept, so a restart can't put it back.
 
 How packages are signed is still Phase 3 (ROADMAP §8.1).
+
+### 3.1 The list of extensions from other authors
+
+`extensions/community.toml` in this repository is a list of extensions that are not official. An
+entry is added by a pull request and reviewed (CONTRIBUTING.md says what is checked). The Extensions
+page shows the list in a section of its own, "From other authors", and each card names the author.
+The list is built into the binary, so an entry reaches a home with the next release of Irori.
+
+**The list is empty until Irori enforces the network, file and device access that an extension
+declares** (part of ROADMAP C26), and a test keeps it so. While it is empty, and no extension from
+another author is installed, the section is not shown.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `id`, `name`, `version`, `irori` | as in §5 | yes | The same as in its manifest. The id can't be an official extension's or another entry's |
+| `author`, `license`, `source` | as in §5 | yes | |
+| `releases` | as `source` | yes | The page that lists its releases |
+| `category` | text | yes | `protocol`, `automation`, … |
+| `description` | as in §5 | yes | |
+| `permissions` | table | yes | The whole `[permissions]` of its manifest (§7); an empty table for one that asks for nothing |
+| `package` | `https://` address | yes | The package. `{version}` and `{target}` (a Rust target, such as `aarch64-unknown-linux-musl`) are filled in |
+| `packages.<target>` | `sha256`, `size` | yes | One table for each target there is a package for. `size` is in bytes |
+
+An entry is for one version, so a new version is a new pull request. What is installed is what was
+reviewed. A package whose SHA-256 or size differs is refused before it is unpacked, and a larger one
+is not downloaded to its end. One whose manifest has another id or version, or asks for any
+permission that the entry does not name, is refused even if full access was approved. An entry whose
+`irori` requirement does not match, or that has no package for this machine, is shown with the
+reason and cannot be installed. A field that this Irori does not know is ignored, except inside
+`permissions`, where it makes the entry unusable: Irori could not tell a person about it. An entry
+that can't be read is left out without hiding the others.
+
+An install from the list leaves a mark in the package (`.irori-listed`), as an official install
+does, and an archive cannot bring that mark. An installed package without it that has a listed id is
+not the listed extension, whatever author and version its manifest names. The catalog then shows
+the package's own name, author and access and gives the listed one as `replacement`, as for an
+official id (§3), and the page marks it "not the reviewed one". Update puts the listed one in its
+place and carries nothing over from the old package's folder. An update of a marked one keeps what
+the extension downloaded for itself, and is refused when the list has an earlier version than the
+installed one, unless the installed one cannot start.
+
+Being on the list gives an extension nothing else. It is not marked official, so its page is not
+trusted with regular users (§7); it is not among the updates on Irori's own device; and restoring a
+backup does not install it again. Update is offered on the page, when the list has a later version.
+Installing or updating one always asks first, on the page and on the command line. Both show its
+author, licence, source and everything it asks for, and say that the review is of the entry and not
+of the code, and that its access is not fully enforced. A script passes `--yes`, or
+`--approve-full-access` for one that has full access or makes Irori reachable from the internet.
+
+An extension installed from an address, or whose entry has been removed from the list, stays on the
+page in the same section for as long as it is installed, so it can be set up and uninstalled there.
+
+To try an entry before proposing it, start Irori with `IRORI_COMMUNITY_LIST=<file>`: it reads that
+file instead of the list it was built with, and logs a warning at start for each entry that can't
+be used.
 
 ## 4. Example
 
@@ -450,10 +505,10 @@ Warnings for ignored contribution kinds come from layer 2 (`ExtensionManifest::w
 |---|---|
 | Protocol lifecycle, services, and messages | [protocols.md](protocols.md) |
 | Turning extensions off, and where their settings live | [config.md](config.md) §3.4–3.5. Approved permissions: planned for `extensions/<id>.toml` |
-| Signing, and a registry of extensions by other authors | Phase 3 (ROADMAP §8.1) |
+| Signing | Phase 3 (ROADMAP C26) |
 | Dashboard and card fields | The phases that build them (§6) |
 | Automation and app fields, engine wire operations | [automations.md](automations.md) |
-| Namespaced ids (`author.switchbot`) | ROADMAP open question 12, before the registry opens |
+| Namespaced ids (`author.switchbot`) | ROADMAP open question 12, before the list (§3.1) opens. Until then the review of an entry keeps ids apart |
 | A homepage beside `source` | Later, when an extension needs one |
 
 ## 11. Changes from the roadmap draft

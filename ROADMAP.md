@@ -44,6 +44,7 @@ Vision: [INSPIRATION.md](INSPIRATION.md).
 | C34 | Irori as a device | The machine Irori runs on is a device in its own home, with CPU, memory and disk meters | ✅ | C5 |
 | C35 | Dev container & device lab | `dev/pi`: a Raspberry Pi-like container to try a PR; `dev/lab`: emulated ESPHome, Zigbee and Matter devices | ✅ | C8 |
 | C36 | Web page on a phone | Every page laid out for a phone's browser, and a manifest and icons to add Irori to a home screen. Still to do: a certificate a phone trusts, which Android needs to open it full screen ([milestone](https://github.com/nicosandller/irori_os/milestone/10)) | 🟠 | C11, C12 |
+| C37 | List of extensions from other authors | A reviewed file in this repository (`extensions/community.toml`), shown on the Extensions page apart from the official extensions. An entry names one version, its author, licence, source and access, and the checksum of each package; a package that differs is refused. The list is in place and empty: it opens when access is enforced (part of C26) (`docs/specs/extensions.md` §3.1) | 🟠 | C26 |
 
 ## Extensions
 

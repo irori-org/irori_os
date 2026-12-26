@@ -125,7 +125,8 @@ pub struct Origin {
     pub source: Option<String>,
 }
 
-/// The official extension that takes the place of an installed package that isn't it.
+/// What takes the place of an installed package that has its id without being it: the official
+/// extension, or the reviewed one from the list of extensions from other authors.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Replacement {
     pub name: String,
@@ -133,8 +134,13 @@ pub struct Replacement {
     pub origin: Origin,
     #[serde(default)]
     pub full_access: bool,
+    /// From the list, and so from another author too.
+    #[serde(default)]
+    pub listed: bool,
     #[serde(default)]
     pub expose: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<irori_types::Permissions>,
 }
 
 /// What the package at an address says about itself (`POST /api/extensions/inspect`).
@@ -166,16 +172,25 @@ pub struct CatalogEntry {
     pub description: String,
     pub version: String,
     pub official: bool,
+    /// On the reviewed list of extensions from other authors.
+    #[serde(default)]
+    pub listed: bool,
     /// Who wrote it, under what licence, and where its source is: its author's own words.
     #[serde(flatten)]
     pub origin: Origin,
+    /// Why this Irori can't install it, when it can't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
     #[serde(default)]
     pub full_access: bool,
-    /// Whether it makes Irori reachable from the internet.
+    /// It makes Irori reachable from the internet, which has to be approved too.
     #[serde(default)]
     pub expose: bool,
-    /// What Update would install, for a package that has an official extension's id without
-    /// being it.
+    /// Everything it asks for, when it isn't official.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<irori_types::Permissions>,
+    /// What Update would install, for a package that has the id of an official or a listed
+    /// extension without being it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement: Option<Replacement>,
     pub installed: bool,

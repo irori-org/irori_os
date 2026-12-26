@@ -1,0 +1,26 @@
+# Extensions from other authors, as the Extensions page lists them. An entry is added or changed
+# by a pull request that a maintainer reviews: CONTRIBUTING.md says what is checked, and
+# docs/specs/extensions.md §3.1 describes each field.
+#
+# The list does not accept entries yet (CONTRIBUTING.md).
+#
+# [[extension]]
+# id = "example"
+# name = "Example"
+# author = "Example Author"
+# license = "Apache-2.0"
+# source = "https://github.com/example/irori-example"
+# releases = "https://github.com/example/irori-example/releases"
+# category = "protocol"
+# description = "Example devices on the local network."
+# version = "0.1.0"
+# irori = ">=1.10.0"
+# package = "https://github.com/example/irori-example/releases/download/v{version}/example-{target}.tar.gz"
+#
+# # The whole [permissions] table of its manifest.
+# [extension.permissions]
+# lan = true
+#
+# [extension.packages.aarch64-unknown-linux-musl]
+# sha256 = "<the package's SHA-256, 64 lowercase hexadecimal digits>"
+# size = <its size in bytes>

@@ -306,7 +306,7 @@ pub fn router(state: AppState) -> Router {
             post(trigger_extension_action).delete(stop_extension_action),
         )
         .route("/api/catalog", get(catalog))
-        .route("/api/extensions/{id}/install", post(install_official))
+        .route("/api/extensions/{id}/install", post(install_by_id))
         .route("/api/extensions/install", post(by_address::install))
         .route("/api/extensions/inspect", post(by_address::inspect))
         .route("/api/extensions/{id}", axum::routing::delete(uninstall))
@@ -2820,22 +2820,36 @@ struct Listed {
     description: String,
     version: String,
     official: bool,
+    /// On the reviewed list of extensions from other authors, and not another package that has
+    /// the id of one.
+    listed: bool,
     full_access: bool,
     expose: bool,
+    permissions: Option<irori_types::Permissions>,
     network: Vec<String>,
     origin: crate::packages::Origin,
+    releases: Option<irori_types::SourceUrl>,
+    unavailable: Option<String>,
     replacement: Option<Replacement>,
 }
 
-/// The official extension an Update puts in the place of an installed package that isn't it.
+/// What an Update puts in the place of an installed package that has its id without being it: the
+/// official extension, or the reviewed one from the list.
 #[derive(Debug, Serialize)]
 struct Replacement {
     name: String,
     #[serde(flatten)]
     origin: crate::packages::Origin,
     full_access: bool,
+    /// From the list, and so from another author too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    listed: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     expose: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<irori_types::Permissions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    releases: Option<irori_types::SourceUrl>,
 }
 
 impl Listed {
@@ -2847,11 +2861,59 @@ impl Listed {
             description: item.description,
             version: item.version.to_string(),
             official: true,
+            listed: false,
             full_access: item.full_access,
             expose: item.expose,
+            permissions: None,
             network: item.network,
             origin,
+            releases: None,
+            unavailable: None,
             replacement: None,
+        }
+    }
+
+    /// One on the list of extensions from other authors, in the words of its entry.
+    fn from_another_author(item: crate::community::Listed) -> Self {
+        Self {
+            unavailable: item.unavailable(),
+            id: item.id,
+            name: item.name.to_string(),
+            category: item.category,
+            description: item.description.to_string(),
+            version: item.version.to_string(),
+            official: false,
+            listed: true,
+            full_access: item.permissions.full_access(),
+            expose: item.permissions.expose,
+            network: hosts(&item.permissions),
+            permissions: Some(item.permissions),
+            origin: crate::packages::Origin {
+                author: Some(item.author),
+                license: Some(item.license),
+                source: Some(item.source),
+            },
+            releases: Some(item.releases),
+            replacement: None,
+        }
+    }
+
+    /// The installed package `self`, which has the id of `offered` without being it. Update
+    /// installs `offered`.
+    fn replaced_by(self, offered: Self) -> Self {
+        Self {
+            version: offered.version,
+            unavailable: offered.unavailable,
+            replacement: Some(Replacement {
+                name: offered.name,
+                origin: offered.origin,
+                full_access: offered.full_access,
+                listed: offered.listed,
+                expose: offered.expose,
+                permissions: offered.permissions,
+                releases: offered.releases,
+            }),
+            ..self
         }
     }
 
@@ -2870,10 +2932,14 @@ impl Listed {
                 description: String::new(),
                 version: String::new(),
                 official: false,
+                listed: false,
                 full_access: false,
                 expose: false,
+                permissions: None,
                 network: Vec::new(),
                 origin: crate::packages::Origin::default(),
+                releases: None,
+                unavailable: None,
                 replacement: None,
             };
         };
@@ -2895,41 +2961,48 @@ impl Listed {
                 .map_or_else(String::new, ToString::to_string),
             version: info.version.to_string(),
             official: false,
+            listed: false,
             full_access: manifest.permissions.full_access(),
             expose: manifest.permissions.expose,
-            network: manifest
-                .permissions
-                .network
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
+            network: hosts(&manifest.permissions),
             origin: info.into(),
+            permissions: Some(manifest.permissions),
+            releases: None,
+            unavailable: None,
             replacement: None,
         }
     }
 
     /// Whether to offer Update: to a version to have in place of the installed one, or, for a
-    /// package with an official id that isn't the official one, to the official one. That is
-    /// offered whatever version the installed one calls itself.
+    /// package that has the id of an official or a listed extension without being it, to that
+    /// one. That is offered whatever version the installed one calls itself.
     fn update_available(&self, installed: Option<&irori_core::ExtensionOverview>) -> bool {
-        self.replacement.is_some()
-            || (self.official
-                && installed.is_some_and(|installed| {
-                    irori_types::Version::try_from(self.version.as_str()).is_ok_and(|version| {
-                        crate::extension_updates::update_available(installed, &version)
-                    })
-                }))
+        self.unavailable.is_none()
+            && (self.replacement.is_some()
+                || ((self.official || self.listed)
+                    && installed.is_some_and(|installed| {
+                        irori_types::Version::try_from(self.version.as_str()).is_ok_and(|version| {
+                            crate::extension_updates::update_available(installed, &version)
+                        })
+                    })))
     }
 }
 
-/// Every official extension, then the installed packages that are none of them. A package that
-/// calls itself by an official id without being the catalog's stands in that one's place, and
-/// speaks for itself: the catalog's name, author and access are not its own.
+fn hosts(permissions: &irori_types::Permissions) -> Vec<String> {
+    let hosts = permissions.network.iter();
+    hosts.map(ToString::to_string).collect()
+}
+
+/// Every official extension, then those on the list of extensions from other authors
+/// (`community`), then the installed packages that are none of them. A package that has the id of
+/// one without being it stands in that one's place, and speaks for itself: the catalog's name,
+/// author and access are not its own.
 ///
 /// `offered` is the version of each that Install and Update fetch now.
 fn listed<'a>(
     offered: Vec<crate::packages::Official>,
     packages: &std::path::Path,
+    community: Vec<crate::community::Listed>,
     installed: impl IntoIterator<Item = &'a ExtensionId>,
 ) -> Vec<Listed> {
     let mut unofficial: std::collections::BTreeMap<ExtensionId, Listed> = installed
@@ -2942,26 +3015,24 @@ fn listed<'a>(
     let origin = crate::packages::official_origin();
     let mut all: Vec<Listed> = offered
         .into_iter()
-        .map(|item| match unofficial.remove(&item.id) {
-            Some(installed) => Listed {
-                version: item.version.to_string(),
-                replacement: Some(Replacement {
-                    name: item.name.to_string(),
-                    origin: origin.clone(),
-                    full_access: item.full_access,
-                    expose: item.expose,
-                }),
-                ..installed
-            },
-            None => Listed::official(item, origin.clone()),
+        .map(|item| Listed::official(item, origin.clone()))
+        .chain(community.into_iter().map(Listed::from_another_author))
+        .map(|offered| match unofficial.remove(&offered.id) {
+            // Put there by an install from the list: it is the one that was reviewed.
+            Some(_)
+                if offered.listed && crate::packages::is_listed_install(packages, &offered.id) =>
+            {
+                offered
+            }
+            Some(installed) => installed.replaced_by(offered),
+            None => offered,
         })
         .collect();
     all.extend(unofficial.into_values());
     all
 }
 
-/// Official catalog plus whether each one is installed in this instance, and what was installed
-/// by its address.
+/// Every extension the Extensions page shows, and whether each is installed in this instance.
 async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
     let running = state.0.core.extensions();
     let work = state.0.host.work();
@@ -2980,6 +3051,7 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
         listed(
             crate::packages::offered(),
             state.0.host.packages_dir(),
+            crate::community::listed(),
             // A folder can still be there from when a part of Irori was a package (helpers).
             running.keys().filter(|id| !state.0.host.is_builtin(id)),
         )
@@ -3028,8 +3100,12 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
                 version: item.version,
                 official: item.official,
                 origin: item.origin,
+                listed: item.listed,
+                releases: item.releases,
+                unavailable: item.unavailable,
                 full_access: item.full_access,
                 expose: item.expose,
+                permissions: item.permissions,
                 network: item.network,
                 replacement: item.replacement,
                 installed: overview.is_some(),
@@ -3089,8 +3165,23 @@ struct CatalogEntry {
     /// Whether this is the catalog's extension. An installed package that isn't, by its address
     /// or from before 1.5.0, says `false`, whatever its id.
     official: bool,
+    /// On the reviewed list of extensions from other authors (`extensions/community.toml`), and
+    /// not another package that has the id of one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    listed: bool,
     #[serde(flatten)]
     origin: crate::packages::Origin,
+    /// The page that lists the releases of one from the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    releases: Option<irori_types::SourceUrl>,
+    /// Why this Irori can't install it, when it can't: its version, or no package for this
+    /// machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unavailable: Option<String>,
+    /// Everything one that isn't official may access. Not given for an official one, or when
+    /// the manifest can't be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<irori_types::Permissions>,
     /// `host_shell`, or a `host_fs` path outside Irori's own folders. The page says "full
     /// access to this machine" and install is refused until that is approved.
     full_access: bool,
@@ -3146,15 +3237,19 @@ struct InstallApproval {
     version: Option<irori_types::Version>,
 }
 
-async fn install_official(
+async fn install_by_id(
     State(state): State<AppState>,
     Path(id): Path<ExtensionId>,
     approval: Option<Json<InstallApproval>>,
 ) -> Response {
-    if crate::packages::official_by_id(&id).is_none() {
+    let listed = crate::community::listed_by_id(&id);
+    if listed.is_none() && crate::packages::official_by_id(&id).is_none() {
         return refused(
             StatusCode::NOT_FOUND,
-            format!("`{id}` is not an official extension"),
+            format!(
+                "`{id}` is not an official extension or on the list of extensions from other \
+                 authors"
+            ),
         );
     }
     let asked = approval.map(|Json(asked)| asked).unwrap_or_default();
@@ -3164,13 +3259,79 @@ async fn install_official(
         Placing::Install
     };
     let host = state.0.host.clone();
-    match place_official(host, id, what, asked.approve_full_access, asked.version).await {
+    let (approved, shown) = (asked.approve_full_access, asked.version);
+    let placed = match listed {
+        Some(item) => place_listed(host, item, what, approved, shown).await,
+        None => place_official(host, id, what, approved, shown).await,
+    };
+    match placed {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(why) => why.into_response(),
     }
 }
 
-/// Why an official extension wasn't installed or updated.
+/// An extension that can be installed by its id, at the version to install.
+#[derive(Debug, Clone)]
+enum Offer {
+    Official(crate::packages::Official),
+    /// From another author, on the reviewed list.
+    Listed(crate::community::Listed),
+}
+
+impl Offer {
+    fn id(&self) -> &ExtensionId {
+        match self {
+            Self::Official(item) => &item.id,
+            Self::Listed(item) => &item.id,
+        }
+    }
+
+    fn version(&self) -> &irori_types::Version {
+        match self {
+            Self::Official(item) => &item.version,
+            Self::Listed(item) => &item.version,
+        }
+    }
+
+    /// Whether it has full access to this machine, and whether it makes Irori reachable from
+    /// the internet, as it is listed.
+    fn asks(&self) -> (bool, bool) {
+        match self {
+            Self::Official(item) => (item.full_access, item.expose),
+            Self::Listed(item) => (item.permissions.full_access(), item.permissions.expose),
+        }
+    }
+
+    fn fetch(&self, stage: &std::path::Path, update: bool) -> Result<(), String> {
+        match self {
+            Self::Official(item) => crate::packages::install_official(item, stage, update),
+            Self::Listed(item) => crate::community::install(item, stage),
+        }
+    }
+
+    /// Whether the package installed now is this extension. Its id alone doesn't say so.
+    fn is_installed(&self, packages: &std::path::Path) -> bool {
+        match self {
+            Self::Official(item) => crate::packages::is_official_install(packages, &item.id),
+            Self::Listed(item) => crate::packages::is_listed_install(packages, &item.id),
+        }
+    }
+
+    /// Refuses a listed extension's package that isn't what was reviewed, approved or not.
+    fn reviewed(&self, stage: &std::path::Path) -> Result<(), (StatusCode, String)> {
+        match self {
+            Self::Official(_) => Ok(()),
+            Self::Listed(item) => crate::packages::read_manifest(stage)
+                .map_err(|why| (StatusCode::BAD_REQUEST, why))
+                .and_then(|manifest| {
+                    item.matches(&manifest)
+                        .map_err(|why| (StatusCode::CONFLICT, why))
+                }),
+        }
+    }
+}
+
+/// Why an extension wasn't installed or updated.
 #[derive(Debug)]
 pub(crate) enum NotPlaced {
     /// Something else is being done to its package already, and is seen to by whoever asked
@@ -3214,7 +3375,7 @@ fn refused_underway(underway: &irori_core::Underway) -> Response {
         .into_response()
 }
 
-/// What [`place_official`] is asked to do.
+/// What [`place_official`] and [`place_listed`] are asked to do.
 #[derive(Debug)]
 pub(crate) enum Placing {
     Install,
@@ -3274,18 +3435,8 @@ pub(crate) async fn place_official(
     approved: bool,
     shown: Option<irori_types::Version>,
 ) -> Result<(), NotPlaced> {
-    let update = matches!(what, Placing::Update(_));
-    let work = if update {
-        irori_core::PackageWork::Updating
-    } else {
-        irori_core::PackageWork::Installing
-    };
-    let claim = host.claim(&id, work).map_err(NotPlaced::Underway)?;
-    // Said before fetching anything, not after a download or a build of minutes.
-    if !update && host.packages_dir().join(id.as_str()).exists() {
-        return Err(NotPlaced::Installed(format!("`{id}` is already installed")));
-    }
-    tokio::spawn(async move {
+    let claim = claim(&host, &id, &what)?;
+    to_the_end(async move {
         let _claim = claim;
         let refuse = |why| NotPlaced::Failed(StatusCode::CONFLICT, why);
         let offered = || {
@@ -3298,63 +3449,128 @@ pub(crate) async fn place_official(
         crate::extension_index::refresh_for_install().await;
         let item = offered()?;
         still_as_shown(&before, &item, shown.as_ref()).map_err(refuse)?;
-        // There are no accounts yet (the server's own note at the top of this file), so this
-        // cannot check that the approver is the owner. It can refuse a request that never
-        // acknowledged the warning. The page collects that acknowledgement; this is what stops
-        // anything else.
-        let approved = Approved {
-            full_access: approved && item.full_access,
-            expose: approved && item.expose,
-        };
-        approved
-            .covers(&id, item.full_access, item.expose)
-            .map_err(refuse)?;
-        if let Placing::Update(Some(installed)) = &what {
-            crate::extension_updates::not_older(host.packages_dir(), &id, installed, &item.version)
-                .map_err(refuse)?;
-        }
-        // Staged out of any live package's way; `install_package` or `update_package` decides
-        // where it lands. A stage left by a stop halfway is cleared at the next start.
-        let stage = host
-            .new_stage()
-            .map_err(|why| NotPlaced::Failed(StatusCode::INTERNAL_SERVER_ERROR, why))?;
-        let placed = async {
-            tokio::task::spawn_blocking({
-                let stage = stage.clone();
-                move || crate::packages::install_official(&item, &stage, update)
-            })
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()))
-            .map_err(|why| (StatusCode::BAD_GATEWAY, why))?;
-            // The catalog said what this extension is supposed to be. The files just staged
-            // are what would actually run, and a release asset or a package beside the binary
-            // can disagree with the catalog. The manifest's own id and its permissions decide.
-            unapproved_full_access(&stage, Some(&id), approved)?;
-            // An update replaces what's installed and starts it again; a plain install still
-            // refuses one that's already there.
-            if update {
-                // Only an official package's leftovers are kept for the official one to run.
-                let carry = crate::packages::is_official_install(host.packages_dir(), &id);
-                host.update_package(stage.clone(), carry).await
-            } else {
-                host.install_package(stage.clone())
-            }
-            .map(|_| ())
-            .map_err(|why| (StatusCode::CONFLICT, why))
-        }
-        .await;
-        if placed.is_err() {
-            let _ = std::fs::remove_dir_all(&stage);
-        }
-        placed.map_err(|(status, why)| NotPlaced::Failed(status, why))
+        fetch_and_put(&host, Offer::Official(item), &what, approved).await
     })
     .await
-    .unwrap_or_else(|e| {
+}
+
+/// The same for an extension from another author on the reviewed list. There is only the version
+/// that was reviewed, so nothing newer is looked for.
+async fn place_listed(
+    host: irori_core::ExtensionHost,
+    item: crate::community::Listed,
+    what: Placing,
+    approved: bool,
+    shown: Option<irori_types::Version>,
+) -> Result<(), NotPlaced> {
+    let refuse = |why| NotPlaced::Failed(StatusCode::CONFLICT, why);
+    if let Some(why) = item.unavailable() {
+        return Err(refuse(why));
+    }
+    if shown.is_some_and(|shown| shown != item.version) {
+        return Err(refuse(format!(
+            "`{}` {} is available now. Check it on the Extensions page and try again.",
+            item.id, item.version
+        )));
+    }
+    let claim = claim(&host, &item.id, &what)?;
+    to_the_end(async move {
+        let _claim = claim;
+        fetch_and_put(&host, Offer::Listed(item), &what, approved).await
+    })
+    .await
+}
+
+/// Claims `id` for the work `what` is, unless a plain install finds it installed. Said before
+/// fetching anything, not after a download or a build of minutes.
+fn claim(
+    host: &irori_core::ExtensionHost,
+    id: &ExtensionId,
+    what: &Placing,
+) -> Result<irori_core::PackageClaim, NotPlaced> {
+    let work = match what {
+        Placing::Update(_) => irori_core::PackageWork::Updating,
+        Placing::Install => irori_core::PackageWork::Installing,
+    };
+    let claim = host.claim(id, work).map_err(NotPlaced::Underway)?;
+    if matches!(what, Placing::Install) && host.packages_dir().join(id.as_str()).exists() {
+        return Err(NotPlaced::Installed(format!("`{id}` is already installed")));
+    }
+    Ok(claim)
+}
+
+/// Runs in a task of its own, so that a request that is gone doesn't stop it halfway.
+async fn to_the_end(
+    work: impl Future<Output = Result<(), NotPlaced>> + Send + 'static,
+) -> Result<(), NotPlaced> {
+    tokio::spawn(work).await.unwrap_or_else(|e| {
         Err(NotPlaced::Failed(
             StatusCode::INTERNAL_SERVER_ERROR,
             e.to_string(),
         ))
     })
+}
+
+/// Fetches `offer` and puts it in place, once it is approved and no step back.
+async fn fetch_and_put(
+    host: &irori_core::ExtensionHost,
+    offer: Offer,
+    what: &Placing,
+    approved: bool,
+) -> Result<(), NotPlaced> {
+    let refuse = |why| NotPlaced::Failed(StatusCode::CONFLICT, why);
+    let update = matches!(what, Placing::Update(_));
+    let id = offer.id().clone();
+    // There are no accounts yet (the server's own note at the top of this file), so this
+    // cannot check that the approver is the owner. It can refuse a request that never
+    // acknowledged the warning. The page collects that acknowledgement; this is what stops
+    // anything else.
+    let (full_access, expose) = offer.asks();
+    let approved = Approved {
+        full_access: approved && full_access,
+        expose: approved && expose,
+    };
+    approved.covers(&id, full_access, expose).map_err(refuse)?;
+    // What this extension left is kept for it. What another package left behind under its id is
+    // not for this one to run.
+    let carry = offer.is_installed(host.packages_dir());
+    if let Placing::Update(Some(installed)) = what {
+        crate::extension_updates::not_older(host.packages_dir(), &id, installed, offer.version())
+            .map_err(refuse)?;
+    }
+    // Staged out of any live package's way; `install_package` or `update_package` decides
+    // where it lands. A stage left by a stop halfway is cleared at the next start.
+    let stage = host
+        .new_stage()
+        .map_err(|why| NotPlaced::Failed(StatusCode::INTERNAL_SERVER_ERROR, why))?;
+    let placed = async {
+        tokio::task::spawn_blocking({
+            let (offer, stage) = (offer.clone(), stage.clone());
+            move || offer.fetch(&stage, update)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+        .map_err(|why| (StatusCode::BAD_GATEWAY, why))?;
+        // The catalog said what this extension is supposed to be. The files just staged
+        // are what would actually run, and a release asset or a package beside the binary
+        // can disagree with the catalog. The manifest's own id and its permissions decide.
+        offer.reviewed(&stage)?;
+        unapproved_full_access(&stage, Some(&id), approved)?;
+        // An update replaces what's installed and starts it again; a plain install still
+        // refuses one that's already there.
+        if update {
+            host.update_package(stage.clone(), carry).await
+        } else {
+            host.install_package(stage.clone())
+        }
+        .map(|_| ())
+        .map_err(|why| (StatusCode::CONFLICT, why))
+    }
+    .await;
+    if placed.is_err() {
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+    placed.map_err(|(status, why)| NotPlaced::Failed(status, why))
 }
 
 /// What a person has said yes to. For an official extension that is what the page showed of it,
@@ -6009,7 +6225,7 @@ mod tests {
             item.expose = true;
         }
         let mqtt = || {
-            let mut found: Vec<Listed> = listed(offered.clone(), home.path(), [&id])
+            let mut found: Vec<Listed> = listed(offered.clone(), home.path(), Vec::new(), [&id])
                 .into_iter()
                 .filter(|item| item.id == id)
                 .collect();
@@ -6042,6 +6258,156 @@ mod tests {
         assert_eq!(real.version, "99.1.0");
         assert!(!real.update_available(None));
         assert_eq!(author(&real.origin).as_deref(), Some("Irori contributors"));
+        Ok(())
+    }
+
+    /// What the core knows of an installed extension, to change in a test.
+    async fn demo_overview() -> anyhow::Result<irori_core::ExtensionOverview> {
+        let (core, host) = demo().await?;
+        let overview = core.extensions().remove(&ExtensionId::try_from("demo")?);
+        host.shutdown().await;
+        overview.ok_or_else(|| anyhow::anyhow!("demo is there"))
+    }
+
+    const EXAMPLE_PACKAGE: &str = r#"
+        [extension]
+        id = "example"
+        name = "Lamp"
+        version = "0.2.0"
+        irori = ">=0.1.0"
+        author = "Example Author"
+
+        [permissions]
+        network = ["api.example.com"]
+
+        [[contributes.protocol]]
+        iot_class = "local_push"
+        entity_kinds = ["switch"]
+        run = { command = "bin/example" }
+    "#;
+
+    /// One from another author says whose it is, everything it may access and whether it can be
+    /// installed. An installed package is the listed extension only when an install from the list
+    /// put it there: another one can give itself the same id, author and version.
+    #[tokio::test]
+    async fn a_listed_extension_is_known_by_its_install_and_not_by_its_words() -> anyhow::Result<()>
+    {
+        let home = tempfile::tempdir()?;
+        let id = ExtensionId::try_from("example")?;
+        let example = |changes: &[(&str, &str)], installed: &[ExtensionId]| {
+            let item = crate::community::tests::one(changes);
+            let official = crate::packages::official();
+            let mut all = listed(official, home.path(), vec![item], installed);
+            let official = crate::packages::official().len();
+            assert!(all[..official].iter().all(|item| item.official));
+            assert_eq!(all.len(), official + 1, "listed once");
+            all.remove(official)
+        };
+        let item = example(
+            &[("network =", "host_shell = true\nexpose = true\nnetwork =")],
+            &[],
+        );
+        assert!(item.listed && !item.official && item.unavailable.is_none());
+        assert!(item.full_access && item.expose);
+        assert!(item.permissions.is_some_and(|asks| asks.host_shell));
+        let author = item.origin.author.as_ref().map(ToString::to_string);
+        assert_eq!(author.as_deref(), Some("Example Author"));
+
+        let dir = home.path().join("example");
+        std::fs::create_dir(&dir)?;
+        std::fs::write(dir.join("irori-extension.toml"), EXAMPLE_PACKAGE)?;
+        let installed = [id];
+        let fake = example(&[], &installed);
+        assert!(!fake.listed);
+        assert_eq!(fake.name, "Lamp", "its own name");
+        assert!(fake.replacement.as_ref().is_some_and(|new| new.listed));
+        assert!(fake.update_available(None));
+        let later_irori = ("irori = \">=0.1.0\"", "irori = \">=99.0.0\"");
+        let cannot = example(&[later_irori], &installed);
+        assert!(!cannot.update_available(None));
+
+        std::fs::write(dir.join(".irori-listed"), "")?;
+        let real = example(&[], &installed);
+        assert!(real.listed && real.replacement.is_none());
+        let mut running = demo_overview().await?;
+        running.status = irori_core::ExtensionStatus::Running;
+        for (installed, newer) in [("0.1.0", true), ("0.2.0", false), ("0.3.0", false)] {
+            let info = running.info.as_mut().expect("its manifest");
+            info.version = irori_types::Version::try_from(installed)?;
+            assert_eq!(real.update_available(Some(&running)), newer, "{installed}");
+        }
+        let cannot = example(&[later_irori], &installed);
+        assert!(!cannot.update_available(Some(&running)));
+        Ok(())
+    }
+
+    /// From the list to the disk and through its updates. The reviewed package takes the place of
+    /// one that only has its id, and none of what that one left stays for it to run. What it
+    /// left itself stays, and an earlier version than the installed one is refused: `--update` on
+    /// the command line sends its request without comparing versions.
+    #[tokio::test]
+    async fn a_listed_extension_is_installed_and_updated_as_it_was_reviewed() -> anyhow::Result<()>
+    {
+        let files = tempfile::tempdir()?;
+        let package = files.path().join("lamp.tar.gz");
+        let manifest = LAMP_PACKAGE
+            .replace("id = \"lamp\"", "id = \"example\"")
+            .replace("host_fs = [\"$CONFIG\"]", "");
+        pack(&manifest, &package)?;
+        let item = crate::community::tests::one(&[]).at(&serve(package.clone()).await?, &package);
+
+        let server = Server::new(core())?;
+        let home = tempfile::tempdir()?;
+        let dir = home.path().join("example");
+        std::fs::create_dir_all(dir.join("runtime"))?;
+        std::fs::write(dir.join("irori-extension.toml"), &manifest)?;
+        std::fs::write(dir.join("runtime/node"), "left by another package")?;
+        let host = irori_core::ExtensionHost::start_with_packages(
+            &server.core,
+            Vec::new(),
+            irori_core::Timing::default(),
+            home.path().to_owned(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let id = ExtensionId::try_from("example")?;
+        let version = |text: &str| irori_types::Version::try_from(text).expect("a version");
+        // As the running core knows it, but at another version.
+        let overview = demo_overview().await?;
+        let installed = |text: &str| {
+            let mut overview = overview.clone();
+            overview.status = irori_core::ExtensionStatus::Running;
+            overview.info.as_mut().expect("its manifest").version = version(text);
+            Placing::Update(Some(Box::new(overview)))
+        };
+
+        let place = |what, shown| place_listed(host.clone(), item.clone(), what, false, shown);
+        let refused = |placed: Result<(), NotPlaced>| match placed {
+            Err(NotPlaced::Failed(StatusCode::CONFLICT, why)) => why,
+            other => panic!("{other:?}"),
+        };
+        let why = refused(place(installed("0.2.0"), Some(version("0.1.0"))).await);
+        assert!(why.contains("0.2.0 is available now"), "{why}");
+        assert!(dir.join("runtime/node").exists());
+
+        // Whatever version the other package calls itself.
+        assert!(
+            place(installed("9.0.0"), Some(version("0.2.0")))
+                .await
+                .is_ok()
+        );
+        assert!(crate::packages::is_listed_install(home.path(), &id));
+        assert!(!dir.join("runtime/node").exists());
+
+        std::fs::write(dir.join("runtime"), "its own")?;
+        let why = refused(place(installed("0.3.0"), None).await);
+        assert!(why.contains("0.3.0 is installed"), "{why}");
+        assert!(place(installed("0.1.0"), None).await.is_ok());
+        assert!(dir.join("runtime").exists());
+        assert!(matches!(
+            place(Placing::Install, None).await,
+            Err(NotPlaced::Installed(_))
+        ));
+        host.shutdown().await;
         Ok(())
     }
 
@@ -6131,6 +6497,80 @@ mod tests {
         let bytes = res.into_body().collect().await?.to_bytes();
         let catalog: Vec<serde_json::Value> = serde_json::from_slice(&bytes)?;
         assert!(catalog.iter().all(|entry| entry["id"] != "helpers"));
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// What a listed package asks for beyond its entry is refused, and approving full access
+    /// does not change that.
+    #[test]
+    fn approval_does_not_cover_what_the_review_did_not_see() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let manifest = |permissions: &str| {
+            std::fs::write(
+                dir.path().join("irori-extension.toml"),
+                format!(
+                    r#"
+                    [extension]
+                    id = "example"
+                    name = "Example"
+                    version = "0.2.0"
+                    irori = ">=1.10.0"
+                    [[contributes.protocol]]
+                    iot_class = "local_push"
+                    entity_kinds = ["switch"]
+                    run = {{ command = "bin/example" }}
+                    [permissions]
+                    {permissions}
+                    "#
+                ),
+            )
+            .expect("written");
+        };
+        let offer = Offer::Listed(crate::community::tests::one(&[(
+            "network =",
+            "host_shell = true\nnetwork =",
+        )]));
+        assert_eq!(offer.asks(), (true, false));
+        manifest("host_shell = true");
+        assert!(offer.reviewed(dir.path()).is_ok());
+        for more in ["expose = true", "host_fs = [\"$CONFIG\"]"] {
+            manifest(&format!("host_shell = true\n{more}"));
+            assert!(unapproved_full_access(dir.path(), None, Approved::all(true)).is_ok());
+            let refused = offer.reviewed(dir.path()).expect_err("not in the entry");
+            assert_eq!(refused.0, StatusCode::CONFLICT);
+            assert!(
+                refused.1.contains("not the one that was reviewed"),
+                "{}",
+                refused.1
+            );
+        }
+    }
+
+    /// The page doesn't offer Install for one that needs a later Irori, and a request sent
+    /// without the page is refused as well, before anything is fetched. So is one that wasn't
+    /// approved.
+    #[tokio::test]
+    async fn a_listed_extension_is_refused_before_it_is_fetched() -> anyhow::Result<()> {
+        let (_core, host) = demo().await?;
+        for (change, said) in [
+            (("\">=0.1.0\"", "\">=99.0.0\""), "Requires Irori >=99.0.0"),
+            (("network =", "host_shell = true\nnetwork ="), "full access"),
+            (
+                ("network =", "expose = true\nnetwork ="),
+                "from the internet",
+            ),
+        ] {
+            let item = crate::community::tests::one(&[change]);
+            for what in [Placing::Install, Placing::Update(None)] {
+                match place_listed(host.clone(), item.clone(), what, false, None).await {
+                    Err(NotPlaced::Failed(StatusCode::CONFLICT, why)) => {
+                        assert!(why.contains(said), "{why}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
         host.shutdown().await;
         Ok(())
     }

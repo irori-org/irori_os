@@ -166,6 +166,28 @@ extras/        irori-assist (providers and prompts; the control plane is in the 
 xtask/         repository automation (`cargo xtask …`)
 ```
 
+## Listing an extension from another author
+
+[extensions/community.toml](extensions/community.toml) lists extensions that are not official, for
+the Extensions page to show. **It does not accept entries yet:** it opens when Irori enforces
+the network, file and device access that an extension declares (part of ROADMAP C26), and a test fails
+if an entry is added before that. Until then, an extension is installed by its address.
+
+When it opens, a pull request adds or changes one entry and nothing else. The fields are in
+[docs/specs/extensions.md](docs/specs/extensions.md) §3.1. To try the entry first, start Irori with
+`IRORI_COMMUNITY_LIST=<your file>`. The reviewer checks that:
+
+- the repository is public, holds the source of this version, and has the licence the entry says;
+- the packages are on the releases page, and each SHA-256 and size is that package's;
+- `permissions` is the whole `[permissions]` table of the manifest, with every field of it (`api`,
+  `lan`, `bluetooth`, `network`, `serial`, `host_fs`, `host_shell`, `expose`), and the extension
+  needs each one for what it does. `$CONFIG` in `host_fs` includes the saved passwords;
+- the id and the name are not those of an official extension, or easy to mistake for one;
+- the person who opened the pull request is the author, or has the author's agreement.
+
+This is a review of the entry, not of the code, and the page says so. An entry whose extension turns
+out to be harmful, or is no longer available, is removed.
+
 ## AI-assisted work
 
 AI-assisted contributions are welcome. You remain the author and bear the responsibility of the change. Large amounts of

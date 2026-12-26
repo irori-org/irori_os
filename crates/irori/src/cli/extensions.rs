@@ -1,7 +1,7 @@
 //! Extensions, including the uninstall menu, and the built-in toggles.
 
 use irori_client::{CatalogEntry, Client, Home, InspectedPackage, Origin};
-use irori_types::{ApiScope, Permissions};
+use irori_types::Permissions;
 use serde_json::{Map, Value, json};
 
 use super::args::{ExtensionsCmd, HelperKind, HelperSettings, HelpersCmd, Remote, ToggleCmd};
@@ -58,25 +58,13 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
                 .await
                 .map_err(err)?;
             let entry = find(&catalog, &id)?;
-            // What is about to be installed, which an installed package with the same id may not be.
-            let asks = match &entry.replacement {
-                Some(official) => Asks {
-                    name: &official.name,
-                    full_access: official.full_access,
-                    expose: official.expose,
-                },
-                None => Asks {
-                    name: &entry.name,
-                    full_access: entry.full_access,
-                    expose: entry.expose,
-                },
-            };
-            let approved = approve(&link.client, &asks, approve_full_access, link.json).await?;
+            let offer = offer(entry);
+            let approved = approve(&offer, approve_full_access, link.yes, link.json)?;
             if !approved {
                 return output::done(link.json, "did not install it");
             }
             let body = json!({
-                "approve_full_access": asks.full_access || asks.expose || approve_full_access,
+                "approve_full_access": offer.needs_approval() || approve_full_access,
                 "update": update,
                 "version": entry.version,
             });
@@ -256,8 +244,11 @@ fn print_catalog(catalog: &[CatalogEntry]) {
                 });
         let access = access_words(entry, "\t");
         let standing = match (&entry.replacement, entry.official) {
-            // It has an official id, and Irori has no record of an official install.
+            // It has the id of an official or a listed extension, and Irori has no record that it
+            // installed that one.
+            (Some(new), _) if new.listed => "\tnot the reviewed one",
             (Some(_), _) => "\tnot confirmed official",
+            (None, false) if entry.listed => "\tfrom another author",
             (None, false) => "\tnot official",
             (None, true) => "",
         };
@@ -271,13 +262,6 @@ fn print_catalog(catalog: &[CatalogEntry]) {
             entry.id, entry.name
         );
     }
-}
-
-/// What is about to be installed, and what a person has to approve about it.
-struct Asks<'a> {
-    name: &'a str,
-    full_access: bool,
-    expose: bool,
 }
 
 /// What `full_access` and `expose` say of an extension in a list, each after `gap`.
@@ -319,14 +303,7 @@ fn package_lines(package: &InspectedPackage) -> Vec<String> {
         "The author, licence and source are the package's own words. Irori does not check them."
             .into(),
     );
-    let asks = permission_lines(&package.permissions);
-    if asks.is_empty() {
-        lines.push("It asks for no access beyond its own devices.".to_owned());
-    } else {
-        lines.push("It asks for access to:".to_owned());
-        lines.extend(asks.into_iter().map(|line| format!("  - {line}")));
-    }
-    lines.push("Irori records this list. It does not yet prevent all other access.".to_owned());
+    lines.extend(access_lines(&package.permissions));
     if package.full_access {
         lines.push(format!("It {FULL_ACCESS}"));
     }
@@ -336,109 +313,118 @@ fn package_lines(package: &InspectedPackage) -> Vec<String> {
     lines
 }
 
-/// Every permission a package asks for, a line each.
-fn permission_lines(permissions: &Permissions) -> Vec<String> {
-    // Every field by name, so a permission added later can't be left out here.
-    let Permissions {
-        api,
-        lan,
-        bluetooth,
-        network,
-        serial,
-        host_fs,
-        host_shell,
-        expose,
-    } = permissions;
-    fn list<T: ToString>(items: &[T]) -> String {
-        let items: Vec<String> = items.iter().map(ToString::to_string).collect();
-        items.join(", ")
-    }
+/// Everything a package asks for, and how far that can be relied on.
+fn access_lines(permissions: &Permissions) -> Vec<String> {
+    let asks = permissions.in_words();
     let mut lines = Vec::new();
-    let mut asks = |asked: bool, line: String| {
-        if asked {
-            lines.push(line);
-        }
-    };
-    asks(*host_shell, "running commands on this machine".into());
-    asks(
-        !host_fs.is_empty(),
-        format!("files and folders: {}", list(host_fs)),
-    );
-    // What is in the whole folder. A path inside one says for itself what it is.
-    let whole = |folder: &str| host_fs.iter().any(|path| path.as_str() == folder);
-    asks(
-        whole("$CONFIG"),
-        "Irori's settings and saved passwords, which are in $CONFIG".into(),
-    );
-    asks(
-        whole("$DATA"),
-        "Irori's history and its extensions' data, which are in $DATA".into(),
-    );
-    asks(
-        *expose,
-        "Irori itself, to make it reachable from the internet".into(),
-    );
-    asks(*lan, "devices on the local network".into());
-    asks(*bluetooth, "Bluetooth devices near this machine".into());
-    asks(
-        !network.is_empty(),
-        format!("the internet: {}", list(network)),
-    );
-    asks(
-        !serial.is_empty(),
-        format!("serial or USB devices: {}", list(serial)),
-    );
-    for scope in api {
-        asks(
-            true,
-            match scope {
-                ApiScope::RegistryRead => "the list of every device, entity and room",
-                ApiScope::StatesRead => "the current state of every entity",
-                ApiScope::EventsRead => "every event in the home, as it happens",
-                ApiScope::ServicesCall => "control of every device in the home",
-                ApiScope::HistoryRead => "the history of every entity",
-            }
-            .into(),
-        );
+    if asks.is_empty() {
+        lines.push("It asks for no access beyond its own devices.".to_owned());
+    } else {
+        lines.push("It asks for access to:".to_owned());
+        lines.extend(asks.into_iter().map(|line| format!("  - {line}")));
     }
+    lines.push("Irori records this list. It does not yet prevent all other access.".to_owned());
     lines
 }
 
-/// `Ok(true)` sends the install. `Ok(false)` means ask on a terminal. A non-interactive
-/// install without the flag is an error when `asks` says what has to be approved, `--json` included.
-pub fn full_access_gate(asks: Option<&str>, flag: bool, interactive: bool) -> Result<bool, String> {
-    let Some(asks) = asks.filter(|_| !flag) else {
-        return Ok(true);
-    };
-    if interactive {
-        return Ok(false);
-    }
-    Err(format!("{asks} Re-run with --approve-full-access."))
+/// What an install by id puts in place.
+struct Offer<'a> {
+    name: &'a str,
+    version: &'a str,
+    /// On the list of extensions from other authors.
+    listed: bool,
+    origin: &'a Origin,
+    permissions: Option<&'a Permissions>,
+    full_access: bool,
+    expose: bool,
 }
 
-/// Prints what the package has to be approved for, whenever there is something. Returns whether to send
+/// What installing `entry` puts in place, which an installed package with the same id may not be.
+fn offer(entry: &CatalogEntry) -> Offer<'_> {
+    match &entry.replacement {
+        Some(new) => Offer {
+            name: &new.name,
+            version: &entry.version,
+            listed: new.listed,
+            origin: &new.origin,
+            permissions: new.permissions.as_ref(),
+            full_access: new.full_access,
+            expose: new.expose,
+        },
+        None => Offer {
+            name: &entry.name,
+            version: &entry.version,
+            listed: entry.listed,
+            origin: &entry.origin,
+            permissions: entry.permissions.as_ref(),
+            full_access: entry.full_access,
+            expose: entry.expose,
+        },
+    }
+}
+
+impl Offer<'_> {
+    fn needs_approval(&self) -> bool {
+        self.full_access || self.expose
+    }
+
+    /// What a person reads before they say yes, or nothing for one that needs no yes.
+    fn lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.listed {
+            lines.push(format!(
+                "{} {} is from another author.",
+                self.name, self.version
+            ));
+            lines.extend(origin_lines(self.origin));
+            lines.push(
+                "Irori's maintainers reviewed its entry on the list, not its code.".to_owned(),
+            );
+            if let Some(permissions) = self.permissions {
+                lines.extend(access_lines(permissions));
+            }
+        }
+        if self.full_access {
+            lines.push(format!("{} {FULL_ACCESS}", self.name));
+        }
+        if self.expose {
+            lines.push(format!("{} {EXPOSE}", self.name));
+        }
+        lines
+    }
+
+    /// `Ok(true)` sends the install. `Ok(false)` means ask on a terminal. Without a terminal
+    /// (`--json` included), a needed yes that wasn't given as a flag is an error. `--yes` is
+    /// enough for one from another author, but does not approve full access or making Irori
+    /// reachable from the internet.
+    fn gate(&self, approve: bool, yes: bool, interactive: bool) -> Result<bool, String> {
+        let flag = if self.needs_approval() {
+            (!approve).then_some("--approve-full-access")
+        } else {
+            (self.listed && !approve && !yes).then_some("--yes")
+        };
+        match flag {
+            None => Ok(true),
+            Some(_) if interactive => Ok(false),
+            Some(flag) => Err(format!(
+                "{} was not installed. Re-run with {flag}.",
+                self.name
+            )),
+        }
+    }
+}
+
+/// Says what is about to be installed, and asks when that needs a yes. Returns whether to send
 /// the install.
-async fn approve(
-    _client: &Client,
-    asks: &Asks<'_>,
-    flag: bool,
-    json: bool,
-) -> Result<bool, String> {
+fn approve(offer: &Offer<'_>, flag: bool, yes: bool, json: bool) -> Result<bool, String> {
     let interactive = !json && std::io::IsTerminal::is_terminal(&std::io::stdin());
-    let asks: Vec<String> = [(asks.full_access, FULL_ACCESS), (asks.expose, EXPOSE)]
-        .iter()
-        .filter(|(asks, _)| *asks)
-        .map(|(_, what)| format!("{} {what}", asks.name))
-        .collect();
-    let asks = asks.join("\n");
-    if !asks.is_empty() {
-        eprintln!("{asks}");
+    for line in offer.lines() {
+        eprintln!("{line}");
     }
-    let asks = Some(asks.as_str()).filter(|asks| !asks.is_empty());
-    match full_access_gate(asks, flag, interactive)? {
-        true => Ok(true),
-        false => prompt::confirm("Install anyway?", false, false),
+    if offer.gate(flag, yes, interactive)? {
+        return Ok(true);
     }
+    prompt::confirm("Install it?", false, false)
 }
 
 /// Shows what the package says about itself, asks, and installs that package.
@@ -813,7 +799,7 @@ mod tests {
     /// folder reads the saved passwords.
     #[test]
     fn a_package_by_address_says_everything_it_asks_for() {
-        assert!(permission_lines(&Permissions::default()).is_empty());
+        assert!(Permissions::default().in_words().is_empty());
         let permissions: Permissions = serde_json::from_value(json!({
             "api": ["registry:read", "states:read", "events:read", "services:call", "history:read"],
             "lan": true,
@@ -824,7 +810,7 @@ mod tests {
         }))
         .unwrap();
         assert!(!permissions.full_access());
-        let said = permission_lines(&permissions).join("\n");
+        let said = permissions.in_words().join("\n");
         for expected in [
             "saved passwords",
             "$CONFIG",
@@ -845,20 +831,68 @@ mod tests {
             ("$DATA", false, true),
             ("$CONFIG", true, false),
         ] {
-            let permissions = serde_json::from_value(json!({ "host_fs": [path] })).unwrap();
-            let said = permission_lines(&permissions).join("\n");
+            let permissions: Permissions =
+                serde_json::from_value(json!({ "host_fs": [path] })).unwrap();
+            let said = permissions.in_words().join("\n");
             assert_eq!(said.contains("saved passwords"), passwords, "{said}");
             assert_eq!(said.contains("history"), history, "{said}");
         }
     }
 
+    fn entry(listed: bool, full_access: bool, expose: bool) -> CatalogEntry {
+        serde_json::from_value(json!({
+            "id": "example", "name": "Example", "category": "protocol", "description": "",
+            "version": "0.1.0", "official": !listed, "listed": listed, "installed": false,
+            "author": "Sam Example", "full_access": full_access, "expose": expose,
+            "permissions": { "host_fs": ["$CONFIG"], "network": ["api.example.com"] },
+        }))
+        .unwrap()
+    }
+
     #[test]
     fn json_without_the_flag_refuses_full_access() {
-        let error = full_access_gate(Some(FULL_ACCESS), false, false).unwrap_err();
-        assert!(error.contains("full access to this machine"), "{error}");
-        assert!(error.contains("--approve-full-access"), "{error}");
-        assert!(full_access_gate(Some(EXPOSE), true, false).unwrap());
-        assert!(full_access_gate(None, false, false).unwrap());
-        assert!(!full_access_gate(Some(EXPOSE), false, true).unwrap());
+        for (full_access, expose) in [(true, false), (false, true), (true, true)] {
+            for listed in [true, false] {
+                let entry = entry(listed, full_access, expose);
+                let offer = offer(&entry);
+                // `--yes` alone is not that approval.
+                let error = offer.gate(false, true, false).unwrap_err();
+                assert!(error.contains("--approve-full-access"), "{error}");
+                assert!(offer.gate(true, false, false).unwrap());
+                assert!(!offer.gate(false, true, true).unwrap());
+                let said = offer.lines().join("\n");
+                assert_eq!(said.contains("full access to this machine"), full_access);
+                assert_eq!(said.contains("reachable from the internet"), expose);
+            }
+        }
+        assert!(
+            offer(&entry(false, false, false))
+                .gate(false, false, false)
+                .unwrap()
+        );
+    }
+
+    /// One from another author always needs a yes, with what the Extensions page says about it.
+    #[test]
+    fn one_from_another_author_is_always_asked_about() {
+        let entry = entry(true, false, false);
+        let offer = offer(&entry);
+        assert!(!offer.gate(false, false, true).unwrap());
+        let error = offer.gate(false, false, false).unwrap_err();
+        assert!(error.contains("--yes"), "{error}");
+        assert!(offer.gate(false, true, false).unwrap());
+        let said = offer.lines().join("\n");
+        for expected in [
+            "from another author",
+            "Author: Sam Example",
+            "Licence: not given",
+            "Source: not given",
+            "saved passwords",
+            "api.example.com",
+            "not its code",
+            "does not yet prevent",
+        ] {
+            assert!(said.contains(expected), "{expected}: {said}");
+        }
     }
 }
