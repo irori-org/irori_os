@@ -1616,8 +1616,9 @@
     .entity .why { order: 3; }
     /* What an entity is, from its protocol: a small round "?" beside its name, and a bubble
        that grows out of it, from the "?" upward, with a little overshoot. */
-    .name-line { display: inline-flex; align-items: center; gap: .3rem; min-width: 0; }
-    .about-wrap { position: relative; display: inline-flex; flex: none; }
+    .name-line { position: relative; display: inline-flex; align-items: center; gap: .3rem;
+                 min-width: 0; }
+    .about-wrap { display: inline-flex; flex: none; }
     button.about { width: 1.05rem; height: 1.05rem; padding: 0; border-radius: 50%;
                    border: 1px solid var(--line); background: none; color: var(--muted);
                    font: inherit; font-size: .7rem; line-height: 1; cursor: pointer;
@@ -1626,24 +1627,58 @@
                                transform var(--dur-base) var(--ease-out); }
     button.about:hover, button.about[aria-expanded="true"] { color: var(--ember);
                    border-color: var(--ember); transform: scale(1.12); }
-    .about-pop { position: absolute; left: -.6rem; bottom: calc(100% + .55rem); z-index: 30;
-                 width: max-content; max-width: min(18rem, 70vw); padding: .55rem .7rem;
+    /* Placed from the whole name line, whose end is the "?" (hence 100% less its width): the
+       bubble starts just before the "?", or further left after a name so long that it would
+       leave the page. 37rem is where a name starts in a window just over 60rem, and the bubble;
+       31rem is as far as a wider page, which is centred, lets it go. */
+    .about-pop { position: absolute; bottom: calc(100% + .2rem); z-index: 30;
+                 --start: min(100% - 1.65rem, 100vw - 37rem, 31rem); left: var(--start);
+                 /* However short its text, it reaches the "?", where its tail is. */
+                 min-width: calc(100% + .6rem - var(--start)); width: max-content; max-width: min(18rem, 70vw); padding: .55rem .7rem;
                  background: var(--card); color: var(--fg); border: 1px solid var(--line);
                  border-radius: .6rem; box-shadow: 0 .6rem 1.6rem rgba(0,0,0,.14);
                  font-size: .8rem; font-weight: normal; line-height: 1.4; text-align: left;
                  white-space: normal; pointer-events: none; opacity: 0;
                  transform-origin: .95rem 100%; transform: translateY(.35rem) scale(.85);
                  transition: opacity 140ms var(--ease-out),
-                             transform 260ms cubic-bezier(.34, 1.56, .64, 1); }
-    /* Its tail, pointing at the "?". */
-    .about-pop::after { content: ""; position: absolute; left: .78rem; top: 100%;
-                        width: .5rem; height: .5rem; margin-top: -.25rem;
-                        background: var(--card); border: solid var(--line);
-                        border-width: 0 1px 1px 0; transform: rotate(45deg); }
+                             transform 260ms cubic-bezier(.34, 1.56, .64, 1), display 260ms;
+                 /* On its own line: a browser that doesn't know it still fades the bubble in. */
+                 transition-behavior: allow-discrete; }
+    /* Closed, it isn't laid out: a bubble that is only invisible still makes the page wider. */
+    .about-wrap:not(:hover) .about-pop:not(.open) { display: none; }
+    /* Its tail, which stays at the "?" wherever the bubble starts. */
+    .about-wrap::after { content: ""; position: absolute; bottom: calc(100% - .05rem); z-index: 31;
+                         width: .5rem; height: .5rem; margin-left: .2rem;
+                         background: var(--card); border: solid var(--line);
+                         border-width: 0 1px 1px 0; pointer-events: none; opacity: 0;
+                         transform: translateY(.35rem) rotate(45deg);
+                         transition: opacity 140ms var(--ease-out),
+                                     transform 260ms cubic-bezier(.34, 1.56, .64, 1); }
     .about-wrap:hover .about-pop, .about-pop.open {
                  opacity: 1; transform: none; pointer-events: auto; }
+    .about-wrap:hover::after, .about-wrap:has(.about-pop.open)::after {
+                 opacity: 1; transform: rotate(45deg); }
+    /* Between the "?" and the open bubble, so the pointer can cross to it without closing it.
+       The "?" stays on top of it, to be clicked. */
+    .about-wrap:hover::before, .about-wrap:has(.about-pop.open)::before {
+                 content: ""; position: absolute; top: -.6rem; bottom: 50%; width: 1.05rem; }
+    button.about { position: relative; }
+    @starting-style {
+      .about-wrap:hover .about-pop, .about-pop.open {
+                 opacity: 0; transform: translateY(.35rem) scale(.85); }
+    }
+    /* With little room to the right of the "?", the bubble starts where the name does, and
+       reaches at least to the "?". */
+    @media (max-width: 60rem) {
+      .about-pop { --start: -.6rem; bottom: calc(100% + .55rem); }
+      .about-wrap::after { bottom: calc(100% + .3rem); }
+    }
     @media (prefers-reduced-motion: reduce) {
       .about-pop, button.about { transition: opacity 120ms linear; transform: none; }
+      .about-wrap::after { transition: opacity 120ms linear; transform: rotate(45deg); }
+      @starting-style {
+        .about-wrap:hover .about-pop, .about-pop.open { transform: none; }
+      }
     }
     /* Entities that share a table, drawn as one grid. */
     .entity-table { margin: .5rem 0 .75rem; }
