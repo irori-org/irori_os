@@ -57,6 +57,12 @@ impl ExtensionManifest {
     /// Checks the rules that span fields. Deserialization runs this; call it yourself when
     /// building a manifest in code.
     pub fn validate(&self) -> Result<(), InvariantError> {
+        if RESERVED_IDS.contains(&self.extension.id.as_str()) {
+            return Err(InvariantError(format!(
+                "the id `{}` is Irori's own; an extension needs another one",
+                self.extension.id
+            )));
+        }
         if self.extension.entity_format == 0 {
             return Err(InvariantError(
                 "entity_format starts at 1; leave it out for the first format".into(),
@@ -137,6 +143,11 @@ impl ExtensionManifest {
         warnings
     }
 }
+
+/// The tables of `secrets.toml` that are Irori's own (`docs/specs/config.md` §3.4). An extension
+/// is started with the table named after its id, so none may be called this: it would be handed
+/// the assistant's key, the backups' recovery key or everybody's password hashes.
+const RESERVED_IDS: [&str; 3] = ["assistant", "backup", "users"];
 
 /// The `[extension]` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

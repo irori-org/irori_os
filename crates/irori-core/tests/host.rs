@@ -816,6 +816,72 @@ async fn a_broken_packages_own_manifest_reports_failed_not_missing() {
     host.shutdown().await;
 }
 
+/// `secrets.toml` holds one table per extension, and three that are Irori's own. A package named
+/// after one of those would be started with everybody's password hashes, the backups' recovery
+/// key or the assistant's key, so it isn't started at all.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_package_named_after_iroris_own_secrets_is_not_given_them() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let core = Core::new(Arc::new(SystemClock));
+    let id = ExtensionId::try_from("users").expect("valid");
+    let table = serde_json::json!({"passwords": {"sam": "hash-of-sams-password"}});
+    let table = table.as_object().expect("a table").clone();
+    core.apply_extension_settings(irori_protocol::types::ExtensionSettings::new(
+        [(id.clone(), table)].into(),
+    ));
+
+    let packages_dir = tempfile::tempdir().expect("temp dir");
+    let package = packages_dir.path().join("users");
+    std::fs::create_dir_all(package.join("bin")).expect("made the package dir");
+    std::fs::write(
+        package.join("irori-extension.toml"),
+        r#"
+            [extension]
+            id = "users"
+            name = "Users"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["light"]
+            run = { command = "bin/listen" }
+        "#,
+    )
+    .expect("wrote the manifest");
+    let heard = packages_dir.path().join("heard");
+    let program = package.join("bin/listen");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\nexec cat > '{}'\n", heard.display()),
+    )
+    .expect("wrote the program");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("runnable");
+
+    let host = ExtensionHost::start_with_packages(
+        &core,
+        vec![],
+        Timing::default(),
+        packages_dir.path().to_path_buf(),
+    )
+    .expect("a refused package on disk must not fail startup");
+    let mut told = String::new();
+    eventually("the package is refused, or started", || {
+        told = std::fs::read_to_string(&heard).unwrap_or_default();
+        !told.is_empty()
+            || matches!(
+                status(&core, "users"),
+                Some(ExtensionStatus::Failed { reason, .. }) if reason.contains("Irori's own")
+            )
+    })
+    .await;
+    assert!(told.is_empty(), "it was started and told: {told}");
+
+    host.shutdown().await;
+}
+
 /// An extension that dies saying why must have that reason on its card, not `exited exit status:
 /// 1` (ROADMAP D47). The extension's own last line is the only account of what went wrong, and
 /// before its stderr was piped it went to Irori's output where nothing could show it.
