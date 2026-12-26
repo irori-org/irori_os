@@ -7,7 +7,7 @@ use std::time::Duration;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::api::{self, CatalogEntry};
+use crate::api::{self, CatalogEntry, Replacement};
 use crate::devices::icon;
 use crate::settings_form::SettingsForm;
 
@@ -249,7 +249,7 @@ pub fn Extensions() -> impl IntoView {
                 view! { <p class="muted">"No extensions match."</p> }.into_any()
             } else {
                 let (official, others): (Vec<_>, Vec<_>) =
-                    entries.into_iter().partition(|entry| entry.official);
+                    entries.into_iter().partition(is_among_official);
                 let grid = |entries: Vec<CatalogEntry>| {
                     view! {
                         <div class="ext-grid">
@@ -334,7 +334,9 @@ pub fn Extensions() -> impl IntoView {
                             {entry.state.clone().map(|state| format!(" · {}", state.replace('_', " ")))}
                         </p>
                         <p>{entry.description.clone()}</p>
-                        {(!entry.official).then(|| origin(&entry))}
+                        {origin(&entry)}
+                        {unofficial_words(&entry).map(|(_, words)| view! { <p>{words}</p> })}
+                        {entry.permissions.as_ref().map(asks_for)}
                         {entry.expose.then(|| view! {
                             <p class="ext-access">"Makes Irori reachable from the internet."</p>
                         })}
@@ -344,6 +346,9 @@ pub fn Extensions() -> impl IntoView {
                                 "Full access to this machine: it can download and run other "
                                 "programs, like a terminal."
                             </p>
+                        })}
+                        {entry.expose.then(|| view! {
+                            <p class="ext-access">"Makes Irori reachable from the internet."</p>
                         })}
                         {entry.reason.clone().map(|why| view! {
                             <p class="why">{why}</p>
@@ -433,10 +438,11 @@ pub fn Extensions() -> impl IntoView {
         {move || {
             let id = confirm_install.get()?;
             let entry = catalog.get().into_iter().find(|entry| entry.id == id)?;
-            let name = entry.name.clone();
-            let id_install = id.clone();
+            let new = incoming(&entry);
+            let name = new.name.clone();
             // Sent only for what the text below says.
-            let approves = entry.full_access || entry.expose;
+            let approves = new.full_access || new.expose;
+            let id_install = id.clone();
             // The same question for a newer version of one that's installed: it's new code
             // being given the same reach.
             let (what, verb) = if entry.installed {
@@ -449,7 +455,7 @@ pub fn Extensions() -> impl IntoView {
                     title=format!("{verb} {name}?")
                     on_close=move || confirm_install.set(None)
                 >
-                    {(!entry.official).then(|| view! {
+                    {new.listed.then(|| view! {
                         <p>
                             {name.clone()}
                             " is "
@@ -457,9 +463,8 @@ pub fn Extensions() -> impl IntoView {
                             ". "
                             {REVIEW_NOTE}
                         </p>
-                        {origin(&entry)}
                     })}
-                    {entry.full_access.then(|| view! {
+                    {new.full_access.then(|| view! {
                         <p>
                             {name.clone()}
                             " has "
@@ -467,7 +472,7 @@ pub fn Extensions() -> impl IntoView {
                             ". It can download and run other programs, the same as a terminal."
                         </p>
                     })}
-                    {entry.expose.then(|| view! {
+                    {new.expose.then(|| view! {
                         <p>
                             {name.clone()}
                             " makes Irori "
@@ -475,6 +480,8 @@ pub fn Extensions() -> impl IntoView {
                             "."
                         </p>
                     })}
+                    {origin_of(&new)}
+                    {new.permissions.as_ref().map(asks_for)}
                     <p>{format!("{verb} it only if that is what you want.")}</p>
                     <div class="ext-actions">
                         <button
@@ -527,7 +534,14 @@ fn card(
     let id_marked = id.clone();
     let installed = entry.installed;
     let full_access = entry.full_access;
-    let asks = full_access || entry.expose || !entry.official;
+    // Of what Install or Update puts in place, which the installed package may not be.
+    let new = incoming(&entry);
+    let asks = new.full_access || new.expose || new.listed;
+    let update_title = if new.listed {
+        "Replaces this version with the one on the list. Its devices, settings and data are kept."
+    } else {
+        "Replaces this version with the official one. Its devices, settings and data are kept."
+    };
     let unavailable = entry.unavailable.clone();
     let cannot = unavailable.is_some();
     let running = entry.state.as_deref() == Some("running");
@@ -578,12 +592,9 @@ fn card(
                 <div class="ext-card-title">
                     <span class="name">{entry.name.clone()}</span>
                     <span class="muted small">{version_words(&entry)}</span>
-                    {(!entry.official).then(|| {
-                        let whose = match &entry.author {
-                            Some(author) => format!("by {author}"),
-                            None => "not on the reviewed list".to_owned(),
-                        };
-                        view! { <span class="muted small ext-author">{whose}</span> }
+                    {(!is_among_official(&entry)).then(|| {
+                        let author = entry.author.as_deref().unwrap_or("an author it does not name");
+                        view! { <span class="muted small ext-author">{format!("by {author}")}</span> }
                     })}
                 </div>
             </div>
@@ -594,12 +605,12 @@ fn card(
                     </span>
                 })}
                 {waiting_for.map(|why| view! { <span class="muted small">{why}</span> })}
+                {unofficial_words(&entry).map(|(label, words)| view! {
+                    <span class="chip quiet" title=words>{label}</span>
+                })}
                 {full_access.then(|| view! { <span class="chip quiet ext-full">"full access"</span> })}
                 {entry.expose.then(|| view! {
                     <span class="chip quiet ext-full">"reachable from the internet"</span>
-                })}
-                {(!entry.official).then(|| view! {
-                    <span class="chip quiet">"another author"</span>
                 })}
                 {entry.unavailable.clone().map(|why| view! {
                     <span class="chip quiet" title=why>"not available"</span>
@@ -657,14 +668,14 @@ fn card(
                     }
                         .into_any()
                 }}
-                {outdated(&entry).then(|| {
+                {entry.update_available.then(|| {
                     let id = id_update.clone();
                     view! {
                         <button
                             type="button"
                             class="add ext-btn"
                             disabled=move || is_busy.get()
-                            title="Replaces this version with the newer one. Its devices, settings and data are kept."
+                            title=update_title
                             on:click=move |_| {
                                 if asks {
                                     confirm_install.set(Some(id.clone()));
@@ -731,6 +742,121 @@ fn card(
     }
 }
 
+/// What being on the list means, and what it does not.
+const REVIEW_NOTE: &str = "Irori's maintainers review the list's entries, not the code. The \
+     access an extension declares is shown but not fully enforced, so install only extensions \
+     whose author you trust.";
+
+/// Whether an entry stands with the official extensions: one that is official, or that has the id
+/// of one and may be it.
+fn is_among_official(entry: &CatalogEntry) -> bool {
+    entry.official || entry.replacement.as_ref().is_some_and(|new| !new.listed)
+}
+
+/// What Install or Update puts in place. That is the entry itself, or another extension when the
+/// installed package only has its id.
+fn incoming(entry: &CatalogEntry) -> Replacement {
+    entry.replacement.clone().unwrap_or_else(|| Replacement {
+        name: entry.name.clone(),
+        listed: entry.listed,
+        releases: entry.releases.clone(),
+        expose: entry.expose,
+        permissions: entry.permissions.clone(),
+        author: entry.author.clone(),
+        license: entry.license.clone(),
+        source: entry.source.clone(),
+        full_access: entry.full_access,
+    })
+}
+
+/// Everything an extension asks for, a line each.
+fn asks_for(permissions: &irori_types::Permissions) -> impl IntoView + use<> {
+    let asks = permissions.in_words();
+    if asks.is_empty() {
+        return view! { <p>"It asks for no access beyond its own devices."</p> }.into_any();
+    }
+    view! {
+        <div class="ext-asks">
+            "It asks for access to:"
+            <ul>{asks.into_iter().map(|line| view! { <li>{line}</li> }).collect_view()}</ul>
+        </div>
+    }
+    .into_any()
+}
+
+/// Who wrote an extension, its licence and where its source is. A line the author left out says
+/// "not given" and stays: that it's missing is worth knowing.
+fn origin(entry: &CatalogEntry) -> impl IntoView + use<> {
+    let shown = Replacement {
+        releases: entry.releases.clone(),
+        author: entry.author.clone(),
+        license: entry.license.clone(),
+        source: entry.source.clone(),
+        ..incoming(entry)
+    };
+    origin_of(&shown)
+}
+
+fn origin_of(of: &Replacement) -> impl IntoView + use<> {
+    let given = |value: &Option<String>| match value {
+        Some(value) => view! { <span>{value.clone()}</span> }.into_any(),
+        None => view! { <span class="muted">"not given"</span> }.into_any(),
+    };
+    // The core takes only an https address. Checked again, because this becomes a link.
+    let link = |address: &Option<String>| match address.clone() {
+        Some(address) if address.starts_with("https://") => view! {
+            <a href=address.clone() target="_blank" rel="noopener noreferrer">{address.clone()}</a>
+        }
+        .into_any(),
+        other => given(&other),
+    };
+    view! {
+        <dl class="facts ext-origin">
+            <dt>"Author"</dt>
+            <dd>{given(&of.author)}</dd>
+            <dt>"Licence"</dt>
+            <dd>{given(&of.license)}</dd>
+            <dt>"Source"</dt>
+            <dd>{link(&of.source)}</dd>
+            {of.releases.is_some().then(|| view! {
+                <dt>"Releases"</dt>
+                <dd>{link(&of.releases)}</dd>
+            })}
+        </dl>
+    }
+}
+
+/// The label of a package that isn't the official extension, and what it means. Irori kept no
+/// record of where a package came from before 1.5.0, so one with an official id may be either.
+fn unofficial_words(entry: &CatalogEntry) -> Option<(&'static str, &'static str)> {
+    if entry.official {
+        None
+    } else if entry.listed {
+        Some((
+            "another author",
+            "From another author, on the list that Irori's maintainers review.",
+        ))
+    } else if entry.replacement.as_ref().is_some_and(|new| new.listed) {
+        Some((
+            "not the reviewed one",
+            "It has the id of an extension on the reviewed list, but it was not installed from \
+             the list. Update replaces it with the one on the list.",
+        ))
+    } else if entry.replacement.is_some() {
+        Some((
+            "not confirmed official",
+            "It has the id of an official extension, but it was installed by address, or by a \
+             version of Irori before 1.5.0, which did not record where an extension came from. \
+             Update replaces it with the official one.",
+        ))
+    } else {
+        Some((
+            "not official",
+            "Installed by address, or no longer on the list of extensions from other authors.",
+        ))
+    }
+}
+
 /// Where the browser keeps which troubles have been cleared.
 const CLEARED_KEY: &str = "irori.extensions.cleared";
 
@@ -767,9 +893,11 @@ fn troubled(
 
 fn category_label(category: &str) -> String {
     match category {
+        "unknown" => "Unknown".into(),
         "protocol" => "Protocol".into(),
         "demo" => "Demo".into(),
         "automation" => "Automation".into(),
+        "app" => "App".into(),
         other => other.into(),
     }
 }
@@ -874,10 +1002,20 @@ fn act(
     // time the catalog is.
     updating.0.set((what == Do::Update).then(|| id.clone()));
     busy.set(Some(id.clone()));
+    // The version the card shows as this is pressed. Irori refuses if another one is on offer by
+    // then, so nobody gets one with more reach than they were shown.
+    let version = watch.catalog.with_untracked(|entries| {
+        let entry = entries.iter().find(|entry| entry.id == id);
+        entry.map(|entry| entry.version.clone())
+    });
     spawn_local(async move {
         let result = match what {
-            Do::Install => api::install_extension(&id, approve_full_access, false).await,
-            Do::Update => api::install_extension(&id, approve_full_access, true).await,
+            Do::Install => {
+                api::install_extension(&id, approve_full_access, false, version.as_deref()).await
+            }
+            Do::Update => {
+                api::install_extension(&id, approve_full_access, true, version.as_deref()).await
+            }
             Do::Uninstall => api::uninstall_extension(&id, false).await,
             Do::UninstallAnyway => api::uninstall_extension(&id, true).await,
         };
@@ -895,7 +1033,11 @@ fn act(
             // by Irori's own update entity: nothing to put right. The card shows that work
             // from the catalog, which the page keeps reading until it's done.
             Err(refused) if refused.underway.is_some() => watch.refresh().await,
-            Err(refused) => trouble.set(Some(refused.error)),
+            // Read again first: a refusal can be about a version the card doesn't show yet.
+            Err(refused) => {
+                watch.refresh().await;
+                trouble.set(Some(refused.error));
+            }
         }
         let _ = busy.try_set(None);
     });
@@ -967,60 +1109,13 @@ fn unplaced_unmodeled(id: &str) -> Option<String> {
     })
 }
 
-/// What being on the list means, and what it does not.
-const REVIEW_NOTE: &str = "Irori's maintainers review the list's entries, not the code. The \
-     access an extension declares is shown but not fully enforced, so install only extensions \
-     whose author you trust.";
-
-/// Whose an extension is and where it comes from, as its entry on the list says.
-fn origin(entry: &CatalogEntry) -> impl IntoView + use<> {
-    let given = |value: &Option<String>| value.clone().unwrap_or_else(|| "not given".to_owned());
-    let link = |address: &Option<String>| match address.clone() {
-        Some(address) if address.starts_with("https://") => view! {
-            <a href=address.clone() target="_blank" rel="noopener noreferrer">{address.clone()}</a>
-        }
-        .into_any(),
-        _ => "not given".into_any(),
-    };
-    view! {
-        <dl class="ext-origin small">
-            <dt>"Author"</dt>
-            <dd>{given(&entry.author)}</dd>
-            <dt>"Licence"</dt>
-            <dd>{given(&entry.license)}</dd>
-            <dt>"Source"</dt>
-            <dd>{link(&entry.source)}</dd>
-            {entry.listed.then(|| view! {
-                <dt>"Releases"</dt>
-                <dd>{link(&entry.releases)}</dd>
-            })}
-        </dl>
-    }
-}
-
-/// Whether another version than the one installed is there to update to. A copy of a listed
-/// extension can come from an address and be later than the reviewed one, which is no update.
-fn outdated(entry: &CatalogEntry) -> bool {
-    let Some(installed) = &entry.installed_version else {
-        return false;
-    };
-    if entry.official {
-        return *installed != entry.version;
-    }
-    // A pre-release comes before its release. Two pre-releases of one release are not compared.
-    let place = |version: &str| {
-        irori_types::Version::try_from(version.to_owned())
-            .ok()
-            .map(|version| (version.release(), version.pre_release().is_none()))
-    };
-    entry.unavailable.is_none() && place(&entry.version) > place(installed)
-}
-
 /// The version to show for an extension: the one running, and the newer one when the catalog
-/// has moved on. An installed extension stays as it was until it's updated.
+/// or a release has moved on. An installed extension stays as it was until it's updated.
 fn version_words(entry: &CatalogEntry) -> String {
     match &entry.installed_version {
-        Some(installed) if outdated(entry) => {
+        // Its manifest can't be read. `version` is what Update installs, or empty.
+        None if entry.installed && !entry.official => "version unknown".into(),
+        Some(installed) if entry.update_available && *installed != entry.version => {
             format!("{installed} · {} available", entry.version)
         }
         Some(installed) => installed.clone(),
@@ -1032,6 +1127,71 @@ fn version_words(entry: &CatalogEntry) -> String {
 mod tests {
     use super::*;
 
+    fn entry(more: serde_json::Value) -> CatalogEntry {
+        let mut entry = serde_json::json!({
+            "id": "mqtt", "name": "MQTT", "category": "protocol", "description": "",
+            "version": "0.3.0", "official": true, "installed": true, "icon": false,
+        });
+        if let (Some(entry), Some(more)) = (entry.as_object_mut(), more.as_object()) {
+            entry.extend(more.clone());
+        }
+        serde_json::from_value(entry).expect("a catalog entry")
+    }
+
+    /// A package with an official id that isn't the official one isn't said to be unofficial
+    /// outright: Irori may not have recorded that it is.
+    #[test]
+    fn a_package_with_an_official_id_names_the_official_one_it_can_become() {
+        let official = entry(serde_json::json!({ "installed_version": "0.3.0" }));
+        assert_eq!(unofficial_words(&official), None);
+        assert!(is_among_official(&official));
+
+        let same_id = entry(serde_json::json!({
+            "official": false, "installed_version": "0.3.0", "replacement": { "name": "MQTT" },
+            "update_available": true, "name": "Lamp",
+        }));
+        assert!(is_among_official(&same_id));
+        assert_eq!(incoming(&same_id).name, "MQTT");
+        // The same version, by its own account.
+        assert_eq!(version_words(&same_id), "0.3.0");
+        // Whatever version it calls itself.
+        let newer = entry(serde_json::json!({
+            "official": false, "installed_version": "99.0.0", "replacement": { "name": "MQTT" },
+            "update_available": true,
+        }));
+        assert_eq!(version_words(&newer), "99.0.0 · 0.3.0 available");
+        let label = |entry| unofficial_words(entry).map(|(label, _)| label);
+        assert_eq!(label(&same_id), Some("not confirmed official"));
+
+        let by_address = entry(serde_json::json!({ "official": false, "version": "" }));
+        assert!(!is_among_official(&by_address));
+        assert_eq!(label(&by_address), Some("not official"));
+        assert_eq!(version_words(&by_address), "version unknown");
+    }
+
+    /// A package that calls itself by a listed id is told apart from the one that was reviewed,
+    /// and the version on offer is named only when it is an update.
+    #[test]
+    fn a_listed_extension_stands_apart_and_so_does_an_impostor() {
+        let listed = |update_available: bool| {
+            entry(serde_json::json!({
+                "official": false, "listed": true, "installed_version": "0.2.0",
+                "update_available": update_available,
+            }))
+        };
+        let label = |entry| unofficial_words(entry).map(|(label, _)| label);
+        assert!(!is_among_official(&listed(true)));
+        let newer = listed(true);
+        assert_eq!(label(&newer), Some("another author"));
+        assert_eq!(version_words(&listed(true)), "0.2.0 · 0.3.0 available");
+        assert_eq!(version_words(&listed(false)), "0.2.0");
+        let impostor = entry(serde_json::json!({
+            "official": false, "replacement": { "name": "Example", "listed": true },
+        }));
+        assert!(!is_among_official(&impostor));
+        assert_eq!(label(&impostor), Some("not the reviewed one"));
+    }
+
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
             .iter()
@@ -1039,28 +1199,18 @@ mod tests {
             .collect()
     }
 
-    fn entry(official: bool, version: &str, installed: &str) -> CatalogEntry {
-        serde_json::from_value(serde_json::json!({
-            "id": "example", "name": "Example", "category": "protocol", "description": "",
-            "version": version, "official": official, "installed": true, "icon": false,
-            "installed_version": installed,
-        }))
-        .expect("an entry")
-    }
-
     #[test]
-    fn a_listed_extension_is_not_offered_an_older_version() {
-        assert!(outdated(&entry(false, "0.3.0", "0.2.0")));
-        assert!(!outdated(&entry(false, "0.2.0", "0.2.0")));
-        assert!(!outdated(&entry(false, "0.2.0", "0.10.0")));
-        assert!(outdated(&entry(false, "0.3.0", "0.3.0-beta.1")));
-        assert!(!outdated(&entry(false, "0.3.0-beta.1", "0.3.0")));
-        assert_eq!(version_words(&entry(false, "0.2.0", "0.10.0")), "0.10.0");
-        // The package of an official one comes with this Irori, whichever way it differs.
-        assert!(outdated(&entry(true, "0.2.0", "0.3.0")));
-        let mut unavailable = entry(false, "0.3.0", "0.2.0");
-        unavailable.unavailable = Some("Requires a later Irori.".into());
-        assert!(!outdated(&unavailable));
+    fn the_version_on_offer_is_named_only_when_it_is_an_update() {
+        let entry = |update_available: bool| -> CatalogEntry {
+            serde_json::from_value(serde_json::json!({
+                "id": "tplink", "name": "TP-Link", "category": "protocol", "description": "",
+                "version": "0.10.0", "official": true, "installed": true,
+                "installed_version": "0.9.0", "update_available": update_available, "icon": true,
+            }))
+            .expect("a catalog entry")
+        };
+        assert_eq!(version_words(&entry(true)), "0.9.0 · 0.10.0 available");
+        assert_eq!(version_words(&entry(false)), "0.9.0");
     }
 
     #[test]

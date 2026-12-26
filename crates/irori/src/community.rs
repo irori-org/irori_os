@@ -5,15 +5,18 @@
 //! but a place on the Extensions page: it is not marked official, not trusted with regular users,
 //! not updated by an automation and not reinstalled by a restore.
 //!
-//! An entry names one version, what that version may access, and the SHA-256 of each package.
+//! An entry names one version, everything that version may access, and the SHA-256 and size of
+//! each package.
 //! What was reviewed is therefore what is installed: a package that has changed since, or whose
-//! manifest asks for more than its entry says, is refused.
+//! manifest asks for more than its entry says, is refused. Such an install leaves a mark in the
+//! package (`packages::is_listed_install`): the id and the author in a package prove nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use irori_types::{
-    CoreRequirement, Description, ExtensionId, ExtensionManifest, Name, NetworkHost, Version,
+    Author, CoreRequirement, Description, ExtensionId, ExtensionManifest, LicenseExpression, Name,
+    Permissions, SourceUrl, Version,
 };
 use serde::Deserialize;
 
@@ -25,70 +28,61 @@ const LIST_FILE: &str = "IRORI_COMMUNITY_LIST";
 /// The build target packages are chosen by.
 pub const TARGET: &str = env!("IRORI_TARGET");
 
-const AUTHOR_MAX: usize = 100;
-const LICENSE_MAX: usize = 100;
-
 /// One extension from another author. A field this Irori does not know is ignored, so a newer
 /// list can still be read.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Listed {
     pub id: ExtensionId,
     pub name: Name,
-    pub author: String,
-    pub license: String,
+    pub author: Author,
+    pub license: LicenseExpression,
     /// The address of its repository.
-    pub source: String,
+    pub source: SourceUrl,
     /// The page that lists its releases.
-    pub releases: String,
+    pub releases: SourceUrl,
     pub category: String,
     pub description: Description,
     /// The version that was reviewed, and the only one Install fetches.
     pub version: Version,
     pub irori: CoreRequirement,
-    /// What it may access, as its manifest says. A package that asks for more is refused.
-    pub full_access: bool,
-    pub expose: bool,
-    #[serde(default)]
-    pub network: Vec<NetworkHost>,
+    /// Everything it may access, as the `[permissions]` of its manifest. A package that asks for
+    /// more is refused. Unlike elsewhere, a field this Irori does not know makes the entry
+    /// unusable: Irori could not tell a person about it.
+    pub permissions: Permissions,
     /// The package's address, with `{version}` and `{target}` filled in at install.
     package: String,
-    /// The package's SHA-256 for each target it is built for.
-    sha256: BTreeMap<String, String>,
+    /// The package for each target it is built for.
+    packages: BTreeMap<String, Package>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Package {
+    sha256: String,
+    /// In bytes. A download is stopped when it is larger.
+    size: u64,
 }
 
 impl Listed {
     fn check(&self) -> Result<(), String> {
-        for (field, value, max) in [
-            ("author", &self.author, AUTHOR_MAX),
-            ("license", &self.license, LICENSE_MAX),
-        ] {
-            if value.trim().is_empty()
-                || value.chars().count() > max
-                || value.chars().any(char::is_control)
-            {
-                return Err(format!(
-                    "`{field}` must be one line of 1 to {max} characters"
-                ));
-            }
+        if !self.package.starts_with("https://")
+            || self
+                .package
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err("`package` must be an https:// address".into());
         }
-        for (field, address) in [
-            ("source", &self.source),
-            ("releases", &self.releases),
-            ("package", &self.package),
-        ] {
-            if !address.starts_with("https://")
-                || address.chars().any(|c| c.is_whitespace() || c.is_control())
-            {
-                return Err(format!("`{field}` must be an https:// address"));
-            }
+        self.permissions.validate().map_err(|e| e.to_string())?;
+        if self.packages.is_empty() {
+            return Err("`packages` names no package".into());
         }
-        if self.sha256.is_empty() {
-            return Err("`sha256` names no package".into());
-        }
-        if self.sha256.len() > 1 && !self.package.contains("{target}") {
+        if self.packages.len() > 1 && !self.package.contains("{target}") {
             return Err("`package` needs `{target}`: it is built for more than one".into());
         }
-        for (target, sum) in &self.sha256 {
+        for (target, Package { sha256: sum, size }) in &self.packages {
+            if *size == 0 {
+                return Err(format!("the size for {target} must be its size in bytes"));
+            }
             let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
             if sum.len() != 64 || !sum.chars().all(hex) {
                 return Err(format!(
@@ -109,7 +103,7 @@ impl Listed {
         if !self.irori.matches(&running) {
             return Some(format!("Requires Irori {}; this is {core}.", self.irori));
         }
-        (!self.sha256.contains_key(target))
+        (!self.packages.contains_key(target))
             .then(|| format!("There is no package for this machine ({target})."))
     }
 
@@ -122,20 +116,12 @@ impl Listed {
     /// Refuses a package whose manifest isn't what was reviewed. Approving full access does not
     /// get past this: what a person approved is what the entry said.
     pub fn matches(&self, manifest: &ExtensionManifest) -> Result<(), String> {
-        let permissions = &manifest.permissions;
-        let reviewed: BTreeSet<&NetworkHost> = self.network.iter().collect();
-        let differs = if manifest.extension.version != self.version {
-            Some(format!("its version is {}", manifest.extension.version))
-        } else if permissions.full_access() && !self.full_access {
-            Some("it asks for full access to this machine".into())
-        } else if permissions.expose && !self.expose {
-            Some("it makes Irori reachable from the internet".into())
+        let version = &manifest.extension.version;
+        let more = manifest.permissions.beyond(&self.permissions);
+        let differs = if version != &self.version {
+            Some(format!("its version is {version}"))
         } else {
-            permissions
-                .network
-                .iter()
-                .find(|host| !reviewed.contains(host))
-                .map(|host| format!("it connects to {host}"))
+            (!more.is_empty()).then(|| format!("it also asks for {}", more.join("; ")))
         };
         match differs {
             Some(how) => Err(format!(
@@ -212,26 +198,12 @@ fn parse(text: &str) -> (Vec<Listed>, Vec<String>) {
 /// Downloads a listed extension's package into `dest`, checking it before unpacking anything.
 pub fn install(item: &Listed, dest: &Path) -> Result<(), String> {
     let expected = item
-        .sha256
+        .packages
         .get(TARGET)
         .ok_or_else(|| format!("there is no package for this machine ({TARGET})"))?;
     let url = item.package_for(TARGET);
-    crate::packages::install_url_checked(&url, dest, |archive| verify(archive, expected))
+    crate::packages::install_listed(&url, &expected.sha256, expected.size, dest)
         .map_err(|e| format!("could not install {url}: {e}"))
-}
-
-fn verify(archive: &Path, expected: &str) -> Result<(), String> {
-    use sha2::{Digest as _, Sha256};
-    let bytes = std::fs::read(archive).map_err(|e| e.to_string())?;
-    let found: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if found == expected {
-        Ok(())
-    } else {
-        Err("the package is not the one that was reviewed: its SHA-256 differs".into())
-    }
 }
 
 #[cfg(test)]
@@ -253,12 +225,12 @@ pub(crate) mod tests {
             description = "Example devices."
             version = "0.2.0"
             irori = ">=0.1.0"
-            full_access = false
-            expose = false
-            network = ["api.example.com"]
             package = "https://example.com/v{{version}}/example-{{target}}.tar.gz"
-            [extension.sha256]
-            {TARGET} = "{}"
+            [extension.permissions]
+            network = ["api.example.com"]
+            [extension.packages.{TARGET}]
+            sha256 = "{}"
+            size = 1000
             "#,
             "a".repeat(64)
         );
@@ -267,6 +239,20 @@ pub(crate) mod tests {
             text = text.replace(from, to);
         }
         text
+    }
+
+    impl Listed {
+        /// The same entry for the package in `file`, which `url` serves.
+        pub(crate) fn at(mut self, url: &str, file: &Path) -> Self {
+            use sha2::{Digest as _, Sha256};
+            let bytes = std::fs::read(file).expect("the package");
+            let sum = Sha256::digest(&bytes);
+            let package = self.packages.get_mut(TARGET).expect("for this machine");
+            package.sha256 = sum.iter().map(|byte| format!("{byte:02x}")).collect();
+            package.size = bytes.len() as u64;
+            self.package = url.to_owned();
+            self
+        }
     }
 
     pub(crate) fn one(changes: &[(&str, &str)]) -> Listed {
@@ -319,6 +305,15 @@ pub(crate) mod tests {
             ("Example Author", " ", "author"),
             ("version = \"0.2.0\"", "", "version"),
             (&"a".repeat(64), "ABC", "hexadecimal"),
+            ("size = 1000", "size = 0", "size"),
+            ("size = 1000", "", "size"),
+            (
+                "[extension.permissions]",
+                "[extension.other]",
+                "permissions",
+            ),
+            // Access this Irori has no words for is not left unsaid.
+            ("network =", "telepathy = true\nnetwork =", "telepathy"),
         ] {
             let bad = example(&[(from, to)]);
             let good = example(&[("id = \"example\"", "id = \"other\"")]);
@@ -332,7 +327,7 @@ pub(crate) mod tests {
         let twice = format!("{}\n{}", example(&[]), example(&[]));
         assert_eq!(parse(&twice).0.len(), 1);
         // A field from a later Irori is not a problem.
-        let newer = example(&[("expose = false", "expose = false\nsigned_by = \"key\"")]);
+        let newer = example(&[("name =", "signed_by = \"key\"\nname =")]);
         assert_eq!(parse(&newer).0.len(), 1);
     }
 
@@ -363,11 +358,22 @@ pub(crate) mod tests {
         );
         for (version, permissions, said) in [
             ("0.3.0", "", "version is 0.3.0"),
-            ("0.2.0", "host_shell = true", "full access"),
+            ("0.2.0", "host_shell = true", "running commands"),
+            ("0.2.0", "host_fs = [\"$CONFIG\"]", "saved passwords"),
+            ("0.2.0", "host_fs = [\"$DATA\"]", "$DATA"),
             ("0.2.0", "expose = true", "reachable from the internet"),
+            ("0.2.0", "lan = true", "local network"),
+            ("0.2.0", "bluetooth = true", "Bluetooth"),
+            ("0.2.0", "serial = [\"/dev/ttyUSB0\"]", "/dev/ttyUSB0"),
             (
                 "0.2.0",
-                "network = [\"other.example.com\"]",
+                "api = [\"services:call\"]",
+                "control of every device",
+            ),
+            ("0.2.0", "api = [\"history:read\"]", "history"),
+            (
+                "0.2.0",
+                "network = [\"api.example.com\", \"other.example.com\"]",
                 "other.example.com",
             ),
         ] {
@@ -375,17 +381,9 @@ pub(crate) mod tests {
                 .matches(&manifest(version, permissions))
                 .expect_err(permissions);
             assert!(refused.contains(said), "{refused}");
+            assert!(!refused.contains("api.example.com"), "{refused}");
         }
-    }
-
-    #[test]
-    fn a_package_that_changed_since_the_review_is_refused() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let archive = dir.path().join("package.tar.gz");
-        std::fs::write(&archive, b"abc").expect("written");
-        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        assert_eq!(verify(&archive, abc), Ok(()));
-        std::fs::write(&archive, b"abd").expect("written");
-        assert!(verify(&archive, abc).is_err());
+        // Asking for less than was reviewed is fine.
+        assert_eq!(item.matches(&manifest("0.2.0", "")), Ok(()));
     }
 }

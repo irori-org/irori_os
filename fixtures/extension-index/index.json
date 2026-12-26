@@ -1,0 +1,106 @@
+{
+  "format": 1,
+  "extensions": [
+    {
+      "id": "tplink",
+      "version": "0.3.0",
+      "irori": ">=1.4.0",
+      "tag": "v1.10.0",
+      "packages": {
+        "aarch64-apple-darwin": {
+          "file": "irori-ext-tplink-aarch64-apple-darwin.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        "aarch64-unknown-linux-musl": {
+          "file": "irori-ext-tplink-aarch64-unknown-linux-musl.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        "x86_64-apple-darwin": {
+          "file": "irori-ext-tplink-x86_64-apple-darwin.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        "x86_64-unknown-linux-musl": {
+          "file": "irori-ext-tplink-x86_64-unknown-linux-musl.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        }
+      }
+    },
+    {
+      "id": "tplink",
+      "version": "0.3.1",
+      "irori": ">=1.4.0",
+      "tag": "ext-tplink-v0.3.1",
+      "packages": {
+        "aarch64-apple-darwin": {
+          "file": "irori-ext-tplink-aarch64-apple-darwin.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        "aarch64-unknown-linux-musl": {
+          "file": "irori-ext-tplink-aarch64-unknown-linux-musl.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        "x86_64-apple-darwin": {
+          "file": "irori-ext-tplink-x86_64-apple-darwin.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        "x86_64-unknown-linux-musl": {
+          "file": "irori-ext-tplink-x86_64-unknown-linux-musl.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        }
+      }
+    },
+    {
+      "id": "tplink",
+      "version": "0.4.0",
+      "irori": ">=1.10.0",
+      "tag": "v1.11.0",
+      "packages": {
+        "aarch64-apple-darwin": {
+          "file": "irori-ext-tplink-aarch64-apple-darwin.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        "aarch64-unknown-linux-musl": {
+          "file": "irori-ext-tplink-aarch64-unknown-linux-musl.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        "x86_64-apple-darwin": {
+          "file": "irori-ext-tplink-x86_64-apple-darwin.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        "x86_64-unknown-linux-musl": {
+          "file": "irori-ext-tplink-x86_64-unknown-linux-musl.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        }
+      }
+    },
+    {
+      "id": "tplink",
+      "version": "0.10.0",
+      "irori": ">=2.0.0",
+      "tag": "ext-tplink-v0.10.0",
+      "full_access": true,
+      "expose": true,
+      "network": [
+        "example.com"
+      ],
+      "packages": {
+        "aarch64-apple-darwin": {
+          "file": "irori-ext-tplink-aarch64-apple-darwin.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        "aarch64-unknown-linux-musl": {
+          "file": "irori-ext-tplink-aarch64-unknown-linux-musl.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        "x86_64-apple-darwin": {
+          "file": "irori-ext-tplink-x86_64-apple-darwin.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        "x86_64-unknown-linux-musl": {
+          "file": "irori-ext-tplink-x86_64-unknown-linux-musl.tar.gz",
+          "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        }
+      }
+    }
+  ]
+}

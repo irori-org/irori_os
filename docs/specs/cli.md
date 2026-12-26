@@ -85,7 +85,7 @@ refuses unless `--yes` is set. `--yes` does not skip the full-access sentence.
 | `areas` / `floors` | Rooms and levels. |
 | `floorplan` | `get` prints the plan as JSON. `put <file>` replaces it. Drawing stays on the page. |
 | `watch` | State changes until Ctrl-C. |
-| `extensions` | Catalog (the official extensions, the list of extensions from other authors, and what is installed from an address), install, install from a URL, uninstall, settings, secrets, actions, log. `history <id>` lists the sensors whose long-term statistics the extension can bring over; `--import <entity>,…` or `--import-energy` keeps them (`docs/specs/protocols.md` §5.7). |
+| `extensions` | Catalog (the official extensions, the list of extensions from other authors, and what is installed from an address), install (one from another author is shown and asked about first, or needs `--yes` in a script), install from a URL, uninstall, settings, secrets, actions, log. `history <id>` lists the sensors whose long-term statistics the extension can bring over; `--import <entity>,…` or `--import-energy` keeps them (`docs/specs/protocols.md` §5.7). |
 | `helpers` | The values Irori keeps itself. `list`; `add <kind> <name>` with that kind's settings (`--min`, `--max`, `--step`, `--unit`, `--option`, `--initial`…); `set <kind> <id>` to change them; `remove <kind> <id>`. Kinds: `toggle`, `number`, `counter`, `choice`, `text`, `button`, `date`, `time`, `datetime`, `timer` (its length is `--step`, in seconds), `schedule`, `list`, `group`, `threshold`, `trend`, `meter`, `integral`, `derivative`, `statistics`, `history`, `mould-risk`, `room-thermostat`. Any setting can be given as `--set key=value`, a value reading as JSON where it does: `irori helpers add threshold "Too warm" --set source=sensor.lounge --set above=26`. `helpers toggle add|remove` still works. |
 | `token` | List, create, revoke. The secret is printed once. |
 | `users` | List, add, edit, remove. A person may be given only some rooms: `add Leo --areas hall,study`; `edit leo --areas hall`, `--no-rooms` (can sign in and sees nothing), `--whole-home` (all of it again). `list` says which rooms each person has. See `docs/specs/access.md`. |
@@ -115,9 +115,11 @@ An id is one segment of the API's path, whatever is in it. `..` is not an id.
 words as the page: full access to this machine, and that it can download and run other
 programs, the same as a terminal. The install is sent only after a yes, or when
 `--approve-full-access` was passed. `--yes` alone does not approve it. `install-url`
-with `--approve-full-access` prints the sentence too, before the package is fetched. The same
-question and flag cover a package that makes Irori reachable from the internet (`expose`), and the
-sentence says which of the two it asks for.
+downloads the package and prints what its manifest says before anything is installed: name,
+version, author, licence, source ("not given" for one its author left out), whether its id is an official extension's, everything in its `[permissions]`, a line each, and whether that amounts to
+full access or makes Irori reachable from the internet (`expose`). On a terminal it then asks; `--yes` skips the question for a package that has neither
+of those two. A package that has either needs a yes on the terminal or `--approve-full-access`.
+A pipe and `--json` install a package that has neither without asking, and refuse one that has.
 `extensions uninstall` with no id is a numbered menu on a terminal. There is no `--all`.
 `--json` with no id refuses, and asks for an id.
 

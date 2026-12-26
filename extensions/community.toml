@@ -15,11 +15,12 @@
 # description = "Example devices on the local network."
 # version = "0.1.0"
 # irori = ">=1.10.0"
-# full_access = false
-# expose = false
-# network = []
 # package = "https://github.com/example/irori-example/releases/download/v{version}/example-{target}.tar.gz"
 #
-# [extension.sha256]
-# aarch64-unknown-linux-musl = "<the package's SHA-256, 64 lowercase hexadecimal digits>"
-# x86_64-unknown-linux-musl = "<…>"
+# # The whole [permissions] table of its manifest.
+# [extension.permissions]
+# lan = true
+#
+# [extension.packages.aarch64-unknown-linux-musl]
+# sha256 = "<the package's SHA-256, 64 lowercase hexadecimal digits>"
+# size = <its size in bytes>

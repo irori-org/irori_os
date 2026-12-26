@@ -37,7 +37,7 @@ jobs:
       - name: Check code formatting
         run: cargo fmt --all --check
       - name: Check the shell scripts have no syntax errors
-        run: for f in install/install.sh dev/pi dev/smoke-test.sh; do bash -n "$f"; done
+        run: for f in install/install.sh dev/pi dev/smoke-test.sh .github/scripts/*.sh; do bash -n "$f"; done
       - name: Check the code for common mistakes (full build)
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Check the code for common mistakes (minimal build)
@@ -52,6 +52,34 @@ jobs:
         run: cargo xtask schemas --check
       - name: Check the docs match the default features
         run: cargo xtask check-docs
+
+  # `irori-types` and `irori-protocol` are what extensions outside this repository build against.
+  crates:
+    name: Extensions outside this repository still build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # Build scripts and tests from the PR run in this job; don't leave a token on disk.
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-semver-checks@0.52.0
+
+      - name: Check the example extension's formatting
+        run: cargo fmt --manifest-path fixtures/outside-extension/Cargo.toml --check
+      - name: Build an extension against the crates as they would be published
+        run: cargo xtask check-crates
+      - name: Check the crates break nothing without a new version
+        # Each cargo-semver-checks reads the documentation format of the Rust versions it knows, so
+        # the two are pinned together: raise both at once, and in `xtask/src/crates.rs`.
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          RUSTUP_TOOLCHAIN=1.98.1 cargo xtask check-crate-changes
 
   # Builds the Leptos app to wasm. This is also the wasm32 check for `irori-types`: the UI
   # compiles it into the browser bundle, which is the point of keeping those types portable.

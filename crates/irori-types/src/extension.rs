@@ -5,6 +5,7 @@
 //! so the same types and JSON Schema check them whatever the file format.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -13,7 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::{err, string_newtype};
 use crate::release_version::is_release_version;
-use crate::{Description, EntityKind, ExtensionId, IdError, InvariantError, Name, ProtocolId};
+use crate::{
+    Author, Description, EntityKind, ExtensionId, IdError, InvariantError, Name, ProtocolId,
+};
 
 /// The contents of an extension's `irori-extension.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -148,6 +151,16 @@ pub struct ExtensionInfo {
     pub irori: CoreRequirement,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<Description>,
+    /// Who wrote it, in the author's own words: a person, a group or a company. Shown as given,
+    /// not checked, like `license` and `source`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Author>,
+    /// The licence it is under, as an SPDX expression, e.g. `Apache-2.0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<LicenseExpression>,
+    /// The address of the repository its source code is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceUrl>,
     /// JSON Schema for the extension's settings, relative to the package root. External
     /// extensions only: a built-in extension's schema comes from its Rust config type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -667,7 +680,105 @@ impl Permissions {
         self.host_shell || self.host_fs.iter().any(|p| !p.is_irori_folder())
     }
 
-    fn validate(&self) -> Result<(), InvariantError> {
+    /// Every permission, a line each, for a person to read before they approve it.
+    pub fn in_words(&self) -> Vec<String> {
+        // Every field by name, so a permission added later can't be left out here.
+        let Permissions {
+            api,
+            lan,
+            bluetooth,
+            network,
+            serial,
+            host_fs,
+            host_shell,
+            expose,
+        } = self;
+        fn list<T: ToString>(items: &[T]) -> String {
+            let items: Vec<String> = items.iter().map(ToString::to_string).collect();
+            items.join(", ")
+        }
+        let mut lines = Vec::new();
+        let mut asks = |asked: bool, line: String| {
+            if asked {
+                lines.push(line);
+            }
+        };
+        asks(*host_shell, "running commands on this machine".into());
+        asks(
+            !host_fs.is_empty(),
+            format!("files and folders: {}", list(host_fs)),
+        );
+        // What is in the whole folder. A path inside one says for itself what it is.
+        let whole = |folder: &str| host_fs.iter().any(|path| path.as_str() == folder);
+        asks(
+            whole("$CONFIG"),
+            "Irori's settings and saved passwords, which are in $CONFIG".into(),
+        );
+        asks(
+            whole("$DATA"),
+            "Irori's history and its extensions' data, which are in $DATA".into(),
+        );
+        asks(
+            *expose,
+            "Irori itself, to make it reachable from the internet".into(),
+        );
+        asks(*lan, "devices on the local network".into());
+        asks(*bluetooth, "Bluetooth devices near this machine".into());
+        asks(
+            !network.is_empty(),
+            format!("the internet: {}", list(network)),
+        );
+        asks(
+            !serial.is_empty(),
+            format!("serial or USB devices: {}", list(serial)),
+        );
+        for scope in api {
+            asks(
+                true,
+                match scope {
+                    ApiScope::RegistryRead => "the list of every device, entity and room",
+                    ApiScope::StatesRead => "the current state of every entity",
+                    ApiScope::EventsRead => "every event in the home, as it happens",
+                    ApiScope::ServicesCall => "control of every device in the home",
+                    ApiScope::HistoryRead => "the history of every entity",
+                }
+                .into(),
+            );
+        }
+        lines
+    }
+
+    /// What this asks for that `reviewed` doesn't have, in words.
+    pub fn beyond(&self, reviewed: &Self) -> Vec<String> {
+        // Every field by name, so a permission added later can't be left out here.
+        let Self {
+            api,
+            lan,
+            bluetooth,
+            network,
+            serial,
+            host_fs,
+            host_shell,
+            expose,
+        } = self;
+        fn added<T: PartialEq + Clone>(asked: &[T], reviewed: &[T]) -> Vec<T> {
+            let new = asked.iter().filter(|item| !reviewed.contains(item));
+            new.cloned().collect()
+        }
+        Self {
+            api: added(api, &reviewed.api),
+            lan: *lan && !reviewed.lan,
+            bluetooth: *bluetooth && !reviewed.bluetooth,
+            network: added(network, &reviewed.network),
+            serial: added(serial, &reviewed.serial),
+            host_fs: added(host_fs, &reviewed.host_fs),
+            host_shell: *host_shell && !reviewed.host_shell,
+            expose: *expose && !reviewed.expose,
+        }
+        .in_words()
+    }
+
+    pub fn validate(&self) -> Result<(), InvariantError> {
         no_duplicates("permissions.api", &self.api)?;
         no_duplicates("permissions.network", &self.network)?;
         no_duplicates("permissions.serial", &self.serial)?;
@@ -750,6 +861,40 @@ impl Version {
     pub fn pre_release(&self) -> Option<&str> {
         self.0.split_once('-').map(|(_, pre)| pre)
     }
+}
+
+/// [Semantic Versioning precedence](https://semver.org/#spec-item-11): a pre-release comes before
+/// its release, and `beta.9` before `beta.10`.
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let pre = |version: &Self| version.pre_release().map(str::to_owned);
+        self.release()
+            .cmp(&other.release())
+            .then_with(|| match (pre(self), pre(other)) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(a), Some(b)) => pre_release_order(&a, &b),
+            })
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Identifier by identifier: numbers by value and before words, words in ASCII order, and the
+/// longer list last when one starts with the other.
+fn pre_release_order(a: &str, b: &str) -> Ordering {
+    // A number has no leading zeros (`parse_version`), so the longer one is the larger one. This
+    // holds for numbers of any length, which parsing to an integer would not.
+    let key = |id: &str| {
+        let number = id.bytes().all(|b| b.is_ascii_digit());
+        (!number, if number { id.len() } else { 0 }, id.to_owned())
+    };
+    a.split('.').map(key).cmp(b.split('.').map(key))
 }
 
 type Release = (u32, u32, u32);
@@ -960,6 +1105,151 @@ impl JsonSchema for PackagePath {
     }
 }
 
+/// A licence as an [SPDX expression](https://spdx.github.io/spdx-spec/v3.0.1/annexes/spdx-license-expressions/),
+/// e.g. `MIT` or `(MIT OR Apache-2.0) AND BSD-3-Clause`, at most 255 characters.
+///
+/// The form is checked, not whether each identifier is on SPDX's list: the list grows, and an
+/// extension under a newer licence has to install on an older Irori.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct LicenseExpression(String);
+
+string_newtype!(LicenseExpression, check_license);
+
+const LICENSE_WORD: &str = "[A-Za-z0-9][A-Za-z0-9.-]*";
+
+fn is_license_word(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        && !matches!(word, "AND" | "OR" | "WITH")
+}
+
+fn is_license_id(id: &str) -> bool {
+    if let Some((document, license)) = id.split_once(':') {
+        return document.starts_with("DocumentRef-")
+            && license.starts_with("LicenseRef-")
+            && is_license_word(document)
+            && is_license_word(license);
+    }
+    is_license_word(id.strip_suffix('+').unwrap_or(id))
+}
+
+fn check_license(value: &str) -> Result<(), IdError> {
+    const WHAT: &str = "license";
+    check_length(WHAT, value)?;
+    let bad = || {
+        err(
+            WHAT,
+            value,
+            "must be an SPDX expression, like `Apache-2.0` or `MIT OR Apache-2.0`; a licence that is not on SPDX's list is `LicenseRef-<name>`",
+        )
+    };
+    let mut open = 0usize;
+    let mut words = value.split(' ');
+    loop {
+        let word = words.next().ok_or_else(bad)?;
+        let unopened = word.trim_start_matches('(');
+        open += word.len() - unopened.len();
+        let id = unopened.trim_end_matches(')');
+        let mut closed = unopened.len() - id.len();
+        if !is_license_id(id) {
+            return Err(bad());
+        }
+        let mut next = words.next();
+        if next == Some("WITH") && closed == 0 {
+            let word = words.next().ok_or_else(bad)?;
+            let exception = word.trim_end_matches(')');
+            closed = word.len() - exception.len();
+            if !is_license_word(exception) {
+                return Err(bad());
+            }
+            next = words.next();
+        }
+        open = open.checked_sub(closed).ok_or_else(bad)?;
+        match next {
+            None if open == 0 => return Ok(()),
+            Some("AND" | "OR") => {}
+            _ => return Err(bad()),
+        }
+    }
+}
+
+impl JsonSchema for LicenseExpression {
+    fn schema_name() -> Cow<'static, str> {
+        "LicenseExpression".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        // Balanced brackets can't be written as a pattern; `check_license` has the last word.
+        let one = format!(
+            "\\(*(DocumentRef-[A-Za-z0-9.-]+:LicenseRef-[A-Za-z0-9.-]+|{LICENSE_WORD}\\+?)( WITH {LICENSE_WORD})?\\)*"
+        );
+        json_schema!({
+            "type": "string",
+            "description": "A licence as an SPDX expression, e.g. `Apache-2.0` or `MIT OR Apache-2.0`. A licence that is not on SPDX's list is `LicenseRef-<name>`. At most 255 characters.",
+            "pattern": format!("^{one}( (AND|OR) {one})*$"),
+            "maxLength": 255,
+        })
+    }
+}
+
+/// The web address of an extension's source code, e.g. `https://github.com/someone/irori-lamp`:
+/// `https://` only, at most 255 characters. It is shown as a link, so no other scheme, and no
+/// user name in front of the host (`https://github.com@example.com` is not on GitHub).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SourceUrl(String);
+
+string_newtype!(SourceUrl, check_source_url);
+
+fn check_source_url(value: &str) -> Result<(), IdError> {
+    const WHAT: &str = "source";
+    check_length(WHAT, value)?;
+    let valid = value.strip_prefix("https://").is_some_and(|rest| {
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let (host, port) = match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        host.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && host.ends_with(|c: char| c.is_ascii_alphanumeric())
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+            && port.is_none_or(|port| {
+                (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit())
+            })
+            && path
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._~:/?#@!$&'()*+,;=%-".contains(c))
+    });
+    if !valid {
+        return Err(err(
+            WHAT,
+            value,
+            "must be a web address like `https://github.com/someone/irori-lamp`: https, with no user name",
+        ));
+    }
+    Ok(())
+}
+
+impl JsonSchema for SourceUrl {
+    fn schema_name() -> Cow<'static, str> {
+        "SourceUrl".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "description": "The https address of a source code repository, e.g. `https://github.com/someone/irori-lamp`. At most 255 characters.",
+            "pattern": "^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~:/?#@!$&'()*+,;=%-]*)?$",
+            "maxLength": 255,
+        })
+    }
+}
+
 /// A serial or USB device under `/dev`, e.g. `/dev/ttyUSB0` or `/dev/serial/by-id/usb-…`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -1157,6 +1447,32 @@ mod tests {
     }
 
     #[test]
+    fn versions_are_ordered_by_semver_precedence() {
+        // The first eight are the example in semver.org §11.
+        let ascending = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+            "1.0.1-0",
+            "1.0.1-99999999999999999999999",
+            "1.0.1-100000000000000000000000",
+            "1.9.0",
+            "1.10.0",
+        ];
+        for (at, a) in ascending.iter().enumerate() {
+            for (other, b) in ascending.iter().enumerate() {
+                let [x, y] = [a, b].map(|v| Version::try_from(*v).expect("valid"));
+                assert_eq!(x.cmp(&y), at.cmp(&other), "{a} and {b}");
+            }
+        }
+    }
+
+    #[test]
     fn versions() {
         let nines = format!("{0}.{0}.{0}", "9".repeat(9));
         let ten_digits = format!("1{}.0.0", "0".repeat(9));
@@ -1214,6 +1530,84 @@ mod tests {
         assert!(req.matches(&v("0.2.0-dev")));
         assert!(req.matches(&v("0.2.99")));
         assert!(!req.matches(&v("0.3.0")));
+    }
+
+    #[test]
+    fn an_author_can_be_seen() {
+        agree::<Author>(&[
+            ("Sam Example", true),
+            ("X", true),
+            ("山田 太郎", true),
+            // A zero width non-joiner is part of how this name is spelled.
+            ("علی\u{200C}رضا", true),
+            ("Sam \u{2764}\u{FE0F}", true),
+            ("Sam \u{1F469}\u{200D}\u{1F4BB}", true),
+            ("", false),
+            (" Sam", false),
+            ("Sam\nExample", false),
+            ("\u{200B}", false),
+            ("\u{200D}", false),
+            ("\u{FE0F}", false),
+            ("\u{2800}", false),
+            ("\u{3164}", false),
+            ("\u{E0041}", false),
+            ("Sam\u{202E}elpmaxE", false),
+            ("Sam\u{2066}Example", false),
+            ("Sam\u{200F}Example", false),
+        ]);
+    }
+
+    #[test]
+    fn a_licence_is_an_spdx_expression() {
+        agree::<LicenseExpression>(&[
+            ("MIT", true),
+            ("GPL-2.0+", true),
+            ("GPL-2.0-only WITH Classpath-exception-2.0", true),
+            ("(MIT OR Apache-2.0) AND BSD-3-Clause", true),
+            ("MIT AND (Apache-2.0 OR (ISC AND Zlib))", true),
+            ("LicenseRef-Proprietary", true),
+            ("DocumentRef-lamp:LicenseRef-Mine", true),
+            ("", false),
+            ("MIT License", false),
+            ("MIT/Apache-2.0", false),
+            ("MIT or Apache-2.0", false),
+            ("MIT OR", false),
+            ("MIT  OR ISC", false),
+            ("MIT WITH", false),
+            ("lamp:MIT", false),
+            ("MIT\n", false),
+        ]);
+        // What a pattern can't say: brackets that close, and an operator that isn't a licence.
+        for bad in [
+            "(MIT",
+            "MIT)",
+            "MIT) AND (ISC",
+            "OR AND MIT",
+            "(MIT) WITH x)",
+        ] {
+            assert!(LicenseExpression::try_from(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_source_is_an_https_address() {
+        agree::<SourceUrl>(&[
+            ("https://github.com/someone/irori-lamp", true),
+            (
+                "https://git.example.org:8443/lamp/tree/main?x=1#readme",
+                true,
+            ),
+            ("https://example.org", true),
+            ("http://example.org/lamp", false),
+            ("javascript:alert(1)", false),
+            ("https://github.com@example.org/lamp", false),
+            ("https://", false),
+            ("https:///lamp", false),
+            ("https://example.org:/", false),
+            ("https://example.org/a b", false),
+            ("https://example.org/\"onclick", false),
+            ("github.com/someone/irori-lamp", false),
+        ]);
     }
 
     #[test]

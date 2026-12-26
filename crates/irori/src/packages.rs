@@ -6,17 +6,28 @@
 //! the crate — only when this isn't the release workflow's own binary, and cargo is on its
 //! PATH, so a distributed release always downloads instead, the same as a machine with no
 //! checkout at all), or a GitHub release of this repo.
+//!
+//! That is for the version this build shipped with. When the index of extension releases lists a
+//! newer one that fits this Irori, a released build downloads that instead (`extension_index`).
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use irori_types::{ExtensionId, Name, Version};
+use irori_types::{ExtensionId, LicenseExpression, Name, SourceUrl, Version};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 const CATALOG: &str = include_str!("../../../extensions/official.toml");
-const GITHUB_REPO: &str = "nicosandller/irori_os";
+
+/// Where release assets are downloaded from: `<this>/<tag>/<asset>`. A build can be pointed at
+/// another host with `IRORI_RELEASES_URL`, to test releases without publishing any. It is read
+/// when Irori is compiled and not when it runs, so nothing can redirect an installed Irori.
+pub const RELEASES_URL: &str = match option_env!("IRORI_RELEASES_URL") {
+    Some(url) => url,
+    None => "https://github.com/nicosandller/irori_os/releases/download",
+};
 
 /// One official extension, as the Extensions page lists it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,9 +37,10 @@ pub struct Official {
     pub category: String,
     pub description: String,
     /// The extension's own version, not Irori's: the one its manifest declares, raised when its
-    /// package changes. Install fetches the package this build of Irori shipped, so this is the
-    /// version that arrives; an installed copy with another version is offered the update. Kept in step
-    /// with the manifest by `the_catalog_has_the_version_each_manifest_declares`.
+    /// package changes. This is the version Install fetches, and an installed copy with an older
+    /// one is offered the update. In the catalog it is the version this build of Irori shipped;
+    /// [`offered`] raises it to a newer release that fits. Kept in step with the manifest by
+    /// `the_catalog_has_the_version_each_manifest_declares`.
     pub version: Version,
     pub source: String,
     #[serde(rename = "crate")]
@@ -41,26 +53,98 @@ pub struct Official {
     /// `the_catalog_says_full_access_exactly_when_the_manifest_does`.
     #[serde(default)]
     pub full_access: bool,
+    /// Whether it makes Irori reachable from the internet (`expose` in the manifest). Asked about
+    /// before an install as `full_access` is, and kept in step by the same test.
+    #[serde(default)]
+    pub expose: bool,
     /// The internet hosts it connects to, as its manifest's `permissions.network`: a cloud
     /// extension's card says so before it's installed (tenet 10). In the catalog for the same
     /// reason as `full_access`, and kept in step by the same test.
     #[serde(default)]
     pub network: Vec<String>,
+    /// The release to download `version` from, when it isn't the one this build shipped. Set by
+    /// `extension_index::resolve`, never by the catalog file.
+    #[serde(skip)]
+    pub release: Option<Download>,
+}
+
+/// One package of an extension release, as the index gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Download {
+    pub tag: String,
+    pub file: String,
+    pub sha256: String,
 }
 
 #[derive(Debug, Deserialize)]
 struct CatalogFile {
+    #[serde(flatten)]
+    origin: Origin,
     extension: Vec<Official>,
+}
+
+/// Who wrote an extension, under what licence, and where its source is: what its author says
+/// about it, not checked (`docs/specs/extensions.md` §5). `None` is shown as "not given".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<irori_types::Author>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<LicenseExpression>,
+    /// `repository` in the catalog file, where `source` is an extension's folder in this repo.
+    #[serde(default, alias = "repository", skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceUrl>,
+}
+
+impl From<&irori_types::ExtensionInfo> for Origin {
+    fn from(info: &irori_types::ExtensionInfo) -> Self {
+        Self {
+            author: info.author.clone(),
+            license: info.license.clone(),
+            source: info.source.clone(),
+        }
+    }
+}
+
+fn catalog_file() -> CatalogFile {
+    toml::from_str(CATALOG).expect("extensions/official.toml is valid")
+}
+
+/// What every official extension says about itself. Kept in step with the manifests by
+/// `the_catalog_has_the_origin_each_manifest_declares`.
+pub fn official_origin() -> Origin {
+    catalog_file().origin
 }
 
 /// Every official extension, in catalog order.
 pub fn official() -> Vec<Official> {
-    let file: CatalogFile = toml::from_str(CATALOG).expect("extensions/official.toml is valid");
-    file.extension
+    catalog_file().extension
 }
 
 pub fn official_by_id(id: &ExtensionId) -> Option<Official> {
     official().into_iter().find(|item| &item.id == id)
+}
+
+/// Every official extension at the version Install and Update fetch now: the one this build
+/// shipped, or a newer release that fits it. Only a released build looks past its own catalog; a
+/// development build installs what its checkout holds.
+pub fn offered() -> Vec<Official> {
+    if is_distributed_release() {
+        crate::extension_index::resolve_all(official())
+    } else {
+        official()
+    }
+}
+
+impl Official {
+    /// Whether a person has to approve it before it is installed or updated.
+    pub fn needs_approval(&self) -> bool {
+        self.full_access || self.expose
+    }
+}
+
+pub fn offered_by_id(id: &ExtensionId) -> Option<Official> {
+    offered().into_iter().find(|item| &item.id == id)
 }
 
 /// An official extension's icon, compiled into this binary so the Extensions page can show it
@@ -104,6 +188,30 @@ pub fn packages_dir(data: &Path) -> PathBuf {
 /// does: what says a package came from the catalog and not from whoever chose its id.
 const OFFICIAL_MARK: &str = ".irori-official";
 
+/// The same for an install from the list of extensions from other authors
+/// (`docs/specs/extensions.md` §3.1). It says that the package was the reviewed one. A package can
+/// name any id and any author, so those can't say it.
+const LISTED_MARK: &str = ".irori-listed";
+
+const MARKS: [&str; 2] = [OFFICIAL_MARK, LISTED_MARK];
+
+/// Whether the package installed as `id` was put there by an install from the list.
+pub fn is_listed_install(packages: &Path, id: &ExtensionId) -> bool {
+    packages.join(id.as_str()).join(LISTED_MARK).is_file()
+}
+
+/// Installs the reviewed package at `url` into `dest` and marks it as such. Nothing is unpacked
+/// from a download that isn't `size` bytes with this SHA-256.
+pub fn install_listed(url: &str, sha256: &str, size: u64, dest: &Path) -> Result<(), String> {
+    let archive = download(url, dest, Some(size))?;
+    if digest(&archive)? != sha256 {
+        return Err("the package is not the one that was reviewed: its SHA-256 differs".into());
+    }
+    install_archive(&archive, dest)?;
+    let _ = fs::remove_file(&archive);
+    fs::write(dest.join(LISTED_MARK), "").map_err(|e| e.to_string())
+}
+
 /// Whether the package installed as `id` under `packages` is the catalog's: the id is one the
 /// catalog has, and the package was put there by an official install. Trusted with regular users
 /// (`docs/specs/access.md` §4.1) on this and not on the name, which anything can be called.
@@ -116,9 +224,64 @@ pub fn is_official_install(packages: &Path, id: &ExtensionId) -> bool {
         && packages.join(id.as_str()).join(OFFICIAL_MARK).is_file()
 }
 
+/// The version in the manifest of the package installed as `id` under `packages`.
+pub fn installed_version(packages: &Path, id: &str) -> Option<Version> {
+    let manifest = read_manifest(&packages.join(id)).ok()?;
+    Some(manifest.extension.version)
+}
+
+/// The manifest of the package installed as `id`, or why it can't be read, when that package isn't
+/// the catalog's: it was installed by its address, whatever it calls itself, or by an Irori from
+/// before 1.5.0, which didn't mark the official ones. `None` for the catalog's own, and for an
+/// extension with no package.
+pub fn unofficial_manifest(
+    packages: &Path,
+    id: &ExtensionId,
+) -> Option<Result<irori_types::ExtensionManifest, String>> {
+    let dir = packages.join(id.as_str());
+    (dir.is_dir() && !is_official_install(packages, id)).then(|| read_manifest(&dir))
+}
+
+/// The manifest of the package in `dir`.
+pub fn read_manifest(dir: &Path) -> Result<irori_types::ExtensionManifest, String> {
+    let path = dir.join("irori-extension.toml");
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    irori_protocol::parse_manifest(&text)
+}
+
 /// Install an official extension into `dest` (`packages_dir/<id>`), and mark it the catalog's.
-pub fn install_official(item: &Official, dest: &Path) -> Result<(), String> {
-    fetch_official(item, dest)?;
+///
+/// A release that can't be downloaded fails an update, which would otherwise put an older version
+/// in place of the installed one. A first install falls back to the version this build shipped,
+/// so a machine that carries its packages can still install them without the internet.
+pub fn install_official(item: &Official, dest: &Path, updating: bool) -> Result<(), String> {
+    install_official_from(RELEASES_URL, item, dest, updating, fetch_official)
+}
+
+fn install_official_from(
+    base: &str,
+    item: &Official,
+    dest: &Path,
+    updating: bool,
+    shipped: impl Fn(&Official, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    match &item.release {
+        Some(release) => match install_release(base, release, dest) {
+            Err(why) if !updating => {
+                tracing::warn!(
+                    extension = %item.id,
+                    version = %item.version,
+                    "{why}; installing the version this Irori was released with"
+                );
+                // Unpacking can stop partway, and two versions must not end up in one package.
+                fs::remove_dir_all(dest).map_err(|e| e.to_string())?;
+                fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+                shipped(item, dest)?;
+            }
+            placed => placed?,
+        },
+        None => shipped(item, dest)?,
+    }
     fs::write(dest.join(OFFICIAL_MARK), item.id.as_str()).map_err(|e| e.to_string())
 }
 
@@ -174,7 +337,7 @@ fn fetch_official(item: &Official, dest: &Path) -> Result<(), String> {
 /// `crates/irori`) carries the `-modified` suffix for that case, so it's checked too — otherwise
 /// a checkout with real local changes would quietly install the stale, unmodified GitHub asset
 /// instead of building what's actually on disk.
-fn is_distributed_release() -> bool {
+pub fn is_distributed_release() -> bool {
     release_build(irori_types::VERSION, crate::build_info::COMMIT)
 }
 
@@ -201,43 +364,118 @@ fn command_runs(cmd: &str) -> bool {
 /// The archive comes from an untrusted source, so tar is used only to read: every member name
 /// is checked to stay inside `dest`, and each regular file's bytes are written by us, so a
 /// `..` member or a symlink inside the archive can never land outside `dest`.
-pub fn install_url(url: &str, dest: &Path) -> Result<(), String> {
-    install_url_checked(url, dest, |_| Ok(()))
-}
-
-/// The same, with `check` run on the downloaded archive before anything in it is unpacked.
-pub fn install_url_checked(
-    url: &str,
-    dest: &Path,
-    check: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), String> {
+///
+/// Answers with the archive's SHA-256, in hex: how an install can tell that what it fetched is
+/// the package a person was shown.
+pub fn install_url(url: &str, dest: &Path) -> Result<String, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("only http:// and https:// URLs are allowed".into());
     }
+    let archive = download(url, dest, None)?;
+    let digest = digest(&archive)?;
+    install_archive(&archive, dest)?;
+    let _ = fs::remove_file(&archive);
+    Ok(digest)
+}
+
+/// Install a package the index lists, once it matches the checksum the index gives for it.
+/// Nothing is unpacked when it doesn't.
+fn install_release(base: &str, release: &Download, dest: &Path) -> Result<(), String> {
+    let url = format!("{base}/{}/{}", release.tag, release.file);
+    let archive =
+        download(&url, dest, None).map_err(|why| format!("could not download {url}: {why}"))?;
+    if digest(&archive)? != release.sha256 {
+        let _ = fs::remove_file(&archive);
+        return Err(format!(
+            "the download from {url} does not match its published checksum"
+        ));
+    }
+    install_archive(&archive, dest)?;
+    let _ = fs::remove_file(&archive);
+    Ok(())
+}
+
+/// Downloads `url` into `dest` and answers with the file's path. When its `size` is known, a
+/// download of another size is an error, and one that is larger is stopped there: it can't fill
+/// the disk.
+fn download(url: &str, dest: &Path, size: Option<u64>) -> Result<PathBuf, String> {
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let archive = dest.join("download.tar.gz");
     // A download that stalls gives up instead of hanging: the install holds its extension's
     // claim until it ends, so a hang would refuse every Install, Update and Uninstall of it
     // until Irori restarts. Slow is fine; under 1 kB/s for a whole minute isn't.
-    run(
-        "curl",
-        &[
-            "-fsSL",
-            "--connect-timeout",
-            "30",
-            "--speed-limit",
-            "1024",
-            "--speed-time",
-            "60",
-            "--output",
-            archive.to_str().ok_or("package path is not UTF-8")?,
-            url,
-        ],
-    )?;
-    check(&archive)?;
-    install_archive(&archive, dest)?;
-    let _ = fs::remove_file(&archive);
-    Ok(())
+    let args = [
+        "-fsSL",
+        "--connect-timeout",
+        "30",
+        "--speed-limit",
+        "1024",
+        "--speed-time",
+        "60",
+        url,
+    ];
+    let Some(size) = size else {
+        run_to_file("curl", &args, &archive).inspect_err(|_| {
+            let _ = fs::remove_file(&archive);
+        })?;
+        return Ok(archive);
+    };
+    // Counted here: `curl --max-filesize` did not stop a download of unknown length before 8.4.
+    let mut curl = Command::new("curl")
+        .args(args)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run curl: {e}"))?;
+    let copied = curl.stdout.take().map_or(Ok(0), |out| {
+        let mut file = fs::File::create(&archive)?;
+        std::io::copy(
+            &mut std::io::Read::take(out, size.saturating_add(1)),
+            &mut file,
+        )
+    });
+    let larger = matches!(copied, Ok(read) if read > size);
+    if larger || copied.is_err() {
+        let _ = curl.kill();
+    }
+    let status = curl.wait().map_err(|e| format!("curl: {e}"))?;
+    let read = copied.map_err(|e| format!("could not save the download: {e}"))?;
+    if !larger && !status.success() {
+        return Err("curl failed".into());
+    }
+    if read != size {
+        let found = if larger { "larger" } else { "smaller" };
+        return Err(format!(
+            "the package is not the one that was reviewed: it is {found} than {size} bytes"
+        ));
+    }
+    Ok(archive)
+}
+
+fn digest(archive: &Path) -> Result<String, String> {
+    sha256(archive).map_err(|e| format!("could not read the download: {e}"))
+}
+
+fn sha256(path: &Path) -> std::io::Result<String> {
+    use std::fmt::Write as _;
+    use std::io::Read as _;
+
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        }))
 }
 
 /// Reads every member of `archive` and writes each regular file under `dest`, refusing names
@@ -253,8 +491,11 @@ fn install_archive(archive: &Path, dest: &Path) -> Result<(), String> {
         if normalized.is_empty() {
             continue;
         }
-        // Only an official install says a package is the catalog's; an archive can't.
-        if normalized == OFFICIAL_MARK {
+        // Only an install says where a package came from; an archive can't.
+        if MARKS
+            .iter()
+            .any(|mark| normalized.eq_ignore_ascii_case(mark))
+        {
             continue;
         }
         if name.ends_with('/') {
@@ -270,6 +511,13 @@ fn install_archive(archive: &Path, dest: &Path) -> Result<(), String> {
         if let Some(mode) = modes.get(&normalized) {
             fs::set_permissions(&out, PermissionsExt::from_mode(*mode))
                 .map_err(|e| e.to_string())?;
+        }
+    }
+    // A Mac's file system takes other spellings for the same name, more than upper case (`ﬃ` is
+    // `ffi`). It is asked, rather than every one of them listed here.
+    for mark in MARKS {
+        if fs::symlink_metadata(dest.join(mark)).is_ok() {
+            return Err(format!("the package has a file named `{mark}`"));
         }
     }
     Ok(())
@@ -300,11 +548,13 @@ fn member_modes(archive: &str) -> Result<std::collections::BTreeMap<String, u32>
     Ok(modes)
 }
 
-/// The `-rwxrwxrwx` part of a verbose tar line, as the raw bits. Anything outside a regular
-/// file, a directory, or a link (a device node, say) is left out; we never write those.
+/// The `-rwxrwxrwx` part of a verbose tar line, as the raw bits, without the write bits of other
+/// accounts: none of them may replace a program Irori runs. Anything other than a regular file or
+/// a directory is left out, because we never write those. For a link it matters: its line ends
+/// with the name of its target, which would get the link's `rwxrwxrwx`.
 fn tar_mode(line: &str) -> Option<u32> {
     let mode = line.chars().take(10).collect::<String>();
-    if mode.len() != 10 || !mode.starts_with(['-', 'd', 'l']) {
+    if mode.len() != 10 || !mode.starts_with(['-', 'd']) {
         return None;
     }
     let mut bits = 0u32;
@@ -320,7 +570,7 @@ fn tar_mode(line: &str) -> Option<u32> {
         }
         bits |= value << ((2 - group) * 3);
     }
-    Some(bits)
+    Some(bits & 0o755)
 }
 
 /// The path a member must land on under `dest`: its name with a leading root and a trailing
@@ -445,7 +695,7 @@ fn page_dir(source: &Path) -> Result<Option<irori_types::PackagePath>, String> {
 /// out.
 fn download_github(item: &Official, dest: &Path, hint: &str) -> Result<(), String> {
     let url = release_asset_url_for(item);
-    install_url(&url, dest).map_err(|e| {
+    install_url(&url, dest).map(|_| ()).map_err(|e| {
         format!(
             "could not download {url}: {e}. {hint}; \
              a Pi image should ship packages under /usr/share/irori/extensions."
@@ -453,18 +703,17 @@ fn download_github(item: &Official, dest: &Path, hint: &str) -> Result<(), Strin
     })
 }
 
-/// The release workflow uploads every official extension's tarball under the *app's* tag
-/// (`irori_types::VERSION`), not the extension's own declared `version` — `official.toml` rarely
-/// bumps an extension's version between app releases, so using `item.version` here would ask
-/// GitHub for whatever old release last carried that number, silently installing a stale (and
-/// possibly manifest-incompatible) build instead of the one this binary actually shipped with.
-/// `item.version` plays no part in this on purpose; see the tests below.
+/// The package this build shipped. The release workflow uploads every official extension's
+/// tarball under the *app's* tag (`irori_types::VERSION`), whether or not the extension was also
+/// released on a tag of its own, so the app's version is what finds it. `item.version` plays no
+/// part in this on purpose; see the tests below. A newer release is found through the index, which
+/// names its tag (`Official::release`).
 fn release_asset_url_for(item: &Official) -> String {
     release_asset_url(irori_types::VERSION, env!("IRORI_TARGET"), &item.bin)
 }
 
 fn release_asset_url(version: &str, target: &str, bin: &str) -> String {
-    format!("https://github.com/{GITHUB_REPO}/releases/download/v{version}/{bin}-{target}.tar.gz")
+    format!("{RELEASES_URL}/v{version}/{bin}-{target}.tar.gz")
 }
 
 fn copy_package(from: &Path, dest: &Path) -> Result<(), String> {
@@ -545,18 +794,6 @@ fn copy_dir(from: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
-    let status = Command::new(cmd)
-        .args(args)
-        .status()
-        .map_err(|e| format!("could not run {cmd}: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{cmd} failed"))
-    }
-}
-
 fn run_captured(cmd: &str, args: &[&str]) -> Result<String, String> {
     let output = Command::new(cmd)
         .args(args)
@@ -585,7 +822,7 @@ fn run_to_file(cmd: &str, args: &[&str], out: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
@@ -618,6 +855,7 @@ mod tests {
                 "{}",
                 item.id
             );
+            assert_eq!(item.expose, manifest.permissions.expose, "{}", item.id);
             let network: Vec<String> = manifest
                 .permissions
                 .network
@@ -625,6 +863,20 @@ mod tests {
                 .map(ToString::to_string)
                 .collect();
             assert_eq!(item.network, network, "{}'s internet hosts", item.id);
+        }
+    }
+
+    /// The page shows the catalog's words for an extension that isn't installed, and a package
+    /// carries its own: they are the same three.
+    #[test]
+    fn the_catalog_has_the_origin_each_manifest_declares() {
+        let origin = official_origin();
+        assert!(
+            origin.author.is_some() && origin.license.is_some() && origin.source.is_some(),
+            "{origin:?}"
+        );
+        for (item, manifest) in manifests() {
+            assert_eq!(Origin::from(&manifest.extension), origin, "{}", item.id);
         }
     }
 
@@ -847,7 +1099,9 @@ mod tests {
             crate_name: "irori-protocol-demo".to_owned(),
             bin: "irori-ext-demo".to_owned(),
             full_access: false,
+            expose: false,
             network: Vec::new(),
+            release: None,
         };
         let url = release_asset_url_for(&item);
         assert!(
@@ -859,6 +1113,131 @@ mod tests {
             !url.contains("v9.9.9"),
             "item.version should play no part in {url}"
         );
+    }
+
+    /// A stand-in for the release host: answers each path in `files` with its bytes, and every
+    /// other with 404. Answers with its address.
+    pub(crate) fn release_host(files: Vec<(String, Vec<u8>)>) -> String {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut request = String::new();
+                let mut lines = BufReader::new(&stream);
+                let _ = lines.read_line(&mut request);
+                let mut header = String::new();
+                while lines.read_line(&mut header).is_ok_and(|read| read > 2) {
+                    header.clear();
+                }
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let found = files.iter().find(|(name, _)| name == path);
+                let (status, body) = match found {
+                    Some((_, body)) => ("200 OK", body.as_slice()),
+                    None => ("404 Not Found", &b"Not Found"[..]),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+        base
+    }
+
+    /// A release of the TP-Link extension on a stand-in host, and the catalog entry that points
+    /// at it, with `sha256` as its published checksum or else the right one.
+    fn released(sha256: Option<String>) -> (String, Official) {
+        let tree = tempfile::tempdir().expect("temp dir");
+        let package = tree.path().join("package");
+        std::fs::create_dir_all(&package).expect("mkdir");
+        std::fs::write(package.join("irori-extension.toml"), "released").expect("write");
+        let bytes = std::fs::read(tarball(&package, "package.tar.gz")).expect("the package");
+        released_as(bytes, sha256)
+    }
+
+    /// The same, for a release whose archive is `bytes`.
+    fn released_as(bytes: Vec<u8>, sha256: Option<String>) -> (String, Official) {
+        let mut item = official()
+            .into_iter()
+            .find(|item| item.id.as_str() == "tplink")
+            .expect("in the catalog");
+        item.release = Some(Download {
+            tag: "ext-tplink-v9.0.0".into(),
+            file: "irori-ext-tplink-x.tar.gz".into(),
+            sha256: sha256.unwrap_or_else(|| crate::self_update::sha256(&bytes)),
+        });
+        let path = "/ext-tplink-v9.0.0/irori-ext-tplink-x.tar.gz".to_owned();
+        (release_host(vec![(path, bytes)]), item)
+    }
+
+    /// What `install_official` left in its folder, or why it failed. The version this build
+    /// shipped is a package whose manifest says `shipped`.
+    fn installed(base: &str, item: &Official, updating: bool) -> Result<String, String> {
+        let dest = tempfile::tempdir().expect("temp dir");
+        let shipped = |_: &Official, dest: &Path| {
+            assert!(
+                std::fs::read_dir(dest).expect("a folder").next().is_none(),
+                "nothing of the failed download is left"
+            );
+            std::fs::write(dest.join("irori-extension.toml"), "shipped").map_err(|e| e.to_string())
+        };
+        install_official_from(base, item, dest.path(), updating, shipped)?;
+        assert!(dest.path().join(OFFICIAL_MARK).is_file());
+        assert!(!dest.path().join("download.tar.gz").exists());
+        std::fs::read_to_string(dest.path().join("irori-extension.toml")).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_newer_release_is_installed_from_its_own_tag() {
+        let (base, item) = released(None);
+        assert_eq!(installed(&base, &item, false).as_deref(), Ok("released"));
+        assert_eq!(installed(&base, &item, true).as_deref(), Ok("released"));
+    }
+
+    #[test]
+    fn a_release_that_does_not_match_its_checksum_is_not_installed() {
+        let (base, item) = released(Some("0".repeat(64)));
+        let why = installed(&base, &item, true).expect_err("refused");
+        assert!(why.contains("does not match"), "{why}");
+        assert_eq!(installed(&base, &item, false).as_deref(), Ok("shipped"));
+    }
+
+    #[test]
+    fn an_install_that_falls_back_keeps_nothing_of_a_release_unpacked_partway() {
+        let tree = tempfile::tempdir().expect("temp dir");
+        let package = tree.path().join("package");
+        std::fs::create_dir_all(&package).expect("mkdir");
+        std::fs::write(package.join("only-in-the-release"), "x").expect("write");
+        std::fs::write(tree.path().join("outside"), "x").expect("write");
+        let archive = tree.path().join("package.tar.gz");
+        // The first member is written before the second is refused.
+        let status = Command::new("tar")
+            .arg("-czPf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&package)
+            .args(["only-in-the-release", "../outside"])
+            .status()
+            .expect("tar is on PATH");
+        assert!(status.success());
+        let (base, item) = released_as(std::fs::read(&archive).expect("the package"), None);
+        let why = installed(&base, &item, true).expect_err("refused");
+        assert!(why.contains("suspicious"), "{why}");
+        assert_eq!(installed(&base, &item, false).as_deref(), Ok("shipped"));
+    }
+
+    /// An update that fell back would replace the installed version with an older one.
+    #[test]
+    fn without_the_release_an_install_falls_back_and_an_update_fails() {
+        let (_, item) = released(None);
+        let empty = release_host(Vec::new());
+        assert_eq!(installed(&empty, &item, false).as_deref(), Ok("shipped"));
+        let why = installed(&empty, &item, true).expect_err("refused");
+        assert!(why.contains("ext-tplink-v9.0.0"), "{why}");
     }
 
     #[test]
@@ -971,6 +1350,93 @@ mod tests {
         assert_eq!(mode & 0o777, 0o755);
     }
 
+    /// Nothing is unpacked from a package that is another one than was reviewed, and a much larger
+    /// one is not even downloaded to its end. The reviewed one is marked, and an archive that
+    /// brings the mark itself is not.
+    #[test]
+    fn only_the_reviewed_package_is_installed_from_the_list() {
+        use std::io::{BufRead as _, Write as _};
+        let tree = tempfile::tempdir().expect("a temp dir");
+        let package = tree.path().join("package");
+        std::fs::create_dir_all(&package).expect("the package's folder");
+        std::fs::write(package.join("irori-extension.toml"), "reviewed").expect("written");
+        std::fs::write(package.join(LISTED_MARK), "").expect("written");
+        let bytes = std::fs::read(tarball(&package, "package.tar.gz")).expect("the package");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        let served = bytes.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut lines = std::io::BufReader::new(&stream).lines();
+                let first = lines.next().and_then(Result::ok).unwrap_or_default();
+                while lines
+                    .next()
+                    .is_some_and(|line| line.is_ok_and(|l| !l.is_empty()))
+                {}
+                // No length is given, and `/endless` doesn't stop until nobody reads it.
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(&served);
+                while first.contains("/endless") && stream.write_all(&[0; 4096]).is_ok() {}
+            }
+        });
+        let archive = tree.path().join("reference");
+        std::fs::write(&archive, &bytes).expect("written");
+        let sum = digest(&archive).expect("its SHA-256");
+        let size = bytes.len() as u64;
+        let dest = |name: &str| tree.path().join(name);
+
+        for (name, path, sum, size, said) in [
+            ("a", "package", "0".repeat(64), size, "SHA-256"),
+            ("b", "package", sum.clone(), size + 1, "smaller"),
+            ("c", "package", sum.clone(), size - 1, "larger"),
+            ("d", "endless", sum.clone(), size, "larger"),
+        ] {
+            let why =
+                install_listed(&format!("{base}/{path}"), &sum, size, &dest(name)).expect_err(said);
+            assert!(why.contains(said), "{why}");
+            assert!(!dest(name).join("irori-extension.toml").exists(), "{said}");
+        }
+
+        install_listed(&format!("{base}/package"), &sum, size, &dest("example")).expect("reviewed");
+        let id = ExtensionId::try_from("example").expect("an id");
+        assert!(is_listed_install(tree.path(), &id));
+
+        install_url(&format!("{base}/package"), &dest("other")).expect("by its address");
+        let other = ExtensionId::try_from("other").expect("an id");
+        assert!(dest("other").join("irori-extension.toml").exists());
+        assert!(!is_listed_install(tree.path(), &other));
+    }
+
+    /// A link's line in the listing ends with its target's name. Its own `rwxrwxrwx` must not
+    /// become the program's, and neither may write access an archive gives to everyone.
+    #[test]
+    fn no_other_account_can_write_to_an_installed_program() {
+        for (mode, link) in [(0o755, true), (0o777, false)] {
+            let tree = tempfile::tempdir().expect("a temp dir");
+            std::fs::create_dir_all(tree.path().join("bin")).expect("the package's folder");
+            let program = tree.path().join("bin/demo");
+            std::fs::write(&program, "elf-bytes").expect("the binary");
+            std::fs::set_permissions(&program, PermissionsExt::from_mode(mode)).expect("mode");
+            symlink("bin/demo", tree.path().join("run")).expect("a link");
+            let archive = tree.path().join("package.tar.gz");
+            let mut tar = Command::new("tar");
+            tar.arg("-czf").arg(&archive).arg("-C").arg(tree.path());
+            tar.arg("bin/demo");
+            if link {
+                tar.arg("run");
+            }
+            assert!(tar.status().expect("tar is on PATH").success());
+            let dest = tree.path().join("dest");
+            std::fs::create_dir_all(&dest).expect("the destination");
+
+            install_archive(&archive, &dest).expect("it installs");
+
+            let installed = std::fs::metadata(dest.join("bin/demo")).expect("extracted");
+            assert_eq!(installed.permissions().mode() & 0o777, 0o755, "{mode:o}");
+        }
+    }
+
     /// A package is the catalog's because an official install put it there, not because of the
     /// id its manifest gives it: one fetched from a URL that calls itself `automations`, and
     /// carries the mark in its archive, is not.
@@ -997,6 +1463,27 @@ mod tests {
             "an archive cannot say it"
         );
         assert!(!is_official_install(packages.path(), &automations));
+
+        // Nor in another spelling, which on a Mac is the same file.
+        for (name, unpacks) in [
+            (".IRORI-Official", true),
+            (".irori-o\u{fb03}cial", !cfg!(target_os = "macos")),
+        ] {
+            let tree = tempfile::tempdir().expect("temp dir");
+            std::fs::write(tree.path().join(name), "automations").expect("write");
+            std::fs::write(tree.path().join("irori-extension.toml"), "x").expect("write");
+            let archive = tarball(tree.path(), "respelled.tar.gz");
+            let dest = tempfile::tempdir().expect("temp dir");
+            let unpacked = install_archive(&archive, dest.path());
+            // A case-sensitive volume on a Mac unpacks both, as Linux does.
+            assert!(
+                unpacked.is_err() || !dest.path().join(OFFICIAL_MARK).exists(),
+                "{name}"
+            );
+            if unpacks {
+                unpacked.expect("unpacks");
+            }
+        }
 
         // An official install does.
         std::fs::write(dest.join(OFFICIAL_MARK), "automations").expect("write");

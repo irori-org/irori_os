@@ -97,33 +97,21 @@ fn name(text: &str) -> Result<Name, String> {
 }
 
 pub fn device() -> Result<DeviceDescription, String> {
-    Ok(DeviceDescription {
-        unique_id: id(DEVICE)?,
-        name: name("Weather forecast")?,
-        manufacturer: Some("MET Norway".to_owned()),
-        model: Some("Locationforecast 2.0".to_owned()),
-        sw_version: None,
-        hw_version: None,
-        serial_number: None,
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    })
+    Ok(
+        DeviceDescription::new(id(DEVICE)?, name("Weather forecast")?)
+            .with_manufacturer(Some("MET Norway".to_owned()))
+            .with_model(Some("Locationforecast 2.0".to_owned())),
+    )
 }
 
 pub fn entities() -> Result<Vec<EntityDescription>, String> {
     let entity = |unique_id, title, description: Option<&str>, capabilities| {
-        Ok::<_, String>(EntityDescription {
-            room_of: None,
-            table: None,
-            description: description.map(str::to_owned),
-            unique_id: id(unique_id)?,
-            name: Some(name(title)?),
-            device_unique_id: Some(id(DEVICE)?),
-            suggested_object_id: None,
-            capabilities,
-            entity_category: None,
-        })
+        Ok::<_, String>(
+            EntityDescription::new(id(unique_id)?, capabilities)
+                .with_description(description.map(str::to_owned))
+                .with_name(Some(name(title)?))
+                .with_device_unique_id(Some(id(DEVICE)?)),
+        )
     };
     std::iter::once(entity(
         WEATHER,

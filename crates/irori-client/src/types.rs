@@ -114,6 +114,56 @@ pub struct HeldDevice {
     pub provides: BTreeMap<String, usize>,
 }
 
+/// Who wrote an extension, under what licence, and where its source is. `None`: not given.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Origin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// What takes the place of an installed package that has its id without being it: the official
+/// extension, or the reviewed one from the list of extensions from other authors.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Replacement {
+    pub name: String,
+    #[serde(flatten)]
+    pub origin: Origin,
+    #[serde(default)]
+    pub full_access: bool,
+    /// From the list, and so from another author too.
+    #[serde(default)]
+    pub listed: bool,
+    #[serde(default)]
+    pub expose: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<irori_types::Permissions>,
+}
+
+/// What the package at an address says about itself (`POST /api/extensions/inspect`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InspectedPackage {
+    pub id: ExtensionId,
+    pub name: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The name of the official extension whose id it has, which it isn't known to be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub official_name: Option<String>,
+    #[serde(flatten)]
+    pub origin: Origin,
+    #[serde(default)]
+    pub full_access: bool,
+    /// Everything it asks for, as in its manifest.
+    pub permissions: irori_types::Permissions,
+    /// Given back with the install, so another package isn't installed in its place.
+    pub sha256: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogEntry {
     pub id: ExtensionId,
@@ -122,13 +172,12 @@ pub struct CatalogEntry {
     pub description: String,
     pub version: String,
     pub official: bool,
-    /// Who wrote it, when it isn't official and is on the list of extensions from other authors.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub author: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub license: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
+    /// On the reviewed list of extensions from other authors.
+    #[serde(default)]
+    pub listed: bool,
+    /// Who wrote it, under what licence, and where its source is: its author's own words.
+    #[serde(flatten)]
+    pub origin: Origin,
     /// Why this Irori can't install it, when it can't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
@@ -137,6 +186,13 @@ pub struct CatalogEntry {
     /// It makes Irori reachable from the internet, which has to be approved too.
     #[serde(default)]
     pub expose: bool,
+    /// Everything it asks for, when it isn't official.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<irori_types::Permissions>,
+    /// What Update would install, for a package that has the id of an official or a listed
+    /// extension without being it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<Replacement>,
     pub installed: bool,
     /// `installing`, `updating` or `uninstalling` while the server is doing that.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1144,22 +1144,18 @@ struct SecretGiven<'a> {
     username: Option<&'a str>,
 }
 
-/// Hands an extension a secret it asked for. Irori writes it to `secrets.toml`, restarts the
-/// extension with it, and never sends it back.
-/// An official extension, as the Extensions page lists it.
+/// What Update puts in the place of an installed package that has its id without being it: the
+/// official extension, or the reviewed one from the list of extensions from other authors.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct CatalogEntry {
-    pub id: String,
+pub struct Replacement {
     pub name: String,
-    pub category: String,
-    pub description: String,
-    pub version: String,
-    pub official: bool,
-    /// On the reviewed list of extensions from other authors. Neither this nor `official` is an
-    /// installed one that came from an address.
+    /// From the list, and so from another author too.
     #[serde(default)]
     pub listed: bool,
-    /// Who wrote it, its licence, and the addresses of its repository and its releases.
+    #[serde(default)]
+    pub releases: Option<String>,
+    #[serde(default)]
+    pub permissions: Option<irori_types::Permissions>,
     #[serde(default)]
     pub author: Option<String>,
     #[serde(default)]
@@ -1167,20 +1163,57 @@ pub struct CatalogEntry {
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
+    pub full_access: bool,
+    #[serde(default)]
+    pub expose: bool,
+}
+
+/// An extension, as the Extensions page lists it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub description: String,
+    pub version: String,
+    /// Whether this is the catalog's extension, rather than a package installed by its address
+    /// or by an Irori from before 1.5.0.
+    pub official: bool,
+    /// On the reviewed list of extensions from other authors, and not another package that has
+    /// the id of one.
+    #[serde(default)]
+    pub listed: bool,
+    /// The page that lists the releases of one from the list.
+    #[serde(default)]
     pub releases: Option<String>,
     /// Why this Irori can't install it, when it can't.
     #[serde(default)]
     pub unavailable: Option<String>,
+    /// Everything one that isn't official asks for.
+    #[serde(default)]
+    pub permissions: Option<irori_types::Permissions>,
+    /// Who wrote it, its licence (an SPDX expression) and the https address of its source: its
+    /// author's own words. The core checks their form and leaves out what isn't given.
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
     /// The extension can do anything on the machine. The card says so, and Install asks
     /// before it proceeds.
     #[serde(default)]
     pub full_access: bool,
-    /// It makes Irori reachable from the internet. Install asks about this too.
+    /// It makes Irori reachable from the internet. The card says so, and Install asks.
     #[serde(default)]
     pub expose: bool,
     /// The internet hosts it connects to; empty when it stays on the local network.
     #[serde(default)]
     pub network: Vec<String>,
+    /// What Update would install, for a package that has an official extension's id without
+    /// being it.
+    #[serde(default)]
+    pub replacement: Option<Replacement>,
     pub installed: bool,
     /// `installing`, `updating` or `uninstalling` while the server is doing that, whoever asked:
     /// another tab, this page before a reload, or Irori's own update entity.
@@ -1189,6 +1222,10 @@ pub struct CatalogEntry {
     /// The version that's running, when it's installed. `version` is the one Install fetches.
     #[serde(default)]
     pub installed_version: Option<String>,
+    /// Whether to offer `version` in its place: a newer one, another when the installed one
+    /// can't start, or the official one (`replacement`).
+    #[serde(default)]
+    pub update_available: bool,
     /// Whether it has an icon at `/api/extensions/<id>/icon.svg`. Every official extension has,
     /// installed or not.
     pub icon: bool,
@@ -1381,11 +1418,13 @@ pub async fn install_extension(
     id: &str,
     approve_full_access: bool,
     update: bool,
+    version: Option<&str>,
 ) -> Result<(), PackageRefused> {
     let response = post(&format!("/api/extensions/{id}/install"))
         .json(&serde_json::json!({
             "approve_full_access": approve_full_access,
             "update": update,
+            "version": version,
         }))
         .map_err(|e| e.to_string())?
         .send()
@@ -1491,6 +1530,8 @@ pub async fn import_history(
     read(response).await
 }
 
+/// Hands an extension a secret it asked for. Irori writes it to `secrets.toml`, restarts the
+/// extension with it, and never sends it back.
 pub async fn give_secret(
     extension: &ExtensionId,
     path: &[String],
