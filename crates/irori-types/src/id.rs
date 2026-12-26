@@ -180,6 +180,26 @@ slug_id!(
     ExtensionId,
     "extension id"
 );
+
+impl ExtensionId {
+    /// The ids no extension may have. Each names a table of `secrets.toml` that is Irori's own
+    /// (`docs/specs/config.md` §3.4), and an extension is given the table with its id.
+    pub const RESERVED: [&'static str; 3] = ["assistant", "backup", "users"];
+
+    pub fn is_reserved(&self) -> bool {
+        Self::RESERVED.contains(&self.as_str())
+    }
+
+    /// Refuses a reserved id, in words for whoever is installing the package.
+    pub fn check_not_reserved(&self) -> Result<(), String> {
+        if self.is_reserved() {
+            return Err(format!(
+                "`{self}` is reserved for Irori itself. An extension needs another id."
+            ));
+        }
+        Ok(())
+    }
+}
 slug_id!(
     /// The part of an [`EntityId`] after the `.`, e.g. `hallway` in `light.hallway`.
     ObjectId,

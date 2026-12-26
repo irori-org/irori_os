@@ -5985,6 +5985,52 @@ mod tests {
         Ok(())
     }
 
+    /// A package can't take an id whose table in `secrets.toml` is Irori's own: it would be given
+    /// everybody's password hashes, say. It's refused when it's looked at and when it's installed.
+    #[tokio::test]
+    async fn a_package_with_a_reserved_id_is_refused() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let server = Server::new(core())?;
+        let host = irori_core::ExtensionHost::start_with_packages(
+            &server.core,
+            Vec::new(),
+            irori_core::Timing::default(),
+            home.path().to_owned(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let app = server.app_with(host.clone())?;
+        let files = tempfile::tempdir()?;
+        let package = files.path().join("reserved.tar.gz");
+        let url = serve(package.clone()).await?;
+        for id in ExtensionId::RESERVED {
+            pack(
+                &LAMP_PACKAGE.replace("id = \"lamp\"", &format!("id = \"{id}\"")),
+                &package,
+            )?;
+            for path in ["/api/extensions/inspect", "/api/extensions/install"] {
+                let request = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "url": url, "approve_full_access": true }).to_string(),
+                    ))?;
+                let res = app.clone().oneshot(request).await?;
+                assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{path} {id}");
+                let body = res.into_body().collect().await?.to_bytes();
+                let body = String::from_utf8_lossy(&body);
+                assert!(body.contains("reserved"), "{path} {id}: {body}");
+            }
+        }
+        assert_eq!(
+            std::fs::read_dir(home.path())?.count(),
+            0,
+            "nothing is left"
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
     /// The page's words about a package that has an official extension's id are the package's own
     /// until an official install put it there: its name, its author and its access. The official
     /// one is what Update offers instead.
