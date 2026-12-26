@@ -265,12 +265,19 @@ fn named_read(rest: &str) -> bool {
             | "recorder"
             | "network"
     ) || rest.starts_with("history/")
+        // What happened on a device: the history of its entities.
+        || activity_path(rest)
         // A picture is the camera's face on the page: an `<img>` that carries the cookie.
         || (rest.starts_with("entities/") && rest.ends_with("/picture"))
         // Its live video, the same face moving: the same reach as its picture.
         || (rest.starts_with("entities/") && rest.ends_with("/live"))
         || rest.starts_with("assistant/turns/")
         || rest.starts_with("assistant/transcript/")
+}
+
+/// `devices/{id}/activity`: what happened on one device.
+fn activity_path(rest: &str) -> bool {
+    rest.starts_with("devices/") && rest.ends_with("/activity")
 }
 
 /// `entities/{id}/talk`: the socket a page talks through a camera on.
@@ -328,7 +335,11 @@ pub(super) fn token_access(method: &Method, path: &str) -> TokenAccess {
                 && (path.ends_with("/picture") || path.ends_with("/live"))))
     {
         Some(SCOPE_STATES)
-    } else if reading && (path == "/api/history" || path.starts_with("/api/history/")) {
+    } else if reading
+        && (path == "/api/history"
+            || path.starts_with("/api/history/")
+            || path.strip_prefix("/api/").is_some_and(activity_path))
+    {
         Some(SCOPE_HISTORY)
     } else if reading
         && matches!(
@@ -1382,6 +1393,8 @@ mod tests {
             (Method::GET, "/api/assistant/turns/general", Use),
             (Method::DELETE, "/api/assistant/transcript/general", Use),
             (Method::GET, "/api/history/light.hall", Use),
+            (Method::GET, "/api/devices/lamp/activity", Use),
+            (Method::GET, "/api/devices/lamp/handover", Run),
             (Method::GET, "/api/history/sensor.temp/summary", Use),
             (Method::GET, "/api/recorder", Whole),
             // The networks reach every room, and name what's in each.

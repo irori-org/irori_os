@@ -21,6 +21,7 @@ mod choices;
 mod count;
 mod dashboards;
 mod device;
+mod device_activity;
 mod devices;
 mod extensions;
 mod floorplan;
@@ -89,6 +90,9 @@ pub struct Live {
     /// The last state that came in live: a count, so the same entity twice is two, its entity,
     /// and whether a command caused it rather than the device. The network map sparks on it.
     pub heard: RwSignal<Option<(u64, irori_types::EntityId, bool)>>,
+    /// Counts the times Irori said something changed that isn't a state: the registry, or a
+    /// command sent, such as a button's press.
+    pub stirred: RwSignal<u32>,
 }
 
 /// Whether a model can answer. `None` until the first look, which hides the sidebar entry.
@@ -123,6 +127,7 @@ fn App() -> impl IntoView {
         health: RwSignal::new(None),
         trouble: RwSignal::new(None),
         heard: RwSignal::new(None),
+        stirred: RwSignal::new(0),
     };
     provide_context(live);
     // Who is there. Asked before anything else: a home that asks gets the sign-in page and
@@ -736,6 +741,7 @@ async fn follow_home(live: Live, session: RwSignal<Option<api::Session>>) {
                 }
             }
             irori_types::LiveMessage::Changed => {
+                live.stirred.update(|times| *times = times.wrapping_add(1));
                 if let Ok(fetched) = api::fetch_home().await {
                     show_home(live, fetched);
                 }

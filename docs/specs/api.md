@@ -122,7 +122,7 @@ it needs and no others.
 | `registry:read` | `GET /api/devices`, `/api/entities`, `/api/areas`, `/api/floors`, `/api/floorplan`, `/api/extensions`, `/api/helpers`, `/api/apps` |
 | `states:read` | `GET /api/states`, `GET /api/entities/<entity_id>/picture` |
 | `registry:read` and `states:read` | `GET /api/home` (the whole picture) |
-| `history:read` | `GET /api/history/<entity_id>` (a button's or scene's presses too, [entities.md](entities.md) §5.3), `GET /api/history/<entity_id>/summary?since=<RFC3339>` |
+| `history:read` | `GET /api/history/<entity_id>` (a button's or scene's presses too, [entities.md](entities.md) §5.3), `GET /api/history/<entity_id>/summary?since=<RFC3339>`, `GET /api/devices/<device_id>/activity` |
 | `services:call` | `POST /api/command` |
 | `events:read`, with the two reads above | `GET /api/ws` |
 
@@ -308,6 +308,29 @@ without a speaker. Once open:
    that in `ended`: a browser isn't told why a socket was refused.
 
 A token needs `services:call`, as for a command.
+
+`GET /api/devices/<device_id>/activity` is `{ "device", "changes", "truncated"? }`: what happened
+on one device in the last day, newest first, at most 200 changes, for the device page's Activity
+card. Each change is `{ "what", "state", "by"? }`.
+
+- `what` is `changed`, `pressed` (a button or a scene, which has no value), `offline` or `online`
+  (it can be reached again, with the value it had). `state` is the entity's state then. A restart
+  of Irori or of an extension is neither: an entity that is back within ten minutes of it was not
+  offline. One that takes longer was.
+- `by` is `{ "kind", "name"? }`, who or what caused it: a `person`, a `program` with an access
+  token, a `flow`, or an `extension` whose command names no flow. A command passed on by a helper
+  (a group, a switch shown as a light) is the person's or the flow's that sent it. Absent when Irori
+  doesn't know, which doesn't mean the device changed by itself: a device may answer a command
+  without saying which. `name` is absent for a person with some rooms, except their own
+  ([access.md](access.md) §3.1).
+- Number sensors, diagnostic entities and the weather are left out **before** the list is cut to
+  its length, so a sensor that reports every second doesn't push out the door that opened;
+  `?readings=true` includes them. Always left out: a change of an attribute alone, a drift inside a
+  state (a thermostat's room temperature, a player's position), and a device's own clock.
+- `truncated` is `true` when the day had more and the oldest were left out. History borrowed from
+  a bridged system isn't in it.
+
+A device outside a person's rooms is `404`. A token needs `history:read`.
 
 `GET /api/history/<entity_id>` is `{ "entity", "states", "by"?, "truncated"?, "gaps"? }`: the
 last day's changes, oldest first, at most 2,000. When the day had more, the oldest are left out and

@@ -645,6 +645,10 @@ mod tests {
             &[ApiScope::HistoryRead]
         );
         assert_eq!(
+            scopes(&Method::GET, "/api/devices/lamp/activity"),
+            &[ApiScope::HistoryRead]
+        );
+        assert_eq!(
             scopes(&Method::GET, "/api/history"),
             &[ApiScope::HistoryRead]
         );

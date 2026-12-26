@@ -96,6 +96,24 @@ pub const TIDY_UP_TIMEOUT: Duration = Duration::from_secs(30);
 /// backtest replays a day of history (`docs/specs/automations.md` §B3).
 pub const APP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// A command an extension is sending, for history to say what caused the change it makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomationCall {
+    /// The call's context: the `parent_id` of the change that answers it.
+    pub context_id: ContextId,
+    pub at: Timestamp,
+    pub extension: ExtensionId,
+    pub run_id: ContextId,
+    /// What the run is called, such as the flow's name, when the extension says.
+    pub run_name: Option<String>,
+    /// The call this one passes on: a person's command to a group, for the commands the group
+    /// sends its members. Not what triggered a flow, which decided for itself.
+    pub parent_id: Option<ContextId>,
+}
+
+/// The longest name of a run that is kept, in characters.
+const RUN_NAME_MOST: usize = 100;
+
 /// Where the recent history of entity states comes from, for engines that ask for it
 /// (`history:read`). The binary keeps it; the core passes it on, and tells it when an entity
 /// leaves the home.
@@ -115,6 +133,12 @@ pub trait HistorySource: Send + Sync + fmt::Debug {
     /// depend on a listener keeping up with the event bus. Called from wherever the home
     /// changes, so it must not block.
     fn forget(&self, entity_id: &EntityId);
+
+    /// An extension is sending a command. Called before the command goes out, so it must not
+    /// block.
+    fn called(&self, call: AutomationCall) {
+        let _ = call;
+    }
 
     /// The newest state kept for this entity, however old: what it last was before a restart.
     /// `None` when nothing is kept.
@@ -1608,6 +1632,42 @@ impl Core {
             .as_ref()
             .map(|history| history.changes(entity_id, since))
             .unwrap_or_default()
+    }
+
+    /// Tells history that `context`, which an extension started, is about to call: the change
+    /// it makes can then say which flow it was. The name is the extension's own, so it is cut
+    /// to a line of a sensible length.
+    pub(crate) fn note_automation_call(
+        &self,
+        context: &Context,
+        run_name: Option<&str>,
+        passes_on: Option<&ContextId>,
+    ) {
+        let Origin::Automation { extension, run_id } = &context.origin else {
+            return;
+        };
+        let Some(history) = read(&self.0.history).clone() else {
+            return;
+        };
+        let run_name = run_name
+            .map(|name| {
+                name.split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .filter(|letter| !letter.is_control())
+                    .take(RUN_NAME_MOST)
+                    .collect::<String>()
+            })
+            .filter(|name| !name.is_empty());
+        history.called(AutomationCall {
+            context_id: context.id.clone(),
+            at: self.now(),
+            extension: extension.clone(),
+            run_id: run_id.clone(),
+            run_name,
+            parent_id: passes_on.cloned(),
+        });
     }
 
     /// The config directory, for engines whose permissions name it. Set it before starting

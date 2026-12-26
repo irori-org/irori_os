@@ -13,7 +13,7 @@
 //!
 //! Automation traces are not stored here. The Automations extension keeps its own runs.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,7 +21,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use irori_types::{EntityId, EntityState, StateClass, Timestamp};
+use irori_types::{ContextId, EntityId, EntityState, ExtensionId, StateClass, Timestamp};
 use rusqlite::Connection;
 
 mod stats;
@@ -48,8 +48,33 @@ pub struct Changes {
     pub truncated: bool,
 }
 
+/// The newest changes of one entity, and what it was before them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Newest {
+    /// The change just before the oldest of `changes`, however long ago: what the first of them
+    /// changed from. Absent when nothing older is kept.
+    pub before: Option<EntityState>,
+    pub changes: Changes,
+}
+
 /// Why nothing could be written or read once the writer has stopped.
 const STOPPED: &str = "the recorder has stopped";
+
+/// A command an extension sent, for the change it caused to say which flow it was. A person's
+/// or a program's command is in the activity log instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutomationCall {
+    /// The call's context: the `parent_id` of the change that answered it.
+    pub context_id: ContextId,
+    pub at: Timestamp,
+    pub extension: ExtensionId,
+    pub run_id: ContextId,
+    /// What the run was called then, such as the flow's name, when the extension said.
+    pub run_name: Option<String>,
+    /// The call this one passes on: a person's command to a group, for the commands the group
+    /// sends its members. Not what triggered a flow.
+    pub parent_id: Option<ContextId>,
+}
 
 /// Saves waiting on the writer. Past this, new changes are dropped.
 const QUEUE: usize = 1_024;
@@ -86,6 +111,7 @@ pub const HISTORY_TABLES: &[&str] = &[
     "statistic_entities",
     "statistics_short_term",
     "statistics",
+    "automation_calls",
 ];
 
 /// The history tables as this crate's code expects them, for a file nobody has versioned: this
@@ -131,6 +157,16 @@ CREATE TABLE IF NOT EXISTS statistics (
     last REAL,
     PRIMARY KEY (entity_id, start_ns)
 );
+
+CREATE TABLE IF NOT EXISTS automation_calls (
+    context_id TEXT PRIMARY KEY,
+    at_ns INTEGER NOT NULL,
+    extension TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    run_name TEXT,
+    parent_id TEXT
+);
+CREATE INDEX IF NOT EXISTS automation_calls_at ON automation_calls (at_ns);
 ";
 
 /// How long history is kept. `retain_days` covers the changes and the five-minute summaries.
@@ -207,6 +243,20 @@ impl Error {
 
 enum Job {
     Append(Box<Change>),
+    /// A command an extension sent. Counted with the appends, and dropped like one.
+    Called(Box<AutomationCall>),
+    /// The commands with these contexts, of those that were kept.
+    Calls {
+        contexts: Vec<ContextId>,
+        reply: std::sync::mpsc::Sender<HashMap<ContextId, AutomationCall>>,
+    },
+    /// The newest changes of each of these entities, at most `each` of one.
+    Newest {
+        entities: Vec<EntityId>,
+        since: Timestamp,
+        each: usize,
+        reply: std::sync::mpsc::Sender<Vec<Newest>>,
+    },
     Forget(EntityId),
     /// This entity is summarized. The class is recorded once; later notices do not change it.
     Notice {
@@ -270,7 +320,7 @@ enum Job {
 
 struct Queue {
     jobs: VecDeque<Job>,
-    /// `Append` jobs in `jobs`. Other jobs do not count: a removal has to get in even when
+    /// `Append` and `Called` jobs in `jobs`. Other jobs do not count: a removal has to get in even when
     /// saves have filled the queue.
     appends: usize,
 }
@@ -360,7 +410,14 @@ fn abandon(job: Job) {
         Job::Configure { reply, .. } => {
             let _ = reply.send(());
         }
+        Job::Calls { reply, .. } => {
+            let _ = reply.send(HashMap::new());
+        }
+        Job::Newest { reply, .. } => {
+            let _ = reply.send(Vec::new());
+        }
         Job::Append(_)
+        | Job::Called(_)
         | Job::Forget(_)
         | Job::Notice { .. }
         | Job::Convert { .. }
@@ -493,6 +550,53 @@ impl Recorder {
         }
         self.shared.mailbox.wake.notify_one();
         true
+    }
+
+    /// Remembers a command an extension sent. Never waits. When the writer is behind it is left
+    /// out: the change it caused is kept, and only can't say which flow it was.
+    pub fn called(&self, call: AutomationCall) {
+        {
+            let mut queue = lock(&self.shared.mailbox.queue);
+            if !self.shared.mailbox.alive.load(Ordering::SeqCst) || queue.appends >= QUEUE {
+                return;
+            }
+            queue.jobs.push_back(Job::Called(Box::new(call)));
+            queue.appends += 1;
+        }
+        self.shared.mailbox.wake.notify_one();
+    }
+
+    /// The commands extensions sent with these contexts, of those that were kept.
+    pub fn calls(&self, contexts: Vec<ContextId>) -> HashMap<ContextId, AutomationCall> {
+        if contexts.is_empty() {
+            return HashMap::new();
+        }
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        if !self.enqueue_waiting(Job::Calls {
+            contexts,
+            reply: reply_tx,
+        }) {
+            return HashMap::new();
+        }
+        reply_rx.recv().unwrap_or_default()
+    }
+
+    /// The newest changes of each of `entities` since `since`, oldest first, in the order the
+    /// entities were given. At most `each` of one entity, and never more than
+    /// [`MAX_RETURNED`]: a device with many entities is read without a whole day of each. Each
+    /// comes with what it was before.
+    pub fn newest(&self, entities: Vec<EntityId>, since: Timestamp, each: usize) -> Vec<Newest> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        if !self.enqueue_waiting(Job::Newest {
+            entities,
+            since,
+            each,
+            reply: reply_tx,
+        }) {
+            tracing::warn!("the recorder has stopped; history could not be read");
+            return Vec::new();
+        }
+        reply_rx.recv().unwrap_or_default()
     }
 
     /// Records that `entity_id` is summarized as `class`, even before its next change. The
@@ -875,7 +979,7 @@ fn recv_burst(mailbox: &Mailbox, shutdown: &AtomicBool, wait_for: Duration) -> V
         let Some(job) = queue.jobs.pop_front() else {
             break;
         };
-        if matches!(job, Job::Append(_)) {
+        if matches!(job, Job::Append(_) | Job::Called(_)) {
             queue.appends = queue.appends.saturating_sub(1);
         }
         jobs.push(job);
@@ -892,6 +996,33 @@ fn apply(
 ) {
     match job {
         Job::Append(change) => batch.push(*change),
+        Job::Called(call) => note_write(last_write_ok, keep_call(connection, &call)),
+        Job::Calls { contexts, reply } => {
+            let _ = reply.send(read_calls(connection, &contexts).unwrap_or_else(|error| {
+                tracing::warn!(%error, "the commands of flows could not be read");
+                HashMap::new()
+            }));
+        }
+        Job::Newest {
+            entities,
+            since,
+            each,
+            reply,
+        } => {
+            write_batch(connection, batch, last_write_ok);
+            let found = entities
+                .iter()
+                .map(|entity| {
+                    read_newest(connection, entity, since, each.min(MAX_RETURNED)).unwrap_or_else(
+                        |error| {
+                            tracing::warn!(%error, "history could not be read");
+                            Newest::default()
+                        },
+                    )
+                })
+                .collect();
+            let _ = reply.send(found);
+        }
         Job::Notice { entity_id, class } => {
             let Some(now) = now_ns() else {
                 return;
@@ -953,7 +1084,7 @@ fn apply(
             reply,
         } => {
             write_batch(connection, batch, last_write_ok);
-            let rows = match read(connection, &entity_id, since) {
+            let rows = match read(connection, &entity_id, since, MAX_RETURNED) {
                 Ok(rows) => rows,
                 Err(error) => {
                     tracing::warn!(%error, "history could not be read");
@@ -1311,10 +1442,91 @@ fn delete_entity(connection: &Connection, table: &str, entity_id: &EntityId) -> 
         .map_err(|error| error.to_string())
 }
 
+fn keep_call(connection: &Connection, call: &AutomationCall) -> Result<(), String> {
+    let Some(at_ns) = nanos(call.at) else {
+        return Ok(());
+    };
+    connection
+        .execute(
+            "INSERT OR REPLACE INTO automation_calls
+             (context_id, at_ns, extension, run_id, run_name, parent_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                call.context_id.as_str(),
+                at_ns,
+                call.extension.as_str(),
+                call.run_id.as_str(),
+                call.run_name,
+                call.parent_id.as_ref().map(ContextId::as_str),
+            ],
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+fn read_calls(
+    connection: &Connection,
+    contexts: &[ContextId],
+) -> Result<HashMap<ContextId, AutomationCall>, String> {
+    type Row = (String, i64, String, String, Option<String>, Option<String>);
+    let mut found = HashMap::new();
+    for chunk in contexts.chunks(200) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT context_id, at_ns, extension, run_id, run_name, parent_id
+                 FROM automation_calls WHERE context_id IN ({marks})"
+            ))
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map(
+                rusqlite::params_from_iter(chunk.iter().map(ContextId::as_str)),
+                |row| -> rusqlite::Result<Row> {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        for row in rows {
+            let (context_id, at_ns, extension, run_id, run_name, parent_id) =
+                row.map_err(|error| error.to_string())?;
+            // A row that can't be read is one that says nothing, not a failure of the rest.
+            let (Ok(context_id), Ok(extension), Ok(run_id), Ok(at)) = (
+                ContextId::try_from(context_id),
+                ExtensionId::try_from(extension),
+                ContextId::try_from(run_id),
+                jiff::Timestamp::from_nanosecond(i128::from(at_ns)),
+            ) else {
+                continue;
+            };
+            found.insert(
+                context_id.clone(),
+                AutomationCall {
+                    context_id,
+                    at: Timestamp::from_jiff(at),
+                    extension,
+                    run_id,
+                    run_name,
+                    parent_id: parent_id.and_then(|id| ContextId::try_from(id).ok()),
+                },
+            );
+        }
+    }
+    Ok(found)
+}
+
+/// The newest `most` changes since `since`, oldest first.
 fn read(
     connection: &Connection,
     entity_id: &EntityId,
     since: Timestamp,
+    most: usize,
 ) -> Result<Changes, String> {
     let Some(since_ns) = nanos(since) else {
         return Ok(Changes::default());
@@ -1333,7 +1545,7 @@ fn read(
                 entity_id.as_str(),
                 since_ns,
                 // One past the cap, to tell a full answer from a cut one.
-                i64::try_from(MAX_RETURNED + 1).expect("the history cap fits in a SQL limit")
+                i64::try_from(most + 1).map_err(|error| error.to_string())?
             ],
             |row| row.get::<_, String>(0),
         )
@@ -1341,7 +1553,7 @@ fn read(
     let mut states = Vec::new();
     let mut truncated = false;
     for (n, row) in rows.enumerate() {
-        if n == MAX_RETURNED {
+        if n == most {
             truncated = true;
             break;
         }
@@ -1353,6 +1565,40 @@ fn read(
     }
     states.reverse();
     Ok(Changes { states, truncated })
+}
+
+fn read_newest(
+    connection: &Connection,
+    entity_id: &EntityId,
+    since: Timestamp,
+    most: usize,
+) -> Result<Newest, String> {
+    use rusqlite::OptionalExtension as _;
+    let changes = read(connection, entity_id, since, most)?;
+    let oldest = changes
+        .states
+        .first()
+        .map_or(since, |state| state.last_updated);
+    let Some(oldest_ns) = nanos(oldest) else {
+        return Ok(Newest {
+            before: None,
+            changes,
+        });
+    };
+    let text: Option<String> = connection
+        .query_row(
+            "SELECT state FROM state_history WHERE entity_id = ?1 AND updated_ns < ?2
+             ORDER BY updated_ns DESC, id DESC LIMIT 1",
+            rusqlite::params![entity_id.as_str(), oldest_ns],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    Ok(Newest {
+        // One that doesn't parse is one that isn't known.
+        before: text.and_then(|text| serde_json::from_str(&text).ok()),
+        changes,
+    })
 }
 
 fn read_last(connection: &Connection, entity_id: &EntityId) -> Result<Option<EntityState>, String> {
@@ -1403,6 +1649,10 @@ fn prune_before(connection: &Connection, retention: &Retention, cutoff: i64) -> 
                )",
             [cutoff],
         )
+        .map_err(|error| error.to_string())?;
+    // Which flow sent a command is read only beside the change it caused.
+    connection
+        .execute("DELETE FROM automation_calls WHERE at_ns < ?1", [cutoff])
         .map_err(|error| error.to_string())?;
     // Five-minute rows of an hour that is still open have to stay. The hour is written only
     // when its last period is compiled, and compilation can already be past the cutoff while
@@ -1954,6 +2204,83 @@ mod tests {
         Timestamp::from_jiff(
             jiff::Timestamp::from_nanosecond(i128::from(ns)).expect("the timestamp fits"),
         )
+    }
+
+    /// A command an extension sent is found by its context, with the flow's name and what made
+    /// it call, and goes with the changes of its day.
+    #[test]
+    fn a_flows_commands_are_found_by_context_and_pruned_by_age() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("irori.db");
+        let recorder = Recorder::open(&path, 10).expect("open");
+        let now = Timestamp::from_jiff(jiff::Timestamp::now());
+        let old = Timestamp::from_jiff(
+            jiff::Timestamp::now()
+                .checked_sub(jiff::Span::new().hours(24 * 11))
+                .expect("in range"),
+        );
+        let call = |id: &str, at| AutomationCall {
+            context_id: id.parse().expect("id"),
+            at,
+            extension: "automations".parse().expect("id"),
+            run_id: "01K5B2Q9A1B2C3D4E5F6G7H8J9".parse().expect("id"),
+            run_name: Some("Hall lights".into()),
+            parent_id: Some("01K5B2Q9A1B2C3D4E5F6G7H8JA".parse().expect("id")),
+        };
+        let recent = call("01K5B2Q9A1B2C3D4E5F6G7H8JB", now);
+        let gone = call("01K5B2Q9A1B2C3D4E5F6G7H8JC", old);
+        recorder.called(recent.clone());
+        recorder.called(gone.clone());
+        let both = vec![recent.context_id.clone(), gone.context_id.clone()];
+        assert_eq!(recorder.calls(both.clone()).len(), 2);
+        drop(recorder);
+
+        // Opening it again deletes what is past the window.
+        let recorder = Recorder::open(&path, 10).expect("open again");
+        let found = recorder.calls(both);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[&recent.context_id].run_name, recent.run_name);
+        assert_eq!(found[&recent.context_id].parent_id, recent.parent_id);
+    }
+
+    /// Several entities are read at once, each cut to its own newest, in the order asked.
+    #[test]
+    fn the_newest_of_several_entities_are_read_together() {
+        let dir = tempfile::tempdir().expect("dir");
+        let recorder = Recorder::open(&dir.path().join("irori.db"), 10).expect("open");
+        let start = jiff::Timestamp::now();
+        for n in 0..5_i32 {
+            let at = Timestamp::from_jiff(start + jiff::Span::new().milliseconds(n));
+            assert!(recorder.append(reading("sensor.busy", f64::from(n), at)));
+        }
+        assert!(recorder.append(reading("sensor.calm", 1.0, Timestamp::from_jiff(start))));
+        let since = Timestamp::from_jiff(start - jiff::Span::new().hours(1));
+        let found = recorder.newest(
+            ["sensor.calm", "sensor.busy", "sensor.none"]
+                .map(|id| id.parse().expect("id"))
+                .to_vec(),
+            since,
+            3,
+        );
+        let sizes: Vec<_> = found
+            .iter()
+            .map(|c| (c.changes.states.len(), c.changes.truncated))
+            .collect();
+        assert_eq!(sizes, [(1, false), (3, true), (0, false)]);
+        let busy = &found[1];
+        assert!(busy.changes.states[0].last_updated < busy.changes.states[2].last_updated);
+        // What the first of the three changed from, and nothing before the calm one's only one.
+        let before = busy.before.as_ref().expect("two are older");
+        assert_eq!(
+            before.last_updated,
+            Timestamp::from_jiff(start + jiff::Span::new().milliseconds(1))
+        );
+        assert_eq!(found[0].before, None);
+        // Nothing in the window: what it was before the window is still known.
+        let later = Timestamp::from_jiff(start + jiff::Span::new().hours(1));
+        let quiet = recorder.newest(vec!["sensor.calm".parse().expect("id")], later, 3);
+        assert!(quiet[0].changes.states.is_empty());
+        assert!(quiet[0].before.is_some());
     }
 
     fn reading(name: &str, value: f64, at: Timestamp) -> EntityState {

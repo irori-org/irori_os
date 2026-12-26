@@ -1006,7 +1006,7 @@ answered with the same `id`. Sample conversations are in
 | → core | `get_history` | `id`, `entities`, `since` | Recent changes, oldest first. |
 | → core | `get_reach` | `id`, `user` | What a person can see and do now. |
 | → core | `subscribe` | `id`, `states`?, `registry`? | Start receiving the two messages below. |
-| → core | `call_service` | `id`, `entity_id`, `command`, `data`?, `run_id`, `parent_id`? | Ask an entity to do something, as a run of the engine. |
+| → core | `call_service` | `id`, `entity_id`, `command`, `data`?, `run_id`, `run_name`?, `parent_id`? | Ask an entity to do something, as a run of the engine. |
 | → core | `ask_extension` | `id`, `extension`, `method`, `params`? | Ask another extension something it answers this one (§5.5). No scope: the one asked names this extension in `answers`. A protocol may send it too, and gets the same `answer`. |
 | → core | `note` | `action`, `target`, `detail` | Something the engine did, for the activity log. Not answered. |
 | core → | `answer` | `id`, `value`?, `error`? | The answer to the operations above. |

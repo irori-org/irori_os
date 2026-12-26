@@ -38,6 +38,7 @@ mod bridged_history;
 mod by_address;
 mod client;
 pub(crate) mod dashboards;
+mod device_activity;
 mod handover;
 mod live;
 mod people;
@@ -249,6 +250,7 @@ pub fn router(state: AppState) -> Router {
                 },
             ),
         )
+        .route("/api/devices/{id}/activity", get(device_activity::list))
         .route("/api/history/{entity_id}/summary", get(entity_summary))
         .route("/api/history/{entity_id}", get(entity_history))
         .route("/api/recorder", get(recorder_settings).put(set_recorder))
@@ -16847,6 +16849,7 @@ mod tests {
         ("GET", "/api/states", Filtered),
         ("GET", "/api/history/{entity_id}/summary", Hidden),
         ("GET", "/api/history/{entity_id}", Hidden),
+        ("GET", "/api/devices/{id}/activity", Hidden),
         ("GET", "/api/recorder", Whole),
         ("GET", "/api/network", Whole),
         ("PUT", "/api/recorder", Run),
@@ -18663,6 +18666,158 @@ mod tests {
         };
         assert_eq!(told(owner).await?, ["Leo", "Mia"]);
         assert_eq!(told(leo).await?, ["Leo", "someone"]);
+        Ok(())
+    }
+
+    /// A device's activity says what caused each change: the person who sent the command, also
+    /// through a group; the flow, by name; and nothing where nothing is known. A person with some
+    /// rooms isn't told other people's names nor the flows', and a device outside them isn't there.
+    #[tokio::test]
+    async fn a_devices_activity_says_what_caused_each_change() -> anyhow::Result<()> {
+        let House {
+            server,
+            _host,
+            app,
+            owner,
+            leo,
+            mia,
+            lamp_entities,
+            camera_device,
+            ..
+        } = house_with_a_vault().await?;
+        let light = lamp_entities
+            .iter()
+            .find(|id| id.starts_with("light."))
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("the lamp has a light"))?;
+        let entity: EntityId = light.parse()?;
+        // Mia sends a command, which gives a change with a call in the activity log.
+        let (status, changed, _) = ask(
+            &app,
+            "POST",
+            "/api/command",
+            Some(serde_json::json!({ "entity_id": light, "command": "toggle" })),
+            Some(&mia),
+            true,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{changed}");
+        let first: EntityState = serde_json::from_value(changed)?;
+        let mias = first.context.parent_id.clone().expect("it answers a call");
+
+        // The rest are made by hand, a second apart: this server isn't subscribed to the core.
+        let call = |n: u8| -> ContextId {
+            format!("01K5B2Q9A1B2C3D4E5F6G7H8{n:02}")
+                .parse()
+                .expect("id")
+        };
+        let sent = |context: &ContextId, extension: &str, name: Option<&str>, parent| {
+            irori_core::HistorySource::called(
+                &server.history,
+                irori_core::AutomationCall {
+                    context_id: context.clone(),
+                    at: first.last_updated,
+                    extension: extension.parse().expect("id"),
+                    run_id: call(99),
+                    run_name: name.map(str::to_owned),
+                    parent_id: parent,
+                },
+            );
+        };
+        // A group passes Mia's command on; a flow Mia's command set off sends its own; an engine
+        // that gives no name is not taken for whoever set it off.
+        sent(&call(1), "helpers", None, Some(mias.clone()));
+        sent(&call(2), "automations", Some("Hall lights"), None);
+        sent(&call(3), "helpers", None, Some(call(2)));
+        sent(&call(4), "automations", None, None);
+        server.history.record(entity.clone(), first.clone());
+        let causes = [
+            Some(call(1)),
+            Some(call(2)),
+            Some(call(3)),
+            Some(call(4)),
+            None,
+        ];
+        for (n, parent) in causes.into_iter().enumerate() {
+            let mut next = first.clone();
+            let at = Timestamp::from_jiff(
+                first
+                    .last_updated
+                    .as_jiff()
+                    .checked_add(jiff::Span::new().seconds(i64::try_from(n)? + 1))?,
+            );
+            next.last_changed = at;
+            next.last_updated = at;
+            next.context.parent_id = parent;
+            if let Some(irori_types::State::Light(light)) = &mut next.state {
+                light.brightness = Some(u8::try_from(n)? + 1);
+            }
+            server.history.record(entity.clone(), next);
+        }
+
+        let path = format!("/api/devices/{LAMP}/activity");
+        let told = |cookie: String| {
+            let (app, path) = (app.clone(), path.clone());
+            async move {
+                // The activity log writes in its own time.
+                for _ in 0..300 {
+                    let (status, said, _) =
+                        ask(&app, "GET", &path, None, Some(&cookie), false).await?;
+                    assert_eq!(status, StatusCode::OK, "{said}");
+                    let changes = said["changes"].as_array().expect("a list").clone();
+                    assert_eq!(changes.len(), 6, "{said}");
+                    if changes[5]["by"].is_object() {
+                        return anyhow::Ok(
+                            changes
+                                .iter()
+                                .map(|change| {
+                                    let by = &change["by"];
+                                    (
+                                        by["kind"].as_str().unwrap_or("-").to_owned(),
+                                        by["name"].as_str().unwrap_or("-").to_owned(),
+                                    )
+                                })
+                                .collect::<Vec<_>>(),
+                        );
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                anyhow::bail!("the activity never said who")
+            }
+        };
+        let pairs = |all: [(&str, &str); 6]| {
+            all.map(|(kind, name)| (kind.to_owned(), name.to_owned()))
+                .to_vec()
+        };
+        assert_eq!(
+            told(owner.clone()).await?,
+            pairs([
+                ("-", "-"),
+                ("extension", "automations"),
+                ("flow", "Hall lights"),
+                ("flow", "Hall lights"),
+                ("person", "Mia"),
+                ("person", "Mia"),
+            ])
+        );
+        assert_eq!(
+            told(leo.clone()).await?,
+            pairs([
+                ("-", "-"),
+                ("extension", "-"),
+                ("flow", "-"),
+                ("flow", "-"),
+                ("person", "-"),
+                ("person", "-"),
+            ])
+        );
+
+        // The camera isn't Leo's: its activity answers as a device that was never there.
+        let path = format!("/api/devices/{camera_device}/activity");
+        let (status, _, _) = ask(&app, "GET", &path, None, Some(&leo), false).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _, _) = ask(&app, "GET", &path, None, Some(&owner), false).await?;
+        assert_eq!(status, StatusCode::OK);
         Ok(())
     }
 }

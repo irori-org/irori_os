@@ -252,6 +252,13 @@ storing a person on every point. That needs the log to be kept at least as long 
 some rooms is told their own name, and "someone" for the rest. Only a command a person or a program
 sent is there: a switch pressed on the wall, or a flow, is not.
 
+A command an extension sends is not a row here, but what is needed to name its flow is kept beside
+history, and as long as detailed history: the call's context, the extension, the run, the flow's
+name at the time, and the call it passes on, if any (`automation_calls` in `irori.db`).
+`GET /api/devices/<device_id>/activity` ([api.md](api.md) §3) uses both to say who or what caused
+each change. A person with some rooms is told that it was a flow, and not which. A call is
+recorded like a change is: under load one may be missing, and the change then has no cause.
+
 ### 3.2 Keeping it
 
 `[audit]` in `irori.toml`:

@@ -202,6 +202,10 @@ pub enum FromExt {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data: Option<serde_json::Map<String, serde_json::Value>>,
         run_id: ContextId,
+        /// What the run is called, for people: the flow's name. A device's activity says it
+        /// beside the change the call made.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_id: Option<ContextId>,
     },
