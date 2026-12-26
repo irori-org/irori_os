@@ -2821,6 +2821,7 @@ struct Listed {
     version: String,
     official: bool,
     full_access: bool,
+    expose: bool,
     network: Vec<String>,
     origin: crate::packages::Origin,
     replacement: Option<Replacement>,
@@ -2833,6 +2834,8 @@ struct Replacement {
     #[serde(flatten)]
     origin: crate::packages::Origin,
     full_access: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    expose: bool,
 }
 
 impl Listed {
@@ -2845,6 +2848,7 @@ impl Listed {
             version: item.version.to_string(),
             official: true,
             full_access: item.full_access,
+            expose: item.expose,
             network: item.network,
             origin,
             replacement: None,
@@ -2867,6 +2871,7 @@ impl Listed {
                 version: String::new(),
                 official: false,
                 full_access: false,
+                expose: false,
                 network: Vec::new(),
                 origin: crate::packages::Origin::default(),
                 replacement: None,
@@ -2891,6 +2896,7 @@ impl Listed {
             version: info.version.to_string(),
             official: false,
             full_access: manifest.permissions.full_access(),
+            expose: manifest.permissions.expose,
             network: manifest
                 .permissions
                 .network
@@ -2901,12 +2907,28 @@ impl Listed {
             replacement: None,
         }
     }
+
+    /// Whether to offer Update: to a version to have in place of the installed one, or, for a
+    /// package with an official id that isn't the official one, to the official one. That is
+    /// offered whatever version the installed one calls itself.
+    fn update_available(&self, installed: Option<&irori_core::ExtensionOverview>) -> bool {
+        self.replacement.is_some()
+            || (self.official
+                && installed.is_some_and(|installed| {
+                    irori_types::Version::try_from(self.version.as_str()).is_ok_and(|version| {
+                        crate::extension_updates::update_available(installed, &version)
+                    })
+                }))
+    }
 }
 
 /// Every official extension, then the installed packages that are none of them. A package that
 /// calls itself by an official id without being the catalog's stands in that one's place, and
 /// speaks for itself: the catalog's name, author and access are not its own.
+///
+/// `offered` is the version of each that Install and Update fetch now.
 fn listed<'a>(
+    offered: Vec<crate::packages::Official>,
     packages: &std::path::Path,
     installed: impl IntoIterator<Item = &'a ExtensionId>,
 ) -> Vec<Listed> {
@@ -2918,7 +2940,7 @@ fn listed<'a>(
         })
         .collect();
     let origin = crate::packages::official_origin();
-    let mut all: Vec<Listed> = crate::packages::official()
+    let mut all: Vec<Listed> = offered
         .into_iter()
         .map(|item| match unofficial.remove(&item.id) {
             Some(installed) => Listed {
@@ -2927,6 +2949,7 @@ fn listed<'a>(
                     name: item.name.to_string(),
                     origin: origin.clone(),
                     full_access: item.full_access,
+                    expose: item.expose,
                 }),
                 ..installed
             },
@@ -2955,6 +2978,7 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
     let secrets = state.0.config.secrets_set().await;
     Json(
         listed(
+            crate::packages::offered(),
             state.0.host.packages_dir(),
             // A folder can still be there from when a part of Irori was a package (helpers).
             running.keys().filter(|id| !state.0.host.is_builtin(id)),
@@ -2996,6 +3020,7 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
                 })
                 .unwrap_or_default();
             CatalogEntry {
+                update_available: item.update_available(overview),
                 id: item.id,
                 name: item.name,
                 category: item.category,
@@ -3004,6 +3029,7 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
                 official: item.official,
                 origin: item.origin,
                 full_access: item.full_access,
+                expose: item.expose,
                 network: item.network,
                 replacement: item.replacement,
                 installed: overview.is_some(),
@@ -3068,6 +3094,9 @@ struct CatalogEntry {
     /// `host_shell`, or a `host_fs` path outside Irori's own folders. The page says "full
     /// access to this machine" and install is refused until that is approved.
     full_access: bool,
+    /// It makes Irori reachable from the internet. Approved the same way.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    expose: bool,
     /// The internet hosts it connects to. Empty for one that stays on the local network.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     network: Vec<String>,
@@ -3080,9 +3109,12 @@ struct CatalogEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     busy: Option<&'static str>,
     /// The version that's running, which `version` (the one Install would fetch) can be ahead
-    /// of: nothing updates an installed extension when Irori itself is updated.
+    /// of: nothing updates an installed extension on its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     installed_version: Option<String>,
+    /// Whether to offer `version` in place of `installed_version`
+    /// (`extension_updates::update_available`).
+    update_available: bool,
     icon: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<&'static str>,
@@ -3101,13 +3133,17 @@ struct CatalogEntry {
 
 /// What the Extensions page sends when the person has read the full-access warning and chosen
 /// Install anyway. Absent means they have not: a plain POST must not skip the warning.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct InstallApproval {
     #[serde(default)]
     approve_full_access: bool,
     /// Replace the version that's installed, keeping its devices, settings and data.
     #[serde(default)]
     update: bool,
+    /// The version the person was shown. When another one is on offer by now, nothing is
+    /// installed. Without it, only a version found during the request itself is compared.
+    #[serde(default)]
+    version: Option<irori_types::Version>,
 }
 
 async fn install_official(
@@ -3115,23 +3151,20 @@ async fn install_official(
     Path(id): Path<ExtensionId>,
     approval: Option<Json<InstallApproval>>,
 ) -> Response {
-    let Some(item) = crate::packages::official_by_id(&id) else {
+    if crate::packages::official_by_id(&id).is_none() {
         return refused(
             StatusCode::NOT_FOUND,
             format!("`{id}` is not an official extension"),
         );
-    };
-    // There are no accounts yet (the server's own note at the top of this file), so this cannot
-    // check that the approver is the owner. It can refuse a request that never acknowledged the
-    // warning. The page collects that acknowledgement; this is what stops anything else.
-    let update = approval
-        .as_ref()
-        .is_some_and(|Json(approval)| approval.update);
-    let approved = approval.is_some_and(|Json(approval)| approval.approve_full_access);
-    if item.full_access && !approved {
-        return refused(StatusCode::CONFLICT, full_access_refusal(&id));
     }
-    match place_official(state.0.host.clone(), item, approved, update).await {
+    let asked = approval.map(|Json(asked)| asked).unwrap_or_default();
+    let what = if asked.update {
+        Placing::Update(state.0.core.extensions().remove(&id).map(Box::new))
+    } else {
+        Placing::Install
+    };
+    let host = state.0.host.clone();
+    match place_official(host, id, what, asked.approve_full_access, asked.version).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(why) => why.into_response(),
     }
@@ -3181,8 +3214,54 @@ fn refused_underway(underway: &irori_core::Underway) -> Response {
         .into_response()
 }
 
-/// Fetches an official extension and installs it, or replaces the installed one with it
-/// (`update`). Refused while its package is being worked on already: a second tab, a reload or
+/// What [`place_official`] is asked to do.
+#[derive(Debug)]
+pub(crate) enum Placing {
+    Install,
+    /// Replace the installed one, given as it is now. `None` when nothing is known about it.
+    Update(Option<Box<irori_core::ExtensionOverview>>),
+}
+
+/// Whether what is on offer now can be put in place for somebody who was shown something else.
+/// `before` is what was on offer when they asked, and `now` what is after the index was read.
+fn still_as_shown(
+    before: &crate::packages::Official,
+    now: &crate::packages::Official,
+    shown: Option<&irori_types::Version>,
+) -> Result<(), String> {
+    let review = |what: String| {
+        Err(format!(
+            "`{}` {} is available now{what}. Check it on the Extensions page and try again.",
+            now.id, now.version
+        ))
+    };
+    if shown.is_some_and(|shown| *shown != before.version && *shown != now.version) {
+        return review(String::new());
+    }
+    if now.version == before.version || shown == Some(&now.version) {
+        return Ok(());
+    }
+    // An approval was given for the version that was shown, not for this one.
+    if now.full_access {
+        return review(", and it has full access to this machine".to_owned());
+    }
+    if now.expose {
+        return review(", and it makes Irori reachable from the internet".to_owned());
+    }
+    let added: Vec<&str> = now
+        .network
+        .iter()
+        .filter(|host| !before.network.contains(host))
+        .map(String::as_str)
+        .collect();
+    if !added.is_empty() {
+        return review(format!(", and it connects to {}", added.join(", ")));
+    }
+    Ok(())
+}
+
+/// Fetches the newest version of an official extension that fits and installs it, or replaces the
+/// installed one with it. Refused while its package is being worked on already: a second tab, a reload or
 /// Irori's own update entity is told it's underway rather than fetching a second copy.
 ///
 /// The work runs in a task of its own, holding the package's claim to the end. The request that
@@ -3190,26 +3269,50 @@ fn refused_underway(underway: &irori_core::Underway) -> Response {
 /// itself, instead of stopping wherever the request was dropped.
 pub(crate) async fn place_official(
     host: irori_core::ExtensionHost,
-    item: crate::packages::Official,
+    id: ExtensionId,
+    what: Placing,
     approved: bool,
-    update: bool,
+    shown: Option<irori_types::Version>,
 ) -> Result<(), NotPlaced> {
+    let update = matches!(what, Placing::Update(_));
     let work = if update {
         irori_core::PackageWork::Updating
     } else {
         irori_core::PackageWork::Installing
     };
-    let claim = host.claim(&item.id, work).map_err(NotPlaced::Underway)?;
+    let claim = host.claim(&id, work).map_err(NotPlaced::Underway)?;
     // Said before fetching anything, not after a download or a build of minutes.
-    if !update && host.packages_dir().join(item.id.as_str()).exists() {
-        return Err(NotPlaced::Installed(format!(
-            "`{}` is already installed",
-            item.id
-        )));
+    if !update && host.packages_dir().join(id.as_str()).exists() {
+        return Err(NotPlaced::Installed(format!("`{id}` is already installed")));
     }
     tokio::spawn(async move {
         let _claim = claim;
-        let id = item.id.clone();
+        let refuse = |why| NotPlaced::Failed(StatusCode::CONFLICT, why);
+        let offered = || {
+            crate::packages::offered_by_id(&id).ok_or_else(|| {
+                let why = format!("`{id}` is not an official extension");
+                NotPlaced::Failed(StatusCode::NOT_FOUND, why)
+            })
+        };
+        let before = offered()?;
+        crate::extension_index::refresh_for_install().await;
+        let item = offered()?;
+        still_as_shown(&before, &item, shown.as_ref()).map_err(refuse)?;
+        // There are no accounts yet (the server's own note at the top of this file), so this
+        // cannot check that the approver is the owner. It can refuse a request that never
+        // acknowledged the warning. The page collects that acknowledgement; this is what stops
+        // anything else.
+        let approved = Approved {
+            full_access: approved && item.full_access,
+            expose: approved && item.expose,
+        };
+        approved
+            .covers(&id, item.full_access, item.expose)
+            .map_err(refuse)?;
+        if let Placing::Update(Some(installed)) = &what {
+            crate::extension_updates::not_older(host.packages_dir(), &id, installed, &item.version)
+                .map_err(refuse)?;
+        }
         // Staged out of any live package's way; `install_package` or `update_package` decides
         // where it lands. A stage left by a stop halfway is cleared at the next start.
         let stage = host
@@ -3218,7 +3321,7 @@ pub(crate) async fn place_official(
         let placed = async {
             tokio::task::spawn_blocking({
                 let stage = stage.clone();
-                move || crate::packages::install_official(&item, &stage)
+                move || crate::packages::install_official(&item, &stage, update)
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
@@ -3254,8 +3357,42 @@ pub(crate) async fn place_official(
     })
 }
 
-fn full_access_refusal(id: &ExtensionId) -> String {
-    format!("`{id}` has full access to this machine. Install it only by approving that.")
+/// What a person has said yes to. For an official extension that is what the page showed of it,
+/// so an approval of full access doesn't also open Irori to the internet unasked.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Approved {
+    pub full_access: bool,
+    pub expose: bool,
+}
+
+impl Approved {
+    /// Whatever the package asks for, or nothing.
+    fn all(yes: bool) -> Self {
+        Self {
+            full_access: yes,
+            expose: yes,
+        }
+    }
+
+    /// Refuses an extension that asks for more than this, in words that name all it asks for.
+    fn covers(self, id: &ExtensionId, full_access: bool, expose: bool) -> Result<(), String> {
+        if (!full_access || self.full_access) && (!expose || self.expose) {
+            return Ok(());
+        }
+        let asks = [
+            (full_access, "has full access to this machine"),
+            (expose, "makes Irori reachable from the internet"),
+        ];
+        let asks: Vec<&str> = asks
+            .iter()
+            .filter(|(asks, _)| *asks)
+            .map(|(_, what)| *what)
+            .collect();
+        Err(format!(
+            "`{id}` {}. Install it only by approving that.",
+            asks.join(" and ")
+        ))
+    }
 }
 
 /// Reads the staged package's manifest and refuses full access, and making Irori reachable from
@@ -3267,7 +3404,7 @@ fn full_access_refusal(id: &ExtensionId) -> String {
 pub(crate) fn unapproved_full_access(
     dir: &std::path::Path,
     expected: Option<&ExtensionId>,
-    approved: bool,
+    approved: Approved,
 ) -> Result<ExtensionId, (StatusCode, String)> {
     let manifest =
         crate::packages::read_manifest(dir).map_err(|why| (StatusCode::BAD_REQUEST, why))?;
@@ -3282,26 +3419,15 @@ pub(crate) fn unapproved_full_access(
             ),
         ));
     }
-    let id = &manifest.extension.id;
     let permissions = &manifest.permissions;
-    if !approved && permissions.expose {
-        let also = if permissions.full_access() {
-            "has full access to this machine and "
-        } else {
-            ""
-        };
-        Err((
-            StatusCode::CONFLICT,
-            format!(
-                "`{id}` {also}makes Irori reachable from the internet. Install it only by \
-                 approving that."
-            ),
-        ))
-    } else if !approved && permissions.full_access() {
-        Err((StatusCode::CONFLICT, full_access_refusal(id)))
-    } else {
-        Ok(manifest.extension.id)
-    }
+    approved
+        .covers(
+            &manifest.extension.id,
+            permissions.full_access(),
+            permissions.expose,
+        )
+        .map_err(|why| (StatusCode::CONFLICT, why))?;
+    Ok(manifest.extension.id)
 }
 
 /// Uninstalls an extension, and removes every device it brought in with it: installing it again
@@ -5491,6 +5617,101 @@ mod tests {
         Ok(())
     }
 
+    /// Whoever asks, a request may not swap a working extension for an older one, or install a
+    /// version other than the one the person was looking at.
+    #[tokio::test]
+    async fn an_update_is_refused_when_it_is_older_or_not_the_one_shown() -> anyhow::Result<()> {
+        use crate::extension_updates::{not_older, update_available};
+        let version = |text: &str| irori_types::Version::try_from(text).expect("a version");
+        let (core, host) = demo().await?;
+        let id = ExtensionId::try_from("demo")?;
+        let mut installed = core.extensions().remove(&id).expect("demo is there");
+        installed.info.as_mut().expect("its manifest").version = version("0.10.0");
+        let (older, newer) = (version("0.9.0"), version("0.11.0"));
+
+        // Running, or crashed and about to be started again: only a newer one will do.
+        let packages = tempfile::tempdir()?;
+        std::fs::create_dir(packages.path().join("demo"))?;
+        let mark = packages.path().join("demo/.irori-official");
+        std::fs::write(&mark, "")?;
+        let not_older =
+            |installed: &_, offered: &_| not_older(packages.path(), &id, installed, offered);
+        let retry = |retry_at| irori_core::ExtensionStatus::Failed {
+            reason: "crashed".to_owned(),
+            retry_at,
+        };
+        for status in [
+            irori_core::ExtensionStatus::Running,
+            retry(Some(core.now())),
+        ] {
+            installed.status = status;
+            assert!(update_available(&installed, &newer));
+            assert!(!update_available(&installed, &older));
+            assert!(not_older(&installed, &newer).is_ok());
+            let why = not_older(&installed, &older).expect_err("refused");
+            assert!(why.contains("0.10.0"), "{why}");
+        }
+        // One that isn't the official extension gives way to it, whatever version it says it is.
+        std::fs::remove_file(&mark)?;
+        assert!(not_older(&installed, &older).is_ok());
+        std::fs::write(&mark, "")?;
+        // It can't start at all, as after going back to an older Irori.
+        installed.status = retry(None);
+        assert!(update_available(&installed, &older));
+        assert!(not_older(&installed, &older).is_ok());
+        assert!(!update_available(&installed, &version("0.10.0")));
+
+        let server = Server::new(core)?;
+        let (status, body) = server
+            .json(
+                "POST",
+                "/api/extensions/demo/install",
+                serde_json::json!({ "update": true, "version": "0.0.1" }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("is available now")),
+            "{body}"
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_found_during_the_request_may_not_reach_more_than_the_one_shown() {
+        let version = |text: &str| irori_types::Version::try_from(text).expect("a version");
+        let offer = |text: &str, full_access: bool, network: &[&str]| {
+            let id = ExtensionId::try_from("tplink").expect("an id");
+            crate::packages::Official {
+                version: version(text),
+                full_access,
+                network: network.iter().map(ToString::to_string).collect(),
+                ..crate::packages::official_by_id(&id).expect("in the catalog")
+            }
+        };
+        let before = offer("0.3.0", false, &["a.example"]);
+        let shown = version("0.3.0");
+        for shown in [None, Some(&shown)] {
+            let ok = |now| still_as_shown(&before, &now, shown);
+            assert!(ok(offer("0.3.0", false, &["a.example"])).is_ok());
+            assert!(ok(offer("0.4.0", false, &["a.example"])).is_ok());
+            assert!(ok(offer("0.4.0", true, &["a.example"])).is_err());
+            let why = ok(offer("0.4.0", false, &["b.example"])).expect_err("refused");
+            assert!(why.contains("b.example") && why.contains("0.4.0"), "{why}");
+        }
+        let mut opens = offer("0.4.0", false, &["a.example"]);
+        opens.expose = true;
+        let why = still_as_shown(&before, &opens, Some(&shown)).expect_err("refused");
+        assert!(why.contains("reachable from the internet"), "{why}");
+        // The page knew it already, or showed something that isn't on offer any more.
+        let now = offer("0.4.0", true, &["b.example"]);
+        assert!(still_as_shown(&before, &now, Some(&version("0.4.0"))).is_ok());
+        assert!(still_as_shown(&now, &now, Some(&shown)).is_err());
+    }
+
     /// The URL install route sees the manifest only after the tarball is on disk. The same
     /// approval the official route requires has to apply to that manifest, or a third-party
     /// package skips the warning by using the other endpoint.
@@ -5516,16 +5737,17 @@ mod tests {
         )
         .expect("manifest");
 
-        let refused = unapproved_full_access(dir.path(), None, false).expect_err("needs approval");
+        let refused = unapproved_full_access(dir.path(), None, Approved::all(false))
+            .expect_err("needs approval");
         assert_eq!(refused.0, StatusCode::CONFLICT);
         assert!(
             refused.1.contains("full access to this machine"),
             "{}",
             refused.1
         );
-        assert!(unapproved_full_access(dir.path(), None, true).is_ok());
+        assert!(unapproved_full_access(dir.path(), None, Approved::all(true)).is_ok());
         let expected = ExtensionId::try_from("zigbee").expect("valid");
-        let wrong = unapproved_full_access(dir.path(), Some(&expected), true)
+        let wrong = unapproved_full_access(dir.path(), Some(&expected), Approved::all(true))
             .expect_err("the manifest is toolbox, not zigbee");
         assert_eq!(wrong.0, StatusCode::CONFLICT);
         assert!(wrong.1.contains("not `zigbee`"), "{}", wrong.1);
@@ -5549,7 +5771,7 @@ mod tests {
         )
         .expect("rewrite the manifest");
         assert!(
-            unapproved_full_access(dir.path(), None, false).is_ok(),
+            unapproved_full_access(dir.path(), None, Approved::all(false)).is_ok(),
             "lan alone is not full access"
         );
 
@@ -5557,7 +5779,7 @@ mod tests {
         let lan = std::fs::read_to_string(&path).expect("the manifest");
         for (asks, also) in [("", false), ("host_shell = true", true)] {
             std::fs::write(&path, format!("{lan}\nexpose = true\n{asks}")).expect("rewritten");
-            let refused = unapproved_full_access(dir.path(), None, false)
+            let refused = unapproved_full_access(dir.path(), None, Approved::all(false))
                 .expect_err("opening Irori to the internet is asked about");
             assert!(
                 refused.1.contains("reachable from the internet"),
@@ -5565,7 +5787,13 @@ mod tests {
                 refused.1
             );
             assert_eq!(refused.1.contains("full access"), also, "{}", refused.1);
-            assert!(unapproved_full_access(dir.path(), None, true).is_ok());
+            // Approving what the page showed doesn't approve what it didn't.
+            let shown = Approved {
+                full_access: true,
+                expose: false,
+            };
+            assert!(unapproved_full_access(dir.path(), None, shown).is_err());
+            assert!(unapproved_full_access(dir.path(), None, Approved::all(true)).is_ok());
         }
     }
 
@@ -5773,8 +6001,15 @@ mod tests {
                 .replace("host_fs = [\"$CONFIG\"]", "host_shell = true"),
         )?;
         let id = ExtensionId::try_from("mqtt")?;
+        // A newer release than this build's own, as the index can name.
+        let mut offered = crate::packages::official();
+        let newest = irori_types::Version::try_from("99.1.0").expect("a version");
+        for item in offered.iter_mut().filter(|item| item.id == id) {
+            item.version = newest.clone();
+            item.expose = true;
+        }
         let mqtt = || {
-            let mut found: Vec<Listed> = listed(home.path(), [&id])
+            let mut found: Vec<Listed> = listed(offered.clone(), home.path(), [&id])
                 .into_iter()
                 .filter(|item| item.id == id)
                 .collect();
@@ -5786,6 +6021,9 @@ mod tests {
         assert!(!fake.official);
         assert_eq!(fake.name, "Lamp");
         assert!(fake.full_access, "its own access, not the catalog's");
+        assert!(!fake.expose, "its own access, not the catalog's");
+        assert_eq!(fake.version, "99.1.0", "what Update would install");
+        assert!(fake.update_available(None), "whatever version it has");
         let author =
             |origin: &crate::packages::Origin| origin.author.as_ref().map(ToString::to_string);
         assert_eq!(author(&fake.origin).as_deref(), Some("Sam Example"));
@@ -5794,13 +6032,15 @@ mod tests {
             author(&official.origin).as_deref(),
             Some("Irori contributors")
         );
-        assert!(!official.full_access);
+        assert!(!official.full_access && official.expose);
         assert_eq!(official.name, "MQTT");
 
         // Put there by an official install, it is the catalog's.
         std::fs::write(dir.join(".irori-official"), "")?;
         let real = mqtt();
         assert!(real.official && real.replacement.is_none());
+        assert_eq!(real.version, "99.1.0");
+        assert!(!real.update_available(None));
         assert_eq!(author(&real.origin).as_deref(), Some("Irori contributors"));
         Ok(())
     }
@@ -6992,32 +7232,20 @@ mod tests {
             mut ctx: irori_protocol::ProtocolContext,
         ) -> Result<(), irori_protocol::ProtocolError> {
             for device in ["bulb", "sleepy", "stuck", "hub"] {
-                ctx.describe_device(irori_types::DeviceDescription {
-                    unique_id: device.parse()?,
-                    name: device.parse()?,
-                    manufacturer: None,
-                    model: None,
-                    sw_version: None,
-                    hw_version: None,
-                    serial_number: None,
-                    suggested_area: None,
-                    via_device_unique_id: None,
-                    connections: Vec::new(),
-                })
+                ctx.describe_device(irori_types::DeviceDescription::new(
+                    device.parse()?,
+                    device.parse()?,
+                ))
                 .await?;
-                ctx.describe_entity(irori_types::EntityDescription {
-                    room_of: None,
-                    table: None,
-                    description: None,
-                    unique_id: format!("{device}_switch").parse()?,
-                    name: None,
-                    device_unique_id: Some(device.parse()?),
-                    suggested_object_id: None,
-                    capabilities: irori_types::Capabilities::Switch(
-                        irori_types::SwitchCapabilities { device_class: None },
-                    ),
-                    entity_category: None,
-                })
+                ctx.describe_entity(
+                    irori_types::EntityDescription::new(
+                        format!("{device}_switch").parse()?,
+                        irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
+                            device_class: None,
+                        }),
+                    )
+                    .with_device_unique_id(Some(device.parse()?)),
+                )
                 .await?;
             }
             ctx.set_available_actions(vec!["join".to_owned()]).await;
@@ -7196,42 +7424,27 @@ mod tests {
             ctx: &irori_protocol::ProtocolContext,
             device: &str,
         ) -> Result<(), irori_protocol::ProtocolError> {
-            ctx.describe_device(irori_types::DeviceDescription {
-                unique_id: device.parse()?,
-                name: device.parse()?,
-                manufacturer: None,
-                model: None,
-                sw_version: None,
-                hw_version: None,
-                serial_number: None,
-                suggested_area: None,
-                via_device_unique_id: None,
-                connections: Vec::new(),
-            })
+            ctx.describe_device(irori_types::DeviceDescription::new(
+                device.parse()?,
+                device.parse()?,
+            ))
             .await?;
-            ctx.describe_entity(irori_types::EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: format!("{device}_switch").parse()?,
-                name: None,
-                device_unique_id: Some(device.parse()?),
-                suggested_object_id: None,
-                capabilities: irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
-                    device_class: None,
-                }),
-                entity_category: None,
-            })
+            ctx.describe_entity(
+                irori_types::EntityDescription::new(
+                    format!("{device}_switch").parse()?,
+                    irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
+                        device_class: None,
+                    }),
+                )
+                .with_device_unique_id(Some(device.parse()?)),
+            )
             .await?;
-            ctx.report_state(irori_types::StateReport {
-                unique_id: format!("{device}_switch").parse()?,
-                state: Some(irori_types::State::Switch(irori_types::SwitchState {
+            ctx.report_state(irori_types::StateReport::new(
+                format!("{device}_switch").parse()?,
+                Some(irori_types::State::Switch(irori_types::SwitchState {
                     on: true,
                 })),
-                attributes: Default::default(),
-                caused_by: None,
-                replayed: false,
-            });
+            ));
             Ok(())
         }
     }
@@ -8250,18 +8463,10 @@ mod tests {
     struct NoSettings {}
 
     fn plain(unique_id: &str, name: &str) -> anyhow::Result<irori_types::DeviceDescription> {
-        Ok(irori_types::DeviceDescription {
-            unique_id: unique_id.parse()?,
-            name: name.parse()?,
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        })
+        Ok(irori_types::DeviceDescription::new(
+            unique_id.parse()?,
+            name.parse()?,
+        ))
     }
 
     impl irori_protocol::Protocol for Native {
@@ -8421,15 +8626,9 @@ mod tests {
         device: &str,
         motion: Option<bool>,
     ) -> anyhow::Result<irori_types::EntityDescription> {
-        Ok(irori_types::EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: unique_id.parse()?,
-            name: Some(unique_id.rsplit('-').next().unwrap_or(unique_id).parse()?),
-            device_unique_id: Some(device.parse()?),
-            suggested_object_id: None,
-            capabilities: match motion {
+        Ok(irori_types::EntityDescription::new(
+            unique_id.parse()?,
+            match motion {
                 None => irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
                     device_class: None,
                 }),
@@ -8439,8 +8638,11 @@ mod tests {
                     })
                 }
             },
-            entity_category: None,
-        })
+        )
+        .with_name(Some(
+            unique_id.rsplit('-').next().unwrap_or(unique_id).parse()?,
+        ))
+        .with_device_unique_id(Some(device.parse()?)))
     }
 
     impl irori_protocol::Protocol for Here {
@@ -8884,41 +9086,28 @@ mod tests {
     static FLAKY: AtomicBool = AtomicBool::new(true);
 
     fn meter(id: &str, class: irori_types::StateClass) -> irori_types::EntityDescription {
-        irori_types::EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: id.parse().expect("an id"),
-            name: Some(id.parse().expect("a name")),
-            device_unique_id: Some("meter".parse().expect("an id")),
-            suggested_object_id: None,
-            capabilities: irori_types::Capabilities::Sensor(irori_types::SensorCapabilities {
+        irori_types::EntityDescription::new(
+            id.parse().expect("an id"),
+            irori_types::Capabilities::Sensor(irori_types::SensorCapabilities {
                 value_type: irori_types::SensorValueType::Number,
                 device_class: None,
                 unit: Some("kWh".into()),
                 state_class: Some(class),
                 options: Vec::new(),
             }),
-            entity_category: None,
-        }
+        )
+        .with_name(Some(id.parse().expect("a name")))
+        .with_device_unique_id(Some("meter".parse().expect("an id")))
     }
 
     async fn describe_meters(
         ctx: &irori_protocol::ProtocolContext,
         ids: &[(&str, irori_types::StateClass)],
     ) -> Result<(), irori_protocol::ProtocolError> {
-        ctx.describe_device(irori_types::DeviceDescription {
-            unique_id: "meter".parse()?,
-            name: "Meter".parse()?,
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        })
+        ctx.describe_device(irori_types::DeviceDescription::new(
+            "meter".parse()?,
+            "Meter".parse()?,
+        ))
         .await?;
         for (id, class) in ids {
             ctx.describe_entity(meter(id, *class)).await?;
@@ -9638,18 +9827,10 @@ mod tests {
                 ("lamp", "Kitchen"),
                 ("radio", "Bedroom"),
             ] {
-                ctx.describe_device(irori_types::DeviceDescription {
-                    unique_id: device.parse()?,
-                    name: device.parse()?,
-                    manufacturer: None,
-                    model: None,
-                    sw_version: None,
-                    hw_version: None,
-                    serial_number: None,
-                    suggested_area: Some(room.parse()?),
-                    via_device_unique_id: None,
-                    connections: Vec::new(),
-                })
+                ctx.describe_device(
+                    irori_types::DeviceDescription::new(device.parse()?, device.parse()?)
+                        .with_suggested_area(Some(room.parse()?)),
+                )
                 .await?;
             }
             while ctx.next().await.is_some() {}
@@ -10144,44 +10325,30 @@ mod tests {
         ) -> Result<(), irori_protocol::ProtocolError> {
             let (devices, entities) = CROWD;
             for device in 0..devices {
-                ctx.describe_device(irori_types::DeviceDescription {
-                    unique_id: format!("d{device}").parse()?,
-                    name: format!("Device {device}").parse()?,
-                    manufacturer: None,
-                    model: None,
-                    sw_version: None,
-                    hw_version: None,
-                    serial_number: None,
-                    suggested_area: None,
-                    via_device_unique_id: None,
-                    connections: Vec::new(),
-                })
+                ctx.describe_device(irori_types::DeviceDescription::new(
+                    format!("d{device}").parse()?,
+                    format!("Device {device}").parse()?,
+                ))
                 .await?;
                 for entity in 0..entities {
                     let unique_id = format!("d{device}_e{entity}");
-                    ctx.describe_entity(irori_types::EntityDescription {
-                        room_of: None,
-                        table: None,
-                        description: None,
-                        unique_id: unique_id.parse()?,
-                        name: Some(format!("Switch {entity}").parse()?),
-                        device_unique_id: Some(format!("d{device}").parse()?),
-                        suggested_object_id: None,
-                        capabilities: irori_types::Capabilities::Switch(
-                            irori_types::SwitchCapabilities { device_class: None },
-                        ),
-                        entity_category: None,
-                    })
+                    ctx.describe_entity(
+                        irori_types::EntityDescription::new(
+                            unique_id.parse()?,
+                            irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
+                                device_class: None,
+                            }),
+                        )
+                        .with_name(Some(format!("Switch {entity}").parse()?))
+                        .with_device_unique_id(Some(format!("d{device}").parse()?)),
+                    )
                     .await?;
-                    ctx.report_state(irori_types::StateReport {
-                        unique_id: unique_id.parse()?,
-                        state: Some(irori_types::State::Switch(irori_types::SwitchState {
+                    ctx.report_state(irori_types::StateReport::new(
+                        unique_id.parse()?,
+                        Some(irori_types::State::Switch(irori_types::SwitchState {
                             on: entity % 2 == 0,
                         })),
-                        attributes: Default::default(),
-                        caused_by: None,
-                        replayed: false,
-                    });
+                    ));
                 }
             }
             while ctx.next().await.is_some() {}
@@ -11294,46 +11461,29 @@ mod tests {
                 EntityDescription, LiveQuality, State, StateReport,
             };
             let uid = |id: &str| irori_types::UniqueId::try_from(id).expect("valid");
-            ctx.describe_device(DeviceDescription {
-                unique_id: uid("gate"),
-                name: Name::try_from("Gate")?,
-                manufacturer: None,
-                model: None,
-                sw_version: None,
-                hw_version: None,
-                serial_number: None,
-                suggested_area: None,
-                via_device_unique_id: None,
-                connections: Vec::new(),
-            })
+            ctx.describe_device(DeviceDescription::new(uid("gate"), Name::try_from("Gate")?))
+                .await?;
+            ctx.describe_entity(
+                EntityDescription::new(
+                    uid("gate-camera"),
+                    Capabilities::Camera(CameraCapabilities {
+                        live: true,
+                        qualities: vec![LiveQuality::Low],
+                        ..CameraCapabilities::default()
+                    }),
+                )
+                .with_device_unique_id(Some(uid("gate")))
+                .with_suggested_object_id(Some(irori_types::ObjectId::try_from("gate")?)),
+            )
             .await?;
-            ctx.describe_entity(EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: uid("gate-camera"),
-                name: None,
-                device_unique_id: Some(uid("gate")),
-                suggested_object_id: Some(irori_types::ObjectId::try_from("gate")?),
-                capabilities: Capabilities::Camera(CameraCapabilities {
-                    live: true,
-                    qualities: vec![LiveQuality::Low],
-                    ..CameraCapabilities::default()
-                }),
-                entity_category: None,
-            })
-            .await?;
-            ctx.report_state(StateReport {
-                unique_id: uid("gate-camera"),
-                state: Some(State::Camera(CameraState {
+            ctx.report_state(StateReport::new(
+                uid("gate-camera"),
+                Some(State::Camera(CameraState {
                     state: CameraStatus::Idle,
                     motion_detection: None,
                     presets: None,
                 })),
-                attributes: Default::default(),
-                caused_by: None,
-                replayed: false,
-            });
+            ));
             while let Some(incoming) = ctx.next().await {
                 if let irori_protocol::Incoming::Live(mut live) = incoming {
                     GATE_STARTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -11559,32 +11709,26 @@ mod tests {
                 State, StateReport,
             };
             let uid = |id: &str| irori_types::UniqueId::try_from(id).expect("valid");
-            ctx.describe_entity(EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: uid("porch-camera"),
-                name: Some(Name::try_from("Porch")?),
-                device_unique_id: None,
-                suggested_object_id: Some(irori_types::ObjectId::try_from("porch")?),
-                capabilities: Capabilities::Camera(CameraCapabilities {
-                    talk: true,
-                    ..CameraCapabilities::default()
-                }),
-                entity_category: None,
-            })
+            ctx.describe_entity(
+                EntityDescription::new(
+                    uid("porch-camera"),
+                    Capabilities::Camera(CameraCapabilities {
+                        talk: true,
+                        ..CameraCapabilities::default()
+                    }),
+                )
+                .with_name(Some(Name::try_from("Porch")?))
+                .with_suggested_object_id(Some(irori_types::ObjectId::try_from("porch")?)),
+            )
             .await?;
-            ctx.report_state(StateReport {
-                unique_id: uid("porch-camera"),
-                state: Some(State::Camera(CameraState {
+            ctx.report_state(StateReport::new(
+                uid("porch-camera"),
+                Some(State::Camera(CameraState {
                     state: CameraStatus::Idle,
                     motion_detection: None,
                     presets: None,
                 })),
-                attributes: Default::default(),
-                caused_by: None,
-                replayed: false,
-            });
+            ));
             while let Some(incoming) = ctx.next().await {
                 if let irori_protocol::Incoming::Talk(talk) = incoming {
                     let irori_protocol::IncomingTalk {

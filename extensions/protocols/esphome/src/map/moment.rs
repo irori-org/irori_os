@@ -20,17 +20,12 @@ fn described(
     (key, name, entity_category): (u32, &str, Option<EntityCategory>),
     capabilities: Capabilities,
 ) -> Result<EntityDescription, ProtocolError> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, kind, key)?,
-        name: Some(Name::try_from(name)?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities,
-        entity_category,
-    })
+    Ok(
+        EntityDescription::new(entity_id(device, kind, key)?, capabilities)
+            .with_name(Some(Name::try_from(name)?))
+            .with_device_unique_id(Some(device.clone()))
+            .with_entity_category(entity_category),
+    )
 }
 
 pub fn describe_date(

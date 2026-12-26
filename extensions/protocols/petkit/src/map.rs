@@ -404,17 +404,13 @@ mod tests {
                     entity.key
                 );
                 keys.push(entity.key);
-                let described = EntityDescription {
-                    room_of: None,
-                    unique_id: UniqueId::try_from(format!("123:{}", entity.key)).expect("valid"),
-                    name: Some(Name::try_from(entity.name).expect("valid")),
-                    device_unique_id: Some(UniqueId::try_from("123").expect("valid")),
-                    suggested_object_id: None,
-                    capabilities: entity.capabilities,
-                    entity_category: entity.category,
-                    description: None,
-                    table: None,
-                };
+                let described = EntityDescription::new(
+                    UniqueId::try_from(format!("123:{}", entity.key)).expect("valid"),
+                    entity.capabilities,
+                )
+                .with_name(Some(Name::try_from(entity.name).expect("valid")))
+                .with_device_unique_id(Some(UniqueId::try_from("123").expect("valid")))
+                .with_entity_category(entity.category);
                 assert!(
                     kinds.contains(&described.kind()),
                     "{family:?} {}",

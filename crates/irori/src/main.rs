@@ -11,6 +11,7 @@ mod claude;
 mod cli;
 mod config;
 mod db;
+mod extension_index;
 mod extension_updates;
 mod extensions;
 mod history;
@@ -206,6 +207,7 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
     let _ = backup::schedule::HOME.set((config.clone(), data.clone()));
     let packages_dir = packages::packages_dir(&data);
     let _ = std::fs::create_dir_all(&packages_dir);
+    extension_index::open(&data);
 
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
