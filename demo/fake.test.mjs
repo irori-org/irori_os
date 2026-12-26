@@ -1004,6 +1004,19 @@ test("a thermostat that heats and cools takes one temperature, or two when it do
   const heat = await tell(id, "set_hvac_mode", { hvac_mode: "heat" });
   assert.equal(heat.target_temperature, 19);
   assert.equal(heat.target_temp_low, undefined);
+  // One set past the other takes it along, so the range is never upside down.
+  for (const [hvac_mode, data, low, high] of [
+    ["heat", { temperature: 30 }, 30, 30],
+    ["cool", { temperature: 16 }, 16, 16],
+    ["heat_cool", { target_temp_low: 22 }, 22, 22],
+    ["heat_cool", { target_temp_high: 18 }, 18, 18],
+    ["heat_cool", { target_temp_high: 24 }, 18, 24],
+  ]) {
+    await tell(id, "set_hvac_mode", { hvac_mode });
+    await tell(id, "set_temperature", data);
+    const set = await tell(id, "set_hvac_mode", { hvac_mode: "heat_cool" });
+    assert.deepEqual([set.target_temp_low, set.target_temp_high], [low, high]);
+  }
   for (const data of [{ target_temp_low: 25, target_temp_high: 20 }, { target_temp_low: 19, target_temp_high: 90 }]) {
     assert.equal((await command({ entity_id: id, command: "set_temperature", data })).status, 400);
   }

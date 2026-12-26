@@ -351,6 +351,11 @@
           memory[one] = data.temperature ?? memory[one];
           memory.low = data.target_temp_low ?? memory.low;
           memory.high = data.target_temp_high ?? memory.high;
+          // One set past the other takes it along. Both at once are in order: see `outOfRange`.
+          if (memory.low > memory.high) {
+            if (data.target_temp_high != null || (data.temperature != null && one === "high")) memory.low = memory.high;
+            else memory.high = memory.low;
+          }
         } else if (data.temperature != null) {
           next.target_temperature = data.temperature;
           // A target set by hand is no preset's.
