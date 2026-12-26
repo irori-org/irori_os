@@ -2681,6 +2681,44 @@ async fn signing_in_with_the_app_shows_a_code_until_it_is_confirmed() {
     world.shutdown().await;
 }
 
+/// An answer to something asked with the account before says nothing about the one signed in to.
+#[tokio::test]
+async fn a_late_refusal_of_the_account_before_is_not_held_against_the_new_one() {
+    let fake = account_to_sign_in_to().await;
+    let world = not_signed_in(&fake, BTreeMap::new()).await;
+    let normal = fake.state.lock().expect("state").status.clone();
+    fake.with(|state| {
+        for answer in state.status.values_mut() {
+            *answer = Answer::http(401);
+        }
+        state.status_delay = Duration::from_millis(400);
+    });
+    world.with_password(PASSWORD).await.expect("signed in");
+    let read = |request: &crate::fake::Request| request.path.ends_with("/status");
+    for _ in 0..200 {
+        if fake.requests().iter().any(read) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(fake.requests().iter().any(read), "a device is being read");
+    // Signed in again before SwitchBot refused that.
+    fake.with(|state| {
+        state.status = normal;
+        state.status_delay = Duration::ZERO;
+    });
+    world.with_password(PASSWORD).await.expect("signed in");
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let health = world.log.lock().expect("log").health.clone();
+    assert!(
+        !health
+            .iter()
+            .any(|health| format!("{health:?}").contains("used up")),
+        "{health:?}"
+    );
+    world.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_refused_sign_in_says_why_and_keeps_nothing() {
     let fake = account_to_sign_in_to().await;

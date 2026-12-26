@@ -137,7 +137,8 @@ impl SignedIn {
             ));
         }
         if !self.unkeyed.is_empty() {
-            let names: String = self.unkeyed.join(", ").chars().take(300).collect();
+            // Within what an answer may hold, in any script.
+            let names: String = self.unkeyed.join(", ").chars().take(120).collect();
             said.push_str(&format!(
                 " SwitchBot gave no key for: {names}. Irori controls these through the cloud. Only the owner's account can get a lock's key."
             ));
@@ -630,6 +631,29 @@ pub mod tests {
             out.extend_from_slice(&before);
         }
         hex(&out)
+    }
+
+    /// However many locks have no key, and whatever they're called, how it went can be shown.
+    #[test]
+    fn how_it_went_fits_an_answer() {
+        let account = Account {
+            token: Secret::from("t".to_owned()),
+            secret: Secret::from("s".to_owned()),
+        };
+        let signed = SignedIn {
+            saved: Saved {
+                token: "t".into(),
+                secret: "s".into(),
+                lock_keys: BTreeMap::from([("AABBCCDDEEFF".into(), "5a:00".into())]),
+            },
+            cloud: SignIn::at("http://127.0.0.1:9")
+                .cloud(account)
+                .expect("a client"),
+            list: Ok(DeviceList::default()),
+            unkeyed: vec!["🔒玄関の鍵".repeat(20); 40],
+        };
+        let said = irori_protocol::ActionAnswer::said(signed.describe());
+        assert!(said.fits(), "{said:?}");
     }
 
     /// The ciphertext was made with `openssl enc -aes-128-cbc`, not with the code above.

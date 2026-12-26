@@ -40,8 +40,13 @@ pub fn open(data_dir: &Path) -> anyhow::Result<Database> {
     let path = data_dir.join("irori.db");
     let conn = Connection::open(&path)
         .with_context(|| format!("failed to open database {}", path.display()))?;
-    keep_private(&path)
-        .with_context(|| format!("failed to make database {} private", path.display()))?;
+    // A file system without permissions, or a file another user owns, is no reason not to start.
+    if let Err(why) = keep_private(&path) {
+        tracing::warn!(
+            "could not make {} readable only by Irori's own user: {why}",
+            path.display()
+        );
+    }
     wait_when_busy(&conn)?;
     let found = migrations::version(&conn)
         .with_context(|| format!("failed to read database {}", path.display()))?;

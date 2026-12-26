@@ -8,7 +8,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use irori_types::{
@@ -673,7 +673,23 @@ fn read_stdin(
     // reply is still on its way.
     #[cfg(unix)]
     make_blocking(std::io::stdin());
-    let mut reader = std::io::BufReader::new(std::io::stdin());
+    let reader = std::io::BufReader::new(std::io::stdin());
+    read_host(reader, hello, &pending, calls, actions, stop, out, runtime);
+}
+
+/// Reads the host's lines until it hangs up. Told to stop, it goes on reading: a protocol that
+/// saves something on its way out waits for the reply, and would otherwise wait until it's killed.
+#[allow(clippy::too_many_arguments)]
+fn read_host(
+    mut reader: impl BufRead,
+    hello: std::sync::mpsc::SyncSender<ToExt>,
+    pending: &Pending,
+    calls: tokio::sync::mpsc::Sender<IncomingCall>,
+    actions: tokio::sync::mpsc::Sender<IncomingAction>,
+    stop: tokio::sync::watch::Sender<bool>,
+    out: mpsc::Sender<String>,
+    runtime: tokio::runtime::Handle,
+) {
     let mut line = String::new();
     if read_one(&mut reader, &mut line).is_err() {
         return;
@@ -686,15 +702,15 @@ fn read_stdin(
         }
         Err(_) => return,
     }
-    loop {
-        if read_one(&mut reader, &mut line).is_err()
-            || handle_host_line(line.trim(), &pending, &calls, &actions, &out, &runtime)
-                == ReadControl::Stop
+    while read_one(&mut reader, &mut line).is_ok() {
+        if handle_host_line(line.trim(), pending, &calls, &actions, &out, &runtime)
+            == ReadControl::Stop
         {
             let _ = stop.send(true);
-            return;
         }
     }
+    let _ = stop.send(true);
+    pending.hang_up();
 }
 
 #[cfg(unix)]
@@ -1048,6 +1064,8 @@ type PlaceReply = oneshot::Sender<Result<irori_types::HomeSettings, Rejected>>;
 #[derive(Default)]
 struct Pending {
     next_id: AtomicU64,
+    /// The host hung up: no reply comes any more.
+    gone: AtomicBool,
     replies: Mutex<HashMap<u64, Reply>>,
     loads: Mutex<HashMap<u64, LoadReply>>,
     /// Questions to other extensions, waiting for the core's `answer`.
@@ -1071,6 +1089,39 @@ struct Talk {
 }
 
 impl Pending {
+    /// The host is gone: whoever waits for a reply is told there's none, now and from now on.
+    fn hang_up(&self) {
+        self.gone.store(true, Ordering::SeqCst);
+        self.forget_waiting();
+    }
+
+    /// Lets go of what was just asked if the host is gone. Asked after noting it, so one of this
+    /// and [`hang_up`](Self::hang_up) sees the other.
+    fn noted(&self) {
+        if self.gone.load(Ordering::SeqCst) {
+            self.forget_waiting();
+        }
+    }
+
+    fn forget_waiting(&self) {
+        self.replies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.loads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.asks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.places
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
     /// Passes a talk's words to the host as lines until it ends; its sound goes to the protocol
     /// as `talk_audio` arrives.
     fn start_talk(
@@ -1196,6 +1247,12 @@ impl Pending {
     }
 
     fn encode_op(&self, op: Op) -> Option<FromExt> {
+        let message = self.note_op(op);
+        self.noted();
+        message
+    }
+
+    fn note_op(&self, op: Op) -> Option<FromExt> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         match op {
             Op::DescribeDevice(device, reply) => {
@@ -1997,6 +2054,48 @@ mod tests {
         assert_eq!(control, ReadControl::Continue);
         let busy = out_rx.try_recv().expect("a full queue answers immediately");
         assert!(busy.contains("cannot take this action yet"));
+    }
+
+    /// Told to stop, a protocol can still save something and hear that it was saved. When the
+    /// host is gone, it hears that instead of waiting.
+    #[tokio::test]
+    async fn a_reply_still_comes_after_stop_and_none_after_the_host_is_gone() {
+        use std::io::Write as _;
+        let (reader, mut host) = std::io::pipe().expect("a pipe");
+        let pending = Arc::new(Pending::default());
+        let (hello, _hello) = std::sync::mpsc::sync_channel(1);
+        let (calls, _calls) = tokio::sync::mpsc::channel(1);
+        let (actions, _actions) = tokio::sync::mpsc::channel(1);
+        let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        let (out, _out) = mpsc::channel(STDOUT_QUEUE);
+        let runtime = tokio::runtime::Handle::current();
+        let reading = Arc::clone(&pending);
+        std::thread::spawn(move || {
+            let reader = std::io::BufReader::new(reader);
+            read_host(reader, hello, &reading, calls, actions, stop, out, runtime);
+        });
+        let ask = || {
+            let (reply, answer) = oneshot::channel();
+            pending.encode_op(Op::Store("k".into(), None, reply));
+            answer
+        };
+
+        host.write_all(b"{\"type\":\"hello\",\"settings\":{}}\n{\"type\":\"stop\"}\n")
+            .expect("written");
+        stopped.wait_for(|stop| *stop).await.expect("told to stop");
+        let saved = ask();
+        host.write_all(b"{\"type\":\"reply\",\"id\":0,\"error\":null}\n")
+            .expect("written");
+        let within = std::time::Duration::from_secs(5);
+        let answer = tokio::time::timeout(within, saved).await;
+        assert!(answer.expect("in time").expect("a reply").is_ok());
+
+        let waiting = ask();
+        drop(host);
+        let answer = tokio::time::timeout(within, waiting).await;
+        assert!(answer.expect("in time").is_err());
+        let late = tokio::time::timeout(within, ask()).await;
+        assert!(late.expect("in time").is_err());
     }
 
     /// The page's wait for a code to be scanned comes in, and the answer goes out with what the

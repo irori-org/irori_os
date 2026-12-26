@@ -391,7 +391,11 @@ enum Done {
     /// A command went through: read the device again soon, on behalf of the call.
     Commanded { id: String, caused_by: ContextId },
     /// A call failed in a way that says something about the account (refused, too many).
-    Failed(CloudError),
+    Failed {
+        error: CloudError,
+        /// When the call started.
+        asked: Instant,
+    },
     /// Calls made off the loop beyond what was counted when they started (a command's retry).
     Spent(u64),
     Recheck {
@@ -427,6 +431,8 @@ struct World {
     webhook: Webhook,
     /// SwitchBot is being asked about the webhook.
     webhook_busy: bool,
+    /// When SwitchBot was last asked about the address.
+    webhook_asked: Instant,
     /// The extension is about to be removed: nothing more is registered.
     leaving: bool,
     /// The removal, while it waits for SwitchBot to answer something asked before it.
@@ -536,6 +542,7 @@ pub(crate) async fn drive(
         remotes: Remotes::new(settings.remote_buttons),
         webhook,
         webhook_busy: false,
+        webhook_asked: Instant::now(),
         leaving: false,
         removal_waits: None,
         last_event: None,
@@ -604,7 +611,14 @@ pub(crate) async fn drive(
             }
             Some(done) = finished.recv() => match done {
                 // About the account used before this one.
-                Done::Listed { asked, .. } if asked < world.account_since => {}
+                Done::Listed { asked, .. }
+                | Done::Status { asked, .. }
+                | Done::Failed { asked, .. }
+                    if asked < world.account_since => {}
+                Done::Webhook(_) if world.webhook_asked < world.account_since => {
+                    world.webhook_free();
+                    next_webhook = world.cloud.is_some().then(Instant::now);
+                }
                 Done::Code { code, action } => world.show(code, action),
                 Done::SignedIn { signed, action } => world.signed_in(*signed, action).await,
                 Done::SigningOut { settled, action } => world.signed_out(settled, action).await,
@@ -665,7 +679,7 @@ pub(crate) async fn drive(
                 Done::Recheck { id, caused_by } => {
                     world.read(&id, caused_by).await;
                 }
-                Done::Failed(error) => world.failed(error).await,
+                Done::Failed { error, .. } => world.failed(error).await,
                 Done::Spent(calls) => {
                     let now = world.now();
                     world.ledger.budget.spend(calls, now);
@@ -1398,6 +1412,7 @@ impl World {
             return;
         }
         self.webhook_busy = true;
+        self.webhook_asked = Instant::now();
         let work = self.webhook.work();
         let done = self.done.clone();
         tokio::spawn(async move {
@@ -2071,7 +2086,12 @@ impl World {
                     call.reply(Err(reply));
                     match error {
                         CloudError::Unauthorized | CloudError::TooMany(_) => {
-                            let _ = done.send(Done::Failed(error)).await;
+                            let _ = done
+                                .send(Done::Failed {
+                                    error,
+                                    asked: started,
+                                })
+                                .await;
                         }
                         // It may have been carried out all the same.
                         CloudError::Unanswered => {
@@ -2121,7 +2141,12 @@ impl World {
             let sent = cloud.command(&id, &command, patient).await;
             call.reply(sent.as_ref().map(drop).map_err(refusal));
             if let Err(error @ (CloudError::Unauthorized | CloudError::TooMany(_))) = sent {
-                let _ = done.send(Done::Failed(error)).await;
+                let _ = done
+                    .send(Done::Failed {
+                        error,
+                        asked: started,
+                    })
+                    .await;
             }
         });
     }
