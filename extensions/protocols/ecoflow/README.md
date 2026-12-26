@@ -1,8 +1,9 @@
 # irori-protocol-ecoflow
 
-EcoFlow River 3 and River 3 Plus power stations over Bluetooth. EcoFlow's servers are used once, to
-sign in, and not after that. It shows battery level, input and output power, charge limits, and the AC output, and changes the last two. A home that uses them as UPSes can
-charge them when power is cheap, and read what they feed.
+EcoFlow River 3 and River 3 Plus power stations over Bluetooth: battery level, input and output
+power, charge limits, and the AC output. EcoFlow's servers are used once, to sign in, and not after
+that. A home that uses the power stations as UPSes can charge them when power is cheap, and read
+what they feed.
 
 EcoFlow publishes no Bluetooth API. The protocol was worked out by the authors of
 [`ha-ef-ble`](https://github.com/rabits/ha-ef-ble) and
@@ -19,9 +20,9 @@ does not cover it.
 
 - **A power station accepts one Bluetooth connection at a time.** While Irori is connected, the
   EcoFlow app and Home Assistant cannot use Bluetooth with it. The app still reaches it through the
-  EcoFlow cloud if the power station is on Wi-Fi. Irori connects only to the
-  power stations you add. One it finds is shown under **+ Add device** and left alone until then,
-  and removing one from Irori disconnects it.
+  EcoFlow cloud if the power station is on Wi-Fi. Irori connects only to the power stations you
+  add. One it finds is shown under **+ Add device** and left alone until then, and removing one
+  from Irori disconnects it.
 - **The power station must be bound to your EcoFlow account**, in the EcoFlow app.
 - **The login does not prove that a power station is genuine.** A device nearby that pretends to be
   yours, with its serial number, receives a digest of your user ID and that number, from which the
