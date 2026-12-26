@@ -95,17 +95,11 @@ fn sensor(
     label: Option<&str>,
     capabilities: SensorCapabilities,
 ) -> Result<EntityDescription, String> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: id(unique_id)?,
-        name: label.map(name).transpose()?,
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Sensor(capabilities),
-        entity_category: None,
-    })
+    Ok(
+        EntityDescription::new(id(unique_id)?, Capabilities::Sensor(capabilities))
+            .with_name(label.map(name).transpose()?)
+            .with_device_unique_id(Some(device.clone())),
+    )
 }
 
 fn text(options: Vec<String>) -> SensorCapabilities {
@@ -167,18 +161,9 @@ pub fn describe(serial: &str, status: &Status) -> Result<Described, String> {
         }
     }
     Ok(Described {
-        device: DeviceDescription {
-            unique_id: device,
-            name: name(&format!("Bambu Lab printer {tail}"))?,
-            manufacturer: Some("Bambu Lab".to_owned()),
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: Some(serial.to_owned()),
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        },
+        device: DeviceDescription::new(device, name(&format!("Bambu Lab printer {tail}"))?)
+            .with_manufacturer(Some("Bambu Lab".to_owned()))
+            .with_serial_number(Some(serial.to_owned())),
         entities,
     })
 }
@@ -260,13 +245,7 @@ mod tests {
         for (entity, (unique_id, state, attributes)) in described.entities.iter().zip(readings) {
             entity.validate().expect("a valid entity");
             assert_eq!(entity.unique_id, unique_id);
-            let report = StateReport {
-                unique_id,
-                state,
-                attributes,
-                caused_by: None,
-                replayed: false,
-            };
+            let report = StateReport::new(unique_id, state).with_attributes(attributes);
             report.validate().expect("a valid report");
         }
     }

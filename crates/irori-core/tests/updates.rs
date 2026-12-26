@@ -1,7 +1,6 @@
 //! Updates end to end: what the core answers itself (skipping), and installs taking turns on a
 //! protocol. Time is paused, so an install that takes minutes runs instantly.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -26,9 +25,9 @@ fn uid(s: &str) -> UniqueId {
 }
 
 fn update(installed: &str, flashing: bool) -> StateReport {
-    StateReport {
-        unique_id: uid("unset"),
-        state: Some(State::Update(UpdateState {
+    StateReport::new(
+        uid("unset"),
+        Some(State::Update(UpdateState {
             available: installed != "2",
             installed_version: Some(installed.into()),
             latest_version: Some("2".into()),
@@ -36,17 +35,13 @@ fn update(installed: &str, flashing: bool) -> StateReport {
             progress: flashing.then_some(50.0),
             ..UpdateState::default()
         })),
-        attributes: BTreeMap::new(),
-        caused_by: None,
-        replayed: false,
-    }
+    )
 }
 
 fn report(ctx: &ProtocolContext, plug: &UniqueId, installed: &str, flashing: bool) {
-    ctx.report_state(StateReport {
-        unique_id: plug.clone(),
-        ..update(installed, flashing)
-    });
+    let mut report = update(installed, flashing);
+    report.unique_id = plug.clone();
+    ctx.report_state(report);
 }
 
 /// Three plugs on version 1 with version 2 on offer. `a` and `b` take five minutes to flash;
@@ -68,34 +63,19 @@ impl Protocol for Plugs {
 
     async fn run(_: NoSettings, mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
         for plug in ["a", "b", "deaf", "mute"] {
-            ctx.describe_device(DeviceDescription {
-                unique_id: uid(plug),
-                name: Name::try_from(plug)?,
-                manufacturer: None,
-                model: None,
-                sw_version: None,
-                hw_version: None,
-                serial_number: None,
-                suggested_area: None,
-                via_device_unique_id: None,
-                connections: Vec::new(),
-            })
-            .await?;
-            ctx.describe_entity(EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: uid(plug),
-                name: None,
-                device_unique_id: Some(uid(plug)),
-                suggested_object_id: None,
-                capabilities: Capabilities::Update(UpdateCapabilities {
-                    device_class: Some(UpdateClass::Firmware),
-                    install: true,
-                    check: false,
-                }),
-                entity_category: None,
-            })
+            ctx.describe_device(DeviceDescription::new(uid(plug), Name::try_from(plug)?))
+                .await?;
+            ctx.describe_entity(
+                EntityDescription::new(
+                    uid(plug),
+                    Capabilities::Update(UpdateCapabilities {
+                        device_class: Some(UpdateClass::Firmware),
+                        install: true,
+                        check: false,
+                    }),
+                )
+                .with_device_unique_id(Some(uid(plug))),
+            )
             .await?;
             report(&ctx, &uid(plug), "1", false);
         }

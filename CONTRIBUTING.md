@@ -83,10 +83,57 @@ with `bash -n`, and in a job of its own formats, lints, tests and builds the web
 (`cargo xtask ui`) and checks its download size against a budget. That job needs `trunk`, which
 the Pi container doesn't carry, so run `cargo xtask ui` on the host after changing the UI.
 
+If you changed `irori-types` or `irori-protocol`, which extensions outside this repository build
+against, run these too. CI runs both in a job of its own:
+
+```sh
+cargo xtask check-crates              # an extension outside the workspace builds against them
+cargo xtask check-crate-changes       # nothing breaks compared with the version on crates.io
+```
+
+The second one needs `cargo install cargo-semver-checks@0.52.0 --locked`. CI runs it with
+Rust 1.98.1. If it can't read your newer Rust's documentation format, put
+`RUSTUP_TOOLCHAIN=1.98.1` in front of the command.
+
 If you changed the Android app, run `./gradlew build` in `android/` ([android/README.md](android/README.md)).
 
 CI runs on every pull request and every push to `main`. It also builds `x86_64` and `aarch64`
 musl binaries, smoke-tests the `aarch64` one under QEMU, and uploads them as workflow artifacts.
+
+### The extension crates' version
+
+`irori-types` and `irori-protocol` share one version, separate from Irori's. If
+`check-crate-changes` says a change breaks the published interface:
+
+1. Raise the version in both crates' `Cargo.toml` and in the root `Cargo.toml`: from `0.1.x` to
+   `0.2.0`. Below 1.0 the middle number is the breaking one. Once is enough until the next
+   version is published.
+2. Add a section and, for a new middle number, a row to
+   [crates/CHANGELOG.md](crates/CHANGELOG.md), and set the same Irori requirement and crate
+   version in `fixtures/outside-extension/`.
+3. Run `cargo check` in the workspace, `crates/irori-ui`, `crates/irori-ui-kit`,
+   `extensions/automations/app` and `demo/rules`, so each `Cargo.lock` has the new version.
+
+The check compares Rust code only. It does not see a change to what is sent between Irori and an
+extension, such as a renamed JSON field; the fixtures and
+[docs/specs/protocols.md](docs/specs/protocols.md) cover that. It also does not see that an addition
+needs a newer Irori than the changelog's row says. That raises the middle number too.
+
+The crates go to [crates.io](https://crates.io). Nothing is published yet. A maintainer publishes a
+version by hand. A new middle number is published from the tag of the Irori release its changelog
+row starts at, not from `main`, which may already have changes that release doesn't know:
+
+```sh
+git switch --detach v1.10.0   # the release the row starts at
+cargo publish -p irori-types -p irori-protocol --dry-run   # then again without --dry-run
+```
+
+From then on CI compares every change with that version. Afterwards, take "(not yet published)" out
+of the version's title in the changelog on `main`. Publish before raising
+`crates/irori-types/next-release`: until crates.io has the version, `check-crates` requires its new
+row to start at the release in that file.
+
+Publishing can't be undone: a version on crates.io can be withdrawn from new use, not replaced.
 
 Never weaken a check to make a change pass:
 
@@ -103,7 +150,8 @@ description, so the reviewer decides on it separately.
 assets/        brand: logo marks, banner, favicon, social card (see assets/README.md)
 docs/specs/    specifications: entities, extensions, protocols, config, flows, access, api, cli, …
 schemas/       JSON Schemas generated from irori-types (`cargo xtask schemas`)
-fixtures/      golden examples, valid and invalid, checked by the tests
+fixtures/      golden examples, valid and invalid, checked by the tests, and an extension built
+               from outside the workspace
 crates/        irori-types, irori-core, irori-protocol, irori-rules, irori-recorder,
                irori-config, irori-client, irori-cloud, irori-forecast, irori-flow-types,
                irori-flows, irori-ha-discovery, irori-helpers, irori-node-runtime, irori-ui-kit,

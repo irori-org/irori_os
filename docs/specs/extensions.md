@@ -173,6 +173,10 @@ pre-release of Irori counts as its release: `0.2.0-dev` satisfies `>=0.2.0`. A b
 always a development build of the next one (`crates/irori-types/next-release`, e.g. `0.7.0-dev`),
 so extensions built beside it can require the version they'll ship with.
 
+An extension in Rust builds against `irori-types` and `irori-protocol`, whose version is not
+Irori's. [crates/CHANGELOG.md](../../crates/CHANGELOG.md) lists the requirement to write for each
+version of them.
+
 An extension whose requirement doesn't match the running Irori isn't started; it shows as
 `failed` with the reason, e.g. `requires Irori >=0.2.0, this is 0.1.0`.
 

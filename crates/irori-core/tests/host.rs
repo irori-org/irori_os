@@ -30,52 +30,35 @@ fn lamp_id(protocol: &str) -> EntityId {
 }
 
 async fn describe_lamp(ctx: &ProtocolContext) -> Result<(), ProtocolError> {
-    ctx.describe_device(DeviceDescription {
-        unique_id: uid("lamp"),
-        name: Name::try_from("Lamp")?,
-        manufacturer: None,
-        model: None,
-        sw_version: None,
-        hw_version: None,
-        serial_number: None,
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    })
-    .await?;
-    ctx.describe_entity(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: uid("lamp-light"),
-        name: None,
-        device_unique_id: Some(uid("lamp")),
-        suggested_object_id: None,
-        capabilities: Capabilities::Light(LightCapabilities {
-            brightness: true,
-            color_temp_kelvin: None,
-            rgb: false,
-        }),
-        entity_category: None,
-    })
+    ctx.describe_device(DeviceDescription::new(uid("lamp"), Name::try_from("Lamp")?))
+        .await?;
+    ctx.describe_entity(
+        EntityDescription::new(
+            uid("lamp-light"),
+            Capabilities::Light(LightCapabilities {
+                brightness: true,
+                color_temp_kelvin: None,
+                rgb: false,
+            }),
+        )
+        .with_device_unique_id(Some(uid("lamp"))),
+    )
     .await?;
     Ok(())
 }
 
 fn light(on: bool, brightness: Option<u8>, caused_by: Option<ContextId>) -> StateReport {
-    StateReport {
-        unique_id: uid("lamp-light"),
-        state: Some(State::Light(LightState {
+    StateReport::new(
+        uid("lamp-light"),
+        Some(State::Light(LightState {
             on,
             brightness,
             color_mode: None,
             color_temp_kelvin: None,
             rgb: None,
         })),
-        attributes: BTreeMap::new(),
-        caused_by,
-        replayed: false,
-    }
+    )
+    .with_caused_by(caused_by)
 }
 
 /// Someone using the UI.
@@ -1681,18 +1664,7 @@ async fn an_inbound_program_connects_and_describes_its_device() {
     to_host
         .send(FromExt::DescribeDevice {
             id: 1,
-            device: DeviceDescription {
-                unique_id: uid("lamp"),
-                name: Name::try_from("Lamp").expect("valid"),
-                manufacturer: None,
-                model: None,
-                sw_version: None,
-                hw_version: None,
-                serial_number: None,
-                suggested_area: None,
-                via_device_unique_id: None,
-                connections: Vec::new(),
-            },
+            device: DeviceDescription::new(uid("lamp"), Name::try_from("Lamp").expect("valid")),
         })
         .await
         .expect("the host is listening");
@@ -2014,35 +1986,18 @@ async fn a_long_message_interrupted_by_a_call_still_arrives_whole() {
     let line = |message: &FromExt| serde_json::to_string(message).expect("serializes") + "\n";
     let head = line(&FromExt::DescribeDevice {
         id: 1,
-        device: DeviceDescription {
-            unique_id: uid("lamp"),
-            name: Name::try_from("Lamp").expect("valid"),
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        },
+        device: DeviceDescription::new(uid("lamp"), Name::try_from("Lamp").expect("valid")),
     }) + &line(&FromExt::DescribeEntity {
         id: 2,
-        entity: EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: uid("lamp-light"),
-            name: None,
-            device_unique_id: Some(uid("lamp")),
-            suggested_object_id: None,
-            capabilities: Capabilities::Light(LightCapabilities {
+        entity: EntityDescription::new(
+            uid("lamp-light"),
+            Capabilities::Light(LightCapabilities {
                 brightness: true,
                 color_temp_kelvin: None,
                 rgb: false,
             }),
-            entity_category: None,
-        },
+        )
+        .with_device_unique_id(Some(uid("lamp"))),
     });
     const BLOB: usize = 1_000_000;
     let mut big = light(true, Some(100), None);
@@ -2223,35 +2178,18 @@ fn flooding_lamp(dir: &std::path::Path) {
     let line = |message: &FromExt| serde_json::to_string(message).expect("serializes") + "\n";
     let head = line(&FromExt::DescribeDevice {
         id: 1,
-        device: DeviceDescription {
-            unique_id: uid("lamp"),
-            name: Name::try_from("Lamp").expect("valid"),
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        },
+        device: DeviceDescription::new(uid("lamp"), Name::try_from("Lamp").expect("valid")),
     }) + &line(&FromExt::DescribeEntity {
         id: 2,
-        entity: EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: uid("lamp-light"),
-            name: None,
-            device_unique_id: Some(uid("lamp")),
-            suggested_object_id: None,
-            capabilities: Capabilities::Light(LightCapabilities {
+        entity: EntityDescription::new(
+            uid("lamp-light"),
+            Capabilities::Light(LightCapabilities {
                 brightness: true,
                 color_temp_kelvin: None,
                 rgb: false,
             }),
-            entity_category: None,
-        },
+        )
+        .with_device_unique_id(Some(uid("lamp"))),
     });
     let report = |on: bool| {
         let mut report = light(on, Some(100), None);
@@ -2981,21 +2919,17 @@ impl Protocol for SilentLender {
     "#;
     async fn run(_: NoSettings, mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
         for n in ["one", "two", "three"] {
-            ctx.describe_entity(EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: uid(n),
-                name: Some(Name::try_from(n)?),
-                device_unique_id: None,
-                suggested_object_id: None,
-                capabilities: Capabilities::Light(LightCapabilities {
-                    brightness: true,
-                    color_temp_kelvin: None,
-                    rgb: false,
-                }),
-                entity_category: None,
-            })
+            ctx.describe_entity(
+                EntityDescription::new(
+                    uid(n),
+                    Capabilities::Light(LightCapabilities {
+                        brightness: true,
+                        color_temp_kelvin: None,
+                        rgb: false,
+                    }),
+                )
+                .with_name(Some(Name::try_from(n)?)),
+            )
             .await?;
         }
         // Held, not answered and not dropped.
