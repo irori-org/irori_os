@@ -3,8 +3,13 @@
 //! and later traces and API messages. Compiles to native and `wasm32`, so the server, CLI, and
 //! browser UI validate data with the same code.
 
-/// The version this build reports: the release tag, else an exact tag on `HEAD`, else `0.0.0`
-/// (`build.rs`). Defined here so the binary and the core's compatibility check share one source.
+/// The Irori version this build reports: the release tag, else an exact tag on `HEAD`, else the
+/// next release as a development build, such as `1.10.0-dev` (`build.rs`). Defined here so the
+/// binary and the core's compatibility check share one source.
+///
+/// In an extension built against the published crate, this is the Irori version the crate was
+/// taken from. It is neither the crate's own version nor the version of the Irori that runs the
+/// extension.
 pub const VERSION: &str = env!("IRORI_VERSION");
 
 // `id` first: its `string_newtype!` macro is used by later modules.

@@ -1083,18 +1083,10 @@ mod tests {
             );
         }
 
-        let device = irori_protocol::types::DeviceDescription {
-            unique_id: UniqueId::try_from("AA:BB:CC:DD:EE:FF").expect("valid"),
-            name: irori_protocol::types::Name::try_from("Moving device").expect("valid"),
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        };
+        let device = irori_protocol::types::DeviceDescription::new(
+            UniqueId::try_from("AA:BB:CC:DD:EE:FF").expect("valid"),
+            irori_protocol::types::Name::try_from("Moving device").expect("valid"),
+        );
         let device_id = device.unique_id.clone();
         let arrived = |connection| node::Event::Arrived {
             connection,
@@ -1206,18 +1198,10 @@ mod tests {
             let unique_id = UniqueId::try_from(mac).expect("valid");
             node::Event::Arrived {
                 connection,
-                device: Box::new(irori_protocol::types::DeviceDescription {
+                device: Box::new(irori_protocol::types::DeviceDescription::new(
                     unique_id,
-                    name: irori_protocol::types::Name::try_from("A device").expect("valid"),
-                    manufacturer: None,
-                    model: None,
-                    sw_version: None,
-                    hw_version: None,
-                    serial_number: None,
-                    suggested_area: None,
-                    via_device_unique_id: None,
-                    connections: Vec::new(),
-                }),
+                    irori_protocol::types::Name::try_from("A device").expect("valid"),
+                )),
                 entities: Vec::new(),
                 unmodeled: Vec::new(),
             }
@@ -1328,18 +1312,10 @@ mod tests {
 
         let arrival = |connection| node::Event::Arrived {
             connection,
-            device: Box::new(irori_protocol::types::DeviceDescription {
-                unique_id: UniqueId::try_from("AA:BB:CC:DD:EE:FF").expect("valid"),
-                name: irori_protocol::types::Name::try_from("A device").expect("valid"),
-                manufacturer: None,
-                model: None,
-                sw_version: None,
-                hw_version: None,
-                serial_number: None,
-                suggested_area: None,
-                via_device_unique_id: None,
-                connections: Vec::new(),
-            }),
+            device: Box::new(irori_protocol::types::DeviceDescription::new(
+                UniqueId::try_from("AA:BB:CC:DD:EE:FF").expect("valid"),
+                irori_protocol::types::Name::try_from("A device").expect("valid"),
+            )),
             entities: Vec::new(),
             unmodeled: Vec::new(),
         };

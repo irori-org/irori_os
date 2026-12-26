@@ -14,20 +14,16 @@ pub fn describe(
     device: &UniqueId,
     entity: &ListEntitiesEventResponse,
 ) -> Result<EntityDescription, ProtocolError> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::Event, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Event(EventCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::Event, entity.key)?,
+        Capabilities::Event(EventCapabilities {
             event_types: entity.event_types.clone(),
             device_class: EventClass::from_ha(&entity.device_class),
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// A fired event. ESPHome sends these only as they happen, never again on reconnect, so none is

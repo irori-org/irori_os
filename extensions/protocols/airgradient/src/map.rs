@@ -86,52 +86,37 @@ pub fn describe(reading: &Reading, seen: &BTreeSet<&'static str>) -> Result<Desc
     let device_id = id(serial.to_owned())?;
     // Monitors carry no name of their own; the end of the serial number tells two apart.
     let tail = &serial[serial.len().saturating_sub(4)..];
-    let device = DeviceDescription {
-        unique_id: device_id.clone(),
-        name: name(&format!("AirGradient {tail}"))?,
-        manufacturer: Some("AirGradient".to_owned()),
-        model: reading.model.clone(),
-        sw_version: reading.firmware.clone(),
-        hw_version: None,
-        serial_number: Some(serial.to_owned()),
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    };
+    let device = DeviceDescription::new(device_id.clone(), name(&format!("AirGradient {tail}"))?)
+        .with_manufacturer(Some("AirGradient".to_owned()))
+        .with_model(reading.model.clone())
+        .with_sw_version(reading.firmware.clone())
+        .with_serial_number(Some(serial.to_owned()));
     let entities = given(seen)
         .map(|sensor| {
-            Ok(EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: entity_id(serial, sensor)?,
-                name: Some(name(sensor.name)?),
-                device_unique_id: Some(device_id.clone()),
-                suggested_object_id: None,
-                capabilities: Capabilities::Sensor(SensorCapabilities {
+            Ok(EntityDescription::new(
+                entity_id(serial, sensor)?,
+                Capabilities::Sensor(SensorCapabilities {
                     value_type: SensorValueType::Number,
                     device_class: sensor.class,
                     unit: sensor.unit.map(str::to_owned),
                     state_class: Some(StateClass::Measurement),
                     options: Vec::new(),
                 }),
-                entity_category: sensor.category,
-            })
+            )
+            .with_name(Some(name(sensor.name)?))
+            .with_device_unique_id(Some(device_id.clone()))
+            .with_entity_category(sensor.category))
         })
         .collect::<Result<Vec<_>, String>>()?;
     let settings = settings_given(seen)
         .map(|setting| {
-            Ok(EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: setting_id(serial, setting)?,
-                name: Some(name(setting.name)?),
-                device_unique_id: Some(device_id.clone()),
-                suggested_object_id: None,
-                capabilities: setting_capabilities(setting.control),
-                entity_category: Some(EntityCategory::Config),
-            })
+            Ok(EntityDescription::new(
+                setting_id(serial, setting)?,
+                setting_capabilities(setting.control),
+            )
+            .with_name(Some(name(setting.name)?))
+            .with_device_unique_id(Some(device_id.clone()))
+            .with_entity_category(Some(EntityCategory::Config)))
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(Described {

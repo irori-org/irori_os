@@ -13,19 +13,15 @@ pub fn describe(
     device: &UniqueId,
     entity: &ListEntitiesBinarySensorResponse,
 ) -> Result<EntityDescription, ProtocolError> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::BinarySensor, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::BinarySensor(BinarySensorCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::BinarySensor, entity.key)?,
+        Capabilities::BinarySensor(BinarySensorCapabilities {
             device_class: BinarySensorClass::from_ha(&entity.device_class),
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 pub fn state(state: &BinarySensorStateResponse) -> State {

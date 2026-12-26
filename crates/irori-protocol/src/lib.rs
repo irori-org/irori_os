@@ -1610,22 +1610,18 @@ mod tests {
     use irori_types::{State, SwitchState};
 
     fn report(unique_id: &str, on: bool) -> StateReport {
-        StateReport {
-            unique_id: UniqueId::try_from(unique_id).expect("valid"),
-            state: Some(State::Switch(SwitchState { on })),
-            attributes: BTreeMap::new(),
-            caused_by: None,
-            replayed: false,
-        }
+        StateReport::new(
+            UniqueId::try_from(unique_id).expect("valid"),
+            Some(State::Switch(SwitchState { on })),
+        )
     }
 
     fn press(unique_id: &str, event_type: &str) -> StateReport {
-        StateReport {
-            state: Some(State::Event(crate::types::EventState {
-                event_type: event_type.into(),
-            })),
-            ..report(unique_id, true)
-        }
+        let mut report = report(unique_id, true);
+        report.state = Some(State::Event(crate::types::EventState {
+            event_type: event_type.into(),
+        }));
+        report
     }
 
     /// A value can stand in for an older one; a press can't, so every one reaches the core in

@@ -233,7 +233,7 @@ pub fn ConnectHomeAssistant(
                         "Installing the Home Assistant extension. The first installation can take \
                          a few minutes.",
                     );
-                    match api::install_extension(ID, false, false).await {
+                    match api::install_extension(ID, false, false, None).await {
                         Ok(()) => {
                             let _ = installed_here.try_set(true);
                             asked = true;
