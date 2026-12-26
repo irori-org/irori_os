@@ -5,6 +5,7 @@
 //! so the same types and JSON Schema check them whatever the file format.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -764,6 +765,40 @@ impl Version {
     }
 }
 
+/// [Semantic Versioning precedence](https://semver.org/#spec-item-11): a pre-release comes before
+/// its release, and `beta.9` before `beta.10`.
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let pre = |version: &Self| version.pre_release().map(str::to_owned);
+        self.release()
+            .cmp(&other.release())
+            .then_with(|| match (pre(self), pre(other)) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(a), Some(b)) => pre_release_order(&a, &b),
+            })
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Identifier by identifier: numbers by value and before words, words in ASCII order, and the
+/// longer list last when one starts with the other.
+fn pre_release_order(a: &str, b: &str) -> Ordering {
+    // A number has no leading zeros (`parse_version`), so the longer one is the larger one. This
+    // holds for numbers of any length, which parsing to an integer would not.
+    let key = |id: &str| {
+        let number = id.bytes().all(|b| b.is_ascii_digit());
+        (!number, if number { id.len() } else { 0 }, id.to_owned())
+    };
+    a.split('.').map(key).cmp(b.split('.').map(key))
+}
+
 type Release = (u32, u32, u32);
 
 fn parse_version(value: &str) -> Result<(Release, Option<&str>), IdError> {
@@ -1310,6 +1345,32 @@ mod tests {
                 expected,
                 "schema on {s:?}"
             );
+        }
+    }
+
+    #[test]
+    fn versions_are_ordered_by_semver_precedence() {
+        // The first eight are the example in semver.org §11.
+        let ascending = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+            "1.0.1-0",
+            "1.0.1-99999999999999999999999",
+            "1.0.1-100000000000000000000000",
+            "1.9.0",
+            "1.10.0",
+        ];
+        for (at, a) in ascending.iter().enumerate() {
+            for (other, b) in ascending.iter().enumerate() {
+                let [x, y] = [a, b].map(|v| Version::try_from(*v).expect("valid"));
+                assert_eq!(x.cmp(&y), at.cmp(&other), "{a} and {b}");
+            }
         }
     }
 

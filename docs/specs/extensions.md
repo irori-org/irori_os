@@ -50,16 +50,22 @@ and checks it with the same types and JSON Schema (`schemas/extension-manifest.s
 as everything else, so editors and LLM tooling can validate it too.
 
 Install (the Extensions page, or `POST /api/extensions/<id>/install`) copies a package into
-`$DATA/extensions/<id>/` and starts it. Official packages come from, in order: packages shipped
+`$DATA/extensions/<id>/` and starts it. A released Irori fetches the newest published version that
+fits it (see "Releases" below). When that is the version it shipped with, and always for a
+development build, official packages come from, in order: packages shipped
 beside the binary (`IRORI_OFFICIAL_PACKAGES` or `/usr/share/irori/extensions`), a git checkout of
 this repo (`cargo build`, only when this isn't the binary the release workflow built, and cargo
 is on its PATH), or a GitHub release of this repo — a distributed release always takes this last
 path, the same as a machine with no checkout at all. Uninstall stops the process, removes its
 devices, and deletes the package. Update (the same request with `"update": true`, offered on
-the page when the catalog's version isn't the installed one) stops the process, replaces the
+the page when the version Install would fetch is newer than the installed one, or is any other
+version and the installed one cannot start) stops the process, replaces the
 package and starts it again: its devices, settings and `extension-data` are untouched, and what
 the old package had that the new one doesn't (what it downloaded for itself) is carried over.
-Updating Irori doesn't update installed extensions. A third-party tarball URL uses the same machinery
+Updating Irori doesn't update installed extensions. An update to an older version is refused
+unless the installed one cannot start. `"version"` in the request is the version the person was
+shown: when another one is on offer by then, or a newer one is found that has full access, makes
+Irori reachable from the internet (`expose`) or connects to more internet hosts, the answer is 409 and nothing is installed. A third-party tarball URL uses the same machinery
 (`POST /api/extensions/install`); how those URLs are discovered is later.
 
 **By address, a person sees the package before it is installed.** `POST /api/extensions/inspect`
@@ -82,16 +88,54 @@ A package can call itself by an official extension's id. The catalog and the pag
 installed package's own name, author and access, not the official one's, and the page marks it "not
 confirmed official": an Irori from before 1.5.0 didn't record where a package came from, so it may be
 the official one after all. `version` and `replacement` (`name`, `author`, `license`, `source`,
-`full_access`) are what Update installs in its place. That update carries nothing over from the old
+`full_access`, `expose`) are what Update installs in its place, whatever version the installed package
+says it is. That update carries nothing over from the old
 package's folder, so nothing it left there is run by the official one; devices, settings and
 `extension-data` stay.
 
 An official extension's version is its own, not Irori's: the one in its manifest, which the
 catalog (`extensions/official.toml`) repeats so the page knows it before anything is installed. A
 test fails when the two differ. Raise it in both files when the extension's package changes, or
-an installed copy is never offered the change. The package itself still comes from the Irori
-release that built it (`<bin>-<target>.tar.gz` under that release's tag), so each release ships
-every official extension at the version its catalog names.
+an installed copy is never offered the change.
+
+**Releases.** An extension's packages (`<bin>-<target>.tar.gz`) are published in two ways. Each
+release of Irori (`v1.10.0`) carries every official extension at the version its catalog names. One
+extension is released without Irori by a tag of its own, `ext-<id>-v<version>`
+(`ext-tplink-v0.3.1`), whose release holds that extension's packages only.
+
+Each of these releases also carries `extensions.json`, which lists the versions in it: id,
+version, the manifest's `irori` requirement, whether it has full access, whether it makes Irori
+reachable from the internet (`expose`), its internet hosts, and
+each package's file name and SHA-256. The release workflows merge those files into one index,
+`index.json` on the release `extension-index`. A version is listed once, from the release that
+published it first. Pre-releases, of Irori or of an extension, are published but not listed.
+
+A released Irori reads the index when it looks for a newer version of itself
+([config.md](config.md), `[updates] check`), and before an install or an update when it has not
+read it in the last hour. It keeps the last copy in `$DATA/extension-index.json`. The newest version listed whose `irori` requirement the running
+Irori meets, and which has a package for this machine, is the one the Extensions page and the
+extension's update entity offer, if it is newer than the one this Irori shipped. The package must
+match its listed SHA-256 before it is unpacked. If it can't be downloaded, an update fails and
+leaves the installed version as it is, and a first install uses the version this Irori shipped.
+
+To release one extension:
+
+1. Raise its version in `irori-extension.toml` and `extensions/official.toml`, and check that its
+   `irori` requirement names the oldest Irori it runs on. An extension that uses something no
+   released Irori has yet must require the next release, and is not offered until then.
+2. Merge that to `main`, tag the commit `ext-<id>-v<version>` and push the tag. The
+   `Release an extension` workflow refuses a tag that disagrees with those files, a version
+   already published, or a commit that is not on `main`. That check catches a mistake only: a
+   tagged commit brings its own copy of the workflow. Only a tag rule in the repository's
+   settings can limit who may create `ext-*` tags, so add one before the first release.
+
+A published version's files are never replaced: running a release workflow again leaves them as
+they are.
+
+To withdraw a version, add it to `extensions/withdrawn.toml` on `main` and run the
+`Extension index` workflow by hand. Deleting its release is not enough, because a release of Irori
+can carry the same version. A home that has it installed keeps it, and an Irori that shipped it
+still installs it: release a newer version for those.
 
 One extension is installed, updated or uninstalled by one request at a time, and the work
 finishes even if the page that asked is closed. While it's underway the catalog
@@ -314,7 +358,8 @@ core stops the program and everything it started, as if the extension were turne
 believes the visitor's address in Cloudflare's headers, from a request that comes from this machine
 ([config.md](config.md) §3.5). Irori 1.10.0 is the first that knows `expose`, so a manifest that has it
 says `irori = ">=1.10.0"`. A built-in extension cannot have it: there is no program to hold back.
-A package from a URL that has it is installed only after an approval, as one with full access is.
+A package that has it is installed or updated only after an approval, as one with full access is. The
+page and the CLI say which of the two an extension has. An approval covers only what was shown.
 
 **Enforcement.** API scopes are enforced on every engine request over the wire
 ([automations.md](automations.md) §B2) and by the shell's bridge for app pages (§B4). `lan`, `bluetooth`,
@@ -405,7 +450,7 @@ Warnings for ignored contribution kinds come from layer 2 (`ExtensionManifest::w
 |---|---|
 | Protocol lifecycle, services, and messages | [protocols.md](protocols.md) |
 | Turning extensions off, and where their settings live | [config.md](config.md) §3.4–3.5. Approved permissions: planned for `extensions/<id>.toml` |
-| Signing, registry index, `install`/`update` | Phase 3 (ROADMAP §8.1) |
+| Signing, and a registry of extensions by other authors | Phase 3 (ROADMAP §8.1) |
 | Dashboard and card fields | The phases that build them (§6) |
 | Automation and app fields, engine wire operations | [automations.md](automations.md) |
 | Namespaced ids (`author.switchbot`) | ROADMAP open question 12, before the registry opens |

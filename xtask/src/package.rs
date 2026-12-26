@@ -1,12 +1,13 @@
 //! Builds every official extension and packs each one as a release asset.
 //!
-//! `cargo xtask package --target <triple> [--tool build|zigbuild] [--out <dir>]` builds each
-//! extension in the catalog (`extensions/official.toml`) for `<triple>` and writes
+//! `cargo xtask package --target <triple> [--tool build|zigbuild] [--out <dir>] [--only <id>]`
+//! builds each extension in the catalog (`extensions/official.toml`), or only `<id>`, for
+//! `<triple>` and writes
 //! `<out>/<bin>-<triple>.tar.gz`: a tarball of the package just as `crates/irori`'s
 //! `stage_package` arranges it, the manifest, the icon, and the binary in `bin/`. The running
 //! binary downloads these by name from a GitHub release (see `packages.rs`), so the naming and
 //! the layout must stay in step with `download_github` and `install_archive`. The release
-//! workflow runs this once per build target.
+//! workflows run this once per build target.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -19,11 +20,13 @@ use serde::Deserialize;
 
 /// One `[[extension]]` in `extensions/official.toml`, enough to build and stage the package.
 #[derive(Debug, Deserialize)]
-struct Official {
-    source: String,
+pub struct Official {
+    pub id: String,
+    pub version: String,
+    pub source: String,
     #[serde(rename = "crate")]
     crate_name: String,
-    bin: String,
+    pub bin: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -31,16 +34,30 @@ struct CatalogFile {
     extension: Vec<Official>,
 }
 
+/// Every extension in the catalog of the checkout at `root`.
+pub fn catalog(root: &Path) -> anyhow::Result<Vec<Official>> {
+    let text = fs::read_to_string(root.join("extensions/official.toml"))
+        .context("extensions/official.toml is missing")?;
+    let catalog: CatalogFile =
+        toml::from_str(&text).context("extensions/official.toml is invalid")?;
+    if catalog.extension.is_empty() {
+        bail!("extensions/official.toml lists no extensions");
+    }
+    Ok(catalog.extension)
+}
+
 pub fn run() -> anyhow::Result<()> {
     let mut target = None;
     let mut tool = "build".to_owned();
     let mut out = None;
+    let mut only = None;
     let mut args = std::env::args().skip(2);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--target" => target = Some(args.next().context("--target needs a value")?),
             "--tool" => tool = args.next().context("--tool needs a value")?,
             "--out" => out = Some(args.next().context("--out needs a value")?),
+            "--only" => only = Some(args.next().context("--only needs an extension's id")?),
             other => bail!("unexpected argument to `package`: {other:?}"),
         }
     }
@@ -54,23 +71,19 @@ pub fn run() -> anyhow::Result<()> {
         .unwrap_or_else(|| root.join("dist/packages"));
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
 
-    let text = fs::read_to_string(root.join("extensions/official.toml"))
-        .context("extensions/official.toml is missing")?;
-    let catalog: CatalogFile =
-        toml::from_str(&text).context("extensions/official.toml is invalid")?;
-    if catalog.extension.is_empty() {
-        bail!("extensions/official.toml lists no extensions");
+    let mut items = catalog(&root)?;
+    if let Some(id) = &only {
+        items.retain(|item| item.id == *id);
+        if items.is_empty() {
+            bail!("extensions/official.toml has no extension `{id}`");
+        }
     }
 
     fs::create_dir_all(&out).with_context(|| format!("can't create {}", out.display()))?;
-    for item in &catalog.extension {
+    for item in &items {
         package(&cargo, &tool, &target, &root, &out, item)?;
     }
-    println!(
-        "packaged {} extensions into {}",
-        catalog.extension.len(),
-        out.display()
-    );
+    println!("packaged {} extensions into {}", items.len(), out.display());
     Ok(())
 }
 
@@ -90,8 +103,9 @@ fn package(
     }
     build(cargo, tool, target, root, &item.crate_name, &item.bin)?;
 
+    // Where cargo itself puts it; a relative path is from `root`, where cargo runs.
     let binary = root
-        .join("target")
+        .join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
         .join(target)
         .join("release")
         .join(&item.bin);
@@ -175,7 +189,7 @@ fn package(
 
 /// The folder of an extension's page (`[[contributes.app]]`'s `entry`, less its file name): the
 /// page's own crate in the source, and where its built files go in the package.
-fn page_dir(manifest: &Path) -> anyhow::Result<Option<PackagePath>> {
+pub fn page_dir(manifest: &Path) -> anyhow::Result<Option<PackagePath>> {
     #[derive(Debug, Deserialize)]
     struct Declared {
         #[serde(default)]
@@ -208,12 +222,8 @@ fn page_dir(manifest: &Path) -> anyhow::Result<Option<PackagePath>> {
 
 /// The page crates of every official extension that brings one, for `cargo xtask ui`.
 pub fn page_dirs(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    let text = fs::read_to_string(root.join("extensions/official.toml"))
-        .context("extensions/official.toml is missing")?;
-    let catalog: CatalogFile =
-        toml::from_str(&text).context("extensions/official.toml is invalid")?;
     let mut dirs = Vec::new();
-    for item in &catalog.extension {
+    for item in &catalog(root)? {
         let source = root.join(&item.source);
         if let Some(page) = page_dir(&source.join("irori-extension.toml"))? {
             dirs.push(source.join(page.as_str()));
@@ -314,7 +324,7 @@ fn build(
 }
 
 /// `xtask/` sits one level below the workspace root, wherever the repository is checked out.
-fn workspace_root() -> PathBuf {
+pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask/ has a parent")
