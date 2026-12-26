@@ -1632,8 +1632,9 @@
        leave the page. 37rem is where a name starts in a window just over 60rem, and the bubble;
        31rem is as far as a wider page, which is centred, lets it go. */
     .about-pop { position: absolute; bottom: calc(100% + .2rem); z-index: 30;
-                 left: min(100% - 1.65rem, 100vw - 37rem, 31rem);
-                 width: max-content; max-width: min(18rem, 70vw); padding: .55rem .7rem;
+                 --start: min(100% - 1.65rem, 100vw - 37rem, 31rem); left: var(--start);
+                 /* However short its text, it reaches the "?", where its tail is. */
+                 min-width: calc(100% + .6rem - var(--start)); width: max-content; max-width: min(18rem, 70vw); padding: .55rem .7rem;
                  background: var(--card); color: var(--fg); border: 1px solid var(--line);
                  border-radius: .6rem; box-shadow: 0 .6rem 1.6rem rgba(0,0,0,.14);
                  font-size: .8rem; font-weight: normal; line-height: 1.4; text-align: left;
@@ -1657,6 +1658,11 @@
                  opacity: 1; transform: none; pointer-events: auto; }
     .about-wrap:hover::after, .about-wrap:has(.about-pop.open)::after {
                  opacity: 1; transform: rotate(45deg); }
+    /* Between the "?" and the open bubble, so the pointer can cross to it without closing it.
+       The "?" stays on top of it, to be clicked. */
+    .about-wrap:hover::before, .about-wrap:has(.about-pop.open)::before {
+                 content: ""; position: absolute; top: -.6rem; bottom: 50%; width: 1.05rem; }
+    button.about { position: relative; }
     @starting-style {
       .about-wrap:hover .about-pop, .about-pop.open {
                  opacity: 0; transform: translateY(.35rem) scale(.85); }
@@ -1664,7 +1670,7 @@
     /* With little room to the right of the "?", the bubble starts where the name does, and
        reaches at least to the "?". */
     @media (max-width: 60rem) {
-      .about-pop { left: -.6rem; bottom: calc(100% + .55rem); min-width: calc(100% + 1.2rem); }
+      .about-pop { --start: -.6rem; bottom: calc(100% + .55rem); }
       .about-wrap::after { bottom: calc(100% + .3rem); }
     }
     @media (prefers-reduced-motion: reduce) {
