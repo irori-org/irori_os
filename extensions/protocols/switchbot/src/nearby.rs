@@ -85,6 +85,11 @@ impl Nearby {
         }
     }
 
+    /// Uses these lock keys from now on.
+    pub fn use_keys(&mut self, keys: BTreeMap<String, Result<LockKey, String>>) {
+        self.keys = keys;
+    }
+
     /// Waits until every Bluetooth connection is closed.
     pub async fn closed(&self) {
         if let Some(connector) = &self.connector {
@@ -150,7 +155,7 @@ impl Nearby {
 
     /// Why a device can't be commanded with no account, and what to do about it.
     pub fn why_not(&self, device: &Listed, family: Family, near: bool) -> String {
-        const CLOUD: &str = "enter the SwitchBot token and secret key in the extension's settings";
+        const CLOUD: &str = "sign in to SwitchBot in the extension's settings";
         if !over_bluetooth(family) {
             return format!("Irori controls this device through SwitchBot's cloud: {CLOUD}");
         }
@@ -160,10 +165,7 @@ impl Nearby {
         if matches!(family, Family::Lock { .. }) {
             match self.keys.get(&device.id) {
                 None => {
-                    return format!(
-                        "Enter the lock's key ({}) in the extension's settings, or {CLOUD}",
-                        device.id
-                    );
+                    return "Irori needs this lock's key: sign in to SwitchBot in the extension's settings, and Irori gets it from your account".into();
                 }
                 Some(Err(why)) => return format!("The lock's key cannot be used. {why}"),
                 Some(Ok(_)) => {}

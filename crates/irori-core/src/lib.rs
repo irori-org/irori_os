@@ -1638,10 +1638,42 @@ impl Core {
         extension: &ExtensionId,
         action_id: &str,
         filled: irori_protocol::Filled,
-    ) -> Result<(), CallActionError> {
-        let wait = self.action_wait(extension, action_id);
-        let asked = irori_protocol::host::incoming_action_with(action_id.to_owned(), filled);
-        self.ask(extension, asked, wait).await
+    ) -> Result<irori_protocol::ActionAnswer, CallActionError> {
+        self.told(extension, action_id, filled, false).await
+    }
+
+    /// Asks what came of the QR code an action answered with, for the page that shows it
+    /// (`docs/specs/protocols.md` §5.1). `way` is the one that answered with it.
+    pub async fn wait_for_action(
+        &self,
+        extension: &ExtensionId,
+        action_id: &str,
+        way: Option<String>,
+    ) -> Result<irori_protocol::ActionAnswer, CallActionError> {
+        let filled = irori_protocol::Filled {
+            way,
+            ..Default::default()
+        };
+        self.told(extension, action_id, filled, true).await
+    }
+
+    async fn told(
+        &self,
+        extension: &ExtensionId,
+        action_id: &str,
+        filled: irori_protocol::Filled,
+        waiting: bool,
+    ) -> Result<irori_protocol::ActionAnswer, CallActionError> {
+        let within = self.action_wait(extension, action_id);
+        let asked =
+            irori_protocol::host::incoming_action_told(action_id.to_owned(), filled, waiting);
+        let answer = self.ask(extension, asked, within).await?;
+        if !answer.fits() {
+            return Err(CallActionError::Failed(
+                "the extension's answer is too long to show".into(),
+            ));
+        }
+        Ok(answer)
     }
 
     /// How long to wait for an action's answer: what its manifest says, or the usual.
@@ -2349,15 +2381,15 @@ impl Core {
             .map_err(|_| "the extension did not answer")?
     }
 
-    async fn ask(
+    async fn ask<T>(
         &self,
         extension: &ExtensionId,
         (incoming, result): (
             IncomingAction,
-            tokio::sync::oneshot::Receiver<Result<(), String>>,
+            tokio::sync::oneshot::Receiver<Result<T, String>>,
         ),
         wait: Duration,
-    ) -> Result<(), CallActionError> {
+    ) -> Result<T, CallActionError> {
         let sender = read(&self.0.action_links)
             .get(extension)
             .cloned()
@@ -2372,7 +2404,7 @@ impl Core {
         }
         match tokio::time::timeout_at(deadline, result).await {
             Err(_) => Err(CallActionError::Timeout),
-            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Ok(answer))) => Ok(answer),
             Ok(Ok(Err(why))) => Err(CallActionError::Failed(why)),
             Ok(Err(_)) => Err(CallActionError::Failed(
                 "the extension dropped the call without answering".into(),

@@ -7,9 +7,9 @@ use irori_protocol::host;
 use serde_json::json;
 
 use crate::Timing;
-use crate::cloud::Cloud;
 use crate::fake::{Answer, Fake};
 use crate::settings::{Account, Settings};
+use crate::signin::SignIn;
 
 #[path = "../../../../demo/capture.rs"]
 mod capture;
@@ -66,8 +66,7 @@ async fn demo_devices() {
         remote_buttons: Default::default(),
         webhook_address: None,
     };
-    let account =
-        Cloud::new("irori-switchbot-demo", cloud.base.clone(), account()).expect("a client");
+    let signin = SignIn::at(&cloud.base);
     let timing = Timing {
         recheck: Duration::from_millis(50),
         relist: Duration::from_secs(3600),
@@ -87,14 +86,7 @@ async fn demo_devices() {
         now: || 1_792_843_200,
     };
     let (ctx, host) = host::connect();
-    let running = tokio::spawn(crate::drive(
-        settings,
-        ctx,
-        Some(account),
-        None,
-        None,
-        timing,
-    ));
+    let running = tokio::spawn(crate::drive(settings, ctx, signin, None, None, timing));
     capture::save("switchbot", host, &[]).await;
     running.abort();
 }

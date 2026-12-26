@@ -5,9 +5,29 @@ contact, motion, presence and leak sensors, locks, the Bot, plugs and relays, cu
 shades, blind tilts, the garage door opener, humidifiers, robot vacuums, and the infrared remotes
 of its hubs. With an account,
 readings and commands go through SwitchBot's servers, which is also how devices behind a hub are
-reached. The token and secret key stay on this machine. Devices near this machine are also read
+reached. The account's token stays on this machine. Devices near this machine are also read
 from what they broadcast over Bluetooth, which needs no account and spends none of its calls.
 Locks, Bots and curtains near this machine are also commanded over Bluetooth.
+
+## Signing in
+
+Open the extension's settings, or "+ Add device" and SwitchBot, and sign in. That is the whole setup:
+Irori gets the account's API token, its devices and the Bluetooth key of each lock.
+
+- **With the SwitchBot app**: Irori shows a QR code. Scan it with the app and confirm. This works for
+  every account, also with Apple, Google or two-step verification.
+- **With a password**: enter the account's email address and password. Irori sends them to SwitchBot
+  once, over https, and does not save them. Use this when Irori is open on the same phone as the app.
+- **What is kept**: the API token, its secret key and the lock keys, in Irori's database on this
+  machine, which only Irori's own user can read. They are never sent to a page or written to the log.
+  Backups contain them.
+- **Signing out** deletes all of it, and Irori's address for events from the account.
+- **Other apps are not affected.** Irori reads the account's existing token and never makes a new one,
+  so Home Assistant keeps working.
+- **SwitchBot does not document this sign-in.** It is the one its own command-line tool
+  ([switchbot-openapi-cli](https://github.com/OpenWonderLabs/switchbot-openapi-cli)) uses, and for
+  lock keys, [pySwitchbot](https://github.com/sblibs/pySwitchbot) (both MIT). If SwitchBot changes it,
+  the manual setup below still works.
 
 ## What it does
 
@@ -85,17 +105,10 @@ for the app running Irori.
 A lock, a Bot or a curtain within range of this machine is commanded directly. This spends no calls
 and works with the internet unplugged.
 
-**A lock needs its key**, in the `lock_keys` setting: the lock's MAC address, then its key ID (2
-characters) and its encryption key (32 characters). Irori does not ask for your SwitchBot password
-and cannot fetch the key itself. Two ways to get it:
-
-- pySwitchbot's script
-  [get_encryption_key.py](https://github.com/sblibs/pySwitchbot/tree/master/scripts), run on your own
-  computer with the lock's MAC address and your SwitchBot user name;
-- if Home Assistant already controls the lock over Bluetooth, the key it stored.
-
-The key opens your door. It is kept in `secrets.toml` and never shown again. Pairing the lock again
-in the SwitchBot app changes it.
+**A lock needs its key.** Irori gets it from your account when you [sign in](#signing-in). The key
+opens your door, so it is never shown. Pairing the lock again in the SwitchBot app changes it: sign
+out and in again for the new one. Until then, Irori uses the cloud for that lock. SwitchBot gives a
+lock's key only to the account that owns the lock.
 
 - **Unlock never pulls the latch.** Irori sends the lock's "unlock without unlatching" command. Open
   (the latch too, on locks that have one) goes through the cloud when there is an account, and over
@@ -148,8 +161,9 @@ Infrared gives no answer, so a remote has no state: Irori does not know whether 
 
 ```toml
 [switchbot]
-# In the SwitchBot app: Profile → Preferences → About, tap App Version ten times, then
-# Developer Options. Both are secrets: kept in secrets.toml and never shown again.
+# Manual setup, not needed when you sign in, and ignored while you are signed in. In the SwitchBot
+# app: Profile → Preferences → About, tap App Version ten times, then Developer Options. Both are
+# secrets: kept in secrets.toml and never shown again.
 token = "…"
 secret = "…"
 # Irori's share of the account's 10 000 calls a day (100–10 000). Default 5 000.
@@ -161,7 +175,8 @@ bluetooth_adapter = 0
 # Also hear devices through the ESPHome Bluetooth proxies named in the ESPHome extension's
 # settings. Works with `bluetooth` off, on a machine with no adapter of its own. Default on.
 bluetooth_proxies = true
-# The locks' Bluetooth keys: MAC address = "key ID:encryption key". Secret.
+# Manual setup too: the locks' Bluetooth keys, MAC address = "key ID:encryption key". Secret. The
+# keys of a sign-in are used first.
 lock_keys = { "AA:BB:CC:DD:EE:FF" = "5a:…" }
 # Buttons added to infrared remotes in the SwitchBot app, by the remote's name.
 remote_buttons = { "Shelf lights" = ["Warm", "Cool"] }
@@ -169,8 +184,8 @@ remote_buttons = { "Shelf lights" = ["Warm", "Cool"] }
 webhook_address = "https://home.example.com"
 ```
 
-Give both the token and the secret key, or neither: without them, devices are found over
-Bluetooth only.
+Give both the token and the secret key, or neither. Without them and without signing in, devices are
+found over Bluetooth only.
 
 ## Sharing the account
 

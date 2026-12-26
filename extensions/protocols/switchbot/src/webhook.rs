@@ -76,6 +76,8 @@ pub enum Standing {
     Not(String),
 }
 
+const NO_ACCOUNT: &str = "sign in to SwitchBot in this extension's settings.";
+
 #[derive(Debug)]
 pub struct Webhook {
     wanted: Wanted,
@@ -130,10 +132,21 @@ impl Webhook {
             hook.standing = if account {
                 Standing::Asking
             } else {
-                Standing::Not("enter the SwitchBot token and secret key.".into())
+                Standing::Not(NO_ACCOUNT.into())
             };
         }
         hook
+    }
+
+    /// There is another account to register the address on now, or none.
+    pub fn account(&mut self, account: bool) {
+        if matches!(self.wanted, Wanted::At(_)) {
+            self.standing = if account {
+                Standing::Asking
+            } else {
+                Standing::Not(NO_ACCOUNT.into())
+            };
+        }
     }
 
     async fn save(&self, ctx: &ProtocolContext) {

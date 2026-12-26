@@ -1,4 +1,4 @@
-//! A stand-in for SwitchBot's cloud on a local port: the device list, each device's status, and
+//! A stand-in for SwitchBot's cloud on a local port: signing in, the device list, each device's status, and
 //! commands, answered from what a test sets, and every request kept for the test to look at.
 
 use std::collections::BTreeMap;
@@ -71,6 +71,20 @@ pub struct State {
     /// How long an answer about them takes.
     pub webhook_delay: std::time::Duration,
     pub requests: Vec<Request>,
+    /// The account's email address and password. Any other is refused.
+    pub login: Option<(String, String)>,
+    /// The API token and secret key of the account, as the app shows them.
+    pub token: String,
+    pub secret: String,
+    /// The API token is only given for the token of an app sign-in.
+    pub token_needs_access: bool,
+    /// Each lock's key ID and key.
+    pub lock_keys: BTreeMap<String, (String, String)>,
+    /// How the scan of the last code is going (1 shown, 2 scanned, 3 confirmed, 4 run out, 5
+    /// cancelled).
+    pub scan: i64,
+    /// How many codes were given.
+    pub codes: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -129,7 +143,9 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
             (answer, delay)
         };
         tokio::time::sleep(delay).await;
-        let body = if answer.http == 200 {
+        let body = if answer.http == 200 && answer.code == PLAIN {
+            answer.body.to_string()
+        } else if answer.http == 200 {
             json!({ "statusCode": answer.code, "body": answer.body, "message": "" }).to_string()
         } else {
             String::new()
@@ -145,7 +161,86 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
     }
 }
 
+/// An answer without SwitchBot's envelope.
+const PLAIN: i64 = -1;
+
+/// SwitchBot's account and home servers, as signing in uses them. `None` for any other path.
+fn signing_in(state: &mut State, request: &Request) -> Option<Answer> {
+    let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
+    let authorized = |tokens: &[&str]| {
+        let given = request.headers.get("authorization").map(String::as_str);
+        given.is_some_and(|given| tokens.contains(&given))
+    };
+    Some(match path {
+        "/account/api/v1/user/login" => {
+            let given = |key: &str| request.body[key].as_str().unwrap_or_default().to_owned();
+            if state.login == Some((given("username"), given("password"))) {
+                Answer::ok(json!({ "access_token": "direct" }))
+            } else {
+                Answer::code(174)
+            }
+        }
+        "/account/api/v1/scanlogin/qrcode" => {
+            state.codes += 1;
+            state.scan = 1;
+            Answer::ok(json!({
+                "qrContent": format!("https://switchbot.invalid?t=code{}", state.codes),
+                "qrToken": format!("code{}", state.codes),
+                "expiresIn": 120,
+                "pollInterval": 2,
+            }))
+        }
+        "/account/api/v1/scanlogin/status" if query == format!("qrToken=code{}", state.codes) => {
+            Answer::ok(json!({ "status": state.scan, "authCode": "approved" }))
+        }
+        "/account/api/v1/scanlogin/token" if request.body["authCode"] == "approved" => {
+            Answer::ok(json!({ "accessToken": "direct" }))
+        }
+        "/merchant/v1/oauth/code" if authorized(&["direct"]) => {
+            Answer::ok(json!({ "code": "granted" }))
+        }
+        "/merchant/v1/oauth/token" => Answer {
+            code: PLAIN,
+            ..Answer::ok(json!({ "access_token": "access", "expires_in": 3600 }))
+        },
+        "/account/api/v1/user/userinfo" if authorized(&["direct", "access"]) => {
+            Answer::ok(json!({ "botRegion": "ap" }))
+        }
+        "/ap/wonder/openapi/openUser/token" => {
+            let taken: &[&str] = if state.token_needs_access {
+                &["access"]
+            } else {
+                &["direct", "access"]
+            };
+            // Any other operation could replace the token other apps use.
+            if !authorized(taken) || request.body["operation"] != "get" {
+                return Some(Answer::code(401));
+            }
+            let sent = |hex: &str| {
+                let bytes: Vec<u8> = (0..hex.len() / 2)
+                    .map(|at| u8::from_str_radix(&hex[at * 2..at * 2 + 2], 16).expect("hex"))
+                    .collect();
+                crate::signin::tests::encrypted(&bytes)
+            };
+            Answer::ok(json!({ "token": sent(&state.token), "secretKey": sent(&state.secret) }))
+        }
+        "/ap/wonder/keys/v1/communicate" if authorized(&["direct", "access"]) => {
+            let mac = request.body["device_mac"].as_str().unwrap_or_default();
+            match state.lock_keys.get(mac) {
+                Some((id, key)) => {
+                    Answer::ok(json!({ "communicationKey": { "keyId": id, "key": key } }))
+                }
+                None => Answer::code(190),
+            }
+        }
+        _ => return None,
+    })
+}
+
 fn answer(state: &mut State, request: &Request) -> Answer {
+    if let Some(answer) = signing_in(state, request) {
+        return answer;
+    }
     let parts: Vec<&str> = request.path.trim_start_matches('/').split('/').collect();
     match (request.method.as_str(), parts.as_slice()) {
         ("GET", ["v1.1", "devices"]) => state

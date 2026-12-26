@@ -134,6 +134,10 @@
           "type": "string",
           "const": "action_call"
         },
+        "wait": {
+          "description": "The page shows the QR code this action answered with, and waits for how it ends.",
+          "type": "boolean"
+        },
         "way": {
           "description": "Which of the action's ways the person picked, and what they typed into its fields.\nAbsent for a plain button, so older extensions read the message unchanged.",
           "type": [

@@ -309,6 +309,10 @@ pub fn router(state: AppState) -> Router {
             "/api/extensions/{id}/actions/{action_id}",
             post(trigger_extension_action).delete(stop_extension_action),
         )
+        .route(
+            "/api/extensions/{id}/actions/{action_id}/wait",
+            post(wait_for_extension_action),
+        )
         .route("/api/catalog", get(catalog))
         .route("/api/extensions/{id}/install", post(install_official))
         .route("/api/extensions/install", post(by_address::install))
@@ -2530,10 +2534,54 @@ async fn trigger_extension_action(
         }
     }
 
-    match core.call_action(&id, &action_id, filled).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    action_answered(core.call_action(&id, &action_id, filled).await)
+}
+
+/// An action's answer for the page: 204 when there's nothing to show beyond "done", else what to
+/// show. A code to scan may let whoever reads it sign in, so nothing on the way keeps a copy.
+fn action_answered(
+    answered: Result<irori_protocol::ActionAnswer, irori_core::CallActionError>,
+) -> Response {
+    match answered {
+        Ok(answer) if answer.is_empty() => StatusCode::NO_CONTENT.into_response(),
+        Ok(answer) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(answer),
+        )
+            .into_response(),
         Err(why) => refused(StatusCode::BAD_REQUEST, why.to_string()),
     }
+}
+
+/// Which way answered with the code being waited on.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WaitBody {
+    way: String,
+}
+
+/// The page that shows a QR code an action answered with asks what came of it, again and again
+/// until there's no code in the answer (`docs/specs/protocols.md` §5.1).
+async fn wait_for_extension_action(
+    State(state): State<AppState>,
+    Path((id, action_id)): Path<(ExtensionId, String)>,
+    Json(WaitBody { way }): Json<WaitBody>,
+) -> Response {
+    let core = &state.0.core;
+    let known = core.extensions().remove(&id).is_some_and(|overview| {
+        overview.info.as_ref().is_some_and(|info| {
+            info.actions
+                .iter()
+                .any(|action| action.id == action_id && action.ways.iter().any(|w| w.id == way))
+        })
+    });
+    if !known {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("`{id}` has no such way of `{action_id}`"),
+        );
+    }
+    action_answered(core.wait_for_action(&id, &action_id, Some(way)).await)
 }
 
 /// How long an action whose settings changed waits for the extension to be back. Matter starts
@@ -2633,8 +2681,13 @@ fn check_filled(
         fields: BTreeMap::new(),
     };
     for field in &chosen.fields {
-        let text = fields.get(&field.id).map(|t| t.trim()).unwrap_or_default();
-        if text.is_empty() {
+        let typed = fields
+            .get(&field.id)
+            .map(String::as_str)
+            .unwrap_or_default();
+        // A password can begin or end with a space.
+        let text = if field.secret { typed } else { typed.trim() };
+        if text.trim().is_empty() {
             return Err(format!("fill in \"{}\" first", field.label));
         }
         if text.len() > irori_types::MAX_ACTION_INPUT {
@@ -2651,7 +2704,9 @@ fn check_filled(
 
 /// What can come with an action that has ways: which way, what was typed into its fields, and
 /// any of the settings it lists. No body at all is a plain press.
-#[derive(Debug, Default, Deserialize)]
+///
+/// It has no `Debug`: what was typed may be a password.
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ActionBody {
     #[serde(default)]
@@ -6866,6 +6921,17 @@ mod tests {
             label = "Relabel the door, then dial"
             settings = ["label"]
             fields = [{ id = "combination", label = "Combination" }]
+
+            # Shows a code for a phone to scan, like SwitchBot's sign-in, after a password.
+            [[contributes.protocol.actions]]
+            id = "lend"
+            label = "Lend a key"
+            place = "account"
+
+            [[contributes.protocol.actions.ways]]
+            id = "phone"
+            label = "To a phone"
+            fields = [{ id = "password", label = "Password", secret = true }]
         "#;
         async fn run(
             settings: SafeSettings,
@@ -6923,10 +6989,30 @@ mod tests {
             // Only offered once it has a code — same idea as `zigbee`'s permit_join only
             // showing up once it's actually found a Z2M bridge.
             if settings.code.is_some() {
-                ctx.set_available_actions(vec!["open".to_owned(), "dial".to_owned()])
-                    .await;
+                ctx.set_available_actions(vec![
+                    "open".to_owned(),
+                    "dial".to_owned(),
+                    "lend".to_owned(),
+                ])
+                .await;
             }
+            let mut waits = 0;
             while let Some(incoming) = ctx.next_action().await {
+                if incoming.action_id == "lend" {
+                    let answer = match (incoming.wait, incoming.field("password")) {
+                        (false, Some(" open sesame ")) => {
+                            Ok(irori_protocol::ActionAnswer::scan("first", "Scan this."))
+                        }
+                        (true, None) if waits == 0 => {
+                            waits += 1;
+                            Ok(irori_protocol::ActionAnswer::scan("second", "Scan this."))
+                        }
+                        (true, None) => Ok(irori_protocol::ActionAnswer::said("Lent.")),
+                        (_, typed) => Err(format!("typed {typed:?}")),
+                    };
+                    incoming.answer(answer);
+                    continue;
+                }
                 let dialled = incoming.field("combination");
                 let answer = match (incoming.action_id.as_str(), incoming.way.as_deref()) {
                     ("open", None) => Ok(()),
@@ -8292,7 +8378,7 @@ mod tests {
             )
             .await?;
         waiting_for(&core, 0).await?;
-        available_actions_for(&core, 2).await?;
+        available_actions_for(&core, 3).await?;
 
         let (status, body) = server
             .json(
@@ -8323,7 +8409,7 @@ mod tests {
             )
             .await?;
         waiting_for(&core, 0).await?;
-        available_actions_for(&core, 2).await?;
+        available_actions_for(&core, 3).await?;
         let dial = "/api/extensions/safe/actions/dial";
         let typed = |combination: &str| serde_json::json!({"way": "typed", "fields": {"combination": combination}});
 
@@ -8389,6 +8475,60 @@ mod tests {
         Ok(())
     }
 
+    /// An action answers with a code to scan, and the page asks what came of it until there's no
+    /// code in the answer. A password reaches the extension as typed.
+    #[tokio::test]
+    async fn an_action_shows_a_code_until_it_ends() -> anyhow::Result<()> {
+        let (core, host) = safe().await?;
+        let server = Server::new(core.clone())?;
+        server
+            .json(
+                "PUT",
+                "/api/extensions/safe/secrets",
+                serde_json::json!({"path": ["code"], "value": "1234-5678"}),
+            )
+            .await?;
+        waiting_for(&core, 0).await?;
+        available_actions_for(&core, 3).await?;
+        let lend = "/api/extensions/safe/actions/lend";
+        let wait = "/api/extensions/safe/actions/lend/wait";
+        let press = serde_json::json!({"way": "phone", "fields": {"password": " open sesame "}});
+        let on = serde_json::json!({"way": "phone"});
+
+        let (status, body) = server.json("POST", lend, press).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body,
+            serde_json::json!({"text": "Scan this.", "qr": "first"})
+        );
+        // The code is the page's alone.
+        let (_, home) = server
+            .json("GET", "/api/home", serde_json::Value::Null)
+            .await?;
+        assert!(!home.to_string().contains("first"));
+        let (_, body) = server.json("POST", wait, on.clone()).await?;
+        assert_eq!(body["qr"], "second");
+        let (status, body) = server.json("POST", wait, on).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::json!({"text": "Lent."}));
+
+        let blank = serde_json::json!({"way": "phone", "fields": {"password": "  "}});
+        let (status, _) = server.json("POST", lend, blank).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        for (path, way) in [
+            (wait, "post"),
+            ("/api/extensions/safe/actions/open/wait", "phone"),
+            ("/api/extensions/nobody/actions/lend/wait", "phone"),
+        ] {
+            let (status, _) = server
+                .json("POST", path, serde_json::json!({"way": way}))
+                .await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path} {way}");
+        }
+        host.shutdown().await;
+        Ok(())
+    }
+
     /// A way that carries settings saves them first and waits for the extension to start again
     /// with them, so the action runs on the new settings. Settings that change nothing don't
     /// restart it.
@@ -8404,7 +8544,7 @@ mod tests {
             )
             .await?;
         waiting_for(&core, 0).await?;
-        available_actions_for(&core, 2).await?;
+        available_actions_for(&core, 3).await?;
         let safe_id = ExtensionId::try_from("safe")?;
         let starts = || core.extensions()[&safe_id].starts;
         let relabel = serde_json::json!({
@@ -16962,6 +17102,7 @@ mod tests {
         ("POST", "/api/extensions/{id}/settings", Run),
         ("POST", "/api/extensions/{id}/actions/{action_id}", Run),
         ("DELETE", "/api/extensions/{id}/actions/{action_id}", Run),
+        ("POST", "/api/extensions/{id}/actions/{action_id}/wait", Run),
         ("GET", "/api/catalog", Whole),
         ("POST", "/api/extensions/{id}/install", Run),
         ("POST", "/api/extensions/install", Run),

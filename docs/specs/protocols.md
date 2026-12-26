@@ -179,12 +179,15 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
   switch opens the same network, and that shows as the same countdown.
 - An open action can be **stopped** early. The protocol receives the same action with `stop` set.
 - An action can have **ways**, each a small form: `[[...actions.ways]]` with `id`, `label`, an
-  optional `hint`, `fields = [{ id, label, hint?, placeholder? }]` (lines of text) and
+  optional `hint`, `fields = [{ id, label, hint?, placeholder?, secret? }]` (lines of text) and
   `settings = [...]` (names from the extension's `config_schema`). At most 4 ways, 4 fields and 8
   settings each. Matter's "Add device" has two: *It is set up in another app* (a pairing code) and
   *It is new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
   - The page shows a choice of way when there's more than one, then that way's settings,
     prefilled the way the settings form is, then its fields.
+  - A field with `secret = true` is a password: the page hides it, it arrives exactly as typed, and
+    the SDK leaves every field out of its debug output. A protocol uses a password for the sign-in
+    it was typed for and does not keep it.
   - The call carries the way and every one of its fields, trimmed, not empty and at most 512 bytes.
     The API refuses a missing way when there's more than one, a blank or unknown field, a setting
     the way doesn't list, and anything at all for an action without ways.
@@ -196,6 +199,20 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
   `answer_within_seconds` (1 to 300). The core waits that long for it instead of the usual ten
   seconds. Adding a Matter device takes up to two minutes, about five over Bluetooth. While it waits, the protocol keeps
   serving everything else: it answers the action from a task of its own.
+
+- An action can answer with something to **show** (`IncomingAction::answer`): a `text` of up to 1000
+  bytes in place of the page's own "Done", or a `qr`, a code to scan with a phone (up to 1000 bytes),
+  with a `text` that says what to do with it. SwitchBot signs in with its own app this way.
+  - A `qr` means the action is not done. The page draws the code and calls the same way again with
+    `wait` set and no fields. The protocol answers within about half a minute, so that no proxy on
+    the way ends the request: with the same code to go on, with another one when the first ran out,
+    or with how it ended. The page stops asking when the person cancels or leaves.
+  - Such a code can let whoever reads it finish the sign-in. The core passes it only to the page that
+    asked. It is not in the home's state, the activity list or the log.
+- `place = "account"` is for signing in to a vendor's account and out of it. The action is at the top
+  of the extension's settings, and the settings button on its card says "Sign in" while an action
+  with ways is offered. One with ways is also on "+ Add device". The protocol offers signing in while
+  nobody is signed in, and signing out otherwise.
 
 A protocol whose devices are paired to a network it keeps declares `unpairs = true`. Removing one
 of its devices then asks the protocol to unpair it first ([config.md](config.md) §3.2):
@@ -209,8 +226,8 @@ of its devices then asks the protocol to unpair it first ([config.md](config.md)
 - A protocol refuses what can't be unpaired. Zigbee refuses its own controller. Matter refuses a
   device it reaches through a bridge: that one leaves through the bridge's own app.
 
-On the wire these are `action_call { id, action_id, stop, way, fields }` and
-`unpair_device { id, unique_id, force }`, both answered with `action_result { id, error }`, and
+On the wire these are `action_call { id, action_id, stop, way, fields, wait }` and
+`unpair_device { id, unique_id, force }`, both answered with `action_result { id, error, answer }`, and
 `set_action_open { action_id, closes_in_ms }` from the protocol.
 
 ### 5.2 Pictures
@@ -989,11 +1006,11 @@ answered with the same `id`. Sample conversations are in
 | → core | `service_result` | `id`, `error`?: `{code, message}` | Done, or why not (§7.3). |
 | → core | `set_available_actions` | `actions` | The extension's own buttons on its card. |
 | → core | `set_action_open` | `action_id`, `closes_in_ms`? | A timed action is open (for this long), or closed. |
-| core → | `action_call` | `id`, `action_id`, `stop`?, `way`?, `fields`? | Someone pressed one of its actions. |
+| core → | `action_call` | `id`, `action_id`, `stop`?, `way`?, `fields`?, `wait`? | Someone pressed one of its actions, or with `wait`, a page shows the code it answered with (§5.1). |
 | core → | `unpair_device` | `id`, `unique_id`, `force`? | Take a device off the network. Only to a protocol whose manifest says `unpairs`. |
 | core → | `removing` | `id` | It's about to be removed: undo what only it can undo outside Irori. Only to a protocol whose manifest says `tidies_up` (§5.6). |
 | core → | `webhook` | `id`, `token`, `body` | Someone sent this to its webhook address. Not to be believed before `token` is checked. Only to a protocol whose manifest says `webhook` (§5.8). |
-| → core | `action_result` | `id`, `error`? | The answer to `action_call`, `unpair_device`, `removing` and `webhook`. |
+| → core | `action_result` | `id`, `error`?, `answer`?: `{text?, qr?}` | The answer to `action_call`, `unpair_device`, `removing` and `webhook`. `answer` is what the page shows, for `action_call` only (§5.1). |
 | core → | `camera_picture` | `id`, `unique_id` | A page wants a picture from this camera. |
 | → core | `picture_result` | `id`, `picture`?: `{content_type, data}` (base64), `error`? | The picture, or why there's none. |
 | core → | `past_history` | `id`, `unique_id`, `since`, `until`, `hourly`? | An entity's history from before Irori recorded it (§5.7). Only to a protocol whose manifest says `history`. |

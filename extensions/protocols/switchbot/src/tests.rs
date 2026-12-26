@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use irori_cloud::Secret;
 use irori_protocol::host::{self, Reports};
-use irori_protocol::{AvailabilityTarget, Health, IncomingCall, ProtocolError, ServiceError};
+use irori_protocol::{
+    ActionAnswer, AvailabilityTarget, Filled, Health, IncomingCall, ProtocolError, ServiceError,
+};
 use irori_types::{
     Availability, Context, ContextId, DeviceDescription, LockCode, LockStatus, Origin, SensorValue,
     Service, ServiceCall, State, StateReport, UniqueId, Unmodeled,
@@ -15,9 +17,9 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use crate::ble::control::tests::{FakeLock, Trouble};
-use crate::cloud::Cloud;
 use crate::fake::{Answer, Fake};
 use crate::settings::{Account, Settings};
+use crate::signin::SignIn;
 use crate::{RadioState, Timing, drive, no_source, sign};
 
 const HUB: &str = "AABBCCDDEE01";
@@ -57,6 +59,8 @@ struct Log {
     availability: Vec<(AvailabilityTarget, Availability)>,
     unmodeled: Vec<Unmodeled>,
     stored: BTreeMap<String, Value>,
+    /// The actions it offers now.
+    offered: Vec<String>,
     /// The network map, as last drawn.
     networks: Vec<irori_types::Network>,
 }
@@ -147,8 +151,8 @@ async fn world_reaching(
                 | host::Op::SuggestLayout(_)
                 | host::Op::SetActionOpen(_, _)
                 | host::Op::Ask(..)
-                | host::Op::Place(..)
-                | host::Op::SetAvailableActions(_) => {}
+                | host::Op::Place(..) => {}
+                host::Op::SetAvailableActions(actions) => log.offered = actions,
                 host::Op::Load(key, reply) => {
                     let _ = reply.send(Ok(stored.get(&key).cloned()));
                 }
@@ -162,10 +166,9 @@ async fn world_reaching(
             }
         }
     });
-    let cloud = fake.map(|fake| {
-        Cloud::new("irori-switchbot-test", fake.base.clone(), account()).expect("a client")
-    });
-    let settings = if cloud.is_some() {
+    // Nothing listens on port 1: a world without a stand-in reaches nothing.
+    let signin = SignIn::at(fake.map_or("http://127.0.0.1:1", |fake| fake.base.as_str()));
+    let settings = if fake.is_some() {
         settings()
     } else {
         Settings {
@@ -188,7 +191,7 @@ async fn world_reaching(
     };
     change(&mut settings);
     let connector = lock.map(|lock| Arc::new(lock) as Arc<dyn crate::ble::link::Connector>);
-    let drive = tokio::spawn(drive(settings, ctx, cloud, radio, connector, timing));
+    let drive = tokio::spawn(drive(settings, ctx, signin, radio, connector, timing));
     World {
         calls: host.calls,
         actions: host.actions,
@@ -275,6 +278,42 @@ impl World {
         let (incoming, answer) = host::incoming_webhook(token.to_owned(), body.to_string());
         self.actions.send(incoming).await.expect("running");
         answer.await.expect("a reply")
+    }
+
+    /// Presses `action` as the page does. `wait` is the page asking what came of a code.
+    async fn press(
+        &self,
+        action: &str,
+        way: Option<&str>,
+        typed: &[(&str, &str)],
+        wait: bool,
+    ) -> Result<ActionAnswer, String> {
+        let filled = Filled {
+            way: way.map(str::to_owned),
+            fields: typed
+                .iter()
+                .map(|(id, text)| ((*id).to_owned(), (*text).to_owned()))
+                .collect(),
+        };
+        let (incoming, answer) = host::incoming_action_told(action.to_owned(), filled, wait);
+        assert!(!format!("{incoming:?}").contains(PASSWORD));
+        self.actions.send(incoming).await.expect("running");
+        tokio::time::timeout(Duration::from_secs(5), answer)
+            .await
+            .expect("a reply in time")
+            .expect("the reply was sent")
+    }
+
+    async fn with_password(&self, password: &str) -> Result<ActionAnswer, String> {
+        let typed = [("email", EMAIL), ("password", password)];
+        self.press("sign_in", Some("password"), &typed, false).await
+    }
+
+    async fn offers(&self, actions: &[&str]) {
+        self.until(&format!("the actions {actions:?}"), |log| {
+            (log.offered == actions).then_some(())
+        })
+        .await;
     }
 
     /// Tells it that it's about to be removed.
@@ -477,7 +516,7 @@ async fn a_token_that_never_worked_is_reported_as_refused() {
     let fake = Fake::start().await;
     fake.with(|state| state.devices = Some(Answer::http(401)));
     let world = world(Some(&fake), BTreeMap::new(), FAST).await;
-    world.health("refused the token").await;
+    world.health("Sign in to SwitchBot again").await;
     world.shutdown().await;
 }
 
@@ -511,7 +550,7 @@ async fn a_refusal_after_the_token_worked_today_means_the_calls_ran_out() {
 #[tokio::test]
 async fn without_an_account_it_asks_for_the_token() {
     let world = world(None, BTreeMap::new(), FAST).await;
-    world.health("Enter the SwitchBot token").await;
+    world.health("Sign in to SwitchBot").await;
     world.shutdown().await;
 }
 
@@ -754,7 +793,7 @@ async fn without_an_account_bluetooth_alone_finds_and_reads_devices() {
         .health("Bluetooth is not working (no Bluetooth adapter found)")
         .await;
     // Both other ways to reach the devices are offered.
-    world.health("enter the SwitchBot token").await;
+    world.health("sign in to SwitchBot").await;
     world.health("or list a Bluetooth proxy").await;
 
     // A retry that scans again is working again, before anything is heard.
@@ -1438,7 +1477,7 @@ fn no_device_source_says_what_would_help() {
     let failed = RadioState::Failed("no adapter".into());
     for radio in [&RadioState::Off, &failed] {
         let on = no_source(radio, true, false);
-        assert!(on.contains("SwitchBot's cloud"), "{on}");
+        assert!(on.contains("ign in to SwitchBot"), "{on}");
         assert!(on.contains("or list a Bluetooth proxy"), "{on}");
         assert!(on.contains("requires the ESPHome extension"), "{on}");
 
@@ -1773,7 +1812,12 @@ async fn without_an_account_a_command_says_what_is_missing() {
     let main = format!("{LOCK}:main");
     let ask = || world.ask(&main, Service::LockLock(LockCode::default()));
     let error = ask().await.expect_err("no key");
-    assert!(error.message.contains("Enter the lock's key"), "{error:?}");
+    assert!(
+        error
+            .message
+            .contains("needs this lock's key: sign in to SwitchBot"),
+        "{error:?}"
+    );
     world.shutdown().await;
     let (world, _lock, _radio) = near_the_lock(None, Trouble::Unreachable, true).await;
     let error = world
@@ -2503,5 +2547,297 @@ async fn removal_waits_for_an_address_being_registered() {
     world.remove().await.expect("nothing to delete");
     tokio::time::sleep(Duration::from_millis(300)).await;
     fake.with(|state| assert!(state.webhooks.is_empty()));
+    world.shutdown().await;
+}
+
+const EMAIL: &str = "someone@example.com";
+const PASSWORD: &str = " not a real password ";
+const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff0001";
+const SECRET: &str = "ffeeddccbbaa99887766554433221100";
+
+/// A SwitchBot account to sign in to, with a hub, a meter and a lock.
+async fn account_to_sign_in_to() -> Fake {
+    let fake = home().await;
+    fake.with(|state| {
+        state.login = Some((EMAIL.into(), PASSWORD.into()));
+        state.token = TOKEN.into();
+        state.secret = SECRET.into();
+        let (id, key) = LOCK_KEY.split_once(':').expect("an id and a key");
+        state.lock_keys.insert(LOCK.into(), (id.into(), key.into()));
+    });
+    fake
+}
+
+/// A home where nothing was typed in the settings.
+async fn not_signed_in(fake: &Fake, stored: BTreeMap<String, Value>) -> World {
+    world_reaching(Some(fake), stored, FAST, None, None, |settings| {
+        settings.token = None;
+        settings.secret = None;
+    })
+    .await
+}
+
+/// The email address and password are all it takes: the devices come in, and the lock is commanded
+/// over Bluetooth with the key the account gave.
+#[tokio::test]
+async fn signing_in_with_a_password_sets_everything_up() {
+    let fake = account_to_sign_in_to().await;
+    let lock = FakeLock::default();
+    let (radio, heard) = mpsc::channel(8);
+    let mut world = world_reaching(
+        Some(&fake),
+        BTreeMap::new(),
+        FAST,
+        Some(heard),
+        Some(lock.clone()),
+        |settings| {
+            settings.token = None;
+            settings.secret = None;
+        },
+    )
+    .await;
+    world.offers(&["sign_in"]).await;
+    assert!(fake.requests().is_empty(), "nothing is asked before");
+
+    let said = world.with_password(PASSWORD).await.expect("signed in");
+    let text = said.text.expect("how it went");
+    assert!(
+        text.contains("3 devices") || text.contains("4 devices"),
+        "{text}"
+    );
+    assert!(text.contains("the Bluetooth key of 1 lock"), "{text}");
+    assert_eq!(said.qr, None);
+    world.offers(&["sign_out"]).await;
+    world.state(&format!("{METER}:temperature"), |_| true).await;
+
+    // The API is called with the account's own token, as the app shows it.
+    let requests = fake.requests();
+    let listed = requests
+        .iter()
+        .find(|request| request.path == "/v1.1/devices")
+        .expect("the devices were listed");
+    assert_eq!(listed.headers["authorization"], TOKEN);
+
+    // The sign-in is kept, the password is not.
+    let stored = format!("{:?}", world.log.lock().expect("log").stored);
+    assert!(stored.contains(TOKEN) && stored.contains(LOCK), "kept");
+    assert!(!stored.contains(PASSWORD) && !stored.contains(EMAIL));
+
+    radio
+        .send(crate::ble::Radio::Advert(locked_advert()))
+        .await
+        .expect("listening");
+    let main = format!("{LOCK}:main");
+    world
+        .state(&main, |r| lock_status(r) == Some(LockStatus::Locked))
+        .await;
+    world
+        .ask(&main, Service::LockUnlock(LockCode::default()))
+        .await
+        .expect("the lock took it");
+    assert_eq!(lock.0.lock().expect("the lock").commands.len(), 1);
+    assert_eq!(commands_to_the_cloud(&fake), 0);
+    world.shutdown().await;
+}
+
+/// The page shows the code, asks what came of it, and gets a new one when it ran out.
+#[tokio::test]
+async fn signing_in_with_the_app_shows_a_code_until_it_is_confirmed() {
+    let fake = account_to_sign_in_to().await;
+    fake.with(|state| state.token_needs_access = true);
+    let mut world = not_signed_in(&fake, BTreeMap::new()).await;
+
+    let first = world
+        .press("sign_in", Some("app"), &[], false)
+        .await
+        .expect("a code");
+    let code = first.qr.clone().expect("a code to scan");
+    assert!(!format!("{first:?}").contains(&code), "never printed");
+    // Shown, then scanned and not confirmed: the same code.
+    for scan in [1, 2] {
+        fake.with(|state| state.scan = scan);
+        let again = world.press("sign_in", Some("app"), &[], true).await;
+        assert_eq!(again.expect("still waiting").qr, Some(code.clone()));
+    }
+    fake.with(|state| state.scan = 4);
+    let next = world
+        .press("sign_in", Some("app"), &[], true)
+        .await
+        .expect("another code");
+    assert!(next.qr.is_some_and(|next| next != code));
+
+    fake.with(|state| state.scan = 3);
+    let said = world
+        .press("sign_in", Some("app"), &[], true)
+        .await
+        .expect("signed in");
+    assert_eq!(said.qr, None);
+    assert!(
+        said.text
+            .expect("how it went")
+            .contains("the Bluetooth key of 1 lock")
+    );
+    world.state(&format!("{METER}:temperature"), |_| true).await;
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_refused_sign_in_says_why_and_keeps_nothing() {
+    let fake = account_to_sign_in_to().await;
+    let world = not_signed_in(&fake, BTreeMap::new()).await;
+    let why = world.with_password("wrong").await.expect_err("refused");
+    assert!(why.contains("two-step") && why.contains("app"), "{why}");
+    assert!(!why.contains("wrong"));
+    let logins = |fake: &Fake| {
+        fake.requests()
+            .iter()
+            .filter(|request| request.path.ends_with("/user/login"))
+            .count()
+    };
+    assert_eq!(logins(&fake), 1, "one attempt only");
+
+    world
+        .press("sign_in", Some("app"), &[], false)
+        .await
+        .expect("a code");
+    fake.with(|state| state.scan = 5);
+    let why = world
+        .press("sign_in", Some("app"), &[], true)
+        .await
+        .expect_err("cancelled");
+    assert!(why.contains("cancelled"), "{why}");
+
+    assert!(
+        !world
+            .log
+            .lock()
+            .expect("log")
+            .stored
+            .contains_key("account")
+    );
+    world.offers(&["sign_in"]).await;
+    world.shutdown().await;
+}
+
+/// The API token is given for the token of an app sign-in only, and one lock is someone else's:
+/// the sign-in works all the same, and names the lock.
+#[tokio::test]
+async fn a_lock_without_a_key_does_not_stop_the_sign_in() {
+    let fake = account_to_sign_in_to().await;
+    fake.with(|state| {
+        state.token_needs_access = true;
+        state.lock_keys.clear();
+    });
+    let world = not_signed_in(&fake, BTreeMap::new()).await;
+    let said = world.with_password(PASSWORD).await.expect("signed in");
+    let text = said.text.expect("how it went");
+    assert!(text.contains("no key for: Front door"), "{text}");
+    world.offers(&["sign_out"]).await;
+    world.shutdown().await;
+}
+
+/// The day's calls being used up looks like a refused token. The sign-in is kept, and the devices
+/// come later.
+#[tokio::test]
+async fn a_sign_in_on_a_spent_day_is_kept() {
+    let fake = account_to_sign_in_to().await;
+    fake.with(|state| state.devices = Some(Answer::http(401)));
+    let world = not_signed_in(&fake, BTreeMap::new()).await;
+    let said = world.with_password(PASSWORD).await.expect("signed in");
+    assert!(said.text.expect("how it went").contains("used up"));
+    assert!(
+        world
+            .log
+            .lock()
+            .expect("log")
+            .stored
+            .contains_key("account")
+    );
+    world.shutdown().await;
+}
+
+/// The next run uses the sign-in, over a token typed in the settings; signing out deletes it, and
+/// Irori's address from the account.
+#[tokio::test]
+async fn a_sign_in_lasts_until_signing_out() {
+    let fake = account_to_sign_in_to().await;
+    let first = not_signed_in(&fake, BTreeMap::new()).await;
+    first.with_password(PASSWORD).await.expect("signed in");
+    let stored = first.log.lock().expect("log").stored.clone();
+    first.shutdown().await;
+
+    let asked = fake.requests().len();
+    let second = opened(&fake, stored, FAST).await;
+    registered(&second, &fake).await;
+    second.offers(&["sign_out"]).await;
+    for request in &fake.requests()[asked..] {
+        assert_eq!(request.headers["authorization"], TOKEN, "{}", request.path);
+    }
+    second
+        .until("the address kept as registered", |log| {
+            log.stored["webhook"]["registered"]
+                .is_string()
+                .then_some(())
+        })
+        .await;
+    let mut signed_out = second.press("sign_out", None, &[], false).await;
+    while matches!(&signed_out, Err(why) if why.contains("Try again in a moment")) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        signed_out = second.press("sign_out", None, &[], false).await;
+    }
+    signed_out.expect("signed out");
+    assert!(
+        !second
+            .log
+            .lock()
+            .expect("log")
+            .stored
+            .contains_key("account")
+    );
+    second.offers(&["sign_in"]).await;
+    // The token typed in the settings is used again.
+    second
+        .until("a call with the typed token", |_| {
+            fake.requests()
+                .last()
+                .is_some_and(|request| request.headers["authorization"] == "the-token")
+                .then_some(())
+        })
+        .await;
+    second.shutdown().await;
+}
+
+#[tokio::test]
+async fn devices_are_unavailable_after_signing_out_and_back_after_signing_in() {
+    let fake = account_to_sign_in_to().await;
+    let world = not_signed_in(&fake, BTreeMap::new()).await;
+    let last = |log: &Log, id: &str| {
+        log.availability
+            .iter()
+            .rev()
+            .find(|(target, _)| {
+                matches!(target, AvailabilityTarget::Device(device) if device.as_str() == id)
+            })
+            .map(|(_, availability)| *availability)
+    };
+    world.with_password(PASSWORD).await.expect("signed in");
+    world
+        .press("sign_out", None, &[], false)
+        .await
+        .expect("signed out");
+    for id in [HUB, METER] {
+        assert_eq!(
+            last(&world.log.lock().expect("log"), id),
+            Some(Availability::Unavailable)
+        );
+    }
+    world.with_password(PASSWORD).await.expect("signed in");
+    for id in [HUB, METER] {
+        world
+            .until("it available again", |log| {
+                (last(log, id) == Some(Availability::Available)).then_some(())
+            })
+            .await;
+    }
     world.shutdown().await;
 }

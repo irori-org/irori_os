@@ -2363,6 +2363,7 @@ fn action_message(id: u64, incoming: &IncomingAction) -> ToExt {
             stop: incoming.stop,
             way: incoming.way.clone(),
             fields: incoming.fields.clone(),
+            wait: incoming.wait,
         },
     }
 }
@@ -2837,10 +2838,10 @@ async fn apply_from_ext(
             }
             Ok(None)
         }
-        FromExt::ActionResult { id, error } => {
+        FromExt::ActionResult { id, error, answer } => {
             if let Some(incoming) = pending_actions.remove(&id) {
-                incoming.reply(match error {
-                    None => Ok(()),
+                incoming.answer(match error {
+                    None => Ok(answer.unwrap_or_default()),
                     Some(error) => Err(error),
                 });
             }

@@ -51,6 +51,10 @@
             "string",
             "null"
           ]
+        },
+        "secret": {
+          "description": "It is a password: the page hides what is typed, and it reaches the protocol exactly as\ntyped, spaces included.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false,
@@ -71,6 +75,11 @@
           "description": "On the network map (the Devices page's Network map tab), beside the networks it draws.",
           "type": "string",
           "const": "network"
+        },
+        {
+          "description": "At the top of the extension's settings: signing in to a vendor's account, or out of it.\nOne with `ways` is on \"+ Add device\" as well, since signing in is what finds the devices.",
+          "type": "string",
+          "const": "account"
         }
       ]
     },
@@ -722,7 +731,7 @@
           "type": "boolean"
         },
         "place": {
-          "description": "Where its button is: on \"+ Add device\" (the default), or on the network map, for one\nthat's about the network rather than adding to it (Zigbee's scan).",
+          "description": "Where its button is: on \"+ Add device\" (the default), on the network map, for one that's\nabout the network rather than adding to it (Zigbee's scan), or in the extension's\nsettings, for signing in to a vendor's account.",
           "$ref": "#/$defs/ActionPlace"
         },
         "seconds": {

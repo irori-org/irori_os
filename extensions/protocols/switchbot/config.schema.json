@@ -38,7 +38,7 @@
     },
     "lock_keys": {
       "title": "Lock keys",
-      "description": "The Bluetooth key of each lock, as `MAC address=key ID:encryption key` pairs separated by\ncommas, for example `AA:BB:CC:DD:EE:FF=5a:0123…`. With its key, a lock within range of this\nmachine's Bluetooth is locked and unlocked directly, without SwitchBot's cloud. See the\nextension's README for how to get a key. Pairing the lock again changes its key.",
+      "description": "The Bluetooth key of each lock, as `MAC address=key ID:encryption key` pairs separated by\ncommas, for example `AA:BB:CC:DD:EE:FF=5a:0123…`. Not needed when you sign in: Irori then\ngets the keys from your account, and uses those first.",
       "anyOf": [
         {
           "type": "object",
@@ -51,7 +51,7 @@
         }
       ],
       "writeOnly": true,
-      "x-irori-group": "Bluetooth"
+      "x-irori-group": "Manual setup"
     },
     "remote_buttons": {
       "title": "Infrared remote buttons",
@@ -81,11 +81,12 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "x-irori-group": "Manual setup"
     },
     "token": {
       "title": "Token",
-      "description": "The account's API token. In the SwitchBot app, open Profile → Preferences → About, tap App\nVersion ten times, then open Developer Options.",
+      "description": "The account's API token, for use without signing in. In the SwitchBot app, open Profile →\nPreferences → About, tap App Version ten times, then open Developer Options. Ignored while\nyou are signed in.",
       "anyOf": [
         {
           "$ref": "#/$defs/Secret"
@@ -93,7 +94,8 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "x-irori-group": "Manual setup"
     },
     "webhook_address": {
       "title": "Public address for events",

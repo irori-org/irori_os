@@ -1559,14 +1559,49 @@ pub async fn trigger_action_with(
     extension: &ExtensionId,
     action_id: &str,
     request: &ActionRequest,
-) -> Result<(), String> {
+) -> Result<ActionAnswer, String> {
     let response = post(&format!("/api/extensions/{extension}/actions/{action_id}"))
         .json(request)
         .map_err(|e| e.to_string())?
         .send()
         .await
         .map_err(unreachable)?;
-    checked(response).await
+    answered(response).await
+}
+
+/// Asks what came of the code an action answered with. Answered within half a minute or so: with a
+/// code to go on showing, or with how it ended.
+pub async fn wait_for_action(
+    extension: &ExtensionId,
+    action_id: &str,
+    way: &str,
+) -> Result<ActionAnswer, String> {
+    let response = post(&format!(
+        "/api/extensions/{extension}/actions/{action_id}/wait"
+    ))
+    .json(&serde_json::json!({ "way": way }))
+    .map_err(|e| e.to_string())?
+    .send()
+    .await
+    .map_err(unreachable)?;
+    answered(response).await
+}
+
+async fn answered(response: gloo_net::http::Response) -> Result<ActionAnswer, String> {
+    if response.status() == 204 || !response.ok() {
+        return checked(response).await.map(|()| ActionAnswer::default());
+    }
+    response.json().await.map_err(|e| e.to_string())
+}
+
+/// What the page shows once an action answered (`docs/specs/protocols.md` §5.1): how it went, or
+/// a code to scan, which means it isn't done yet.
+#[derive(Clone, Default, PartialEq, Deserialize)]
+pub struct ActionAnswer {
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub qr: Option<String>,
 }
 
 /// Ends an action that's open before its time is up: closes Zigbee's network to new devices.

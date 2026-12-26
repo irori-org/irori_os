@@ -48,7 +48,7 @@ impl CloudError {
     /// A sentence for a person, never repeating a credential.
     pub fn describe(&self) -> String {
         match self {
-            CloudError::Unauthorized => "SwitchBot refused the token and secret key".into(),
+            CloudError::Unauthorized => "SwitchBot refused the account's API token".into(),
             CloudError::TooMany(_) => "SwitchBot asked Irori to slow down".into(),
             CloudError::DeviceOffline => "the device is offline".into(),
             CloudError::HubOffline => "the hub it is reached through is offline".into(),

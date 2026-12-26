@@ -133,6 +133,8 @@ pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("POST", "/api/extensions/{id}/settings", Later("extension_settings_changed")),
     ("POST", "/api/extensions/{id}/actions/{action_id}", Later("extension_action_started")),
     ("DELETE", "/api/extensions/{id}/actions/{action_id}", Later("extension_action_stopped")),
+    // The page asking how an action it started goes on.
+    ("POST", "/api/extensions/{id}/actions/{action_id}/wait", Quiet),
     ("POST", "/api/extensions/{id}/install", Later("extension_installed")),
     ("POST", "/api/extensions/install", Later("extension_installed")),
     ("POST", "/api/extensions/inspect", Quiet),

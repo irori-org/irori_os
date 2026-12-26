@@ -10,6 +10,7 @@ use leptos::task::spawn_local;
 use crate::api::{self, CatalogEntry};
 use crate::devices::icon;
 use crate::settings_form::SettingsForm;
+use irori_types::ExtensionId;
 
 #[component]
 pub fn Extensions() -> impl IntoView {
@@ -286,6 +287,9 @@ pub fn Extensions() -> impl IntoView {
                     title=format!("{} settings", entry.name)
                     on_close=move || settings_open.set(None)
                 >
+                    {ExtensionId::try_from(id.as_str()).ok().map(|id| view! {
+                        <crate::devices::AccountActions id=id />
+                    })}
                     <SettingsForm
                         id=id.clone()
                         schema=schema
@@ -533,6 +537,35 @@ fn card(
     // Nothing is wrong with it — it just hasn't been told something it can't start without, and
     // the way out is the very button next to this.
     let needs_setup = entry.state.as_deref() == Some("needs_setup");
+    // It can sign in to a vendor's account and nobody has: its settings start with that, so the
+    // button says so.
+    let live = expect_context::<crate::Live>();
+    let signs_in = Memo::new({
+        let id = id.clone();
+        move |_| {
+            live.home.with(|home| {
+                home.extensions
+                    .iter()
+                    .find(|(known, _)| known.as_str() == id)
+                    .is_some_and(|(_, extension)| {
+                        extension.actions.iter().any(|action| {
+                            action.place == irori_types::ActionPlace::Account
+                                && !action.ways.is_empty()
+                                && extension.available_actions.contains(&action.id)
+                        })
+                    })
+            })
+        }
+    });
+    let gear_says = move || {
+        if needs_setup {
+            "Set it up"
+        } else if signs_in.get() {
+            "Sign in"
+        } else {
+            "Settings"
+        }
+    };
     // Waiting for its program to dial in is not a failure. The reason is what it's waiting
     // for, shown as ordinary text, and it doesn't mark the log button.
     let waiting = entry.state.as_deref() == Some("waiting");
@@ -675,15 +708,14 @@ fn card(
                         <button
                             type="button"
                             class="ext-settings-btn"
-                            class:wants-setup=needs_setup
-                            aria-label=if needs_setup { "Set it up" } else { "Settings" }
-                            title=if needs_setup { "Set it up" } else { "Settings" }
+                            class:wants-setup=move || needs_setup || signs_in.get()
+                            aria-label=gear_says
+                            title=gear_says
                             on:click=move |_| settings_open.set(Some(id_gear.clone()))
                         >
-                            {if needs_setup {
-                                "Set it up".into_any()
-                            } else {
-                                crate::icons::icon(crate::icons::Icon::Gear)
+                            {move || match gear_says() {
+                                "Settings" => crate::icons::icon(crate::icons::Icon::Gear).into_any(),
+                                says => says.into_any(),
                             }}
                         </button>
                     }

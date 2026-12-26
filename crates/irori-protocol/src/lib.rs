@@ -20,6 +20,7 @@ use irori_types::{
 };
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 pub use irori_types as types;
@@ -347,6 +348,8 @@ impl Picture {
 /// picture's carries the picture.
 #[derive(Debug)]
 enum ActionReply {
+    /// An action's own: what the page shows once it's done.
+    Told(oneshot::Sender<Result<ActionAnswer, String>>),
     Done(oneshot::Sender<Result<(), String>>),
     Picture(oneshot::Sender<Result<Picture, String>>),
     History(oneshot::Sender<Result<Past, String>>),
@@ -355,26 +358,106 @@ enum ActionReply {
 
 /// What a person filled in for an action with ways: which way, and its fields by id. Empty for a
 /// plain button.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Filled {
     pub way: Option<String>,
     pub fields: BTreeMap<String, String>,
 }
 
+impl fmt::Debug for Filled {
+    /// What was typed may be a password.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Filled")
+            .field("way", &self.way)
+            .field("fields", &self.fields.keys())
+            .finish()
+    }
+}
+
+/// The most text an action's answer says, in bytes.
+pub const MAX_ANSWER_TEXT: usize = 1000;
+
+/// The most a QR code of an action's answer holds, in bytes.
+pub const MAX_ANSWER_QR: usize = 1000;
+
+/// What the page shows when an action is done (`docs/specs/protocols.md` §5.1). Empty, it says
+/// only that it's done.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ActionAnswer {
+    /// A sentence or two in place of the page's own "Done".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A code to scan with a phone, such as a vendor's app sign-in. The action isn't done yet:
+    /// the page draws the code and calls the same way again with [`IncomingAction::wait`] set,
+    /// until it's answered without one. It goes only to the page that asked, and is kept out of
+    /// logs: whoever reads such a code may be able to use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qr: Option<String>,
+}
+
+impl ActionAnswer {
+    /// An answer that says how it went.
+    pub fn said(text: impl Into<String>) -> Self {
+        Self {
+            text: Some(text.into()),
+            qr: None,
+        }
+    }
+
+    /// A code to scan, and what to do with it.
+    pub fn scan(qr: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            text: Some(text.into()),
+            qr: Some(qr.into()),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_none() && self.qr.is_none()
+    }
+
+    /// Whether it's within [`MAX_ANSWER_TEXT`] and [`MAX_ANSWER_QR`].
+    pub fn fits(&self) -> bool {
+        self.text
+            .as_ref()
+            .is_none_or(|t| t.len() <= MAX_ANSWER_TEXT)
+            && self.qr.as_ref().is_none_or(|q| q.len() <= MAX_ANSWER_QR)
+    }
+}
+
+impl fmt::Debug for ActionAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ActionAnswer")
+            .field("text", &self.text)
+            .field("qr", &self.qr.as_ref().map(|_| "…"))
+            .finish()
+    }
+}
+
+impl From<()> for ActionAnswer {
+    fn from((): ()) -> Self {
+        Self::default()
+    }
+}
+
 /// A UI-triggered action waiting for its result (`docs/specs/protocols.md` §5, the manifest's
 /// `contributes.protocol.actions`). Reply exactly once; dropping it without replying reports a
 /// failure.
-#[derive(Debug)]
 pub struct IncomingAction {
     pub action_id: String,
     /// Asked to end early an action it said is open (`set_action_open`): close the window
     /// rather than open it.
     pub stop: bool,
+    /// The page shows the QR code this action answered with ([`ActionAnswer::qr`]) and waits for
+    /// what comes of it. Reply within about half a minute: with the code again to be asked again,
+    /// with another one to replace it, or with how it ended. `fields` is empty.
+    pub wait: bool,
     /// Which of the action's ways the person picked (its manifest's `ways`), e.g. `new`.
     /// `None` for a plain button.
     pub way: Option<String>,
     /// What the person typed into that way's fields, by field id: `code`, say. Every field the
-    /// way declares is here, trimmed and not empty; nothing else is.
+    /// way declares is here, trimmed (one marked `secret` is as typed) and not empty; nothing
+    /// else is.
     pub fields: BTreeMap<String, String>,
     /// Set when this isn't an action at all but an unpair, which travels the same way.
     /// [`ProtocolContext::next`] hands those out as [`Incoming::Unpair`].
@@ -427,7 +510,30 @@ struct Question {
     params: serde_json::Value,
 }
 
+impl fmt::Debug for IncomingAction {
+    /// What was typed may be a password.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IncomingAction")
+            .field("action_id", &self.action_id)
+            .field("stop", &self.stop)
+            .field("wait", &self.wait)
+            .field("way", &self.way)
+            .field("fields", &self.fields.keys())
+            .finish_non_exhaustive()
+    }
+}
+
 impl IncomingAction {
+    /// Replies with something for the page to show: how it went, or a code to scan.
+    pub fn answer(self, result: Result<ActionAnswer, String>) {
+        match self.reply {
+            ActionReply::Told(reply) => {
+                let _ = reply.send(result);
+            }
+            reply => Self { reply, ..self }.reply(result.map(|_| ())),
+        }
+    }
+
     /// What was typed into one of the way's fields.
     pub fn field(&self, id: &str) -> Option<&str> {
         self.fields.get(id).map(String::as_str)
@@ -437,6 +543,9 @@ impl IncomingAction {
         match self.reply {
             ActionReply::Done(reply) => {
                 let _ = reply.send(result);
+            }
+            ActionReply::Told(reply) => {
+                let _ = reply.send(result.map(ActionAnswer::from));
             }
             ActionReply::Picture(reply) => {
                 let _ = reply.send(result.and_then(|()| Err("it sent no picture".to_owned())));
@@ -459,6 +568,9 @@ impl IncomingAction {
             }
             ActionReply::Done(reply) => {
                 let _ = reply.send(result.map(|_| ()));
+            }
+            ActionReply::Told(reply) => {
+                let _ = reply.send(result.map(|_| ActionAnswer::default()));
             }
             ActionReply::Picture(reply) => {
                 let _ = reply.send(result.and_then(|_| Err("it sent no picture".to_owned())));
@@ -486,6 +598,9 @@ impl IncomingAction {
             ActionReply::Done(reply) => {
                 let _ = reply.send(result.map(|_| ()));
             }
+            ActionReply::Told(reply) => {
+                let _ = reply.send(result.map(|_| ActionAnswer::default()));
+            }
             ActionReply::History(reply) => {
                 let _ = reply.send(result.and_then(|_| Err("it sent a picture".to_owned())));
             }
@@ -503,6 +618,9 @@ impl IncomingAction {
             }
             ActionReply::Done(reply) => {
                 let _ = reply.send(result.map(|_| ()));
+            }
+            ActionReply::Told(reply) => {
+                let _ = reply.send(result.map(|_| ActionAnswer::default()));
             }
             ActionReply::Picture(reply) => {
                 let _ = reply.send(result.and_then(|_| Err("it sent history".to_owned())));
@@ -623,6 +741,7 @@ impl IncomingAction {
             (unpair, picture, reply) => Incoming::Action(Self {
                 action_id: self.action_id,
                 stop: self.stop,
+                wait: self.wait,
                 way: self.way,
                 fields: self.fields,
                 unpair,
@@ -1465,6 +1584,7 @@ pub mod host {
         let incoming = IncomingAction {
             action_id,
             stop: false,
+            wait: false,
             way: None,
             fields: BTreeMap::new(),
             unpair: None,
@@ -1488,6 +1608,23 @@ pub mod host {
         let (mut incoming, result) = incoming_action(action_id);
         incoming.way = filled.way;
         incoming.fields = filled.fields;
+        (incoming, result)
+    }
+
+    /// The same, for the core: what comes back is what the page shows. `wait` is the page asking
+    /// what came of the code it was given ([`IncomingAction::wait`]).
+    pub fn incoming_action_told(
+        action_id: String,
+        filled: Filled,
+        wait: bool,
+    ) -> (
+        IncomingAction,
+        oneshot::Receiver<Result<crate::ActionAnswer, String>>,
+    ) {
+        let (mut incoming, _) = incoming_action_with(action_id, filled);
+        let (reply, result) = oneshot::channel();
+        incoming.wait = wait;
+        incoming.reply = ActionReply::Told(reply);
         (incoming, result)
     }
 
@@ -1539,6 +1676,7 @@ pub mod host {
         let incoming = IncomingAction {
             action_id: String::new(),
             stop: false,
+            wait: false,
             way: None,
             fields: BTreeMap::new(),
             unpair: None,
@@ -1566,6 +1704,7 @@ pub mod host {
         let incoming = IncomingAction {
             action_id: String::new(),
             stop: false,
+            wait: false,
             way: None,
             fields: BTreeMap::new(),
             unpair: None,
@@ -1595,6 +1734,7 @@ pub mod host {
         let incoming = IncomingAction {
             action_id: String::new(),
             stop: false,
+            wait: false,
             way: None,
             fields: BTreeMap::new(),
             unpair: None,
@@ -1632,6 +1772,7 @@ pub mod host {
         let incoming = IncomingAction {
             action_id: String::new(),
             stop: false,
+            wait: false,
             way: None,
             fields: BTreeMap::new(),
             unpair: None,
@@ -1666,6 +1807,7 @@ pub mod host {
         let incoming = IncomingAction {
             action_id: String::new(),
             stop: false,
+            wait: false,
             way: None,
             fields: BTreeMap::new(),
             unpair: None,

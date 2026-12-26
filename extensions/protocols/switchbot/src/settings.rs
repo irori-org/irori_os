@@ -1,4 +1,5 @@
-//! What the SwitchBot extension can be told: the account's API token and secret key, how much of
+//! What the SwitchBot extension can be told besides signing in (`signin`), which needs none of
+//! this: the account's API token and secret key, how much of
 //! SwitchBot's daily allowance of calls it may use, the locks' Bluetooth keys, and the names of
 //! infrared buttons SwitchBot doesn't list.
 //!
@@ -22,12 +23,13 @@ pub const ACCOUNT_DAILY_CALLS: u32 = 10_000;
 #[derive(Debug, Clone, PartialEq, Eq, JsonSchema)]
 #[schemars(transform = nothing_required)]
 pub struct Settings {
-    /// The account's API token. In the SwitchBot app, open Profile → Preferences → About, tap App
-    /// Version ten times, then open Developer Options.
-    #[schemars(title = "Token")]
+    /// The account's API token, for use without signing in. In the SwitchBot app, open Profile →
+    /// Preferences → About, tap App Version ten times, then open Developer Options. Ignored while
+    /// you are signed in.
+    #[schemars(title = "Token", extend("x-irori-group" = "Manual setup"))]
     pub token: Option<Secret>,
     /// The secret key shown beside the token in Developer Options.
-    #[schemars(title = "Secret key")]
+    #[schemars(title = "Secret key", extend("x-irori-group" = "Manual setup"))]
     pub secret: Option<Secret>,
     /// The number of the account's 10 000 daily API calls that Irori can use. Other apps that use
     /// the same token, such as Home Assistant, share this limit.
@@ -64,13 +66,12 @@ pub struct Settings {
     )]
     pub bluetooth_proxies: bool,
     /// The Bluetooth key of each lock, as `MAC address=key ID:encryption key` pairs separated by
-    /// commas, for example `AA:BB:CC:DD:EE:FF=5a:0123…`. With its key, a lock within range of this
-    /// machine's Bluetooth is locked and unlocked directly, without SwitchBot's cloud. See the
-    /// extension's README for how to get a key. Pairing the lock again changes its key.
+    /// commas, for example `AA:BB:CC:DD:EE:FF=5a:0123…`. Not needed when you sign in: Irori then
+    /// gets the keys from your account, and uses those first.
     #[schemars(
         title = "Lock keys",
         schema_with = "keys_schema",
-        extend("x-irori-group" = "Bluetooth")
+        extend("x-irori-group" = "Manual setup")
     )]
     pub lock_keys: BTreeMap<String, Result<LockKey, String>>,
     /// The names of the buttons you added to infrared remotes in the SwitchBot app, as
