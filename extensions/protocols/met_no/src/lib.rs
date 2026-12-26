@@ -15,6 +15,8 @@ mod service;
 pub mod settings;
 
 #[cfg(test)]
+mod demo;
+#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;

@@ -22,16 +22,16 @@ const HOUR: i64 = 3600;
 
 /// What the stand-in answers next, and every request it got.
 #[derive(Default)]
-struct StandIn {
+pub(crate) struct StandIn {
     status: u16,
     headers: String,
     body: String,
     requests: Vec<String>,
 }
 
-type Shared<T> = Arc<Mutex<T>>;
+pub(crate) type Shared<T> = Arc<Mutex<T>>;
 
-async fn stand_in() -> (String, Shared<StandIn>) {
+pub(crate) async fn stand_in() -> (String, Shared<StandIn>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     let base = format!("http://{}", listener.local_addr().expect("bound"));
     let state = Arc::new(Mutex::new(StandIn::default()));
@@ -65,7 +65,7 @@ async fn stand_in() -> (String, Shared<StandIn>) {
     (base, state)
 }
 
-fn forecast(days: [(&str, f64); 2]) -> String {
+pub(crate) fn forecast(days: [(&str, f64); 2]) -> String {
     let days: serde_json::Map<String, Value> = days
         .into_iter()
         .map(|(day, wh)| (day.to_owned(), json!(wh)))
@@ -206,7 +206,7 @@ impl World {
     }
 }
 
-fn answers(service: &Shared<StandIn>, status: u16, headers: &str, body: String) {
+pub(crate) fn answers(service: &Shared<StandIn>, status: u16, headers: &str, body: String) {
     let mut service = service.lock().expect("state");
     service.status = status;
     service.headers = headers.to_owned();

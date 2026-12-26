@@ -5,8 +5,10 @@ home without installing anything. It is a folder of static files: there is no se
 
 It is published at <https://try.irori-org.workers.dev>. The pages are Irori's own, unchanged: whatever is different comes from
 the server not being there. The floorplan, every official extension that has devices, the network
-map, dashboards, helpers and rooms are there, and the devices do as they're told. The terminal and
-the Claude account are refused, and stay so. Cameras have a picture on the dashboard only, firmware
+map, dashboards, helpers, a shopping list, rooms, the activity log and the import of Home
+Assistant's statistics are there, and the devices do as they're told. The weather, the solar
+forecast and the calendars follow the visitor's own clock, and nothing is asked of a weather or
+calendar service. The terminal and the Claude account are refused, and stay so. Cameras have a picture on the dashboard only, firmware
 doesn't update, and Automations isn't installed. What else a page asks for answers "This is not
 available in the demo."
 
@@ -41,7 +43,7 @@ without which the dashboard stays empty.
 | `devices/` | What each of the other extensions says about its pretend devices |
 | `capture.rs` | Writes `devices/`, from a test in each extension (`src/demo.rs`) |
 | `replay.mjs` | Says `devices/` to Irori in the extension's place while recording |
-| `seed/` | The rooms and the floorplan of the home it is recorded from |
+| `seed/` | The rooms, the floorplan and the location of the home it is recorded from |
 | `fake.test.mjs` | `node --test demo/fake.test.mjs demo/assistant/worker.test.mjs`, after `cargo xtask demo` |
 
 A command changes a copy of the home in the page's memory. Reloading starts over.
@@ -131,4 +133,4 @@ DEMO_DEVICES="$PWD/demo/devices" cargo test --workspace demo_devices -- --ignore
 This runs each extension's own code against the fake device or service its tests use, on this
 machine only, and writes down the devices, entities and values that come out. To change what an
 extension has in the demo, edit its `src/demo.rs`, run this, give a new device a room in
-`record.mjs`, and record the snapshot again. Names, serial numbers and addresses are made up.
+`record.mjs` (or `null` for none), and record the snapshot again. Names, serial numbers and addresses are made up.

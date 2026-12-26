@@ -16,6 +16,8 @@ pub mod settings;
 mod zones;
 
 #[cfg(test)]
+mod demo;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;

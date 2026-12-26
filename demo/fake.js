@@ -36,6 +36,7 @@
       if (!response.ok) throw new Error(`${SNAPSHOT_URL} returned ${response.status}`);
       const snapshot = await response.json();
       const by = started - Date.parse(snapshot.recorded_at);
+      for (const row of snapshot.activity) row.at = new Date(Date.parse(row.at) + by).toISOString();
       for (const network of snapshot.network.networks) {
         if (network.scanned_at) network.scanned_at = new Date(Math.min(started, Date.parse(network.scanned_at) + by)).toISOString();
       }
@@ -71,6 +72,7 @@
       return response.arrayBuffer();
     }, {
       home: () => home,
+      there: snapshot.helpers,
       dayOf: (id) => dayOf(home, id),
       changed,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -326,6 +328,12 @@
   /** `gadgets/thermostat.rs`. */
   function climate(value, capabilities, command, data, memory) {
     const next = { ...value };
+    // One that can heat and cool at once keeps two temperatures, and aims for both only then.
+    const both = capabilities.target_temperature_range;
+    if (both) {
+      memory.low ??= value.target_temp_low ?? value.target_temperature;
+      memory.high ??= value.target_temp_high ?? memory.low + 4;
+    }
     switch (command) {
       case "turn_on":
         next.hvac_mode = memory.onMode ?? "heat";
@@ -338,7 +346,12 @@
         break;
       case "set_temperature":
         next.hvac_mode = data.hvac_mode ?? value.hvac_mode;
-        if (data.temperature != null) {
+        if (both) {
+          const one = next.hvac_mode === "cool" ? "high" : "low";
+          memory[one] = data.temperature ?? memory[one];
+          memory.low = data.target_temp_low ?? memory.low;
+          memory.high = data.target_temp_high ?? memory.high;
+        } else if (data.temperature != null) {
           next.target_temperature = data.temperature;
           // A target set by hand is no preset's.
           delete next.preset_mode;
@@ -352,6 +365,11 @@
         return null;
     }
     if (next.hvac_mode !== "off") memory.onMode = next.hvac_mode;
+    if (both) {
+      for (const target of ["target_temperature", "target_temp_low", "target_temp_high"]) delete next[target];
+      if (next.hvac_mode === "heat_cool") Object.assign(next, { target_temp_low: memory.low, target_temp_high: memory.high });
+      else next.target_temperature = next.hvac_mode === "cool" ? memory.high : memory.low;
+    }
     // Not every thermostat says what it is doing.
     if (value.hvac_action == null) return next;
     if (next.hvac_mode === "off") {
@@ -424,10 +442,12 @@
 
   /** What the page lets somebody type but a server refuses: a target the thermostat can't
       have. Null when there is nothing wrong. */
-  function outOfRange({ min_temp: min, max_temp: max }, command, { temperature }) {
-    if (command !== "set_temperature" || temperature == null) return null;
-    if (temperature >= min && temperature <= max) return null;
-    return `temperature ${temperature} is out of range; it must be from ${min} to ${max}`;
+  function outOfRange({ min_temp: min, max_temp: max }, command, data) {
+    if (command !== "set_temperature") return null;
+    const { temperature, target_temp_low: low, target_temp_high: high } = data;
+    const wrong = [temperature, low, high].find((one) => one != null && (one < min || one > max));
+    if (wrong != null) return `temperature ${wrong} is out of range; it must be from ${min} to ${max}`;
+    return low > high ? `target_temp_low ${low} is above target_temp_high ${high}` : null;
   }
 
   // A door, curtain or awning moves this far, in percent, this often, in milliseconds.
@@ -672,6 +692,95 @@
     return json({ entity: id, points: demoHistory.hours(entity, changes.get(id)[0], from, started) });
   }
 
+  // --- What Home Assistant kept from before Irori -------------------------------------------
+
+  const HOUR = 3_600_000;
+  const YEAR = 365 * 24 * HOUR;
+  /** Where Irori's own hours of a sensor begin: a year ago, or earlier once they are imported. */
+  const began = new Map();
+  const beganAt = (id) => began.get(id) ?? Math.floor((started - YEAR) / HOUR) * HOUR;
+
+  /** The statistics that can be imported, or what importing one sensor's added
+      (`crates/irori/src/server/bridged_history.rs`). */
+  async function statistics({ home }, extension, request) {
+    if (!home.extensions[extension]) return refuse(404, `there is no extension \`${extension}\``);
+    const kept = extension !== "homeassistant" ? [] : home.entities.filter(({ protocol, capabilities }) =>
+      protocol === extension && capabilities.kind === "sensor" && capabilities.state_class);
+    if (request.method === "GET") {
+      return json({
+        entities: kept.map(({ id, name, device_id, capabilities: { device_class, state_class, unit } }) =>
+          ({ entity_id: id, name, device_id, device_class, state_class, unit, since: new Date(beganAt(id)).toISOString() })),
+      });
+    }
+    const { entity_id: id } = await request.json();
+    if (!kept.some((entity) => entity.id === id)) return refuse(404, `\`${extension}\` has no hourly statistics of \`${id}\``);
+    const since = Math.floor((started - 3 * YEAR) / HOUR) * HOUR;
+    const hours = (beganAt(id) - since) / HOUR;
+    began.set(id, since);
+    return json({ entity_id: id, hours, since: new Date(since).toISOString() });
+  }
+
+  // --- The activity log ----------------------------------------------------------------------
+
+  /** What a request that changes something is called in the log, for those answered here
+      (`crates/irori/src/server/trail.rs`). */
+  const ACTIONS = [
+    ["PUT", "/api/place", "place_changed"],
+    ["POST", "/api/command", "command"],
+    ["PUT", "/api/recorder", "history_kept_changed"],
+    ["POST", "/api/areas", "room_added"],
+    ["PATCH", "/api/areas/{id}", "room_changed"],
+    ["DELETE", "/api/areas/{id}", "room_removed"],
+    ["POST", "/api/floors", "floor_added"],
+    ["PATCH", "/api/floors/{id}", "floor_changed"],
+    ["DELETE", "/api/floors/{id}", "floor_removed"],
+    ["PUT", "/api/floorplan", "floorplan_saved"],
+    ["POST", "/api/dashboards", "dashboard_started"],
+    ["PUT", "/api/dashboards/{id}", "dashboard_saved"],
+    ["PATCH", "/api/dashboards/{id}", "dashboard_renamed"],
+    ["DELETE", "/api/dashboards/{id}", "dashboard_deleted"],
+    ["POST", "/api/dashboards/{id}/versions/{version}/restore", "dashboard_restored"],
+    ["DELETE", "/api/dashboards/{id}/draft", "dashboard_draft_discarded"],
+    ["PATCH", "/api/entities/{id}", "entity_changed"],
+    ["POST", "/api/extensions/{id}/history", "statistics_imported"],
+    ["POST", "/api/extensions/{id}/actions/{action_id}", "extension_action_started"],
+    ["POST", "/api/helpers/{table}", "helper_added"],
+    ["DELETE", "/api/helpers/{table}/{id}", "helper_removed"],
+    ["DELETE", "/api/assistant/transcript/{scope}", "conversation_cleared"],
+  ].map(([method, address, action]) => [method, new RegExp(`^${address.replace(/\{\w+\}/g, "([^/]+)")}$`), action]);
+
+  /** Writes down what a visitor changed, or tried to. `asked` is a copy of the request. */
+  async function writeDown({ activity, session }, asked, path, response) {
+    // What the demo doesn't have isn't something Irori refused.
+    if (response.status === 403) return;
+    const [, address, action] = ACTIONS.find(([method, pattern]) => method === asked.method && pattern.test(path)) ?? [];
+    if (!action) return;
+    const row = { target: address.exec(path)[1] };
+    if (action === "command" || action === "statistics_imported") {
+      const { entity_id, command } = await asked.json();
+      const { hours } = command ? {} : await response.clone().json();
+      Object.assign(row, { target: entity_id, detail: command ?? (hours == null ? undefined : `${hours} hours`) });
+    }
+    const { id, name } = session.user;
+    activity.unshift({
+      id: (activity[0]?.id ?? 0) + 1,
+      at: new Date().toISOString(),
+      actor: { kind: "person", id, name },
+      action,
+      ...row,
+      outcome: response.ok ? "ok" : "failed",
+    });
+  }
+
+  /** The newest rows first (`crates/irori/src/server/activity.rs`). */
+  function activityLog({ activity }, search) {
+    const { user, outcome, before, limit } = Object.fromEntries(search);
+    const found = activity.filter((row) =>
+      (!user || row.actor.id === user) && (!outcome || row.outcome === outcome) && (!before || row.id < Number(before)));
+    const entries = found.slice(0, Number(limit ?? 100));
+    return json({ entries, ...(found.length > entries.length && { older: entries.at(-1).id }) });
+  }
+
   async function answer(request, { pathname: path, searchParams }) {
     const snapshot = await load();
     const past = request.method === "GET" && /^\/api\/history\/([a-z0-9_.]+?)(\/summary)?$/.exec(path);
@@ -691,10 +800,12 @@
       return snapshot.helpers.rename(renamed[1], (await request.json()).name);
     }
     // The page reads the log of what's installed, to mark an extension that has trouble.
-    const log = request.method === "GET" && /^\/api\/extensions\/([a-z]+)\/log$/.exec(path);
+    const log = request.method === "GET" && /^\/api\/extensions\/([a-z_]+)\/log$/.exec(path);
     if (log && snapshot.catalog.some((entry) => entry.id === log[1] && entry.installed)) {
       return json({ lines: [] });
     }
+    const imported = ["GET", "POST"].includes(request.method) && /^\/api\/extensions\/([a-z_]+)\/history$/.exec(path);
+    if (imported) return statistics(snapshot, imported[1], request);
     // For a dashboard, which asks for a camera's picture with `fetch`.
     if (request.method === "GET" && Object.hasOwn(snapshot.pictures, path)) {
       return new Response(snapshot.pictures[path], { headers: { "content-type": "image/svg+xml" } });
@@ -710,6 +821,18 @@
         return json(snapshot.apps);
       case "GET /api/catalog":
         return json(snapshot.catalog);
+      case "GET /api/users":
+        return json(snapshot.users);
+      case "GET /api/audit":
+        return activityLog(snapshot, searchParams);
+      case "GET /api/place":
+        return json(snapshot.place);
+      case "PUT /api/place":
+        return json((snapshot.place = await request.json()));
+      case "GET /api/recorder":
+        return json(snapshot.recorder);
+      case "PUT /api/recorder":
+        return json((snapshot.recorder = await request.json()));
       case "GET /api/network":
         return json(snapshot.network);
       case "POST /api/extensions/demo/actions/scan_network":
@@ -747,7 +870,11 @@
   window.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     if (!ours(url)) return realFetch(input, init);
-    return answer(new Request(input, init), url);
+    const request = new Request(input, init);
+    const asked = request.method === "GET" ? null : request.clone();
+    const response = await answer(request, url);
+    if (asked) await writeDown(await load(), asked, url.pathname, response);
+    return response;
   };
 
   // --- The live socket --------------------------------------------------------------------
