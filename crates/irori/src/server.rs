@@ -5686,6 +5686,7 @@ mod tests {
         assert!(shown.get("source").is_none(), "{shown}");
         assert!(shown.get("official_name").is_none(), "{shown}");
         assert_eq!(shown["full_access"], false);
+        assert_eq!(shown["webhook"], false);
         assert_eq!(shown["permissions"]["host_fs"][0], "$CONFIG", "{shown}");
         let listed = |catalog: &serde_json::Value| {
             catalog

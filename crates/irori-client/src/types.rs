@@ -152,6 +152,9 @@ pub struct InspectedPackage {
     pub full_access: bool,
     /// Everything it asks for, as in its manifest.
     pub permissions: irori_types::Permissions,
+    /// It takes messages from outside with nobody signed in.
+    #[serde(default)]
+    pub webhook: bool,
     /// Given back with the install, so another package isn't installed in its place.
     pub sha256: String,
 }
