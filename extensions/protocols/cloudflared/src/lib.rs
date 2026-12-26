@@ -15,6 +15,8 @@ pub mod settings;
 mod tunnel;
 
 #[cfg(all(test, unix))]
+mod demo;
+#[cfg(all(test, unix))]
 mod tests;
 
 use std::path::{Path, PathBuf};

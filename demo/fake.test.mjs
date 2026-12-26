@@ -301,7 +301,7 @@ test("a thermostat that never said what it was doing doesn't now", async () => {
   const { tell } = await page();
   const id = "climate.matter_0000000000000001_0000000000000004";
   const cool = await tell(id, "set_hvac_mode", { hvac_mode: "cool" });
-  assert.deepEqual([cool.hvac_mode, cool.target_temperature], ["cool", 21]);
+  assert.deepEqual([cool.hvac_mode, cool.target_temperature], ["cool", 25]);
   assert.equal("hvac_action" in cool, false);
 });
 
@@ -491,7 +491,7 @@ test("helpers are checked, previewed and made by Irori's own rules, and work", a
   await command({ entity_id: "todo.shopping", command: "remove_completed_items" });
   assert.deepEqual((await valueOf("todo.shopping")).items.map(({ text }) => text), ["Bread"]);
 
-  assert.equal((await api(window, "GET", "/api/helpers")).body.length, 7);
+  assert.equal((await api(window, "GET", "/api/helpers")).body.length, 8);
   assert.equal((await api(window, "PATCH", "/api/entities/timer.eggs", { name: "Tea" })).status, 204);
   assert.equal((await api(window, "DELETE", "/api/helpers/timers/eggs")).status, 204);
   const { entities } = (await api(window, "GET", "/api/home")).body;
@@ -613,6 +613,11 @@ test("the whole home and every device fit in a question", async () => {
   assert.match(homes[3], /room_thermostats: [^]*sensor\.outside_temperature/);
   assert.match(homes[4], /Installed extensions, all running: Demo \d/);
   assert.ok(homes.some((home) => /last 24 hours: lowest/.test(home)));
+  // An event has its date, and the model has today's to compare it with.
+  assert.match(homes[0], /It is \w+[ ,]+\d+ \w+ \d{4}/);
+  assert.match(homes[0], /- Calendars Family: (next event|on now): [\w ]+, \d{4}-\d\d-\d\d from \d\d:\d\d to \d\d:\d\d/);
+  assert.match(homes[0], /to do: Milk, Dishwasher tablets, Cat food; done: Coffee/);
+  assert.match(homes[0], /- Weather forecast: [\w-]+, -?[\d.]+ °C/);
   const lock = homes.find((home) => home.includes("Foyer door lock, in Foyer:"));
   assert.match(lock, /\* at \d\d:\d\d it became locked, for \d+ min until now\n {2}\* at \d\d:\d\d it became unlocked, for \d+ min\n/);
   assert.ok(homes.filter((_, at) => at !== 2 && at !== 3).every((home) => !/undefined|null|NaN|\[object/.test(home)));
@@ -811,7 +816,7 @@ test("the assistant fills in the helper builder", async () => {
   const again = await saying(helper("climate.thermostat"), helper("sensor.outside_temperature"));
   await converse(again.window, "helpers", "Tell me when it is warm");
   assert.match(again.asked[1].input.messages.at(-1).content, /climate\.thermostat is not saying a number/);
-  assert.equal((await api(window, "GET", "/api/helpers")).body.length, 0);
+  assert.equal((await api(window, "GET", "/api/helpers")).body.length, 1);
 });
 
 test("the assistant draws on the plan being edited, and makes the room first", async () => {
@@ -980,4 +985,131 @@ test("addresses that aren't the API's go through", async () => {
 test("a bare address opens the floorplan", async () => {
   assert.deepEqual((await page("/")).replaced, ["/floorplan"]);
   assert.deepEqual((await page("/devices")).replaced, []);
+});
+
+const jsonOf = async (window, path, init) => (await window.fetch(path, init)).json();
+
+test("a thermostat that heats and cools takes one temperature, or two when it does both", async () => {
+  const { window, command, tell } = await page();
+  const home = await jsonOf(window, "/api/home");
+  const { id } = home.entities.find(({ capabilities }) => capabilities.target_temperature_range);
+  const { target_temperature: before } = home.states.find((state) => state.entity_id === id).state;
+  const both = await tell(id, "set_hvac_mode", { hvac_mode: "heat_cool" });
+  assert.equal(both.target_temperature, undefined);
+  assert.equal(both.target_temp_low, before);
+  assert.ok(both.target_temp_high > before);
+  const range = await tell(id, "set_temperature", { target_temp_low: 19, target_temp_high: 24 });
+  assert.deepEqual([range.target_temp_low, range.target_temp_high], [19, 24]);
+  assert.equal((await tell(id, "set_hvac_mode", { hvac_mode: "cool" })).target_temperature, 24);
+  const heat = await tell(id, "set_hvac_mode", { hvac_mode: "heat" });
+  assert.equal(heat.target_temperature, 19);
+  assert.equal(heat.target_temp_low, undefined);
+  // One set past the other takes it along, so the range is never upside down.
+  for (const [hvac_mode, data, low, high] of [
+    ["heat", { temperature: 30 }, 30, 30],
+    ["cool", { temperature: 16 }, 16, 16],
+    ["heat_cool", { target_temp_low: 22 }, 22, 22],
+    ["heat_cool", { target_temp_high: 18 }, 18, 18],
+    ["heat_cool", { target_temp_high: 24 }, 18, 24],
+  ]) {
+    await tell(id, "set_hvac_mode", { hvac_mode });
+    await tell(id, "set_temperature", data);
+    const set = await tell(id, "set_hvac_mode", { hvac_mode: "heat_cool" });
+    assert.deepEqual([set.target_temp_low, set.target_temp_high], [low, high]);
+  }
+  for (const data of [{ target_temp_low: 25, target_temp_high: 20 }, { target_temp_low: 19, target_temp_high: 90 }]) {
+    assert.equal((await command({ entity_id: id, command: "set_temperature", data })).status, 400);
+  }
+});
+
+test("the calendars say what is on now or next, on the visitor's own days", async () => {
+  const { window } = await page();
+  const home = await jsonOf(window, "/api/home");
+  const calendars = home.states.filter(({ state }) => state?.kind === "calendar");
+  assert.equal(calendars.length, 2);
+  for (const { entity_id, state } of calendars) {
+    const at = (day, time) => new Date(`${day}T${time ?? "00:00:00"}`).getTime();
+    const { on, event, next } = state;
+    assert.equal(on, at(event.start, event.start_time) <= Date.now(), entity_id);
+    assert.ok(at(event.end, event.end_time) > Date.now(), entity_id);
+    assert.equal(next !== undefined, on, "the next one is said only while one is on");
+    if (next) assert.ok(at(next.start, next.start_time) > Date.now());
+  }
+  // The extension's own code read the same events when it was captured.
+  const { states } = JSON.parse(await read("devices/ical.json"));
+  const agenda = await read("history.js");
+  for (const { state } of states) assert.ok(agenda.includes(`"${state.event.summary}"`), state.event.summary);
+});
+
+test("the weather agrees with itself and with the thermometer outside", async () => {
+  const { window, valueOf } = await page();
+  const number = async (id) => (await valueOf(`sensor.${id}`)).value;
+  const { temperature } = await valueOf("weather.met_no_forecast_weather");
+  assert.equal(temperature, await number("outside_temperature"));
+  assert.ok(await number("met_no_forecast_high_today") > await number("met_no_forecast_low_today"));
+  assert.ok(await number("forecast_solar_forecast_solar_energy_tomorrow") > 0);
+  assert.ok(await number("met_no_forecast_rain_tomorrow") >= 0);
+  const { states } = await jsonOf(window, "/api/history/weather.met_no_forecast_weather");
+  assert.ok(states.length > 10);
+  assert.ok(states.every(({ state }) => state.kind === "weather"));
+});
+
+test("the shopping list is there, and takes what a list takes", async () => {
+  const { window, tell, valueOf } = await page();
+  const [list] = await jsonOf(window, "/api/helpers");
+  assert.equal(list.name, "Shopping list");
+  const before = (await valueOf(list.entity_id)).items;
+  assert.ok(before.some(({ done }) => done) && before.some(({ done }) => !done));
+  const { items, open } = await tell(list.entity_id, "add_item", { item: "Bread" });
+  assert.equal(new Set(items.map(({ id }) => id)).size, before.length + 1);
+  const ticked = await tell(list.entity_id, "update_item", { item: items.at(-1).id, status: "completed" });
+  assert.equal(ticked.open, open - 1);
+  assert.equal((await window.fetch(`/api/helpers/lists/${list.id}`, { method: "DELETE" })).status, 204);
+  assert.deepEqual(await jsonOf(window, "/api/helpers"), []);
+});
+
+test("Home Assistant's statistics are imported once", async () => {
+  const { window } = await page();
+  const path = "/api/extensions/homeassistant/history";
+  const { entities: [sensor] } = await jsonOf(window, path);
+  const take = () => jsonOf(window, path, { method: "POST", body: JSON.stringify({ entity_id: sensor.entity_id }) });
+  const first = await take();
+  assert.ok(first.hours > 0 && first.since < sensor.since);
+  assert.equal((await take()).hours, 0);
+  assert.equal((await jsonOf(window, path)).entities[0].since, first.since);
+  assert.deepEqual((await jsonOf(window, "/api/extensions/mqtt/history")).entities, []);
+});
+
+test("the activity log has what a visitor changed, and how it went", async () => {
+  const { window, command, tell } = await page();
+  const log = (query = "") => jsonOf(window, `/api/audit?limit=100${query}`);
+  const { entries: recorded } = await log();
+  await tell(LAMP, "turn_off");
+  await window.fetch("/api/areas", { method: "POST", body: JSON.stringify({ name: "Attic" }) });
+  await command({ entity_id: "light.none", command: "turn_on" });
+  // Neither a look nor something the demo doesn't have is a change.
+  await window.fetch("/api/home");
+  await window.fetch("/api/restart", { method: "POST" });
+  const { entries } = await log();
+  assert.equal(entries[0].id, recorded[0].id + 3);
+  assert.deepEqual(entries.slice(0, 3).map(({ action, target, outcome }) => [action, target, outcome]), [
+    ["command", "light.none", "failed"],
+    ["room_added", undefined, "ok"],
+    ["command", LAMP, "ok"],
+  ]);
+  assert.deepEqual((await log("&outcome=failed")).entries.map(({ target }) => target), ["light.none"]);
+  const page2 = await jsonOf(window, "/api/audit?limit=2");
+  assert.equal((await jsonOf(window, `/api/audit?limit=2&before=${page2.older}`)).entries[0].id, page2.older - 1);
+});
+
+test("where the home is and how long history is kept can be changed", async () => {
+  const { window } = await page();
+  for (const [path, body] of [
+    ["/api/place", { time_zone: "Europe/Oslo" }],
+    ["/api/recorder", { retain_days: 20 }],
+  ]) {
+    assert.equal((await window.fetch(path)).status, 200);
+    assert.deepEqual(await jsonOf(window, path, { method: "PUT", body: JSON.stringify(body) }), body);
+    assert.deepEqual(await jsonOf(window, path), body);
+  }
 });

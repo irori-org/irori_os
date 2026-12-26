@@ -93,6 +93,15 @@ pub async fn save(extension: &str, mut host: HostEnd, renamed: &[(&str, &str)]) 
                     let _ = reply.send(Ok(()));
                     false
                 }
+                // The documentation's own example of a place (`docs/specs/config.md` §3.9).
+                Op::Place(reply) => {
+                    let place = json!({
+                        "time_zone": "Europe/Brussels",
+                        "location": { "latitude": 50.84671, "longitude": 4.3525 },
+                    });
+                    let _ = reply.send(Ok(serde_json::from_value(place).expect("a place")));
+                    false
+                }
                 Op::SetNetworks(mut drawn) => {
                     for node in drawn.iter_mut().flat_map(|network| &mut network.nodes) {
                         if let Some((_, name)) = renamed.iter().find(|(old, _)| node.name == *old) {
@@ -109,8 +118,7 @@ pub async fn save(extension: &str, mut host: HostEnd, renamed: &[(&str, &str)]) 
                 | Op::SetActionOpen(_, _)
                 | Op::SetAvailableActions(_)
                 // Unanswered: no other extension runs here to ask.
-                | Op::Ask(..)
-                | Op::Place(..) => false,
+                | Op::Ask(..) => false,
             },
         };
         if new {

@@ -1,0 +1,8 @@
+# Where the demo home says it is: the example in docs/specs/config.md. The weather and the solar
+# forecast need a place.
+time_zone = "Europe/Brussels"
+
+[location]
+latitude = 50.84671
+longitude = 4.3525
+label = "Brussels, Belgium"

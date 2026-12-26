@@ -1,0 +1,129 @@
+{
+  "devices": [
+    {
+      "manufacturer": "Tuya",
+      "model": "Human presence sensor",
+      "name": "Living room presence",
+      "unique_id": "bf00000000000000fake"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "device_class": "occupancy",
+        "kind": "binary_sensor"
+      },
+      "device_unique_id": "bf00000000000000fake",
+      "unique_id": "bf00000000000000fake-occupancy"
+    },
+    {
+      "capabilities": {
+        "device_class": "distance",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "cm",
+        "value_type": "number"
+      },
+      "device_unique_id": "bf00000000000000fake",
+      "name": "Closest target distance",
+      "unique_id": "bf00000000000000fake-target_distance"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "state_class": "measurement",
+        "value_type": "number"
+      },
+      "device_unique_id": "bf00000000000000fake",
+      "entity_category": "diagnostic",
+      "name": "Sensitivity",
+      "unique_id": "bf00000000000000fake-sensitivity"
+    },
+    {
+      "capabilities": {
+        "device_class": "distance",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "cm",
+        "value_type": "number"
+      },
+      "device_unique_id": "bf00000000000000fake",
+      "entity_category": "diagnostic",
+      "name": "Near detection",
+      "unique_id": "bf00000000000000fake-near_detection"
+    },
+    {
+      "capabilities": {
+        "device_class": "distance",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "cm",
+        "value_type": "number"
+      },
+      "device_unique_id": "bf00000000000000fake",
+      "entity_category": "diagnostic",
+      "name": "Far detection",
+      "unique_id": "bf00000000000000fake-far_detection"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "value_type": "text"
+      },
+      "device_unique_id": "bf00000000000000fake",
+      "entity_category": "diagnostic",
+      "name": "Connection",
+      "unique_id": "bf00000000000000fake-connection"
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": "Local (protocol 3.4)"
+      },
+      "unique_id": "bf00000000000000fake-connection"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 600.0
+      },
+      "unique_id": "bf00000000000000fake-far_detection"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 35.0
+      },
+      "unique_id": "bf00000000000000fake-near_detection"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "binary_sensor",
+        "on": true
+      },
+      "unique_id": "bf00000000000000fake-occupancy"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 5.0
+      },
+      "unique_id": "bf00000000000000fake-sensitivity"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 120.0
+      },
+      "unique_id": "bf00000000000000fake-target_distance"
+    }
+  ]
+}

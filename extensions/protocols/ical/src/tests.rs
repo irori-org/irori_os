@@ -27,17 +27,17 @@ const FAMILY: &str = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:1\r\nSUMMARY:Dentis
 
 const WORK_MOST: Duration = Duration::from_secs(2);
 
-type Shared<T> = Arc<Mutex<T>>;
+pub(crate) type Shared<T> = Arc<Mutex<T>>;
 
 /// What the stand-in answers for each path, and every request it got.
 #[derive(Default)]
-struct StandIn {
+pub(crate) struct StandIn {
     /// Status, more headers, and the body.
     pages: BTreeMap<String, (u16, String, String)>,
     requests: Vec<String>,
 }
 
-async fn stand_in() -> (String, Shared<StandIn>) {
+pub(crate) async fn stand_in() -> (String, Shared<StandIn>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     let base = format!("http://{}", listener.local_addr().expect("bound"));
     let state: Shared<StandIn> = Shared::default();
@@ -74,7 +74,7 @@ async fn stand_in() -> (String, Shared<StandIn>) {
     (base, state)
 }
 
-fn page(stand_in: &Shared<StandIn>, path: &str, status: u16, headers: &str, body: &str) {
+pub(crate) fn page(stand_in: &Shared<StandIn>, path: &str, status: u16, headers: &str, body: &str) {
     stand_in.lock().expect("state").pages.insert(
         path.to_owned(),
         (status, headers.to_owned(), body.to_owned()),

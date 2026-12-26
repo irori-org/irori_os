@@ -19,9 +19,9 @@ use crate::{Run, drive};
 const IRORI: &str = "http://127.0.0.1:8480";
 
 /// What the stand-in answers: how many connections, and the tunnel's settings.
-type Answers = Arc<Mutex<(u32, Value)>>;
+pub(crate) type Answers = Arc<Mutex<(u32, Value)>>;
 
-fn leads_to(service: &str) -> Value {
+pub(crate) fn leads_to(service: &str) -> Value {
     json!({ "version": 1, "config": { "ingress": [
         { "hostname": "home.example.com", "path": null, "service": service,
           "originRequest": { "noTLSVerify": false } },
@@ -29,7 +29,7 @@ fn leads_to(service: &str) -> Value {
     ] } })
 }
 
-async fn answer(answers: Answers) -> std::net::SocketAddr {
+pub(crate) async fn answer(answers: Answers) -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a port");
