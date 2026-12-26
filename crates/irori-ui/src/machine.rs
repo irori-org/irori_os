@@ -49,7 +49,7 @@ pub fn Panel(#[prop(into)] open: Signal<bool>) -> impl IntoView {
         }
         spawn_local(async move {
             if let Ok(answer) = api::fetch_usage().await
-                && usage.with_untracked(|shown| shown.as_ref() != Some(&answer))
+                && usage.try_with_untracked(|shown| shown.as_ref() != Some(&answer)) == Some(true)
             {
                 usage.set(Some(answer));
             }
@@ -62,7 +62,7 @@ pub fn Panel(#[prop(into)] open: Signal<bool>) -> impl IntoView {
         spawn_local(async move {
             let answer = api::fetch_system().await;
             // The same answer again is nothing to draw again.
-            if system.with_untracked(|shown| shown.as_ref() != Some(&answer)) {
+            if system.try_with_untracked(|shown| shown.as_ref() != Some(&answer)) == Some(true) {
                 system.set(Some(answer));
             }
         });

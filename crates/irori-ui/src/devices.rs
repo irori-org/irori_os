@@ -1942,7 +1942,7 @@ fn ActionForm(
                         for value in typed.values() {
                             value.set(String::new());
                         }
-                        rows.with_untracked(|rows| {
+                        rows.try_with_untracked(|rows| {
                             if let Some(rows) = rows {
                                 rows.saved();
                             }

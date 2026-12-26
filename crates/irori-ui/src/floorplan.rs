@@ -1500,7 +1500,7 @@ pub fn Floorplan() -> impl IntoView {
             dropped.set(Some(device));
             set_timeout(
                 move || {
-                    if dropped.get_untracked() == Some(device) {
+                    if dropped.try_get_untracked() == Some(Some(device)) {
                         dropped.set(None);
                     }
                 },
