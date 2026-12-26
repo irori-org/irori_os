@@ -105,12 +105,12 @@ docs/specs/    specifications: entities, extensions, protocols, config, flows, a
 schemas/       JSON Schemas generated from irori-types (`cargo xtask schemas`)
 fixtures/      golden examples, valid and invalid, checked by the tests
 crates/        irori-types, irori-core, irori-protocol, irori-rules, irori-recorder,
-               irori-config, irori-client, irori-cloud, irori-forecast, irori-flow-types,
+               irori-config, irori-client, irori-cloud, irori-fmp4, irori-forecast, irori-flow-types,
                irori-flows, irori-ha-discovery, irori-helpers, irori-node-runtime, irori-ui-kit,
                irori (the binary), and irori-ui
                (the Leptos web UI: wasm, built by `cargo xtask ui`, outside the workspace)
 extensions/    first-party extensions: automations, demo, and protocols/{airgradient, bambu,
-               cast, cloudflared, echonet, esphome, forecast_solar, homeassistant, matter, met_no,
+               cast, cloudflared, echonet, esphome, eufy, forecast_solar, homeassistant, matter, met_no,
                mqtt, onvif, petkit, switchbot, tplink, tuya, zigbee}
 android/       the Android app: Irori's page full screen, at home and away (Kotlin, its own build)
 demo/          the web UI with its server faked in the browser (`cargo xtask demo`)

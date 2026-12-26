@@ -97,6 +97,10 @@ fn extension_config_schemas() -> Vec<(&'static str, schemars::Schema)> {
             schemars::schema_for!(irori_protocol_petkit::settings::Settings),
         ),
         (
+            "extensions/protocols/eufy",
+            schemars::schema_for!(irori_protocol_eufy::settings::Settings),
+        ),
+        (
             "extensions/protocols/met_no",
             schemars::schema_for!(irori_protocol_met_no::settings::Settings),
         ),

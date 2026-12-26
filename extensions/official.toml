@@ -178,6 +178,19 @@ network = [
 ]
 
 [[extension]]
+id = "eufy"
+name = "Eufy Security"
+category = "protocol"
+description = "Eufy Security cameras through the Eufy cloud: motion and person events, battery, guard mode, and live video that stops by itself to save the battery."
+version = "0.1.0"
+source = "extensions/protocols/eufy"
+crate = "irori-protocol-eufy"
+bin = "irori-ext-eufy"
+# `host_shell` in the manifest: it downloads and runs Node.js and the `@mega-yfue/eufy-sdk`
+# library, the same trade as Zigbee and Matter.
+full_access = true
+
+[[extension]]
 id = "cloudflared"
 name = "Cloudflare Tunnel"
 category = "protocol"
