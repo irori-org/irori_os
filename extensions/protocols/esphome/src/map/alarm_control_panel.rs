@@ -36,15 +36,9 @@ pub fn describe(
     .into_iter()
     .filter_map(|(bit, mode)| has(bit).then_some(mode))
     .collect();
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::AlarmControlPanel, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::AlarmControlPanel(AlarmCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::AlarmControlPanel, entity.key)?,
+        Capabilities::AlarmControlPanel(AlarmCapabilities {
             arm_modes,
             trigger: has(TRIGGER),
             // An ESPHome panel's codes are digits, as Home Assistant reads them.
@@ -52,8 +46,10 @@ pub fn describe(
             code_arm_required: entity.requires_code_to_arm,
             code_disarm_required: entity.requires_code,
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// ESPHome's `AlarmControlPanelState` (api.proto).

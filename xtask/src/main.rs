@@ -1,5 +1,6 @@
 //! Repository automation, run as `cargo xtask <command>`.
 
+mod crates;
 mod demo;
 mod deps;
 mod docs;
@@ -13,6 +14,10 @@ const USAGE: &str = "usage: cargo xtask <command>
 
 commands:
   check-deps        enforce the crate dependency rules (ROADMAP §2.1)
+  check-crates      build an extension outside the workspace against irori-types and irori-protocol
+                    as they would be published, and check their version and changelog
+  check-crate-changes  check neither breaks its published interface without a new version
+                    (needs cargo-semver-checks)
   check-docs        check the documented default features against the binary's manifest
   schemas [--check] write JSON Schemas from irori-types to schemas/, or check they're fresh
   ui                build the web UI (crates/irori-ui) into the folder the binary embeds
@@ -24,6 +29,8 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("check-deps") => deps::run(),
+        Some("check-crates") => crates::check(),
+        Some("check-crate-changes") => crates::check_changes(),
         Some("check-docs") => docs::run(),
         Some("ui") => ui::run(),
         Some("demo") => demo::run(),
