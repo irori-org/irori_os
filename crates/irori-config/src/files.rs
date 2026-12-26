@@ -502,12 +502,13 @@ pub enum LogLevel {
     Trace,
 }
 
-/// `[updates]`. Whether Irori looks for a newer release of itself. Read at startup.
+/// `[updates]`. Whether Irori looks for newer releases of itself and its extensions. Read at
+/// startup.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdatesSection {
-    /// Look on its own: once after starting and twice a day, one request to GitHub. A missing
-    /// value is `true`. Off, Irori still looks when asked to (`update.check`).
+    /// Look on its own: once after starting and twice a day, one request to GitHub for each. A
+    /// missing value is `true`. Off, Irori still looks when asked to (`update.check`).
     #[serde(default = "default_check")]
     pub check: bool,
 }

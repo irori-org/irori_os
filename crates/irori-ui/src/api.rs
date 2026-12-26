@@ -1156,6 +1156,8 @@ pub struct Replacement {
     pub source: Option<String>,
     #[serde(default)]
     pub full_access: bool,
+    #[serde(default)]
+    pub expose: bool,
 }
 
 /// An extension, as the Extensions page lists it.
@@ -1181,6 +1183,9 @@ pub struct CatalogEntry {
     /// before it proceeds.
     #[serde(default)]
     pub full_access: bool,
+    /// It makes Irori reachable from the internet. The card says so, and Install asks.
+    #[serde(default)]
+    pub expose: bool,
     /// The internet hosts it connects to; empty when it stays on the local network.
     #[serde(default)]
     pub network: Vec<String>,
@@ -1196,6 +1201,10 @@ pub struct CatalogEntry {
     /// The version that's running, when it's installed. `version` is the one Install fetches.
     #[serde(default)]
     pub installed_version: Option<String>,
+    /// Whether to offer `version` in its place: a newer one, another when the installed one
+    /// can't start, or the official one (`replacement`).
+    #[serde(default)]
+    pub update_available: bool,
     /// Whether it has an icon at `/api/extensions/<id>/icon.svg`. Every official extension has,
     /// installed or not.
     pub icon: bool,
@@ -1388,11 +1397,13 @@ pub async fn install_extension(
     id: &str,
     approve_full_access: bool,
     update: bool,
+    version: Option<&str>,
 ) -> Result<(), PackageRefused> {
     let response = post(&format!("/api/extensions/{id}/install"))
         .json(&serde_json::json!({
             "approve_full_access": approve_full_access,
             "update": update,
+            "version": version,
         }))
         .map_err(|e| e.to_string())?
         .send()
