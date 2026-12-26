@@ -80,6 +80,8 @@ pub struct State {
     pub token_needs_access: bool,
     /// Each lock's key ID and key.
     pub lock_keys: BTreeMap<String, (String, String)>,
+    /// How many requests for a lock's key are answered with a busy server first.
+    pub keys_busy: usize,
     /// How the scan of the last code is going (1 shown, 2 scanned, 3 confirmed, 4 run out, 5
     /// cancelled).
     pub scan: i64,
@@ -225,6 +227,10 @@ fn signing_in(state: &mut State, request: &Request) -> Option<Answer> {
             Answer::ok(json!({ "token": sent(&state.token), "secretKey": sent(&state.secret) }))
         }
         "/ap/wonder/keys/v1/communicate" if authorized(&["direct", "access"]) => {
+            if state.keys_busy > 0 {
+                state.keys_busy -= 1;
+                return Some(Answer::http(503));
+            }
             let mac = request.body["device_mac"].as_str().unwrap_or_default();
             match state.lock_keys.get(mac) {
                 Some((id, key)) => {

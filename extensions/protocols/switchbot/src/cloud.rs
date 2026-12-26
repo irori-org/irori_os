@@ -7,6 +7,7 @@ use irori_cloud::reqwest::header::HeaderValue;
 use irori_cloud::reqwest::{self, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest as _, Sha256};
 
 use crate::map::Command;
 use crate::settings::Account;
@@ -127,6 +128,15 @@ impl Cloud {
             base: base.into(),
             account,
         })
+    }
+
+    /// Tells one account from another without giving its token away: the start of the token's hash.
+    pub fn fingerprint(&self) -> String {
+        Sha256::digest(self.account.token.expose().as_bytes())
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 
     pub async fn devices(&self) -> Result<DeviceList, CloudError> {

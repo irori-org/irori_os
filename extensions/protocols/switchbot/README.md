@@ -107,8 +107,9 @@ and works with the internet unplugged.
 
 **A lock needs its key.** Irori gets it from your account when you [sign in](#signing-in). The key
 opens your door, so it is never shown. Pairing the lock again in the SwitchBot app changes it: sign
-out and in again for the new one. Until then, Irori uses the cloud for that lock. SwitchBot gives a
-lock's key only to the account that owns the lock.
+out and in again for the new one. Until then, Irori uses the cloud for that lock. When a lock has no
+key, for example because you added it to the account later, the extension says so and offers the
+sign-in again. SwitchBot gives a lock's key only to the account that owns the lock.
 
 - **Unlock never pulls the latch.** Irori sends the lock's "unlock without unlatching" command. Open
   (the latch too, on locks that have one) goes through the cloud when there is an account, and over

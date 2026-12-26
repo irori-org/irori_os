@@ -2879,3 +2879,286 @@ async fn devices_are_unavailable_after_signing_out_and_back_after_signing_in() {
     }
     world.shutdown().await;
 }
+
+/// What the device `id` was last said to be.
+fn last_said(log: &Log, id: &str) -> Option<Availability> {
+    log.availability
+        .iter()
+        .rev()
+        .find(|(target, _)| {
+            matches!(target, AvailabilityTarget::Device(device) if device.as_str() == id)
+        })
+        .map(|(_, availability)| *availability)
+}
+
+/// Nothing reads the account's devices after signing out, so one that falls silent is not shown as
+/// it last was.
+#[tokio::test]
+async fn a_device_that_falls_silent_after_signing_out_is_unavailable() {
+    let fake = account_to_sign_in_to().await;
+    let (radio, heard) = mpsc::channel(8);
+    let timing = Timing {
+        heard: Duration::from_millis(600),
+        ..FAST
+    };
+    let mut world = world_reaching(
+        Some(&fake),
+        BTreeMap::new(),
+        timing,
+        Some(heard),
+        None,
+        |settings| {
+            settings.token = None;
+            settings.secret = None;
+        },
+    )
+    .await;
+    world.with_password(PASSWORD).await.expect("signed in");
+    radio
+        .send(crate::ble::Radio::Advert(locked_advert()))
+        .await
+        .expect("listening");
+    world
+        .state(&format!("{LOCK}:main"), |r| {
+            lock_status(r) == Some(LockStatus::Locked)
+        })
+        .await;
+    world
+        .press("sign_out", None, &[], false)
+        .await
+        .expect("signed out");
+    world
+        .until("the silent lock unavailable", |log| {
+            (last_said(log, LOCK) == Some(Availability::Unavailable)).then_some(())
+        })
+        .await;
+
+    // Neither does the next run show it as it was.
+    let log = Arc::clone(&world.log);
+    world.shutdown().await;
+    let stored = log.lock().expect("log").stored.clone();
+    let world = not_signed_in(&fake, stored).await;
+    world
+        .until("the lock unavailable in the next run", |log| {
+            (last_said(log, LOCK) == Some(Availability::Unavailable)).then_some(())
+        })
+        .await;
+    world.shutdown().await;
+}
+
+/// The devices could not be listed at the sign-in, so no lock was known to ask a key for. Once they
+/// are, the hub and its remotes are back, and the owner is told to sign in again for the key.
+#[tokio::test]
+async fn a_device_list_that_comes_later_brings_everything_back() {
+    let fake = account_to_sign_in_to().await;
+    let (_radio, heard) = mpsc::channel(8);
+    let timing = Timing {
+        relist: Duration::from_millis(200),
+        ..FAST
+    };
+    let world = world_reaching(
+        Some(&fake),
+        BTreeMap::new(),
+        timing,
+        Some(heard),
+        None,
+        |settings| {
+            settings.token = None;
+            settings.secret = None;
+        },
+    )
+    .await;
+    world.with_password(PASSWORD).await.expect("signed in");
+    world.offers(&["sign_out"]).await;
+    world
+        .press("sign_out", None, &[], false)
+        .await
+        .expect("signed out");
+    assert_eq!(
+        last_said(&world.log.lock().expect("log"), HUB),
+        Some(Availability::Unavailable)
+    );
+
+    fake.with(|state| state.devices = Some(Answer::http(500)));
+    let said = world.with_password(PASSWORD).await.expect("signed in");
+    let text = said.text.expect("how it went");
+    assert!(text.contains("sign in again"), "{text}");
+    fake.with(|state| state.devices = Some(listing()));
+    world
+        .until("the hub available", |log| {
+            (last_said(log, HUB) == Some(Availability::Available)).then_some(())
+        })
+        .await;
+    world.health("no Bluetooth key for: Front door").await;
+    world.offers(&["sign_in", "sign_out"]).await;
+
+    world.with_password(PASSWORD).await.expect("signed in");
+    world.offers(&["sign_out"]).await;
+    world.shutdown().await;
+}
+
+/// Each account has calls of its own: those of the account before being used up does not stop the
+/// one signed in to.
+#[tokio::test]
+async fn another_account_starts_with_calls_of_its_own() {
+    let fake = account_to_sign_in_to().await;
+    let first = world(Some(&fake), BTreeMap::new(), FAST).await;
+    let mut stored = first
+        .until("the count kept", |log| {
+            log.stored
+                .get("ledger")
+                .is_some_and(|ledger| ledger["account"].is_string())
+                .then(|| log.stored.clone())
+        })
+        .await;
+    first.shutdown().await;
+    stored.get_mut("ledger").expect("the count")["budget"]["spent"] = json!(5_000);
+
+    let read_with = |token: &str| {
+        fake.requests().iter().any(|request| {
+            request.path.ends_with("/status") && request.headers["authorization"] == token
+        })
+    };
+    fake.with(|state| state.requests.clear());
+    let world = world(Some(&fake), stored, FAST).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!read_with("the-token"), "its calls are used up");
+    world.with_password(PASSWORD).await.expect("signed in");
+    world
+        .until("a device read with the new account", |_| {
+            read_with(TOKEN).then_some(())
+        })
+        .await;
+    world.shutdown().await;
+}
+
+/// Signing in to another account deletes Irori's address from the one used before, with that one's
+/// token.
+#[tokio::test]
+async fn another_account_takes_the_address_off_the_one_before() {
+    let fake = account_to_sign_in_to().await;
+    let world = opened(&fake, BTreeMap::new(), FAST).await;
+    registered(&world, &fake).await;
+    world.with_password(PASSWORD).await.expect("signed in");
+    let asked = |action: &str, token: &str| {
+        fake.requests().iter().any(|request| {
+            request.path.ends_with(action) && request.headers["authorization"] == token
+        })
+    };
+    assert!(asked("/deleteWebhook", "the-token"));
+    world
+        .until("the address on the new account", |_| {
+            asked("/setupWebhook", TOKEN).then_some(())
+        })
+        .await;
+    registered(&world, &fake).await;
+    assert!(!asked("/deleteWebhook", TOKEN));
+
+    // Signing in to the same account again leaves it.
+    world.with_password(PASSWORD).await.expect("signed in");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!asked("/deleteWebhook", TOKEN));
+    world.shutdown().await;
+}
+
+/// A busy server is asked again, and when it stays busy, that is what the page says.
+#[tokio::test]
+async fn a_busy_key_server_is_not_taken_for_a_refusal() {
+    let fake = account_to_sign_in_to().await;
+    fake.with(|state| state.keys_busy = 2);
+    let (_radio, heard) = mpsc::channel(8);
+    let world = world_reaching(
+        Some(&fake),
+        BTreeMap::new(),
+        FAST,
+        Some(heard),
+        None,
+        |settings| {
+            settings.token = None;
+            settings.secret = None;
+        },
+    )
+    .await;
+    let said = world.with_password(PASSWORD).await.expect("signed in");
+    let text = said.text.expect("how it went");
+    assert!(text.contains("the Bluetooth key of 1 lock"), "{text}");
+
+    fake.with(|state| state.keys_busy = usize::MAX);
+    let said = world.with_password(PASSWORD).await.expect("signed in");
+    let text = said.text.expect("how it went");
+    assert!(
+        text.contains("could not reach SwitchBot for the key of: Front door")
+            && !text.contains("owner"),
+        "{text}"
+    );
+    world.offers(&["sign_in", "sign_out"]).await;
+
+    // Someone else's lock: signing in again would not help, so it isn't offered.
+    fake.with(|state| {
+        state.keys_busy = 0;
+        state.lock_keys.clear();
+    });
+    let said = world.with_password(PASSWORD).await.expect("signed in");
+    let text = said.text.expect("how it went");
+    assert!(text.contains("no key for: Front door"), "{text}");
+    world.offers(&["sign_out"]).await;
+    world.shutdown().await;
+}
+
+/// A hub with only infrared remotes behind it is never read, so nothing but the list itself says
+/// it is there again.
+#[tokio::test]
+async fn a_hub_with_only_remotes_is_back_with_a_list_that_comes_later() {
+    let fake = account_to_sign_in_to().await;
+    let only_a_remote = || {
+        Answer::ok(json!({
+            "deviceList": [
+                { "deviceId": HUB, "deviceName": "Hall hub", "deviceType": "Hub Mini", "hubDeviceId": "000000000000" }
+            ],
+            "infraredRemoteList": [
+                { "deviceId": "01-202310", "deviceName": "Living room TV", "remoteType": "TV", "hubDeviceId": HUB }
+            ]
+        }))
+    };
+    fake.with(|state| state.devices = Some(only_a_remote()));
+    let timing = Timing {
+        relist: Duration::from_millis(200),
+        ..FAST
+    };
+    let world = world_reaching(
+        Some(&fake),
+        BTreeMap::new(),
+        timing,
+        None,
+        None,
+        |settings| {
+            settings.token = None;
+            settings.secret = None;
+        },
+    )
+    .await;
+    let is = |log: &Log, availability: Availability| {
+        [HUB, "01-202310"]
+            .iter()
+            .all(|id| last_said(log, id) == Some(availability))
+    };
+    world.with_password(PASSWORD).await.expect("signed in");
+    world
+        .press("sign_out", None, &[], false)
+        .await
+        .expect("signed out");
+    assert!(is(
+        &world.log.lock().expect("log"),
+        Availability::Unavailable
+    ));
+
+    fake.with(|state| state.devices = Some(Answer::http(500)));
+    world.with_password(PASSWORD).await.expect("signed in");
+    fake.with(|state| state.devices = Some(only_a_remote()));
+    world
+        .until("the hub and its remote available", |log| {
+            is(log, Availability::Available).then_some(())
+        })
+        .await;
+    world.shutdown().await;
+}

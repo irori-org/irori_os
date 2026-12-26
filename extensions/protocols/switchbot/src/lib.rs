@@ -171,6 +171,21 @@ struct Ledger {
     /// The UTC day (days since 1970) the token last worked. A refusal after it worked the same
     /// day is the day's calls running out, not a wrong token: SwitchBot says the same for both.
     worked_on: Option<u64>,
+    /// The account both are about ([`Cloud::fingerprint`]). Each account has calls of its own.
+    #[serde(default)]
+    account: Option<String>,
+}
+
+impl Ledger {
+    /// Counts for the account `cloud` from now on: from nothing when it's another one.
+    fn count_for(&mut self, cloud: &Cloud, now: u64) {
+        let account = cloud.fingerprint();
+        if self.account.as_ref().is_some_and(|known| *known != account) {
+            self.budget = Budget::new(Period::Day, self.budget.limit(), now);
+            self.worked_on = None;
+        }
+        self.account = Some(account);
+    }
 }
 
 /// The manifest's actions.
@@ -364,6 +379,13 @@ enum Done {
         signed: Box<SignedIn>,
         action: IncomingAction,
     },
+    /// Before the account someone signed in to is taken up, Irori's address was deleted from the
+    /// one used until now, or not.
+    Moved {
+        settled: webhook::Settled,
+        signed: Box<SignedIn>,
+        action: IncomingAction,
+    },
     /// Irori's address was deleted from the account someone is signing out of, or not.
     SigningOut {
         settled: webhook::Settled,
@@ -421,6 +443,8 @@ struct World {
     account_since: Instant,
     /// The account changed: its devices are listed, and its webhook looked at, now.
     account_changed: bool,
+    /// The account changed, and none of its devices were listed since.
+    unlisted: bool,
     /// The actions last offered.
     offered: Option<Vec<String>>,
     cloud: Option<Cloud>,
@@ -494,14 +518,15 @@ pub(crate) async fn drive(
     let now = (timing.now)();
     let ledger: Option<Ledger> = load(&ctx, LEDGER_KEY).await;
     let limit = u64::from(settings.daily_calls);
-    let ledger = Ledger {
+    let mut ledger = Ledger {
         budget: Budget::restored(
             ledger.as_ref().map(|l| l.budget.clone()),
             Period::Day,
             limit,
             now,
         ),
-        worked_on: ledger.and_then(|l| l.worked_on),
+        worked_on: ledger.as_ref().and_then(|l| l.worked_on),
+        account: ledger.and_then(|l| l.account),
     };
     let saved: Vec<Saved> = load(&ctx, DEVICES_KEY).await.unwrap_or_default();
     let remotes: Vec<SavedRemote> = load(&ctx, REMOTES_KEY).await.unwrap_or_default();
@@ -518,6 +543,9 @@ pub(crate) async fn drive(
         .map(|account| signin.cloud(account))
         .transpose()
         .map_err(|error| ProtocolError::new(format!("no HTTPS client: {error}")))?;
+    if let Some(cloud) = &cloud {
+        ledger.count_for(cloud, now);
+    }
     let webhook = Webhook::new(
         &ctx,
         settings.webhook_address.as_deref(),
@@ -538,6 +566,7 @@ pub(crate) async fn drive(
         code: None,
         account_since: Instant::now(),
         account_changed: false,
+        unlisted: false,
         offered: None,
         remotes: Remotes::new(settings.remote_buttons),
         webhook,
@@ -575,6 +604,9 @@ pub(crate) async fn drive(
     };
     world.restore(saved).await;
     world.remotes.restore(&world.ctx, remotes).await;
+    if world.cloud.is_none() {
+        world.unread().await;
+    }
     world.report_health().await;
 
     let mut list_backoff = Backoff::new();
@@ -620,7 +652,13 @@ pub(crate) async fn drive(
                     next_webhook = world.cloud.is_some().then(Instant::now);
                 }
                 Done::Code { code, action } => world.show(code, action),
-                Done::SignedIn { signed, action } => world.signed_in(*signed, action).await,
+                Done::SignedIn { signed, action } => world.signed_in(signed, action).await,
+                Done::Moved { settled, signed, action } => {
+                    let left = matches!(settled.standing, webhook::Standing::Not(_));
+                    world.webhook.settled(&world.ctx, settled).await;
+                    world.use_account(*signed, action, Some(left)).await;
+                    world.webhook_free();
+                }
                 Done::SigningOut { settled, action } => world.signed_out(settled, action).await,
                 Done::Listed { result: Ok(list), .. } => {
                     world.listing = false;
@@ -909,7 +947,10 @@ impl World {
         for id in quiet {
             self.ears.remove(&id);
             self.map_dirty = true;
-            if self.devices.get(&id).is_some_and(|known| !known.from_cloud) {
+            // With no account, nothing else reads one the account listed.
+            let account = self.cloud.is_some();
+            let known = self.devices.get(&id);
+            if known.is_some_and(|known| !known.from_cloud || !account) {
                 self.set_available(&id, false).await;
             }
         }
@@ -1180,11 +1221,35 @@ impl World {
         }
     }
 
-    /// Offers to sign in, or once someone has, to sign out. Both when SwitchBot stopped taking the
-    /// sign-in.
+    /// The names of the locks signing in again would bring a Bluetooth key for: those the account
+    /// got since, or that SwitchBot could not be asked about.
+    fn locks_to_ask_for(&self) -> Vec<&str> {
+        let Some(signed) = &self.signed else {
+            return Vec::new();
+        };
+        if self.radio != RadioState::Listening {
+            return Vec::new();
+        }
+        self.devices
+            .iter()
+            .filter(|(id, known)| {
+                known.from_cloud
+                    && matches!(known.family, Family::Lock { .. })
+                    && !self.nearby.has_key(id)
+                    && !signed.is_keyless(id)
+            })
+            .map(|(_, known)| known.listed.name.as_str())
+            .collect()
+    }
+
+    /// Offers to sign in, or once someone has, to sign out. Both when signing in again helps:
+    /// SwitchBot stopped taking the sign-in, or a lock's key is missing.
     async fn offer(&mut self) {
         let mut actions = Vec::new();
-        if self.signed.is_none() || self.trouble == Some(Trouble::Refused) {
+        if self.signed.is_none()
+            || self.trouble == Some(Trouble::Refused)
+            || !self.locks_to_ask_for().is_empty()
+        {
             actions.push(SIGN_IN.to_owned());
         }
         if self.signed.is_some() {
@@ -1240,27 +1305,70 @@ impl World {
         action.answer(Ok(answer));
     }
 
-    /// Takes up the account someone signed in to: kept first, then used at once.
-    async fn signed_in(&mut self, signed: SignedIn, action: IncomingAction) {
-        let said = signed.describe();
+    /// Someone signed in. Another account than the one used until now is taken up only once Irori's
+    /// address was deleted from that one, while it can still be asked.
+    async fn signed_in(&mut self, signed: Box<SignedIn>, action: IncomingAction) {
+        let work = self.webhook.removal();
+        let before = self
+            .cloud
+            .clone()
+            .filter(|cloud| cloud.fingerprint() != signed.cloud.fingerprint());
+        let Some(before) = before.filter(|_| self.webhook_busy || !work.is_nothing()) else {
+            self.use_account(*signed, action, None).await;
+            return;
+        };
+        let done = self.done.clone();
+        if self.webhook_busy {
+            // The address may be on its way to that account right now.
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let _ = done.send(Done::SignedIn { signed, action }).await;
+            });
+            return;
+        }
+        self.webhook_busy = true;
+        tokio::spawn(async move {
+            let settled = work.take_back(&before, &done).await;
+            let _ = done
+                .send(Done::Moved {
+                    settled,
+                    signed,
+                    action,
+                })
+                .await;
+        });
+    }
+
+    /// Takes up the account someone signed in to: kept first, then used at once. `left` is whether
+    /// Irori's address is still on the account used before, when it was asked to delete it.
+    async fn use_account(&mut self, signed: SignedIn, action: IncomingAction, left: Option<bool>) {
+        let mut said = signed.describe();
+        if left == Some(true) {
+            said.push_str(
+                " Irori could not delete its address for events from the account used before.",
+            );
+        }
         let kept = match serde_json::to_value(&signed.saved) {
             Ok(value) => self.ctx.store(signin::KEY, value).await.is_ok(),
             Err(_) => false,
         };
         if !kept {
+            // The account used until now goes on, and gets Irori's address back.
+            if left.is_some() {
+                self.webhook.account(self.cloud.is_some());
+                self.account_changed = true;
+            }
             action.answer(Err("Irori could not save the sign-in. Try again.".into()));
             return;
         }
         self.code = None;
         self.signed = Some(signed.saved);
+        self.take_up(Some(signed.cloud));
         // Listing the devices was one of the account's calls.
         self.ledger.budget.spend(1, self.now());
-        self.ledger_dirty = true;
-        self.take_up(Some(signed.cloud));
         if let Ok(list) = signed.list {
             self.worked().await;
             self.adopt(list).await;
-            self.revive().await;
         }
         tracing::info!("signed in to a SwitchBot account");
         action.answer(Ok(ActionAnswer::said(said)));
@@ -1320,13 +1428,7 @@ impl World {
         let typed = self.typed.clone();
         self.take_up(typed.and_then(|account| self.signin.cloud(account).ok()));
         if self.cloud.is_none() {
-            // Nothing reads these any more, unless they're nearby.
-            let ids: Vec<String> = self.devices.keys().cloned().collect();
-            for id in ids {
-                if !self.heard_lately(&id) {
-                    self.set_available(&id, false).await;
-                }
-            }
+            self.unread().await;
         }
         tracing::info!("signed out of the SwitchBot account");
         action.answer(Ok(ActionAnswer::said(
@@ -1334,8 +1436,27 @@ impl World {
         )));
     }
 
+    /// With no account, nothing reads the devices it listed any more, unless they're nearby.
+    async fn unread(&mut self) {
+        let ids: Vec<String> = self
+            .devices
+            .iter()
+            .filter(|(id, known)| known.from_cloud && !self.heard_lately(id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.set_available(&id, false).await;
+        }
+    }
+
     /// Uses another account from now on, or none.
     fn take_up(&mut self, cloud: Option<Cloud>) {
+        if let Some(cloud) = &cloud {
+            let now = self.now();
+            self.ledger.count_for(cloud, now);
+            self.ledger_dirty = true;
+        }
+        self.unlisted = true;
         self.trouble = cloud.is_none().then_some(Trouble::NoAccount);
         self.cloud = cloud;
         self.quiet_until = None;
@@ -1619,6 +1740,9 @@ impl World {
         }
         self.readings_dirty = true;
         self.ctx.set_unmodeled(unmodeled).await;
+        if std::mem::take(&mut self.unlisted) {
+            self.revive().await;
+        }
         self.draw().await;
         self.rotate();
     }
@@ -2196,6 +2320,15 @@ impl World {
                 Health::Degraded(format!("SwitchBot's events do not reach Irori: {why}"))
             }
             _ => health,
+        };
+        let locks = self.locks_to_ask_for();
+        let health = if health == Health::Running && !locks.is_empty() {
+            let names: String = locks.join(", ").chars().take(120).collect();
+            Health::Degraded(format!(
+                "Irori has no Bluetooth key for: {names}. It controls this through SwitchBot's cloud only. To get the key, sign in to SwitchBot again in this extension's settings."
+            ))
+        } else {
+            health
         };
         if self.reported.as_ref() != Some(&health) {
             self.ctx.set_health(health.clone()).await;

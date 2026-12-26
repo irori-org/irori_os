@@ -90,6 +90,11 @@ impl Nearby {
         self.keys = keys;
     }
 
+    /// Whether there is a usable key for the lock `id`.
+    pub fn has_key(&self, id: &str) -> bool {
+        matches!(self.keys.get(id), Some(Ok(_)))
+    }
+
     /// Waits until every Bluetooth connection is closed.
     pub async fn closed(&self) {
         if let Some(connector) = &self.connector {

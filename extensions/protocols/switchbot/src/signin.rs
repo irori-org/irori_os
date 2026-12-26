@@ -9,7 +9,7 @@
 //! The password and the sign-in tokens live only as long as the sign-in: they are not stored and
 //! not logged, and no error repeats what SwitchBot answered, which could contain them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
@@ -63,6 +63,16 @@ pub struct SignIn {
     /// How long one wait for a scan lasts before the page is answered and asks again. Shorter than
     /// a reverse proxy lets a request take.
     wait: Duration,
+    /// How long the locks' keys may be asked for in all. The page waits for the sign-in.
+    keys_within: Duration,
+}
+
+/// Why there is no key for a lock.
+enum NoKey {
+    /// SwitchBot gives this account none.
+    Refused,
+    /// SwitchBot could not be asked.
+    Unasked,
 }
 
 /// A sign-in as it's kept between runs.
@@ -73,6 +83,10 @@ pub struct Saved {
     /// Each lock's key by its MAC address, as `key ID:encryption key`.
     #[serde(default)]
     lock_keys: BTreeMap<String, String>,
+    /// The locks SwitchBot said it gives no key for, by MAC address: someone else's. Signing in
+    /// again would not change that.
+    #[serde(default)]
+    keyless: BTreeSet<String>,
 }
 
 impl fmt::Debug for Saved {
@@ -87,6 +101,11 @@ impl Saved {
             token: Secret::from(self.token.clone()),
             secret: Secret::from(self.secret.clone()),
         }
+    }
+
+    /// Whether SwitchBot said it gives this account no key for the lock `mac`.
+    pub fn is_keyless(&self, mac: &str) -> bool {
+        self.keyless.contains(mac)
     }
 
     pub fn keys(&self) -> impl Iterator<Item = (String, Result<LockKey, String>)> + '_ {
@@ -105,6 +124,8 @@ pub struct SignedIn {
     pub list: Result<DeviceList, CloudError>,
     /// The names of the account's locks SwitchBot gave no key for.
     unkeyed: Vec<String>,
+    /// The names of those SwitchBot could not be asked about.
+    unasked: Vec<String>,
 }
 
 impl SignedIn {
@@ -127,9 +148,12 @@ impl SignedIn {
             Err(CloudError::Unauthorized) => "Signed in, but SwitchBot does not accept API calls yet. The account's calls for today may be used up; Irori tries again.".into(),
             Err(why) => format!(
                 "Signed in, but the devices could not be listed yet: {}. Irori tries again.",
-                why.describe()
+                some_of(&why.describe(), 120)
             ),
         };
+        if self.list.is_err() {
+            said.push_str(" If the account has a lock, sign in again once the devices are listed, so that Irori gets the lock's Bluetooth key.");
+        }
         if !self.saved.lock_keys.is_empty() {
             said.push_str(&format!(
                 " Irori also got the Bluetooth key of {}.",
@@ -137,14 +161,25 @@ impl SignedIn {
             ));
         }
         if !self.unkeyed.is_empty() {
-            // Within what an answer may hold, in any script.
-            let names: String = self.unkeyed.join(", ").chars().take(120).collect();
+            let names = some_of(&self.unkeyed.join(", "), 50);
             said.push_str(&format!(
                 " SwitchBot gave no key for: {names}. Irori controls these through the cloud. Only the owner's account can get a lock's key."
             ));
         }
+        if !self.unasked.is_empty() {
+            let names = some_of(&self.unasked.join(", "), 50);
+            said.push_str(&format!(
+                " Irori could not reach SwitchBot for the key of: {names}. Sign in again to get it."
+            ));
+        }
         said
     }
+}
+
+/// The first `most` characters of `text`, so that an answer stays within what it may hold, in any
+/// script.
+fn some_of(text: &str, most: usize) -> String {
+    text.chars().take(most).collect()
 }
 
 /// A code for the SwitchBot app to scan. Whoever reads it can wait for the sign-in in Irori's
@@ -212,6 +247,7 @@ impl SignIn {
             api: cloud::API.into(),
             poll: Duration::from_secs(2),
             wait: Duration::from_secs(25),
+            keys_within: Duration::from_secs(20),
         })
     }
 
@@ -224,6 +260,7 @@ impl SignIn {
             api: base.into(),
             poll: Duration::from_millis(20),
             wait: Duration::from_millis(200),
+            keys_within: Duration::from_millis(300),
             ..Self::new("irori-switchbot-test").expect("a client")
         }
     }
@@ -457,21 +494,27 @@ impl SignIn {
             token: account.token.expose().to_owned(),
             secret: account.secret.expose().to_owned(),
             lock_keys: BTreeMap::new(),
+            keyless: BTreeSet::new(),
         };
         let cloud = self
             .cloud(account)
             .map_err(|error| format!("Irori has no HTTPS client: {error}"))?;
         let list = cloud.devices().await;
-        let mut unkeyed = Vec::new();
+        let (mut unkeyed, mut unasked) = (Vec::new(), Vec::new());
+        let until = Instant::now() + self.keys_within;
         for device in list.iter().flat_map(|list| &list.devices) {
             if !matches!(Family::of(&device.device_type), Some(Family::Lock { .. })) {
                 continue;
             }
-            match self.lock_key(&device.id, region, tokens).await {
-                Some(key) => {
+            match self.lock_key(&device.id, region, tokens, until).await {
+                Ok(key) => {
                     saved.lock_keys.insert(device.id.clone(), key);
                 }
-                None => unkeyed.push(device.name.clone()),
+                Err(NoKey::Refused) => {
+                    saved.keyless.insert(device.id.clone());
+                    unkeyed.push(device.name.clone());
+                }
+                Err(NoKey::Unasked) => unasked.push(device.name.clone()),
             }
         }
         Ok(SignedIn {
@@ -479,37 +522,56 @@ impl SignIn {
             cloud,
             list,
             unkeyed,
+            unasked,
         })
     }
 
-    async fn lock_key(&self, mac: &str, region: &str, tokens: &[&str]) -> Option<String> {
+    /// The key of the lock `mac`. A request that doesn't reach SwitchBot is made again, until
+    /// `until`.
+    async fn lock_key(
+        &self,
+        mac: &str,
+        region: &str,
+        tokens: &[&str],
+        until: Instant,
+    ) -> Result<String, NoKey> {
+        let mut none = NoKey::Refused;
         for token in tokens {
-            let asked = self
-                .ask(
-                    &self.wonder.replace("{region}", region),
-                    "/wonder/keys/v1/communicate",
-                    Some(token),
-                    json!({ "device_mac": mac, "keyType": "user" }),
-                )
-                .await;
-            let why = match asked {
-                Ok(body) => {
-                    let key = body.get("communicationKey").and_then(|key| {
-                        Some(format!("{}:{}", text(key, "keyId")?, text(key, "key")?))
-                    });
-                    match key {
-                        Some(key) if key.parse::<LockKey>().is_ok() => return Some(key),
-                        _ => Problem::Strange,
-                    }
+            let why = loop {
+                if Instant::now() >= until {
+                    break Problem::Unreachable;
                 }
-                Err(problem) => problem,
+                let asked = self
+                    .ask(
+                        &self.wonder.replace("{region}", region),
+                        "/wonder/keys/v1/communicate",
+                        Some(token),
+                        json!({ "device_mac": mac, "keyType": "user" }),
+                    )
+                    .await;
+                match asked {
+                    Ok(body) => {
+                        let key = body.get("communicationKey").and_then(|key| {
+                            Some(format!("{}:{}", text(key, "keyId")?, text(key, "key")?))
+                        });
+                        match key {
+                            Some(key) if key.parse::<LockKey>().is_ok() => return Ok(key),
+                            _ => break Problem::Strange,
+                        }
+                    }
+                    Err(Problem::Unreachable) => tokio::time::sleep(self.poll).await,
+                    Err(problem) => break problem,
+                }
             };
+            if matches!(why, Problem::Unreachable) {
+                none = NoKey::Unasked;
+            }
             tracing::warn!(
                 "no key for the lock {mac}: {}",
                 why.at("the request for it")
             );
         }
-        None
+        Err(none)
     }
 
     async fn ask(
@@ -645,12 +707,14 @@ pub mod tests {
                 token: "t".into(),
                 secret: "s".into(),
                 lock_keys: BTreeMap::from([("AABBCCDDEEFF".into(), "5a:00".into())]),
+                keyless: BTreeSet::new(),
             },
             cloud: SignIn::at("http://127.0.0.1:9")
                 .cloud(account)
                 .expect("a client"),
             list: Ok(DeviceList::default()),
             unkeyed: vec!["🔒玄関の鍵".repeat(20); 40],
+            unasked: vec!["🔒".repeat(200)],
         };
         let said = irori_protocol::ActionAnswer::said(signed.describe());
         assert!(said.fits(), "{said:?}");
@@ -679,6 +743,7 @@ pub mod tests {
             token: "tok".into(),
             secret: "sec".into(),
             lock_keys: BTreeMap::from([("AABBCCDDEE03".into(), "5a:00".into())]),
+            keyless: BTreeSet::new(),
         };
         assert_eq!(format!("{saved:?}"), "Saved(…)");
         let code = Code {
