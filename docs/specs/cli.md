@@ -115,9 +115,11 @@ An id is one segment of the API's path, whatever is in it. `..` is not an id.
 words as the page: full access to this machine, and that it can download and run other
 programs, the same as a terminal. The install is sent only after a yes, or when
 `--approve-full-access` was passed. `--yes` alone does not approve it. `install-url`
-with `--approve-full-access` prints the sentence too, before the package is fetched. The same
-question and flag cover a package that makes Irori reachable from the internet (`expose`), and the
-sentence says which of the two it asks for.
+downloads the package and prints what its manifest says before anything is installed: name,
+version, author, licence, source ("not given" for one its author left out), whether its id is an official extension's, everything in its `[permissions]`, a line each, and whether that amounts to
+full access or makes Irori reachable from the internet (`expose`). On a terminal it then asks; `--yes` skips the question for a package that has neither
+of those two. A package that has either needs a yes on the terminal or `--approve-full-access`.
+A pipe and `--json` install a package that has neither without asking, and refuse one that has.
 `extensions uninstall` with no id is a numbered menu on a terminal. There is no `--all`.
 `--json` with no id refuses, and asks for an id.
 

@@ -40,9 +40,10 @@ pub use context::{Context, Origin};
 pub use extension::{
     ActionField, ActionPlace, ActionWay, ApiScope, AppContribution, AppPlacement,
     AutomationContribution, Contributions, CoreRequirement, ExtensionInfo, ExtensionManifest,
-    HostPath, IotClass, MAX_ACTION_ANSWER_SECONDS, MAX_ACTION_INPUT, MAX_ACTION_WAYS,
-    MAX_WAY_FIELDS, MAX_WAY_SETTINGS, NetworkHost, PackagePath, Permissions, ProtocolAction,
-    ProtocolContribution, ReservedContribution, RunCommand, SerialPath, Version,
+    HostPath, IotClass, LicenseExpression, MAX_ACTION_ANSWER_SECONDS, MAX_ACTION_INPUT,
+    MAX_ACTION_WAYS, MAX_WAY_FIELDS, MAX_WAY_SETTINGS, NetworkHost, PackagePath, Permissions,
+    ProtocolAction, ProtocolContribution, ReservedContribution, RunCommand, SerialPath, SourceUrl,
+    Version,
 };
 pub use floorplan::{
     Floorplan, Glyph, Hinge, Level, Marked, Opening, OpeningKind, PlacedArea, PlacedDevice,
@@ -50,8 +51,9 @@ pub use floorplan::{
 };
 pub use home::{HomeSettings, Location, TimeZoneName};
 pub use id::{
-    AreaId, AttributeKey, ContextId, DashboardId, Description, DeviceId, EntityId, ExtensionId,
-    FloorId, IdError, Name, ObjectId, ProtocolId, RuleId, SLUG_MAX_LEN, TokenId, UniqueId, UserId,
+    AreaId, AttributeKey, Author, ContextId, DashboardId, Description, DeviceId, EntityId,
+    ExtensionId, FloorId, IdError, Name, ObjectId, ProtocolId, RuleId, SLUG_MAX_LEN, TokenId,
+    UniqueId, UserId,
 };
 pub use kind::{EntityGroup, EntityKind};
 pub use kinds::alarm_control_panel::{

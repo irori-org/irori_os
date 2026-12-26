@@ -445,6 +445,78 @@ impl JsonSchema for Name {
     }
 }
 
+/// Who wrote an extension: a [`Name`] in which everything can be seen. It helps a person decide
+/// whether to install something, so it may not look blank or reorder the text around it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Author(String);
+
+string_newtype!(Author, check_author);
+
+/// Characters that show nothing or change the direction of the text after them.
+const UNSEEN: &[(char, char)] = &[
+    ('\u{00AD}', '\u{00AD}'),   // soft hyphen
+    ('\u{034F}', '\u{034F}'),   // combining grapheme joiner
+    ('\u{061C}', '\u{061C}'),   // Arabic letter mark
+    ('\u{115F}', '\u{1160}'),   // Hangul fillers
+    ('\u{17B4}', '\u{17B5}'),   // Khmer inherent vowels
+    ('\u{180E}', '\u{180E}'),   // Mongolian vowel separator
+    ('\u{200B}', '\u{200B}'),   // zero width space
+    ('\u{200E}', '\u{200F}'),   // direction marks
+    ('\u{2028}', '\u{202E}'),   // line separators, direction embeddings and overrides
+    ('\u{2060}', '\u{206F}'),   // word joiner, invisible operators, direction isolates
+    ('\u{2800}', '\u{2800}'),   // blank braille pattern
+    ('\u{3164}', '\u{3164}'),   // Hangul filler
+    ('\u{FEFF}', '\u{FEFF}'),   // zero width no-break space
+    ('\u{FFA0}', '\u{FFA0}'),   // halfwidth Hangul filler
+    ('\u{FFF9}', '\u{FFFB}'),   // interlinear annotation
+    ('\u{E0000}', '\u{E0FFF}'), // tags, more variation selectors
+];
+
+/// Seen only in what they do to the character before them: Persian and the Indic scripts are
+/// written with the zero width joiners, emoji with those and the variation selectors. Fine
+/// anywhere but at the start.
+const JOINERS: &[(char, char)] = &[('\u{200C}', '\u{200D}'), ('\u{FE00}', '\u{FE0F}')];
+
+fn check_author(value: &str) -> Result<(), IdError> {
+    const WHAT: &str = "author";
+    let one_of =
+        |set: &[(char, char)], c: char| set.iter().any(|(from, to)| (*from..=*to).contains(&c));
+    check_text(WHAT, value, 100, "must be at most 100 characters")?;
+    if value.chars().any(|c| one_of(UNSEEN, c)) || value.starts_with(|c| one_of(JOINERS, c)) {
+        return Err(err(
+            WHAT,
+            value,
+            "must not contain invisible or direction-changing characters",
+        ));
+    }
+    Ok(())
+}
+
+impl JsonSchema for Author {
+    fn schema_name() -> Cow<'static, str> {
+        "Author".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let class = |set: &[(char, char)]| -> String {
+            set.iter()
+                .map(|(from, to)| match (u32::from(*from), u32::from(*to)) {
+                    (from, to) if from == to => format!("\\u{{{from:04X}}}"),
+                    (from, to) => format!("\\u{{{from:04X}}}-\\u{{{to:04X}}}"),
+                })
+                .collect()
+        };
+        json_schema!({
+            "type": "string",
+            "description": "Who wrote it. 1-100 characters, no leading or trailing whitespace, no invisible or direction-changing characters.",
+            "pattern": format!("^(?![{}]){}", class(JOINERS), &text_pattern(&class(UNSEEN))[1..]),
+            "minLength": 1,
+            "maxLength": 100,
+        })
+    }
+}
+
 /// A one-or-two sentence description, e.g. of an extension: 1–500 characters, no leading or
 /// trailing whitespace, no control characters (so no line breaks).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

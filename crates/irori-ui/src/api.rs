@@ -1144,9 +1144,21 @@ struct SecretGiven<'a> {
     username: Option<&'a str>,
 }
 
-/// Hands an extension a secret it asked for. Irori writes it to `secrets.toml`, restarts the
-/// extension with it, and never sends it back.
-/// An official extension, as the Extensions page lists it.
+/// The official extension that Update puts in the place of an installed package that isn't it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Replacement {
+    pub name: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub full_access: bool,
+}
+
+/// An extension, as the Extensions page lists it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CatalogEntry {
     pub id: String,
@@ -1154,7 +1166,17 @@ pub struct CatalogEntry {
     pub category: String,
     pub description: String,
     pub version: String,
+    /// Whether this is the catalog's extension, rather than a package installed by its address
+    /// or by an Irori from before 1.5.0.
     pub official: bool,
+    /// Who wrote it, its licence (an SPDX expression) and the https address of its source: its
+    /// author's own words. The core checks their form and leaves out what isn't given.
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
     /// The extension can do anything on the machine. The card says so, and Install asks
     /// before it proceeds.
     #[serde(default)]
@@ -1162,6 +1184,10 @@ pub struct CatalogEntry {
     /// The internet hosts it connects to; empty when it stays on the local network.
     #[serde(default)]
     pub network: Vec<String>,
+    /// What Update would install, for a package that has an official extension's id without
+    /// being it.
+    #[serde(default)]
+    pub replacement: Option<Replacement>,
     pub installed: bool,
     /// `installing`, `updating` or `uninstalling` while the server is doing that, whoever asked:
     /// another tab, this page before a reload, or Irori's own update entity.
@@ -1472,6 +1498,8 @@ pub async fn import_history(
     read(response).await
 }
 
+/// Hands an extension a secret it asked for. Irori writes it to `secrets.toml`, restarts the
+/// extension with it, and never sends it back.
 pub async fn give_secret(
     extension: &ExtensionId,
     path: &[String],
