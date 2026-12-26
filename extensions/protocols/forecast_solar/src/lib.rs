@@ -206,7 +206,7 @@ impl Saved {
                 let doubled = (AFTER_FAILURE << self.failures.min(8)).min(LONGEST);
                 let wait = match trouble {
                     // The same question would get the same answer.
-                    Trouble::Refused(_) => LONGEST,
+                    Trouble::Refused(_) | Trouble::NoData => LONGEST,
                     Trouble::Busy(until) => {
                         let asked = until.map_or(EVERY, |until| until - now);
                         asked.clamp(60, LONGEST).max(doubled)
