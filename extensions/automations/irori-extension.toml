@@ -2,12 +2,15 @@
 id = "automations"
 name = "Automations"
 version = "0.14.1"
-irori = ">=1.9.0"
+irori = ">=1.10.0"
 # 1.9.0 passes its questions on to the Home Assistant extension (`ask_extension`), and its page
 # can ask the shell to add devices (`add_devices`); an older core doesn't know the message and would
 # drop this extension's link at it. 1.5.0 has people with rooms (`users = true` below, `get_reach`, who is asking). 1.4.0 has the
 # `update` kind, and entity format 17 with it.
 description = "Build automations as flows on a canvas, follow their runs, and see why a flow did not run."
+author = "Irori contributors"
+license = "Apache-2.0"
+source = "https://github.com/irori-org/irori_os"
 icon = "icon.svg"
 # Format 31 adds a list's items and a calendar's next event; the engine reads a calendar's `event`,
 # `start`, `end`, `location`, `next_event` and `next_start` as fields. Format 30 adds what an

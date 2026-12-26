@@ -15,8 +15,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use irori_types::{ExtensionId, Name, Version};
+use irori_types::{ExtensionId, LicenseExpression, Name, SourceUrl, Version};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 const CATALOG: &str = include_str!("../../../extensions/official.toml");
 
@@ -77,13 +78,47 @@ pub struct Download {
 
 #[derive(Debug, Deserialize)]
 struct CatalogFile {
+    #[serde(flatten)]
+    origin: Origin,
     extension: Vec<Official>,
+}
+
+/// Who wrote an extension, under what licence, and where its source is: what its author says
+/// about it, not checked (`docs/specs/extensions.md` §5). `None` is shown as "not given".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<irori_types::Author>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<LicenseExpression>,
+    /// `repository` in the catalog file, where `source` is an extension's folder in this repo.
+    #[serde(default, alias = "repository", skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceUrl>,
+}
+
+impl From<&irori_types::ExtensionInfo> for Origin {
+    fn from(info: &irori_types::ExtensionInfo) -> Self {
+        Self {
+            author: info.author.clone(),
+            license: info.license.clone(),
+            source: info.source.clone(),
+        }
+    }
+}
+
+fn catalog_file() -> CatalogFile {
+    toml::from_str(CATALOG).expect("extensions/official.toml is valid")
+}
+
+/// What every official extension says about itself. Kept in step with the manifests by
+/// `the_catalog_has_the_origin_each_manifest_declares`.
+pub fn official_origin() -> Origin {
+    catalog_file().origin
 }
 
 /// Every official extension, in catalog order.
 pub fn official() -> Vec<Official> {
-    let file: CatalogFile = toml::from_str(CATALOG).expect("extensions/official.toml is valid");
-    file.extension
+    catalog_file().extension
 }
 
 pub fn official_by_id(id: &ExtensionId) -> Option<Official> {
@@ -167,9 +202,27 @@ pub fn is_official_install(packages: &Path, id: &ExtensionId) -> bool {
 
 /// The version in the manifest of the package installed as `id` under `packages`.
 pub fn installed_version(packages: &Path, id: &str) -> Option<Version> {
-    let text = fs::read_to_string(packages.join(id).join("irori-extension.toml")).ok()?;
-    let manifest = irori_protocol::parse_manifest(&text).ok()?;
+    let manifest = read_manifest(&packages.join(id)).ok()?;
     Some(manifest.extension.version)
+}
+
+/// The manifest of the package installed as `id`, or why it can't be read, when that package isn't
+/// the catalog's: it was installed by its address, whatever it calls itself, or by an Irori from
+/// before 1.5.0, which didn't mark the official ones. `None` for the catalog's own, and for an
+/// extension with no package.
+pub fn unofficial_manifest(
+    packages: &Path,
+    id: &ExtensionId,
+) -> Option<Result<irori_types::ExtensionManifest, String>> {
+    let dir = packages.join(id.as_str());
+    (dir.is_dir() && !is_official_install(packages, id)).then(|| read_manifest(&dir))
+}
+
+/// The manifest of the package in `dir`.
+pub fn read_manifest(dir: &Path) -> Result<irori_types::ExtensionManifest, String> {
+    let path = dir.join("irori-extension.toml");
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    irori_protocol::parse_manifest(&text)
 }
 
 /// Install an official extension into `dest` (`packages_dir/<id>`), and mark it the catalog's.
@@ -287,14 +340,18 @@ fn command_runs(cmd: &str) -> bool {
 /// The archive comes from an untrusted source, so tar is used only to read: every member name
 /// is checked to stay inside `dest`, and each regular file's bytes are written by us, so a
 /// `..` member or a symlink inside the archive can never land outside `dest`.
-pub fn install_url(url: &str, dest: &Path) -> Result<(), String> {
+///
+/// Answers with the archive's SHA-256, in hex: how an install can tell that what it fetched is
+/// the package a person was shown.
+pub fn install_url(url: &str, dest: &Path) -> Result<String, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("only http:// and https:// URLs are allowed".into());
     }
     let archive = download(url, dest)?;
+    let digest = sha256(&archive).map_err(|e| format!("could not read the download: {e}"))?;
     install_archive(&archive, dest)?;
     let _ = fs::remove_file(&archive);
-    Ok(())
+    Ok(digest)
 }
 
 /// Install a package the index lists, once it matches the checksum the index gives for it.
@@ -302,14 +359,13 @@ pub fn install_url(url: &str, dest: &Path) -> Result<(), String> {
 fn install_release(base: &str, release: &Download, dest: &Path) -> Result<(), String> {
     let url = format!("{base}/{}/{}", release.tag, release.file);
     let archive = download(&url, dest).map_err(|why| format!("could not download {url}: {why}"))?;
-    let bytes = fs::read(&archive).map_err(|e| e.to_string())?;
-    if crate::self_update::sha256(&bytes) != release.sha256 {
+    let digest = sha256(&archive).map_err(|e| format!("could not read the download: {e}"))?;
+    if digest != release.sha256 {
         let _ = fs::remove_file(&archive);
         return Err(format!(
             "the download from {url} does not match its published checksum"
         ));
     }
-    drop(bytes);
     install_archive(&archive, dest)?;
     let _ = fs::remove_file(&archive);
     Ok(())
@@ -343,6 +399,29 @@ fn download(url: &str, dest: &Path) -> Result<PathBuf, String> {
     Ok(archive)
 }
 
+fn sha256(path: &Path) -> std::io::Result<String> {
+    use std::fmt::Write as _;
+    use std::io::Read as _;
+
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        }))
+}
+
 /// Reads every member of `archive` and writes each regular file under `dest`, refusing names
 /// that could escape it and link members, which `tar -x` would leave lying in wait. A written
 /// file keeps the mode the archive records for its member, so a `bin/<name>` entry comes out
@@ -357,7 +436,7 @@ fn install_archive(archive: &Path, dest: &Path) -> Result<(), String> {
             continue;
         }
         // Only an official install says a package is the catalog's; an archive can't.
-        if normalized == OFFICIAL_MARK {
+        if normalized.eq_ignore_ascii_case(OFFICIAL_MARK) {
             continue;
         }
         if name.ends_with('/') {
@@ -374,6 +453,11 @@ fn install_archive(archive: &Path, dest: &Path) -> Result<(), String> {
             fs::set_permissions(&out, PermissionsExt::from_mode(*mode))
                 .map_err(|e| e.to_string())?;
         }
+    }
+    // A Mac's file system takes other spellings for the same name, more than upper case (`ﬃ` is
+    // `ffi`). It is asked, rather than every one of them listed here.
+    if fs::symlink_metadata(dest.join(OFFICIAL_MARK)).is_ok() {
+        return Err(format!("the package has a file named `{OFFICIAL_MARK}`"));
     }
     Ok(())
 }
@@ -549,7 +633,7 @@ fn page_dir(source: &Path) -> Result<Option<irori_types::PackagePath>, String> {
 /// out.
 fn download_github(item: &Official, dest: &Path, hint: &str) -> Result<(), String> {
     let url = release_asset_url_for(item);
-    install_url(&url, dest).map_err(|e| {
+    install_url(&url, dest).map(|_| ()).map_err(|e| {
         format!(
             "could not download {url}: {e}. {hint}; \
              a Pi image should ship packages under /usr/share/irori/extensions."
@@ -729,6 +813,20 @@ pub(crate) mod tests {
                 .map(ToString::to_string)
                 .collect();
             assert_eq!(item.network, network, "{}'s internet hosts", item.id);
+        }
+    }
+
+    /// The page shows the catalog's words for an extension that isn't installed, and a package
+    /// carries its own: they are the same three.
+    #[test]
+    fn the_catalog_has_the_origin_each_manifest_declares() {
+        let origin = official_origin();
+        assert!(
+            origin.author.is_some() && origin.license.is_some() && origin.source.is_some(),
+            "{origin:?}"
+        );
+        for (item, manifest) in manifests() {
+            assert_eq!(Origin::from(&manifest.extension), origin, "{}", item.id);
         }
     }
 
@@ -1197,6 +1295,27 @@ pub(crate) mod tests {
             "an archive cannot say it"
         );
         assert!(!is_official_install(packages.path(), &automations));
+
+        // Nor in another spelling, which on a Mac is the same file.
+        for (name, unpacks) in [
+            (".IRORI-Official", true),
+            (".irori-o\u{fb03}cial", !cfg!(target_os = "macos")),
+        ] {
+            let tree = tempfile::tempdir().expect("temp dir");
+            std::fs::write(tree.path().join(name), "automations").expect("write");
+            std::fs::write(tree.path().join("irori-extension.toml"), "x").expect("write");
+            let archive = tarball(tree.path(), "respelled.tar.gz");
+            let dest = tempfile::tempdir().expect("temp dir");
+            let unpacked = install_archive(&archive, dest.path());
+            // A case-sensitive volume on a Mac unpacks both, as Linux does.
+            assert!(
+                unpacked.is_err() || !dest.path().join(OFFICIAL_MARK).exists(),
+                "{name}"
+            );
+            if unpacks {
+                unpacked.expect("unpacks");
+            }
+        }
 
         // An official install does.
         std::fs::write(dest.join(OFFICIAL_MARK), "automations").expect("write");
