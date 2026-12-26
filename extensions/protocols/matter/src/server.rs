@@ -329,7 +329,15 @@ mod tests {
         let port = listener.local_addr().expect("bound").port();
         assert!(port_in_use(port).await);
         drop(listener);
-        assert!(!port_in_use(port).await);
+        // Not always free at once: a child process that another test is starting holds a copy of
+        // the socket until it runs its own program.
+        for _ in 0..50 {
+            if !port_in_use(port).await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("port {port} is still in use");
     }
 
     #[tokio::test]

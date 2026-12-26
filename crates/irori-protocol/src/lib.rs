@@ -25,6 +25,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 pub use irori_types as types;
 
 // Extensions and engines are processes, which a page in a browser has none of.
+pub mod bluetooth;
 #[cfg(not(target_family = "wasm"))]
 pub mod engine;
 pub mod history;

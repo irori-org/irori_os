@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="EcoFlow">
+  <!-- Drawn for Irori: a power station with a handle and a bolt. Not EcoFlow's logo. -->
+  <path fill="#1B1F27" d="M7 3h10a2 2 0 0 1 2 2v2h.5A2.5 2.5 0 0 1 22 9.5v9a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 18.5v-9A2.5 2.5 0 0 1 4.5 7H5V5a2 2 0 0 1 2-2Zm0 2v2h10V5Z"/>
+  <path fill="#3DDC97" d="M13 8.8 8.4 14.4a.5.5 0 0 0 .4.8h2.5l-.8 3.6 4.9-5.5a.5.5 0 0 0-.4-.8h-2.6Z"/>
+</svg>

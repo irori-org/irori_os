@@ -1,0 +1,41 @@
+[package]
+name = "irori-protocol-ecoflow"
+description = "EcoFlow River 3 power stations, over Bluetooth."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+irori-types.workspace = true
+irori-protocol.workspace = true
+
+# The login of the River 3: a key exchange on secp160r1, then AES-128-CBC. All already in the tree.
+aes = "0.8.4"
+md-5 = "0.10.6"
+num-bigint = "0.4.8"
+getrandom.workspace = true
+btleplug.workspace = true
+futures-util.workspace = true
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[[bin]]
+name = "irori-ext-ecoflow"
+path = "src/main.rs"
+
+[lints]
+workspace = true
