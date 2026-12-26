@@ -314,7 +314,9 @@ on one device in the last day, newest first, at most 200 changes, for the device
 card. Each change is `{ "what", "state", "by"? }`.
 
 - `what` is `changed`, `pressed` (a button or a scene, which has no value), `offline` or `online`
-  (it can be reached again, with the value it had). `state` is the entity's state then.
+  (it can be reached again, with the value it had). `state` is the entity's state then. A restart
+  of Irori or of an extension is neither: an entity that is back within ten minutes of it was not
+  offline. One that takes longer was.
 - `by` is `{ "kind", "name"? }`, who or what caused it: a `person`, a `program` with an access
   token, a `flow`, or an `extension` whose command names no flow. A command passed on by a helper
   (a group, a switch shown as a light) is the person's or the flow's that sent it. Absent when Irori

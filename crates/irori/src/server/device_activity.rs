@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use irori_core::Reach;
 use irori_types::{
     AuditActor, Availability, Capabilities, ContextId, DeviceId, Entity, EntityCategory, EntityId,
-    EntityKind, EntityState, SensorValueType,
+    EntityKind, EntityState, Origin, SensorValueType,
 };
 use serde::Serialize;
 
@@ -31,6 +31,10 @@ const MOST_OF_ONE: usize = 400;
 /// How far a call is followed back to what started it: a person's command to a group, whose
 /// member is a group.
 const HOPS: usize = 4;
+
+/// An entity Irori itself marked out of reach, by stopping or by starting its extension again,
+/// and that is back this soon was never away: that is no line. One that takes longer is.
+const RESTART: jiff::SignedDuration = jiff::SignedDuration::from_mins(10);
 
 #[derive(Debug, Serialize)]
 struct ActivityView {
@@ -259,20 +263,44 @@ fn worth_a_line(
     // What it last said, and whether it could be reached.
     let mut said = before.and_then(|state| gist(kind, state));
     let mut reachable = before.is_none_or(|state| state.availability != Availability::Unavailable);
+    // While it is out of reach by Irori's own doing: since when, and the line that says so.
+    let mut restarting = before
+        .filter(|state| !reachable && by_irori(state))
+        .map(|state| (state.last_updated, None));
     for state in states {
         if is_press(&state) {
             kept.push((What::Pressed, state));
             continue;
         }
         if state.availability == Availability::Unavailable {
+            // It keeps the last value it had, which is what a new one is told from.
+            said = said.or_else(|| gist(kind, &state));
             if reachable {
+                restarting = by_irori(&state).then_some((state.last_updated, Some(kept.len())));
                 kept.push((What::Offline, state));
+            } else if let Some((since, _)) = &mut restarting {
+                // Said again when Irori starts after a stop. The time it was off isn't the
+                // device's, however long.
+                *since = state.last_updated;
             }
             reachable = false;
             continue;
         }
-        // Reachable without a value yet: it is back once it says something.
+        if let Some((since, line)) = restarting.take()
+            && state.last_updated.as_jiff().duration_since(since.as_jiff()) <= RESTART
+        {
+            if let Some(line) = line {
+                kept.remove(line);
+            }
+            reachable = true;
+        }
         let Some(now) = gist(kind, &state) else {
+            // Reachable without a value yet: it is back once it says something, unless it is of
+            // a kind that may have nothing to say.
+            if !reachable && may_stay_silent(kind) {
+                reachable = true;
+                kept.push((What::Online, state));
+            }
             continue;
         };
         let was_reachable = std::mem::replace(&mut reachable, true);
@@ -304,6 +332,25 @@ fn worth_a_line(
         }
     }
     kept
+}
+
+/// Whether Irori wrote this state by itself, and not from what a device or its extension said:
+/// everything an extension has is out of reach when it stops, and when Irori starts.
+fn by_irori(state: &EntityState) -> bool {
+    state.context.origin == Origin::System
+}
+
+/// Whether an entity of this kind can be in reach and have no value for good: a button never has
+/// one, and an event has none until it happens.
+fn may_stay_silent(kind: EntityKind) -> bool {
+    matches!(
+        kind,
+        EntityKind::Button
+            | EntityKind::Scene
+            | EntityKind::Notify
+            | EntityKind::Image
+            | EntityKind::Event
+    )
 }
 
 /// A state without the parts that move by themselves, to tell a change from a drift: the room's
@@ -414,7 +461,7 @@ async fn causes<'a>(
 #[cfg(test)]
 mod tests {
     use irori_types::{
-        BinarySensorState, ClimateState, Context, HvacMode, Origin, State, SwitchState, Timestamp,
+        BinarySensorState, ClimateState, Context, HvacMode, State, SwitchState, Timestamp,
     };
 
     use super::*;
@@ -437,7 +484,9 @@ mod tests {
             context: Context {
                 id: "01K5B2Q9A1B2C3D4E5F6G7H8J9".parse().expect("id"),
                 parent_id: None,
-                origin: Origin::System,
+                origin: Origin::Device {
+                    protocol: "demo".parse().expect("protocol"),
+                },
             },
         }
     }
@@ -657,6 +706,124 @@ mod tests {
                 vec![clock(1, "11:52:00"), clock(2, "11:53:00"), set],
             ),
             [line(What::Changed, "03")]
+        );
+    }
+
+    /// A button never has a value, so being in reach is all there is to say it is back.
+    #[test]
+    fn a_button_comes_back_without_a_value() {
+        let button = |second| row("button.test", second, None);
+        let away = |second| EntityState {
+            availability: Availability::Unavailable,
+            ..button(second)
+        };
+        assert_eq!(
+            lines(
+                "button.test",
+                vec![button(1), away(2), button(3), away(4), button(5)],
+            ),
+            [
+                line(What::Offline, "02"),
+                line(What::Online, "03"),
+                line(What::Offline, "04"),
+                line(What::Online, "05"),
+            ]
+        );
+    }
+
+    fn plug_at(when: &str, on: bool) -> EntityState {
+        let when: Timestamp = format!("2026-12-26T{when}Z").parse().expect("a timestamp");
+        EntityState {
+            last_changed: when,
+            last_updated: when,
+            ..row("switch.plug", 0, Some(State::Switch(SwitchState { on })))
+        }
+    }
+
+    /// As Irori marks it when an extension stops, and again when Irori starts.
+    fn marked_away(state: EntityState) -> EntityState {
+        let mut state = state;
+        state.availability = Availability::Unavailable;
+        state.context.origin = Origin::System;
+        state
+    }
+
+    fn what(before: Option<&EntityState>, states: Vec<EntityState>) -> Vec<(What, String)> {
+        worth_a_line(states[0].entity_id.kind(), before, states, false)
+            .into_iter()
+            .map(|(what, state)| (what, state.last_updated.to_string()[11..19].to_owned()))
+            .collect()
+    }
+
+    /// Irori stopping and starting is not the device going away, however long Irori was off; a
+    /// value that is new since is still a change.
+    #[test]
+    fn a_restart_of_irori_is_not_activity() {
+        let on = plug_at("08:00:00", true);
+        let restart = |last| {
+            vec![
+                marked_away(plug_at("09:00:00", true)),
+                marked_away(plug_at("11:00:00", true)),
+                last,
+            ]
+        };
+        assert_eq!(what(Some(&on), restart(plug_at("11:00:05", true))), []);
+        assert_eq!(
+            what(Some(&on), restart(plug_at("11:00:05", false))),
+            [(What::Changed, "11:00:05".to_owned())]
+        );
+        // Nothing older is kept: the value it had is in the mark itself.
+        assert_eq!(what(None, restart(plug_at("11:00:05", true))), []);
+        // The day began while Irori was off.
+        let off = marked_away(plug_at("07:00:00", true));
+        assert_eq!(what(Some(&off), restart(plug_at("11:00:05", true))), []);
+        // Back without a value first, as an extension that describes before it reads.
+        let mut empty = plug_at("11:00:05", true);
+        empty.state = None;
+        let mut states = restart(empty);
+        states.push(plug_at("11:30:00", true));
+        assert_eq!(what(Some(&on), states), []);
+    }
+
+    /// A button and a doorbell have no value after a restart, and were not away either.
+    #[test]
+    fn a_restart_is_not_activity_of_what_has_no_value() {
+        for name in ["button.test", "event.doorbell"] {
+            let states = vec![marked_away(row(name, 1, None)), row(name, 2, None)];
+            assert_eq!(what(None, states), [], "{name}");
+        }
+    }
+
+    /// An extension that stays stopped does leave its devices out of reach, and so does a device
+    /// that doesn't return after a restart, or that was away before it.
+    #[test]
+    fn being_away_for_long_is_said_whoever_marked_it() {
+        let on = plug_at("08:00:00", true);
+        let marked = marked_away(plug_at("09:00:00", true));
+        assert_eq!(
+            what(Some(&on), vec![marked.clone(), plug_at("09:30:00", true)]),
+            [
+                (What::Offline, "09:00:00".to_owned()),
+                (What::Online, "09:30:00".to_owned()),
+            ]
+        );
+        assert_eq!(
+            what(Some(&on), vec![marked.clone()]),
+            [(What::Offline, "09:00:00".to_owned())]
+        );
+        let unplugged = EntityState {
+            availability: Availability::Unavailable,
+            ..plug_at("08:30:00", true)
+        };
+        assert_eq!(
+            what(
+                Some(&on),
+                vec![unplugged, marked, plug_at("09:00:05", true)]
+            ),
+            [
+                (What::Offline, "08:30:00".to_owned()),
+                (What::Online, "09:00:05".to_owned()),
+            ]
         );
     }
 }
