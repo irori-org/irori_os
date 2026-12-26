@@ -187,6 +187,11 @@ fn cookie_needs(method: &Method, path: &str) -> Needs {
     let Some(rest) = path.strip_prefix("/api/") else {
         return Needs::Run;
     };
+    // A vendor's cloud, which can't sign in: the secret in the address is checked by the
+    // extension it's for (`server/webhooks.rs`).
+    if method == Method::POST && rest.starts_with("webhooks/") {
+        return Needs::Nothing;
+    }
     // Tokens, and the socket an extension dials in on, are how the home is set up. A person
     // who isn't an owner doesn't create either. The guard still refuses a token that tries
     // to call them: a token is not an owner.

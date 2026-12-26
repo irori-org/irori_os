@@ -330,6 +330,12 @@ pub fn Extensions() -> impl IntoView {
                         {entry.expose.then(|| view! {
                             <p class="ext-access">"Makes Irori reachable from the internet."</p>
                         })}
+                        {entry.webhook.then(|| view! {
+                            <p class="muted small">
+                                "Can receive messages at a secret web address, without a sign-in. "
+                                "If Irori can be reached from the internet, so can this address."
+                            </p>
+                        })}
                         {entry.reason.clone().map(|why| view! {
                             <p class="why">{why}</p>
                             {entry.installed.then(|| view! {

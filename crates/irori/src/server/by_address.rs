@@ -57,6 +57,8 @@ struct Inspected {
     full_access: bool,
     /// Everything it asks for, as in its manifest.
     permissions: Permissions,
+    /// It takes messages from outside with nobody signed in (`/api/webhooks/<id>/…`).
+    webhook: bool,
     sha256: String,
 }
 
@@ -72,6 +74,11 @@ impl Inspected {
             origin: info.into(),
             full_access: manifest.permissions.full_access(),
             permissions: manifest.permissions.clone(),
+            webhook: manifest
+                .contributes
+                .protocol
+                .iter()
+                .any(|protocol| protocol.webhook),
             sha256,
         }
     }
@@ -280,4 +287,34 @@ pub(super) async fn install(State(state): State<AppState>, Json(body): Json<Inst
         }
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_package_that_takes_webhooks_is_shown_as_one() -> anyhow::Result<()> {
+        let shown = |webhook: bool| {
+            let manifest: ExtensionManifest = toml::from_str(&format!(
+                r#"
+                    [extension]
+                    id = "lamp"
+                    name = "Lamp"
+                    version = "0.2.0"
+                    irori = ">=1.10.0"
+
+                    [[contributes.protocol]]
+                    iot_class = "cloud_push"
+                    entity_kinds = ["switch"]
+                    run = {{ command = "bin/lamp" }}
+                    webhook = {webhook}
+                "#
+            ))?;
+            anyhow::Ok(Inspected::new(&manifest, String::new()).webhook)
+        };
+        assert!(shown(true)?);
+        assert!(!shown(false)?);
+        Ok(())
+    }
 }

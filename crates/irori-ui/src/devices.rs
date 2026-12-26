@@ -1716,6 +1716,10 @@ struct FormState {
     trouble: RwSignal<Option<String>>,
     /// How it went, once it's done.
     done: RwSignal<Option<String>>,
+    /// The code to scan, and what to do with it, while the action waits for that.
+    scan: RwSignal<Option<crate::api::ActionAnswer>>,
+    /// Counts the presses and the cancels, so an answer to one that was cancelled is left out.
+    round: RwSignal<u32>,
     /// The settings its ways change, once read from the catalog.
     rows: RwSignal<Option<crate::settings_form::SettingRows>>,
 }
@@ -1733,6 +1737,8 @@ impl FormState {
             sending: RwSignal::new(false),
             trouble: RwSignal::new(None),
             done: RwSignal::new(None),
+            scan: RwSignal::new(None),
+            round: RwSignal::new(0),
             rows: RwSignal::new(None),
         };
         // The settings a way changes come from the catalog, which has the schema and what's
@@ -1845,6 +1851,8 @@ fn ActionForm(
         sending,
         trouble,
         done,
+        scan,
+        round,
         rows,
     } = state;
     if !offered && done.with_untracked(Option::is_some) {
@@ -1906,13 +1914,31 @@ fn ActionForm(
             let id = id.clone();
             let action_id = action_id.clone();
             let typed = typed.clone();
-            let signs_in = action.place == irori_types::ActionPlace::Account;
             sending.set(true);
+            round.update(|round| *round += 1);
+            let mine = round.get_untracked();
+            // Neither cancelled nor gone with the screen.
+            let current = move || round.try_get_untracked() == Some(mine);
             done.set(None);
             trouble.set(None);
             spawn_local(async move {
-                match crate::api::trigger_action_with(&id, &action_id, &request).await {
-                    Ok(()) => {
+                let mut answered = crate::api::trigger_action_with(&id, &action_id, &request).await;
+                // A code to scan is shown and asked about until it's answered without one.
+                while let Ok(answer) = &answered
+                    && answer.qr.is_some()
+                {
+                    if !current() {
+                        return;
+                    }
+                    scan.set(Some(answer.clone()));
+                    answered = crate::api::wait_for_action(&id, &action_id, &request.way).await;
+                }
+                if !current() {
+                    return;
+                }
+                scan.set(None);
+                match answered {
+                    Ok(answer) => {
                         for value in typed.values() {
                             value.set(String::new());
                         }
@@ -1921,12 +1947,9 @@ fn ActionForm(
                                 rows.saved();
                             }
                         });
-                        done.set(Some(if signs_in {
-                            "Signed in. Devices are listed under \"+ Add device\" as they are found."
-                                .to_owned()
-                        } else {
+                        done.set(Some(answer.text.unwrap_or_else(|| {
                             "Done. It is listed under the found devices.".to_owned()
-                        }));
+                        })));
                         crate::refresh(live);
                     }
                     Err(why) => trouble.set(Some(why)),
@@ -2035,9 +2058,27 @@ fn ActionForm(
             {way_hint}
             {way_settings}
             {way_fields}
+            {move || scan.get().map(|answer| view! {
+                <div class="action-scan">
+                    {answer.text.map(|text| view! { <p role="status">{text}</p> })}
+                    {answer.qr.map(|code| crate::qr::view(&code))}
+                    <button
+                        type="button"
+                        class="quiet-button"
+                        on:click=move |_| {
+                            round.update(|round| *round += 1);
+                            scan.set(None);
+                            sending.set(false);
+                        }
+                    >
+                        "Cancel"
+                    </button>
+                </div>
+            })}
             <button
                 type="submit"
                 class="add"
+                hidden=move || scan.with(Option::is_some)
                 class:join-waiting=move || sending.get()
                 aria-busy=move || sending.get().to_string()
                 disabled=move || sending.get()

@@ -35,8 +35,8 @@ use std::time::Duration;
 
 use irori_protocol::bluetooth::{Advert, Adverts, Proxy};
 use irori_protocol::{
-    Asker, AvailabilityTarget, Health, Incoming, IncomingAction, IncomingCall, Protocol,
-    ProtocolContext, ProtocolError, ServiceError,
+    ActionAnswer, Asker, AvailabilityTarget, Health, Incoming, IncomingAction, IncomingCall,
+    Protocol, ProtocolContext, ProtocolError, ServiceError,
 };
 use irori_types::{
     Availability, Capabilities, Connection, ConnectionKind, ContextId, DeviceDescription,
@@ -568,7 +568,9 @@ impl World {
         }
         tracing::info!("signed in to EcoFlow");
         self.change_account(Some(user)).await;
-        action.reply(Ok(()));
+        action.answer(Ok(ActionAnswer::said(
+            "Signed in. Power stations nearby are listed under \"+ Add device\".",
+        )));
     }
 
     async fn change_account(&mut self, user: Option<UserId>) {
