@@ -606,7 +606,8 @@
                 border-radius: .6rem; background: var(--card);
                 transition: border-color var(--dur-fast), translate var(--dur-base) var(--ease-out); }
     .ext-card:hover { border-color: var(--muted); translate: 0 -2px; }
-    .ext-standing { display: flex; align-items: center; gap: .5rem; min-height: 1.2rem; }
+    .ext-standing { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-height: 1.2rem; }
+    .ext-standing .chip { white-space: nowrap; }
     .ext-more-button { align-self: flex-start; }
     .ext-more { display: grid; gap: .7rem; }
     .ext-more p { margin: 0; }
@@ -623,6 +624,8 @@
                        -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
     .ext-more .ext-description { display: block; }
     .ext-access { margin: 0; color: var(--ember); font-size: .8rem; }
+    .ext-origin a { color: var(--ember); }
+    .modal .ext-origin + .ext-actions { margin-top: 1rem; }
     .ext-actions { display: flex; gap: .5rem; margin-top: auto; padding-top: .3rem; }
     .ext-actions .add, .ext-actions .danger { flex: 1 1 auto; width: auto; margin-left: 0; }
 
