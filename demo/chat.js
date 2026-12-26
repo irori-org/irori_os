@@ -76,12 +76,30 @@ const demoChat = (relay, send, irori) => {
       case "climate":
       case "water_heater": {
         const mode = value.hvac_mode ?? value.operation_mode;
-        return `${value.current_temperature} °C, set to ${value.target_temperature ?? "nothing"} °C, mode ${mode}`;
+        const target = value.target_temp_low == null
+          ? value.target_temperature ?? "nothing"
+          : `${value.target_temp_low} to ${value.target_temp_high}`;
+        return `${value.current_temperature} °C, set to ${target} °C, mode ${mode}`;
       }
       case "media_player":
         return value.title ? `${value.state}, ${value.title}` : value.state;
       case "vacuum":
         return value.activity;
+      case "weather":
+        return `${value.condition}, ${value.temperature} °C, humidity ${value.humidity} %, wind ${value.wind_speed} km/h`;
+      case "calendar": {
+        // Without a time it lasts all day.
+        const event = ({ summary, start, start_time, end_time }) =>
+          `${summary}, ${start}${start_time ? ` from ${start_time.slice(0, 5)} to ${end_time.slice(0, 5)}` : ", all day"}`;
+        if (!value.event) return "no events";
+        return value.on
+          ? `on now: ${event(value.event)}${value.next ? `; next: ${event(value.next)}` : ""}`
+          : `next event: ${event(value.event)}`;
+      }
+      case "todo": {
+        const which = (done) => value.items.filter((item) => item.done === done).map(({ text }) => text).join(", ") || "nothing";
+        return `to do: ${which(false)}; done: ${which(true)}`;
+      }
       case "lock":
       case "cover":
       case "camera":
@@ -210,7 +228,7 @@ Irori is free and open source, and keeps the home's data on the computer it runs
       instructions. */
   async function subject(snapshot, scope, plan) {
     const { home } = snapshot;
-    const now = `It is ${new Date().toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" })}.\n\n`;
+    const now = `It is ${new Date().toLocaleString("en-GB", { dateStyle: "full", timeStyle: "short" })}.\n\n`;
     const [kind, id] = scope.split(":");
     if (kind === "device") {
       const device = home.devices.find((one) => one.id === id);

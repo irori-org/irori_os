@@ -613,6 +613,11 @@ test("the whole home and every device fit in a question", async () => {
   assert.match(homes[3], /room_thermostats: [^]*sensor\.outside_temperature/);
   assert.match(homes[4], /Installed extensions, all running: Demo \d/);
   assert.ok(homes.some((home) => /last 24 hours: lowest/.test(home)));
+  // An event has its date, and the model has today's to compare it with.
+  assert.match(homes[0], /It is \w+[ ,]+\d+ \w+ \d{4}/);
+  assert.match(homes[0], /- Calendars Family: (next event|on now): [\w ]+, \d{4}-\d\d-\d\d from \d\d:\d\d to \d\d:\d\d/);
+  assert.match(homes[0], /to do: Milk, Dishwasher tablets, Cat food; done: Coffee/);
+  assert.match(homes[0], /- Weather forecast Weather: [\w-]+, -?[\d.]+ °C/);
   const lock = homes.find((home) => home.includes("Foyer door lock, in Foyer:"));
   assert.match(lock, /\* at \d\d:\d\d it became locked, for \d+ min until now\n {2}\* at \d\d:\d\d it became unlocked, for \d+ min\n/);
   assert.ok(homes.filter((_, at) => at !== 2 && at !== 3).every((home) => !/undefined|null|NaN|\[object/.test(home)));

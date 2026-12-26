@@ -102,6 +102,10 @@ DEMO_ASSISTANT_URL=/demo/ask cargo xtask demo
 cd demo/assistant && npx wrangler deploy
 ```
 
+`cf` can publish it too. It needs its own settings files, so do it from a copy of `demo/` outside the
+checkout: in the copy's `assistant/`, `npm init -y`, `npm i -D cf wrangler` and `cf migrate`, then
+`cf deploy --dry-run` to see that the settings are the same, and `cf deploy`.
+
 Without the first line, the compiled files have the paths of the folders they were built in, and so
 the name of whoever built them. For the first minute at a new address, some requests get an error.
 
