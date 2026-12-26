@@ -154,10 +154,12 @@ pub fn ActivityCard(
         .map(|entity| (entity.id.clone(), entity))
         .collect();
     let has_readings = entities.values().any(is_reading);
+    // A device that only measures would otherwise say that nothing happened while it works.
+    let only_readings = has_readings && entities.values().all(is_reading);
     let entities = StoredValue::new(entities);
     let opens = StoredValue::new(opens);
 
-    let readings = RwSignal::new(false);
+    let readings = RwSignal::new(only_readings);
     let answer = RwSignal::new(None::<Result<api::DeviceActivity, String>>);
     let shown = RwSignal::new(AT_FIRST);
     // Which question is the latest: an answer to an earlier one is dropped when it lands.
@@ -302,11 +304,16 @@ pub fn ActivityCard(
                     <div class="choices">
                         <button
                             type="button"
-                            aria-pressed=move || readings.get().to_string()
-                            title="Include sensor measurements and diagnostic entities"
+                            title="Measurements are values that change often, such as temperature, \
+                                   humidity, power and battery level. Diagnostic entities are \
+                                   shown and hidden with them."
                             on:click=move |_| readings.update(|readings| *readings = !*readings)
                         >
-                            "Show readings"
+                            {move || if readings.get() {
+                                "Hide measurements"
+                            } else {
+                                "Show measurements"
+                            }}
                         </button>
                     </div>
                 })}
