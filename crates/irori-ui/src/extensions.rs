@@ -171,7 +171,7 @@ pub fn Extensions() -> impl IntoView {
         <p class="lede">
             "Device support and automations are provided by extensions. Official extensions are "
             "in this repository and are not compiled into the core. Install downloads a package, "
-            "or builds it in a checkout. Uninstall deletes the package and everything it added. "
+            "or builds it in a checkout. Uninstall deletes the package, everything it added and the passwords you gave it. "
             "A build takes a few minutes and continues if you leave this page."
         </p>
         {move || trouble.get().map(|why| {
