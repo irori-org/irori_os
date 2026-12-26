@@ -7232,32 +7232,20 @@ mod tests {
             mut ctx: irori_protocol::ProtocolContext,
         ) -> Result<(), irori_protocol::ProtocolError> {
             for device in ["bulb", "sleepy", "stuck", "hub"] {
-                ctx.describe_device(irori_types::DeviceDescription {
-                    unique_id: device.parse()?,
-                    name: device.parse()?,
-                    manufacturer: None,
-                    model: None,
-                    sw_version: None,
-                    hw_version: None,
-                    serial_number: None,
-                    suggested_area: None,
-                    via_device_unique_id: None,
-                    connections: Vec::new(),
-                })
+                ctx.describe_device(irori_types::DeviceDescription::new(
+                    device.parse()?,
+                    device.parse()?,
+                ))
                 .await?;
-                ctx.describe_entity(irori_types::EntityDescription {
-                    room_of: None,
-                    table: None,
-                    description: None,
-                    unique_id: format!("{device}_switch").parse()?,
-                    name: None,
-                    device_unique_id: Some(device.parse()?),
-                    suggested_object_id: None,
-                    capabilities: irori_types::Capabilities::Switch(
-                        irori_types::SwitchCapabilities { device_class: None },
-                    ),
-                    entity_category: None,
-                })
+                ctx.describe_entity(
+                    irori_types::EntityDescription::new(
+                        format!("{device}_switch").parse()?,
+                        irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
+                            device_class: None,
+                        }),
+                    )
+                    .with_device_unique_id(Some(device.parse()?)),
+                )
                 .await?;
             }
             ctx.set_available_actions(vec!["join".to_owned()]).await;
@@ -7436,42 +7424,27 @@ mod tests {
             ctx: &irori_protocol::ProtocolContext,
             device: &str,
         ) -> Result<(), irori_protocol::ProtocolError> {
-            ctx.describe_device(irori_types::DeviceDescription {
-                unique_id: device.parse()?,
-                name: device.parse()?,
-                manufacturer: None,
-                model: None,
-                sw_version: None,
-                hw_version: None,
-                serial_number: None,
-                suggested_area: None,
-                via_device_unique_id: None,
-                connections: Vec::new(),
-            })
+            ctx.describe_device(irori_types::DeviceDescription::new(
+                device.parse()?,
+                device.parse()?,
+            ))
             .await?;
-            ctx.describe_entity(irori_types::EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: format!("{device}_switch").parse()?,
-                name: None,
-                device_unique_id: Some(device.parse()?),
-                suggested_object_id: None,
-                capabilities: irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
-                    device_class: None,
-                }),
-                entity_category: None,
-            })
+            ctx.describe_entity(
+                irori_types::EntityDescription::new(
+                    format!("{device}_switch").parse()?,
+                    irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
+                        device_class: None,
+                    }),
+                )
+                .with_device_unique_id(Some(device.parse()?)),
+            )
             .await?;
-            ctx.report_state(irori_types::StateReport {
-                unique_id: format!("{device}_switch").parse()?,
-                state: Some(irori_types::State::Switch(irori_types::SwitchState {
+            ctx.report_state(irori_types::StateReport::new(
+                format!("{device}_switch").parse()?,
+                Some(irori_types::State::Switch(irori_types::SwitchState {
                     on: true,
                 })),
-                attributes: Default::default(),
-                caused_by: None,
-                replayed: false,
-            });
+            ));
             Ok(())
         }
     }
@@ -8490,18 +8463,10 @@ mod tests {
     struct NoSettings {}
 
     fn plain(unique_id: &str, name: &str) -> anyhow::Result<irori_types::DeviceDescription> {
-        Ok(irori_types::DeviceDescription {
-            unique_id: unique_id.parse()?,
-            name: name.parse()?,
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        })
+        Ok(irori_types::DeviceDescription::new(
+            unique_id.parse()?,
+            name.parse()?,
+        ))
     }
 
     impl irori_protocol::Protocol for Native {
@@ -8661,15 +8626,9 @@ mod tests {
         device: &str,
         motion: Option<bool>,
     ) -> anyhow::Result<irori_types::EntityDescription> {
-        Ok(irori_types::EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: unique_id.parse()?,
-            name: Some(unique_id.rsplit('-').next().unwrap_or(unique_id).parse()?),
-            device_unique_id: Some(device.parse()?),
-            suggested_object_id: None,
-            capabilities: match motion {
+        Ok(irori_types::EntityDescription::new(
+            unique_id.parse()?,
+            match motion {
                 None => irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
                     device_class: None,
                 }),
@@ -8679,8 +8638,11 @@ mod tests {
                     })
                 }
             },
-            entity_category: None,
-        })
+        )
+        .with_name(Some(
+            unique_id.rsplit('-').next().unwrap_or(unique_id).parse()?,
+        ))
+        .with_device_unique_id(Some(device.parse()?)))
     }
 
     impl irori_protocol::Protocol for Here {
@@ -9124,41 +9086,28 @@ mod tests {
     static FLAKY: AtomicBool = AtomicBool::new(true);
 
     fn meter(id: &str, class: irori_types::StateClass) -> irori_types::EntityDescription {
-        irori_types::EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: id.parse().expect("an id"),
-            name: Some(id.parse().expect("a name")),
-            device_unique_id: Some("meter".parse().expect("an id")),
-            suggested_object_id: None,
-            capabilities: irori_types::Capabilities::Sensor(irori_types::SensorCapabilities {
+        irori_types::EntityDescription::new(
+            id.parse().expect("an id"),
+            irori_types::Capabilities::Sensor(irori_types::SensorCapabilities {
                 value_type: irori_types::SensorValueType::Number,
                 device_class: None,
                 unit: Some("kWh".into()),
                 state_class: Some(class),
                 options: Vec::new(),
             }),
-            entity_category: None,
-        }
+        )
+        .with_name(Some(id.parse().expect("a name")))
+        .with_device_unique_id(Some("meter".parse().expect("an id")))
     }
 
     async fn describe_meters(
         ctx: &irori_protocol::ProtocolContext,
         ids: &[(&str, irori_types::StateClass)],
     ) -> Result<(), irori_protocol::ProtocolError> {
-        ctx.describe_device(irori_types::DeviceDescription {
-            unique_id: "meter".parse()?,
-            name: "Meter".parse()?,
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        })
+        ctx.describe_device(irori_types::DeviceDescription::new(
+            "meter".parse()?,
+            "Meter".parse()?,
+        ))
         .await?;
         for (id, class) in ids {
             ctx.describe_entity(meter(id, *class)).await?;
@@ -9878,18 +9827,10 @@ mod tests {
                 ("lamp", "Kitchen"),
                 ("radio", "Bedroom"),
             ] {
-                ctx.describe_device(irori_types::DeviceDescription {
-                    unique_id: device.parse()?,
-                    name: device.parse()?,
-                    manufacturer: None,
-                    model: None,
-                    sw_version: None,
-                    hw_version: None,
-                    serial_number: None,
-                    suggested_area: Some(room.parse()?),
-                    via_device_unique_id: None,
-                    connections: Vec::new(),
-                })
+                ctx.describe_device(
+                    irori_types::DeviceDescription::new(device.parse()?, device.parse()?)
+                        .with_suggested_area(Some(room.parse()?)),
+                )
                 .await?;
             }
             while ctx.next().await.is_some() {}
@@ -10384,44 +10325,30 @@ mod tests {
         ) -> Result<(), irori_protocol::ProtocolError> {
             let (devices, entities) = CROWD;
             for device in 0..devices {
-                ctx.describe_device(irori_types::DeviceDescription {
-                    unique_id: format!("d{device}").parse()?,
-                    name: format!("Device {device}").parse()?,
-                    manufacturer: None,
-                    model: None,
-                    sw_version: None,
-                    hw_version: None,
-                    serial_number: None,
-                    suggested_area: None,
-                    via_device_unique_id: None,
-                    connections: Vec::new(),
-                })
+                ctx.describe_device(irori_types::DeviceDescription::new(
+                    format!("d{device}").parse()?,
+                    format!("Device {device}").parse()?,
+                ))
                 .await?;
                 for entity in 0..entities {
                     let unique_id = format!("d{device}_e{entity}");
-                    ctx.describe_entity(irori_types::EntityDescription {
-                        room_of: None,
-                        table: None,
-                        description: None,
-                        unique_id: unique_id.parse()?,
-                        name: Some(format!("Switch {entity}").parse()?),
-                        device_unique_id: Some(format!("d{device}").parse()?),
-                        suggested_object_id: None,
-                        capabilities: irori_types::Capabilities::Switch(
-                            irori_types::SwitchCapabilities { device_class: None },
-                        ),
-                        entity_category: None,
-                    })
+                    ctx.describe_entity(
+                        irori_types::EntityDescription::new(
+                            unique_id.parse()?,
+                            irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
+                                device_class: None,
+                            }),
+                        )
+                        .with_name(Some(format!("Switch {entity}").parse()?))
+                        .with_device_unique_id(Some(format!("d{device}").parse()?)),
+                    )
                     .await?;
-                    ctx.report_state(irori_types::StateReport {
-                        unique_id: unique_id.parse()?,
-                        state: Some(irori_types::State::Switch(irori_types::SwitchState {
+                    ctx.report_state(irori_types::StateReport::new(
+                        unique_id.parse()?,
+                        Some(irori_types::State::Switch(irori_types::SwitchState {
                             on: entity % 2 == 0,
                         })),
-                        attributes: Default::default(),
-                        caused_by: None,
-                        replayed: false,
-                    });
+                    ));
                 }
             }
             while ctx.next().await.is_some() {}
@@ -11534,46 +11461,29 @@ mod tests {
                 EntityDescription, LiveQuality, State, StateReport,
             };
             let uid = |id: &str| irori_types::UniqueId::try_from(id).expect("valid");
-            ctx.describe_device(DeviceDescription {
-                unique_id: uid("gate"),
-                name: Name::try_from("Gate")?,
-                manufacturer: None,
-                model: None,
-                sw_version: None,
-                hw_version: None,
-                serial_number: None,
-                suggested_area: None,
-                via_device_unique_id: None,
-                connections: Vec::new(),
-            })
+            ctx.describe_device(DeviceDescription::new(uid("gate"), Name::try_from("Gate")?))
+                .await?;
+            ctx.describe_entity(
+                EntityDescription::new(
+                    uid("gate-camera"),
+                    Capabilities::Camera(CameraCapabilities {
+                        live: true,
+                        qualities: vec![LiveQuality::Low],
+                        ..CameraCapabilities::default()
+                    }),
+                )
+                .with_device_unique_id(Some(uid("gate")))
+                .with_suggested_object_id(Some(irori_types::ObjectId::try_from("gate")?)),
+            )
             .await?;
-            ctx.describe_entity(EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: uid("gate-camera"),
-                name: None,
-                device_unique_id: Some(uid("gate")),
-                suggested_object_id: Some(irori_types::ObjectId::try_from("gate")?),
-                capabilities: Capabilities::Camera(CameraCapabilities {
-                    live: true,
-                    qualities: vec![LiveQuality::Low],
-                    ..CameraCapabilities::default()
-                }),
-                entity_category: None,
-            })
-            .await?;
-            ctx.report_state(StateReport {
-                unique_id: uid("gate-camera"),
-                state: Some(State::Camera(CameraState {
+            ctx.report_state(StateReport::new(
+                uid("gate-camera"),
+                Some(State::Camera(CameraState {
                     state: CameraStatus::Idle,
                     motion_detection: None,
                     presets: None,
                 })),
-                attributes: Default::default(),
-                caused_by: None,
-                replayed: false,
-            });
+            ));
             while let Some(incoming) = ctx.next().await {
                 if let irori_protocol::Incoming::Live(mut live) = incoming {
                     GATE_STARTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -11799,32 +11709,26 @@ mod tests {
                 State, StateReport,
             };
             let uid = |id: &str| irori_types::UniqueId::try_from(id).expect("valid");
-            ctx.describe_entity(EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: uid("porch-camera"),
-                name: Some(Name::try_from("Porch")?),
-                device_unique_id: None,
-                suggested_object_id: Some(irori_types::ObjectId::try_from("porch")?),
-                capabilities: Capabilities::Camera(CameraCapabilities {
-                    talk: true,
-                    ..CameraCapabilities::default()
-                }),
-                entity_category: None,
-            })
+            ctx.describe_entity(
+                EntityDescription::new(
+                    uid("porch-camera"),
+                    Capabilities::Camera(CameraCapabilities {
+                        talk: true,
+                        ..CameraCapabilities::default()
+                    }),
+                )
+                .with_name(Some(Name::try_from("Porch")?))
+                .with_suggested_object_id(Some(irori_types::ObjectId::try_from("porch")?)),
+            )
             .await?;
-            ctx.report_state(StateReport {
-                unique_id: uid("porch-camera"),
-                state: Some(State::Camera(CameraState {
+            ctx.report_state(StateReport::new(
+                uid("porch-camera"),
+                Some(State::Camera(CameraState {
                     state: CameraStatus::Idle,
                     motion_detection: None,
                     presets: None,
                 })),
-                attributes: Default::default(),
-                caused_by: None,
-                replayed: false,
-            });
+            ));
             while let Some(incoming) = ctx.next().await {
                 if let irori_protocol::Incoming::Talk(talk) = incoming {
                     let irori_protocol::IncomingTalk {

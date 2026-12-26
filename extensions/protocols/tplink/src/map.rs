@@ -146,58 +146,44 @@ fn readings(
 }
 
 fn sensor(device: &UniqueId, key: &str, kind: &SensorKind) -> Result<EntityDescription, String> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: id(format!("{key}-{}", kind.suffix))?,
-        name: Some(name(kind.name)?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Sensor(SensorCapabilities {
+    Ok(EntityDescription::new(
+        id(format!("{key}-{}", kind.suffix))?,
+        Capabilities::Sensor(SensorCapabilities {
             value_type: SensorValueType::Number,
             device_class: Some(kind.class),
             unit: Some(kind.unit.to_owned()),
             state_class: Some(kind.state_class),
             options: Vec::new(),
         }),
-        entity_category: kind.category,
-    })
+    )
+    .with_name(Some(name(kind.name)?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(kind.category))
 }
 
 fn relay(device: &UniqueId, key: &str) -> Result<EntityDescription, String> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: id(format!("{key}-switch"))?,
-        // The device's main feature: it takes the device's name.
-        name: None,
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Switch(SwitchCapabilities {
+    Ok(EntityDescription::new(
+        id(format!("{key}-switch"))?,
+        Capabilities::Switch(SwitchCapabilities {
             device_class: Some(SwitchClass::Outlet),
         }),
-        entity_category: None,
-    })
+    )
+    // The device's main feature: it takes the device's name.
+    .with_name(None)
+    .with_device_unique_id(Some(device.clone())))
 }
 
 pub fn describe(mac: &str, snapshot: &Snapshot) -> Result<Described, String> {
     let info = &snapshot.info;
     let parent = id(mac.to_owned())?;
     let parent_name = device_name(info, mac);
-    let mut devices = vec![DeviceDescription {
-        unique_id: parent.clone(),
-        name: name(&parent_name)?,
-        manufacturer: Some("TP-Link".to_owned()),
-        model: model(info),
-        sw_version: info.fw_ver.clone(),
-        hw_version: info.hw_ver.clone(),
-        serial_number: None,
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    }];
+    let mut devices = vec![
+        DeviceDescription::new(parent.clone(), name(&parent_name)?)
+            .with_manufacturer(Some("TP-Link".to_owned()))
+            .with_model(model(info))
+            .with_sw_version(info.fw_ver.clone())
+            .with_hw_version(info.hw_ver.clone()),
+    ];
     let mut entities = Vec::new();
     if info.on.is_some() {
         entities.push(relay(&parent, mac)?);
@@ -206,17 +192,15 @@ pub fn describe(mac: &str, snapshot: &Snapshot) -> Result<Described, String> {
         entities.push(sensor(&parent, mac, kind)?);
     }
     if snapshot.led.is_some() {
-        entities.push(EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: id(format!("{mac}-led"))?,
-            name: Some(name("LED")?),
-            device_unique_id: Some(parent.clone()),
-            suggested_object_id: None,
-            capabilities: Capabilities::Switch(SwitchCapabilities { device_class: None }),
-            entity_category: Some(EntityCategory::Config),
-        });
+        entities.push(
+            EntityDescription::new(
+                id(format!("{mac}-led"))?,
+                Capabilities::Switch(SwitchCapabilities { device_class: None }),
+            )
+            .with_name(Some(name("LED")?))
+            .with_device_unique_id(Some(parent.clone()))
+            .with_entity_category(Some(EntityCategory::Config)),
+        );
     }
     if info.rssi.is_some() {
         entities.push(sensor(&parent, mac, &SIGNAL)?);
@@ -229,18 +213,14 @@ pub fn describe(mac: &str, snapshot: &Snapshot) -> Result<Described, String> {
             let position = child.info.position.unwrap_or(index as u64 + 1);
             format!("{parent_name} outlet {position}")
         });
-        devices.push(DeviceDescription {
-            unique_id: device.clone(),
-            name: name(&outlet_name)?,
-            manufacturer: Some("TP-Link".to_owned()),
-            model: model(&child.info).or_else(|| model(info)),
-            sw_version: child.info.fw_ver.clone(),
-            hw_version: child.info.hw_ver.clone(),
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: Some(parent.clone()),
-            connections: Vec::new(),
-        });
+        devices.push(
+            DeviceDescription::new(device.clone(), name(&outlet_name)?)
+                .with_manufacturer(Some("TP-Link".to_owned()))
+                .with_model(model(&child.info).or_else(|| model(info)))
+                .with_sw_version(child.info.fw_ver.clone())
+                .with_hw_version(child.info.hw_ver.clone())
+                .with_via_device_unique_id(Some(parent.clone())),
+        );
         if child.info.on.is_some() {
             entities.push(relay(&device, &key)?);
         }

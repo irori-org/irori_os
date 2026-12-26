@@ -75,15 +75,9 @@ pub fn describe(
         }
         all
     };
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::Climate, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Climate(ClimateCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::Climate, entity.key)?,
+        Capabilities::Climate(ClimateCapabilities {
             // A climate entity with no modes listed can still be read; it's off as far as
             // anyone can tell.
             hvac_modes: if hvac_modes.is_empty() {
@@ -122,8 +116,10 @@ pub fn describe(
                 &entity.supported_custom_presets,
             ),
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// A climate entity's state, in °C, trimmed to what it said it can do. ESPHome sends every

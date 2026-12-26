@@ -28,7 +28,6 @@ mod gadgets;
 mod network;
 mod world;
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use irori_protocol::types::{ContextId, DeviceDescription, Name, State, StateReport, UniqueId};
@@ -216,18 +215,13 @@ fn device(
     model: &str,
     room: &str,
 ) -> Result<DeviceDescription, ProtocolError> {
-    Ok(DeviceDescription {
-        unique_id: id(unique_id)?,
-        name: Name::try_from(name)?,
-        manufacturer: Some("Irori".into()),
-        model: Some(model.into()),
-        sw_version: Some(env!("CARGO_PKG_VERSION").into()),
-        hw_version: None,
-        serial_number: None,
-        suggested_area: Some(Name::try_from(room)?),
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    })
+    Ok(
+        DeviceDescription::new(id(unique_id)?, Name::try_from(name)?)
+            .with_manufacturer(Some("Irori".into()))
+            .with_model(Some(model.into()))
+            .with_sw_version(Some(env!("CARGO_PKG_VERSION").into()))
+            .with_suggested_area(Some(Name::try_from(room)?)),
+    )
 }
 
 fn report(
@@ -235,13 +229,7 @@ fn report(
     state: Option<State>,
     caused_by: Option<ContextId>,
 ) -> Result<StateReport, ProtocolError> {
-    Ok(StateReport {
-        unique_id: id(unique_id)?,
-        state,
-        attributes: BTreeMap::new(),
-        caused_by,
-        replayed: false,
-    })
+    Ok(StateReport::new(id(unique_id)?, state).with_caused_by(caused_by))
 }
 
 #[cfg(test)]

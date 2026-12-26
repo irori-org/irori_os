@@ -763,18 +763,10 @@ impl World {
         let name = Name::try_from(known.listed.name.as_str())
             .or_else(|_| Name::try_from(model.as_str()))
             .map_err(drop)?;
-        let device = DeviceDescription {
-            unique_id: device_id.clone(),
-            name,
-            manufacturer: Some("PetKit".into()),
-            model: Some(model),
-            sw_version: known.reading.firmware.clone(),
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        };
+        let device = DeviceDescription::new(device_id.clone(), name)
+            .with_manufacturer(Some("PetKit".into()))
+            .with_model(Some(model))
+            .with_sw_version(known.reading.firmware.clone());
         if self.ctx.describe_device(device).await.is_err() {
             tracing::warn!("a PetKit device couldn't be added");
             return Err(());
@@ -782,17 +774,13 @@ impl World {
         known.firmware = known.reading.firmware.clone();
         if !known.described {
             for entity in map::entities(known.family) {
-                let description = EntityDescription {
-                    room_of: None,
-                    unique_id: entity_id(&known.listed.id, entity.key)?,
-                    name: Name::try_from(entity.name).ok(),
-                    device_unique_id: Some(device_id.clone()),
-                    suggested_object_id: None,
-                    capabilities: entity.capabilities,
-                    entity_category: entity.category,
-                    description: None,
-                    table: None,
-                };
+                let description = EntityDescription::new(
+                    entity_id(&known.listed.id, entity.key)?,
+                    entity.capabilities,
+                )
+                .with_name(Name::try_from(entity.name).ok())
+                .with_device_unique_id(Some(device_id.clone()))
+                .with_entity_category(entity.category);
                 if self.ctx.describe_entity(description).await.is_err() {
                     tracing::warn!("a PetKit entity couldn't be added");
                 }
@@ -810,13 +798,11 @@ impl World {
             let Ok(unique_id) = entity_id(&known.listed.id, entity.key) else {
                 continue;
             };
-            self.ctx.report_state(StateReport {
-                unique_id,
-                state: Some(state),
-                attributes: BTreeMap::new(),
-                caused_by: caused_by.clone(),
-                replayed,
-            });
+            self.ctx.report_state(
+                StateReport::new(unique_id, Some(state))
+                    .with_caused_by(caused_by.clone())
+                    .with_replayed(replayed),
+            );
         }
     }
 

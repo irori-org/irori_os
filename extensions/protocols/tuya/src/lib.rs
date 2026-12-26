@@ -595,13 +595,9 @@ async fn read(
         if caused_by.is_none() && device.states.get(&unique_id) == Some(&state) {
             continue;
         }
-        ctx.report_state(StateReport {
-            unique_id: unique_id.clone(),
-            state: state.clone(),
-            attributes: BTreeMap::new(),
-            caused_by,
-            replayed: false,
-        });
+        ctx.report_state(
+            StateReport::new(unique_id.clone(), state.clone()).with_caused_by(caused_by),
+        );
         device.states.insert(unique_id, state);
     }
 }

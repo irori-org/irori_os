@@ -174,13 +174,9 @@ async fn show(ctx: &ProtocolContext, serial: &str, printer: &mut Printer) {
         if printer.said.get(&unique_id) == Some(&now) {
             continue;
         }
-        ctx.report_state(StateReport {
-            unique_id: unique_id.clone(),
-            state: now.0.clone(),
-            attributes: now.1.clone(),
-            caused_by: None,
-            replayed: false,
-        });
+        ctx.report_state(
+            StateReport::new(unique_id.clone(), now.0.clone()).with_attributes(now.1.clone()),
+        );
         printer.said.insert(unique_id, now);
     }
 }

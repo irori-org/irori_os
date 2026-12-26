@@ -18,7 +18,7 @@ mod zones;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -280,13 +280,10 @@ impl Calendar {
         if let Some(state) = state
             && self.said.as_ref() != Some(&state)
         {
-            ctx.report_state(StateReport {
-                unique_id: self.unique_id.clone(),
-                state: Some(State::Calendar(state.clone())),
-                attributes: BTreeMap::new(),
-                caused_by: None,
-                replayed: false,
-            });
+            ctx.report_state(StateReport::new(
+                self.unique_id.clone(),
+                Some(State::Calendar(state.clone())),
+            ));
             self.said = Some(state);
         }
         self.set_available(ctx, true).await?;
@@ -333,33 +330,21 @@ async fn read(http: reqwest::Client, link: Url, had: Version) -> Result<Read, Tr
 }
 
 fn device() -> Result<DeviceDescription, ProtocolError> {
-    Ok(DeviceDescription {
-        unique_id: UniqueId::try_from(DEVICE)?,
-        name: Name::try_from("Calendars")?,
-        manufacturer: None,
-        model: None,
-        sw_version: None,
-        hw_version: None,
-        serial_number: None,
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    })
+    Ok(DeviceDescription::new(
+        UniqueId::try_from(DEVICE)?,
+        Name::try_from("Calendars")?,
+    ))
 }
 
 fn entity(unique_id: &UniqueId, name: &str) -> Result<EntityDescription, ProtocolError> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: unique_id.clone(),
-        name: Some(Name::try_from(name)?),
-        device_unique_id: Some(UniqueId::try_from(DEVICE)?),
-        // `calendar.family`: read in flows, so it goes by the name it was given.
-        suggested_object_id: object_id(name),
-        capabilities: Capabilities::Calendar(CalendarCapabilities {}),
-        entity_category: None,
-    })
+    Ok(EntityDescription::new(
+        unique_id.clone(),
+        Capabilities::Calendar(CalendarCapabilities {}),
+    )
+    .with_name(Some(Name::try_from(name)?))
+    .with_device_unique_id(Some(UniqueId::try_from(DEVICE)?))
+    // `calendar.family`: read in flows, so it goes by the name it was given.
+    .with_suggested_object_id(object_id(name)))
 }
 
 /// `Family` as `family`, `Bin days` as `bin_days`. `None` for a name with no such letters, for

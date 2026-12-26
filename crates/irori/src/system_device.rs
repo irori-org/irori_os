@@ -143,45 +143,37 @@ fn unique(id: &str) -> Result<UniqueId, ProtocolError> {
 }
 
 async fn describe(ctx: &ProtocolContext, reading: &Reading) -> Result<(), ProtocolError> {
-    ctx.describe_entity(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: unique(reading.id)?,
-        name: Some(Name::try_from(reading.name)?),
-        device_unique_id: Some(UniqueId::try_from(DEVICE)?),
+    ctx.describe_entity(
+        EntityDescription::new(
+            unique(reading.id)?,
+            Capabilities::Sensor(SensorCapabilities {
+                value_type: if reading.text {
+                    SensorValueType::Text
+                } else {
+                    SensorValueType::Number
+                },
+                device_class: reading.class,
+                unit: reading.unit.map(str::to_owned),
+                state_class: (!reading.text).then_some(StateClass::Measurement),
+                options: Vec::new(),
+            }),
+        )
+        .with_name(Some(Name::try_from(reading.name)?))
+        .with_device_unique_id(Some(UniqueId::try_from(DEVICE)?))
         // `sensor.irori_uptime`: the device is Irori, so its entities read as Irori's.
-        suggested_object_id: Some(ObjectId::try_from(format!("irori_{}", reading.id))?),
-        capabilities: Capabilities::Sensor(SensorCapabilities {
-            value_type: if reading.text {
-                SensorValueType::Text
-            } else {
-                SensorValueType::Number
-            },
-            device_class: reading.class,
-            unit: reading.unit.map(str::to_owned),
-            state_class: (!reading.text).then_some(StateClass::Measurement),
-            options: Vec::new(),
-        }),
-        entity_category: None,
-    })
+        .with_suggested_object_id(Some(ObjectId::try_from(format!("irori_{}", reading.id))?)),
+    )
     .await?;
     Ok(())
 }
 
 async fn run(mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
-    ctx.describe_device(DeviceDescription {
-        unique_id: UniqueId::try_from(DEVICE)?,
-        name: Name::try_from("Irori")?,
-        manufacturer: Some("Irori".into()),
-        model: Some("Home hub".into()),
-        sw_version: Some(env!("CARGO_PKG_VERSION").into()),
-        hw_version: None,
-        serial_number: None,
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    })
+    ctx.describe_device(
+        DeviceDescription::new(UniqueId::try_from(DEVICE)?, Name::try_from("Irori")?)
+            .with_manufacturer(Some("Irori".into()))
+            .with_model(Some("Home hub".into()))
+            .with_sw_version(Some(env!("CARGO_PKG_VERSION").into())),
+    )
     .await?;
     for reading in &READINGS {
         describe(&ctx, reading).await?;
@@ -367,30 +359,29 @@ impl Own {
     }
 
     async fn describe(&self, ctx: &ProtocolContext) -> Result<(), ProtocolError> {
-        ctx.describe_entity(EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: own_id()?,
-            name: Some(Name::try_from("Irori")?),
-            device_unique_id: Some(UniqueId::try_from(DEVICE)?),
-            suggested_object_id: Some(ObjectId::try_from("irori")?),
-            capabilities: Capabilities::Update(UpdateCapabilities {
-                device_class: None,
-                install: crate::self_update::installable(),
-                check: true,
-            }),
-            entity_category: Some(EntityCategory::Config),
-        })
+        ctx.describe_entity(
+            EntityDescription::new(
+                own_id()?,
+                Capabilities::Update(UpdateCapabilities {
+                    device_class: None,
+                    install: crate::self_update::installable(),
+                    check: true,
+                }),
+            )
+            .with_name(Some(Name::try_from("Irori")?))
+            .with_device_unique_id(Some(UniqueId::try_from(DEVICE)?))
+            .with_suggested_object_id(Some(ObjectId::try_from("irori")?))
+            .with_entity_category(Some(EntityCategory::Config)),
+        )
         .await?;
         Ok(())
     }
 
     fn report(&self, ctx: &ProtocolContext) -> Result<(), ProtocolError> {
         let latest = self.latest.as_ref();
-        ctx.report_state(StateReport {
-            unique_id: own_id()?,
-            state: Some(State::Update(UpdateState {
+        ctx.report_state(StateReport::new(
+            own_id()?,
+            Some(State::Update(UpdateState {
                 available: self.wanted().is_some(),
                 installed_version: Some(crate::build_info::VERSION.to_owned()),
                 latest_version: latest.map(|release| release.version.to_string()),
@@ -401,10 +392,7 @@ impl Own {
                 last_error: self.failed.clone(),
                 ..UpdateState::default()
             })),
-            attributes: Default::default(),
-            caused_by: None,
-            replayed: false,
-        });
+        ));
         Ok(())
     }
 }
@@ -503,25 +491,27 @@ impl Extensions {
             let _ = ctx.remove_entity(update_id(&extension)?).await;
         }
         for offered in offered {
-            // Full access, and opening Irori to the internet, is approved by a person, on the Extensions page, every
-            // time.
+            // Full access, and opening Irori to the internet, is approved by a person, on the
+            // Extensions page, every time.
             let installs = !offered.needs_approval;
             if self.installs.get(&offered.id) != Some(&installs) {
-                ctx.describe_entity(EntityDescription {
-                    room_of: None,
-                    table: None,
-                    description: None,
-                    unique_id: update_id(&offered.id)?,
-                    name: Some(Name::try_from(format!("{} extension", offered.name))?),
-                    device_unique_id: Some(UniqueId::try_from(DEVICE)?),
-                    suggested_object_id: Some(ObjectId::try_from(format!("irori_{}", offered.id))?),
-                    capabilities: Capabilities::Update(UpdateCapabilities {
-                        device_class: None,
-                        install: installs,
-                        check: false,
-                    }),
-                    entity_category: Some(EntityCategory::Config),
-                })
+                ctx.describe_entity(
+                    EntityDescription::new(
+                        update_id(&offered.id)?,
+                        Capabilities::Update(UpdateCapabilities {
+                            device_class: None,
+                            install: installs,
+                            check: false,
+                        }),
+                    )
+                    .with_name(Some(Name::try_from(format!("{} extension", offered.name))?))
+                    .with_device_unique_id(Some(UniqueId::try_from(DEVICE)?))
+                    .with_suggested_object_id(Some(ObjectId::try_from(format!(
+                        "irori_{}",
+                        offered.id
+                    ))?))
+                    .with_entity_category(Some(EntityCategory::Config)),
+                )
                 .await?;
                 self.known.insert(offered.id.clone(), None);
                 self.installs.insert(offered.id.clone(), installs);
@@ -552,13 +542,10 @@ impl Extensions {
                 ..UpdateState::default()
             };
             if self.known.get(&offered.id) != Some(&Some(state.clone())) {
-                ctx.report_state(StateReport {
-                    unique_id: update_id(&offered.id)?,
-                    state: Some(State::Update(state.clone())),
-                    attributes: Default::default(),
-                    caused_by: None,
-                    replayed: false,
-                });
+                ctx.report_state(StateReport::new(
+                    update_id(&offered.id)?,
+                    Some(State::Update(state.clone())),
+                ));
                 self.known.insert(offered.id, Some(state));
             }
         }
@@ -567,13 +554,10 @@ impl Extensions {
 }
 
 fn report(id: &str, value: SensorValue) -> Result<StateReport, ProtocolError> {
-    Ok(StateReport {
-        unique_id: unique(id)?,
-        state: Some(State::Sensor(SensorState { value })),
-        attributes: Default::default(),
-        caused_by: None,
-        replayed: false,
-    })
+    Ok(StateReport::new(
+        unique(id)?,
+        Some(State::Sensor(SensorState { value })),
+    ))
 }
 
 fn number(id: &str, value: f64) -> Result<StateReport, ProtocolError> {

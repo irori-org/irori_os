@@ -16,15 +16,9 @@ pub fn describe(
 ) -> Result<EntityDescription, ProtocolError> {
     // Irori holds at most 255 characters, as Home Assistant does.
     let max_length = entity.max_length.min(255);
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::Text, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Text(TextCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::Text, entity.key)?,
+        Capabilities::Text(TextCapabilities {
             min_length: entity.min_length.min(max_length),
             max_length,
             pattern: optional(&entity.pattern),
@@ -35,8 +29,10 @@ pub fn describe(
                 TextMode::Text
             },
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// `None` when the device has no text right now.
