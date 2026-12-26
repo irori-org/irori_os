@@ -149,7 +149,8 @@ class FakeStream extends EventEmitter {
     if (!this.timer) return;
     clearInterval(this.timer);
     this.timer = undefined;
-    record("live_stop", this.sn);
+    // The library keeps the camera streaming for a while, unless it is told not to.
+    setTimeout(() => record("live_stop", this.sn), this.options.lingerMs ?? 8000);
     this.emit("stop");
   }
 }
@@ -242,6 +243,7 @@ export class EufyMega extends EventEmitter {
   }
 
   signedIn() {
+    if (behaviour.unwritable) throw named("Error", "EROFS: read-only file system");
     this.session = { token: "made up" };
     this.options.store.save(this.session);
     return { status: LoginStatus.Ok, session: this.session };
@@ -252,12 +254,14 @@ export class EufyMega extends EventEmitter {
     if (!this.loggedIn && !this.options.password) throw new Error("no password");
     if (this.loggedIn) return { status: LoginStatus.Ok, session: this.session };
     const [who] = this.options.email.split("@");
+    if (who === "offline") throw new TypeError("fetch failed");
+    // Any other gets an answer.
+    await fetch("data:,made-up");
     if (who === "code") return { status: LoginStatus.TwoFactor, method: "email" };
     if (who === "captcha") return { status: LoginStatus.Captcha, image: "data:", retry: false };
     if (who === "wrong") {
       throw named("MegaApiError", `wrong password for ${this.options.email}`, { code: 26006, status: 200 });
     }
-    if (who === "offline") throw new TypeError("fetch failed");
     return this.signedIn();
   }
 

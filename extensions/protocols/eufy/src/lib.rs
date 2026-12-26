@@ -439,6 +439,7 @@ impl World {
         {
             self.signed_in(Login::Unreachable {
                 detail: "no answer".into(),
+                sent: true,
             })
             .await;
         }
@@ -512,6 +513,8 @@ impl World {
 
     /// A sign-in, or a code, was answered.
     async fn signed_in(&mut self, result: Login) {
+        // An answer can come after the time for it was over, when another sign-in is planned.
+        self.next_sign_in = None;
         let action = self.action.take();
         let entered_code = action
             .as_ref()
@@ -537,7 +540,7 @@ impl World {
                 Err(why.to_owned())
             }
             // The sign-in is where it was: waiting for a code.
-            Login::Refused { detail } | Login::Unreachable { detail } if entered_code => {
+            Login::Refused { detail } | Login::Unreachable { detail, .. } if entered_code => {
                 self.session = Session::NeedsCode;
                 Err(format!("Eufy did not accept the code: {detail}"))
             }
@@ -550,9 +553,13 @@ impl World {
                 self.session = Session::Out(why.clone());
                 Err(why)
             }
-            Login::Unreachable { detail } => {
-                self.ledger.reached_nobody((self.timing.now)());
-                let why = format!("Could not reach Eufy: {detail}. Irori tries again");
+            Login::Unreachable { detail, sent } => {
+                let why = if sent {
+                    format!("The sign-in to Eufy did not finish: {detail}. Irori tries again")
+                } else {
+                    self.ledger.reached_nobody((self.timing.now)());
+                    format!("Could not reach Eufy: {detail}. Irori tries again")
+                };
                 self.session = Session::Out(why.clone());
                 self.next_sign_in = Some(Instant::now() + self.timing.sign_in_gap);
                 Err(why)
@@ -792,7 +799,7 @@ impl World {
             let busy = off_at.contains_key(key)
                 || (key == model::CAMERA && self.watches.contains_key(&sn));
             if !busy {
-                self.report(&sn, key, Some(state), None);
+                self.report(&sn, key, state, None);
             }
         }
         self.devices.insert(sn.clone(), Known { listed, off_at });

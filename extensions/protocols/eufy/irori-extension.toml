@@ -2,9 +2,12 @@
 id = "eufy"
 name = "Eufy Security"
 version = "0.1.0"
-irori = ">=1.6.0"
-# 1.6.0 is the first core with live video (`docs/specs/protocols.md` §5.3).
+# 1.10.0 is the first that reads `author`, `license` and `source`.
+irori = ">=1.10.0"
 description = "Eufy Security cameras through the Eufy cloud: motion and person events, battery, guard mode, and live video that stops by itself to save the battery."
+author = "Irori contributors"
+license = "Apache-2.0"
+source = "https://github.com/irori-org/irori_os"
 config_schema = "config.schema.json"
 icon = "icon.svg"
 

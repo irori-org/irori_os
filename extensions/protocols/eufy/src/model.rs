@@ -374,19 +374,23 @@ pub fn camera(streaming: bool) -> State {
 }
 
 /// The states a device starts with: its readings, and nothing detected.
-pub fn first_states(listed: &Listed) -> BTreeMap<&'static str, State> {
+pub fn first_states(listed: &Listed) -> BTreeMap<&'static str, Option<State>> {
     let mut states = BTreeMap::new();
     if is_camera(listed) {
-        states.insert(CAMERA, camera(false));
+        states.insert(CAMERA, Some(camera(false)));
         for (key, description) in entities(listed) {
             let detection = DETECTIONS.iter().any(|d| d.key == key);
             if detection && matches!(description.capabilities, Capabilities::BinarySensor(_)) {
-                states.insert(key, on(false));
+                states.insert(key, Some(on(false)));
             }
         }
     }
+    if has(listed, "arming") {
+        // Unknown until the camera says: an old one must not stay.
+        states.insert(GUARD_MODE, None);
+    }
     for (property, value) in &listed.properties {
-        if let Some((key, Some(state))) = reading(property, value) {
+        if let Some((key, state)) = reading(property, value) {
             states.insert(key, state);
         }
     }
@@ -435,12 +439,12 @@ mod tests {
             }
         }
         let states = first_states(&wall_camera());
-        assert_eq!(states["motion"], on(false));
+        assert_eq!(states["motion"], Some(on(false)));
         assert_eq!(
             states["guard_mode"],
-            State::Select(SelectState {
+            Some(State::Select(SelectState {
                 option: "home".into()
-            })
+            }))
         );
     }
 

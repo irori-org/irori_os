@@ -168,9 +168,17 @@ pub enum Login {
     Refused {
         detail: String,
     },
+    /// It did not finish.
     Unreachable {
         detail: String,
+        /// Whether Eufy may have got it. Taken for yes when the script doesn't say.
+        #[serde(default = "yes")]
+        sent: bool,
     },
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

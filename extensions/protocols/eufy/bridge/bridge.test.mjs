@@ -166,6 +166,19 @@ test("a camera that cannot be read is named, not left out, and can be read alone
   assert.equal(calls(script, "getDevice").length, 5);
 });
 
+test("a sign-in that failed after Eufy answered is told apart from one that reached nobody", async (t) => {
+  const offline = await bridge(t, "offline@example.com");
+  offline.say({ type: "login" });
+  const nobody = await offline.hear("login");
+  assert.deepEqual([nobody.status, nobody.sent], ["unreachable", false]);
+
+  const script = await bridge(t);
+  await script.order("behave", { unwritable: true });
+  script.say({ type: "login" });
+  const failed = await script.hear("login");
+  assert.deepEqual([failed.status, failed.sent], ["unreachable", true]);
+});
+
 test("only the client that signs in has the password, so the library never signs in by itself", async (t) => {
   const script = await signedIn(t);
   const clients = calls(script, "client").map(([, { password }]) => password);
@@ -257,7 +270,7 @@ test("live video arrives with its size, changes size, and stops when told", asyn
   const smaller = await script.hear("video", (video) => video.size[0] === 320);
   assert.equal(smaller.key, true);
   const [[, , options]] = calls(script, "live");
-  assert.deepEqual(options, { powered: "battery", batteryBudgetMs: 60_000, budgetGraceMs: 1000 });
+  assert.deepEqual(options, { powered: "battery", batteryBudgetMs: 60_000, budgetGraceMs: 1000, lingerMs: 0 });
   script.say({ type: "stop", stream: 7 });
   while (!calls(script, "live_stop").length) await new Promise((done) => setTimeout(done, 20));
 });
@@ -276,6 +289,8 @@ test("the script stops a stream by itself at its limit", async (t) => {
   const script = await signedIn(t);
   script.say({ type: "live", stream: 1, sn: PORCH, limit_ms: 1000 });
   assert.equal((await script.hear("live_end")).error.code, "limit");
+  // The camera is told at once, not after the library's usual 8 seconds.
+  await new Promise((done) => setTimeout(done, 300));
   assert.equal(calls(script, "live_stop").length, 1);
 });
 

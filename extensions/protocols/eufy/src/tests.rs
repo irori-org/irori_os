@@ -76,11 +76,22 @@ fn account() -> Account {
 
 /// Runs the loop on `link`, with `stored` from an earlier run.
 fn run(
+    link: Link,
+    account: Account,
+    limit: Duration,
+    stored: BTreeMap<String, Value>,
+    data: &Path,
+) -> World {
+    run_with(link, account, limit, stored, data, FAST)
+}
+
+fn run_with(
     mut link: Link,
     account: Account,
     limit: Duration,
     stored: BTreeMap<String, Value>,
     data: &Path,
+    timing: Timing,
 ) -> World {
     let (ctx, host) = host::connect();
     let log = Arc::new(Mutex::new(Log {
@@ -128,7 +139,7 @@ fn run(
     });
     let data = data.to_owned();
     let drive =
-        tokio::spawn(async move { drive(&account, limit, data, ctx, &mut link, FAST).await });
+        tokio::spawn(async move { drive(&account, limit, data, ctx, &mut link, timing).await });
     World {
         calls: host.calls,
         actions: host.actions,
@@ -266,6 +277,21 @@ impl World {
             if let Some((_, Some(state))) = last
                 && check(state)
             {
+                return;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{id} is {last:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Waits until the entity's latest report says that its state is not known.
+    async fn unknown(&mut self, sn: &str, key: &str) {
+        let id = format!("{sn}:{key}");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            self.collect();
+            let last = self.states.iter().rev().find(|(of, _)| *of == id);
+            if matches!(last, Some((_, None))) {
                 return;
             }
             assert!(tokio::time::Instant::now() < deadline, "{id} is {last:?}");
@@ -479,6 +505,94 @@ async fn a_refused_password_is_not_tried_again_and_the_gap_holds_after_a_restart
         .await;
     world.degraded("about 15 minutes").await;
     script.nothing().await;
+}
+
+#[tokio::test]
+async fn a_sign_in_that_may_have_reached_eufy_counts_and_one_that_reached_nobody_does_not() {
+    for (answer, spent) in [
+        (json!({ "sent": false }), false),
+        (json!({ "sent": true }), true),
+        (json!({}), true),
+    ] {
+        let (world, mut script) = world_with(LIMIT, BTreeMap::new());
+        script.next().await;
+        script
+            .say(json!({ "type": "ready", "signed_in": false }))
+            .await;
+        assert_eq!(script.next().await, Request::Login);
+        let fresh = world.log.lock().expect("log").stored["sign_ins"].clone();
+        let mut message = json!({ "type": "login", "status": "unreachable", "detail": "no" });
+        message
+            .as_object_mut()
+            .expect("an object")
+            .extend(answer.as_object().expect("an object").clone());
+        script.say(message).await;
+        world.degraded("Irori tries again").await;
+        // The record is stored right after the state is told apart from it.
+        let expected = fresh["sign_ins"].clone();
+        script.nothing().await;
+        let after = world.log.lock().expect("log").stored["sign_ins"]["sign_ins"].clone();
+        assert_eq!(after == expected, spent, "{answer}: {expected} {after}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_comes_late_cancels_the_next_sign_in() {
+    for late in [
+        json!({ "type": "login", "status": "ok" }),
+        json!({ "type": "login", "status": "code", "method": "email" }),
+    ] {
+        let (link, mut asked, say) = Link::to_test();
+        let timing = Timing {
+            sign_in_gap: Duration::from_millis(300),
+            now: || {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("a clock")
+                    .as_secs()
+            },
+            ..FAST
+        };
+        let world = run_with(
+            link,
+            account(),
+            LIMIT,
+            BTreeMap::new(),
+            Path::new("/nowhere"),
+            timing,
+        );
+        let say_it = async |message: Value| {
+            let message = serde_json::from_value(message).expect("a message");
+            say.send(message).await.expect("the loop runs");
+        };
+        asked.recv().await.expect("start");
+        say_it(json!({ "type": "ready", "signed_in": false })).await;
+        assert_eq!(asked.recv().await, Some(Request::Login));
+        say_it(json!({ "type": "login", "status": "unreachable", "detail": "late" })).await;
+        world.degraded("did not finish").await;
+        say_it(late).await;
+        let next = tokio::time::timeout(Duration::from_millis(700), asked.recv()).await;
+        assert!(next.is_err(), "asked {next:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_guard_mode_that_is_not_known_any_more_does_not_stay() {
+    let (mut world, script) = signed_in(LIMIT).await;
+    let mut unknown = porch();
+    unknown["properties"]["armingMode"] = json!(99);
+    let mut missing = porch();
+    missing["properties"] = json!({ "battery": 81 });
+    for again in [unknown, missing] {
+        world.state(PORCH, "guard_mode", mode_is("home")).await;
+        script
+            .say(json!({ "type": "device", "device": again }))
+            .await;
+        world.unknown(PORCH, "guard_mode").await;
+        script
+            .say(json!({ "type": "device", "device": porch() }))
+            .await;
+    }
 }
 
 #[tokio::test]

@@ -34,6 +34,8 @@ const MOST_WAITING = 8 * 1024 * 1024;
 const EVENTS_CONNECT_MS = 60_000;
 /** How long disconnecting may take before the process exits anyway. */
 const DISCONNECT_MS = 2_000;
+/** How long the library has to tell the cameras to stop, before it is disconnected. */
+const STOPPING_MS = 100;
 
 /** The readings the extension uses. Others are not sent. */
 const PROPERTIES = new Set([
@@ -54,6 +56,17 @@ let signer;
 let account;
 let secrets = [];
 let closing = false;
+/**
+ * How many requests any server has answered. The library agrees on a key with Eufy before it sends
+ * a password, so a sign-in during which nothing answered did not reach Eufy.
+ */
+let answers = 0;
+const plainFetch = globalThis.fetch;
+globalThis.fetch = async (...request) => {
+  const response = await plainFetch(...request);
+  answers += 1;
+  return response;
+};
 /** Device objects by serial. The SDK holds them weakly, so they are held here. */
 const devices = new Map();
 /** The account's records by serial, as last listed. */
@@ -205,6 +218,7 @@ async function resume() {
 
 /** Runs one step of a sign-in by `client`, if any, and says how it ended. */
 async function signIn(client, step) {
+  const before = answers;
   try {
     let result = await step();
     // Another sign-in has started since.
@@ -231,6 +245,8 @@ async function signIn(client, step) {
     send({
       type: "login",
       status: answered ? "refused" : "unreachable",
+      // Whether this may count as a sign-in at Eufy.
+      sent: answers > before,
       detail: clean(error?.message ?? error),
     });
   }
@@ -420,6 +436,9 @@ async function live({ stream, sn, limit_ms: limit }) {
       powered: "battery",
       batteryBudgetMs: limit,
       budgetGraceMs: 1_000,
+      // By default the library keeps the camera streaming for 8 seconds after the stop, and gives
+      // that old stream, with what is left of its time, to whoever watches again.
+      lingerMs: 0,
       signal: entry.abort.signal,
     });
     // Before anything can stop it: an "error" event that nobody listens for ends the process.
@@ -504,7 +523,10 @@ async function shutdown() {
   if (closing) return;
   closing = true;
   setTimeout(() => process.exit(0), DISCONNECT_MS);
-  for (const stream of [...streams.keys()]) endLive(stream);
+  const live = [...streams.keys()];
+  for (const stream of live) endLive(stream);
+  // The library tells the cameras to stop a moment later.
+  if (live.length > 0) await new Promise((resolve) => setTimeout(resolve, STOPPING_MS));
   await Promise.all([eufy, signer].map(dispose));
   process.exit(0);
 }
