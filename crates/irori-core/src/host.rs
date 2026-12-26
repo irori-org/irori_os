@@ -1469,7 +1469,9 @@ fn installed_packages(dir: &Path) -> Result<Vec<PathBuf>, String> {
 fn read_package_manifest(dir: &Path) -> Result<ExtensionManifest, String> {
     let path = dir.join("irori-extension.toml");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    irori_protocol::parse_manifest(&text)
+    let manifest = irori_protocol::parse_manifest(&text)?;
+    manifest.extension.id.check_not_reserved()?;
+    Ok(manifest)
 }
 
 /// Reads and parses the JSON Schema a package's manifest names as its `config_schema`, relative
