@@ -1,0 +1,13 @@
+[extension]
+id = "lamp"
+name = "Lamp"
+version = "0.1.0"
+irori = ">=1.10.0"
+author = "Sam Example"
+license = "MIT OR Apache-2.0"
+source = "https://github.com/example/irori-lamp"
+
+[[contributes.protocol]]
+iot_class = "local_push"
+entity_kinds = ["light"]
+run = { command = "bin/lamp" }

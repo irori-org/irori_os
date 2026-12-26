@@ -98,6 +98,8 @@ struct HostInner {
     timing: Timing,
     stop: watch::Sender<bool>,
     packages_dir: PathBuf,
+    /// The extensions that are part of Irori, which have no package.
+    builtins: std::collections::BTreeSet<ExtensionId>,
     running: std::sync::Mutex<BTreeMap<ExtensionId, Running>>,
     /// Inbound extensions, keyed by id. Empty for a process Irori starts itself.
     inbound: std::sync::Mutex<BTreeMap<ExtensionId, Door>>,
@@ -170,6 +172,10 @@ impl std::error::Error for Underway {}
 /// What every staging folder's name starts with: a package being fetched, or the old one an
 /// update moved aside. Neither is an id, so neither is ever started as a package.
 const STAGING: &str = "download-";
+
+/// Put in a package an update is about to replace without carrying anything over, so that a
+/// start after Irori stopped halfway knows not to either.
+const NOT_CARRIED: &str = ".irori-not-carried";
 
 /// One program's connection, in place of the child process Irori would otherwise start.
 #[derive(Debug)]
@@ -319,6 +325,7 @@ impl ExtensionHost {
                 timing,
                 stop,
                 packages_dir: packages_dir.clone(),
+                builtins: ids.into_iter().cloned().collect(),
                 running: std::sync::Mutex::default(),
                 inbound: std::sync::Mutex::default(),
                 work: std::sync::Mutex::default(),
@@ -420,13 +427,18 @@ impl ExtensionHost {
     ///
     /// What the old package had and the new one doesn't is carried over. That is what the
     /// extension fetched for itself once it ran (Zigbee's Node.js and Zigbee2MQTT), which
-    /// would otherwise be downloaded again on every update.
-    pub async fn update_package(&self, dir: PathBuf) -> Result<ExtensionId, String> {
+    /// would otherwise be downloaded again on every update. With `carry` false it's deleted
+    /// instead: what a package by somebody else left behind isn't to be run by this one.
+    pub async fn update_package(&self, dir: PathBuf, carry: bool) -> Result<ExtensionId, String> {
         let manifest = read_package_manifest(&dir)?;
         let id = manifest.extension.id.clone();
         let home = self.inner.packages_dir.join(id.as_str());
         if !home.is_dir() {
             return Err(format!("`{id}` is not installed"));
+        }
+        if !carry {
+            std::fs::write(home.join(NOT_CARRIED), "")
+                .map_err(|e| format!("could not prepare {}: {e}", home.display()))?;
         }
         let task = {
             let mut running = self
@@ -454,15 +466,16 @@ impl ExtensionHost {
         }
         // Kept for the next start to finish when something couldn't be moved, rather than
         // deleted with it still inside.
-        match carry_over(&old, &home) {
-            Ok(()) => {
-                let _ = std::fs::remove_dir_all(&old);
-            }
-            Err(error) => tracing::warn!(
+        if !carry {
+            discard(&id, &old);
+        } else if let Err(error) = carry_over(&old, &home) {
+            tracing::warn!(
                 extension = %id,
                 %error,
                 "could not carry everything over from the old version; trying again at the next start"
-            ),
+            );
+        } else {
+            let _ = std::fs::remove_dir_all(&old);
         }
         self.spawn_package(home)?;
         Ok(id)
@@ -590,6 +603,11 @@ impl ExtensionHost {
     /// Hands a connected program to the supervisor that is waiting for it.
     pub fn offer_inbound(&self, id: &ExtensionId, link: InboundLink) -> Result<(), String> {
         self.inner.offer(id, link)
+    }
+
+    /// Whether `id` is part of Irori, whatever a folder left among the packages is called.
+    pub fn is_builtin(&self, id: &ExtensionId) -> bool {
+        self.inner.builtins.contains(id)
     }
 
     fn is_running(&self, id: &ExtensionId) -> bool {
@@ -1344,6 +1362,20 @@ fn remove_old_versions(dir: &Path, id: &ExtensionId) -> Result<(), String> {
     Ok(())
 }
 
+/// Deletes the replaced package in `old`, none of which is to be carried over. It loses its
+/// `.old` name first: whatever a failed deletion leaves is then a stale download to the next
+/// start, not an update to finish, even once [`NOT_CARRIED`] itself is gone.
+fn discard(id: &ExtensionId, old: &Path) {
+    let gone = old.with_extension("gone");
+    if let Err(error) = std::fs::rename(old, &gone).and_then(|()| std::fs::remove_dir_all(&gone)) {
+        tracing::warn!(
+            extension = %id,
+            %error,
+            "could not delete the package an update replaced; trying again at the next start"
+        );
+    }
+}
+
 /// The old package an update moved aside to `old`, after Irori stopped in the middle of it.
 fn finish_update(dir: &Path, old: &Path) {
     let manifest = match read_package_manifest(old) {
@@ -1371,6 +1403,10 @@ fn finish_update(dir: &Path, old: &Path) {
                 "an update stopped halfway, and the version it was replacing could not be put back"
             ),
         }
+        return;
+    }
+    if old.join(NOT_CARRIED).exists() {
+        discard(id, old);
         return;
     }
     if let Err(error) = carry_over(old, &home) {
