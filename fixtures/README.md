@@ -19,3 +19,12 @@ model first, the way Irori reads them, and then checked the same way.
   accepts it, so if the schema ever learns the rule, rename the file.
 
 Run with `cargo test -p irori-types`.
+
+`extension-index/index.json` is an index of extension releases (`docs/specs/extensions.md` §3). The
+test of `cargo xtask extension-index` writes it and `irori`'s tests read it, so the two agree.
+
+## `outside-extension`
+
+A complete small extension, written the way somebody outside this repository writes one: its own
+workspace, with `irori-types` and `irori-protocol` by version. `cargo xtask check-crates` packages
+the two crates, copies this extension out of the repository and builds it against the packages.

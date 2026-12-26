@@ -247,71 +247,60 @@ pub fn describe(device: &DeviceId, kind: Kind, dps: &Dps) -> Result<Described, S
     let device_id = id(device.to_string())?;
     let mut entities = Vec::new();
     match kind {
-        Kind::PresenceSensor => entities.push(EntityDescription {
-            description: None,
-            table: None,
-            unique_id: id(format!("{device}-occupancy"))?,
+        Kind::PresenceSensor => entities.push(
+            EntityDescription::new(
+                id(format!("{device}-occupancy"))?,
+                Capabilities::BinarySensor(BinarySensorCapabilities {
+                    device_class: Some(BinarySensorClass::Occupancy),
+                }),
+            )
             // The device's main feature: it takes the device's name.
-            name: None,
-            device_unique_id: Some(device_id.clone()),
-            room_of: None,
-            suggested_object_id: None,
-            capabilities: Capabilities::BinarySensor(BinarySensorCapabilities {
-                device_class: Some(BinarySensorClass::Occupancy),
-            }),
-            entity_category: None,
-        }),
-        Kind::Plug => entities.push(EntityDescription {
-            description: None,
-            table: None,
-            unique_id: switch_id(device)?,
-            name: None,
-            device_unique_id: Some(device_id.clone()),
-            room_of: None,
-            suggested_object_id: None,
-            capabilities: Capabilities::Switch(SwitchCapabilities {
-                device_class: Some(SwitchClass::Outlet),
-            }),
-            entity_category: None,
-        }),
+            .with_name(None)
+            .with_device_unique_id(Some(device_id.clone())),
+        ),
+        Kind::Plug => entities.push(
+            EntityDescription::new(
+                switch_id(device)?,
+                Capabilities::Switch(SwitchCapabilities {
+                    device_class: Some(SwitchClass::Outlet),
+                }),
+            )
+            .with_device_unique_id(Some(device_id.clone())),
+        ),
         Kind::Other => {}
     }
     for reading in readings(kind, dps) {
-        entities.push(EntityDescription {
-            description: None,
-            table: None,
-            unique_id: id(format!("{device}-{}", reading.suffix))?,
-            name: Some(name(reading.name)?),
-            device_unique_id: Some(device_id.clone()),
-            room_of: None,
-            suggested_object_id: None,
-            capabilities: Capabilities::Sensor(SensorCapabilities {
-                value_type: SensorValueType::Number,
-                device_class: reading.class,
-                unit: reading.unit.map(str::to_owned),
-                state_class: Some(StateClass::Measurement),
+        entities.push(
+            EntityDescription::new(
+                id(format!("{device}-{}", reading.suffix))?,
+                Capabilities::Sensor(SensorCapabilities {
+                    value_type: SensorValueType::Number,
+                    device_class: reading.class,
+                    unit: reading.unit.map(str::to_owned),
+                    state_class: Some(StateClass::Measurement),
+                    options: Vec::new(),
+                }),
+            )
+            .with_name(Some(name(reading.name)?))
+            .with_device_unique_id(Some(device_id.clone()))
+            .with_entity_category(reading.category),
+        );
+    }
+    entities.push(
+        EntityDescription::new(
+            connection_id(device)?,
+            Capabilities::Sensor(SensorCapabilities {
+                value_type: SensorValueType::Text,
+                device_class: None,
+                unit: None,
+                state_class: None,
                 options: Vec::new(),
             }),
-            entity_category: reading.category,
-        });
-    }
-    entities.push(EntityDescription {
-        description: None,
-        table: None,
-        unique_id: connection_id(device)?,
-        name: Some(name("Connection")?),
-        device_unique_id: Some(device_id.clone()),
-        room_of: None,
-        suggested_object_id: None,
-        capabilities: Capabilities::Sensor(SensorCapabilities {
-            value_type: SensorValueType::Text,
-            device_class: None,
-            unit: None,
-            state_class: None,
-            options: Vec::new(),
-        }),
-        entity_category: Some(EntityCategory::Diagnostic),
-    });
+        )
+        .with_name(Some(name("Connection")?))
+        .with_device_unique_id(Some(device_id.clone()))
+        .with_entity_category(Some(EntityCategory::Diagnostic)),
+    );
 
     let covered = modeled(kind, dps);
     let platform = ObjectId::try_from("data_point").map_err(|error| error.to_string())?;
@@ -326,18 +315,12 @@ pub fn describe(device: &DeviceId, kind: Kind, dps: &Dps) -> Result<Described, S
     }
 
     Ok(Described {
-        device: DeviceDescription {
-            unique_id: device_id,
-            name: name(&format!("Tuya {} {}", kind.label(), device.tail()))?,
-            manufacturer: Some("Tuya".to_owned()),
-            model: kind.model(),
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        },
+        device: DeviceDescription::new(
+            device_id,
+            name(&format!("Tuya {} {}", kind.label(), device.tail()))?,
+        )
+        .with_manufacturer(Some("Tuya".to_owned()))
+        .with_model(kind.model()),
         entities,
         unmodeled,
     })

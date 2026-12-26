@@ -196,18 +196,13 @@ mod tests {
                     entity.key
                 );
                 keys.push(entity.key);
-                let described = EntityDescription {
-                    room_of: None,
-                    table: None,
-                    description: None,
-                    unique_id: UniqueId::try_from(format!("AABBCCDDEEFF:{}", entity.key))
-                        .expect("valid"),
-                    name: entity.name.map(|name| Name::try_from(name).expect("valid")),
-                    device_unique_id: Some(UniqueId::try_from("AABBCCDDEEFF").expect("valid")),
-                    suggested_object_id: None,
-                    capabilities: entity.capabilities,
-                    entity_category: entity.category,
-                };
+                let described = EntityDescription::new(
+                    UniqueId::try_from(format!("AABBCCDDEEFF:{}", entity.key)).expect("valid"),
+                    entity.capabilities,
+                )
+                .with_name(entity.name.map(|name| Name::try_from(name).expect("valid")))
+                .with_device_unique_id(Some(UniqueId::try_from("AABBCCDDEEFF").expect("valid")))
+                .with_entity_category(entity.category);
                 assert!(
                     kinds.contains(&described.kind()),
                     "{family:?} {} is a {}, which the manifest does not list",

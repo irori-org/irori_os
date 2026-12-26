@@ -70,20 +70,17 @@ pub fn entity_id(
 pub fn device(info: &DeviceInfoResponse) -> Result<DeviceDescription, ProtocolError> {
     let name = first_non_empty(&[&info.friendly_name, &info.name])
         .ok_or_else(|| ProtocolError::new("the device reported no name"))?;
-    Ok(DeviceDescription {
-        unique_id: device_id(info)?,
-        name: Name::try_from(name)?,
-        manufacturer: optional(&info.manufacturer),
-        model: optional(&info.model),
-        // What's running on the device, which is what a person wants when something misbehaves.
-        sw_version: optional(&info.esphome_version),
-        hw_version: None,
-        serial_number: None,
-        // An area name the device suggests; ignored if it isn't a name Irori would accept.
-        suggested_area: optional(&info.suggested_area).and_then(|a| Name::try_from(a).ok()),
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    })
+    Ok(
+        DeviceDescription::new(device_id(info)?, Name::try_from(name)?)
+            .with_manufacturer(optional(&info.manufacturer))
+            .with_model(optional(&info.model))
+            // What's running on the device, which is what a person wants when something misbehaves.
+            .with_sw_version(optional(&info.esphome_version))
+            // An area name the device suggests; ignored if it isn't a name Irori would accept.
+            .with_suggested_area(
+                optional(&info.suggested_area).and_then(|a| Name::try_from(a).ok()),
+            ),
+    )
 }
 
 /// The value as written: ESPHome sends 32-bit floats, and `0.1_f32` widened is

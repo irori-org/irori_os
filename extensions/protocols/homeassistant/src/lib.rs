@@ -1221,13 +1221,9 @@ impl Session<'_> {
                 }
                 self.reported.insert(id.clone(), value.clone());
                 self.throttle.push(
-                    StateReport {
-                        unique_id: id,
-                        state: value,
-                        attributes: Default::default(),
-                        caused_by,
-                        replayed,
-                    },
+                    StateReport::new(id, value)
+                        .with_caused_by(caused_by)
+                        .with_replayed(replayed),
                     sensor,
                     now,
                 );

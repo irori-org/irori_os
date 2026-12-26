@@ -24,37 +24,19 @@ fn name(text: &str) -> Result<Name, String> {
 }
 
 pub fn device() -> Result<DeviceDescription, String> {
-    Ok(DeviceDescription {
-        unique_id: id("forecast")?,
-        name: name("Solar forecast")?,
-        manufacturer: Some("Forecast.Solar".to_owned()),
-        model: None,
-        sw_version: None,
-        hw_version: None,
-        serial_number: None,
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    })
+    Ok(
+        DeviceDescription::new(id("forecast")?, name("Solar forecast")?)
+            .with_manufacturer(Some("Forecast.Solar".to_owned())),
+    )
 }
 
 pub fn entities() -> Result<Vec<EntityDescription>, String> {
     SENSORS
         .iter()
         .map(|(unique_id, title)| {
-            Ok(EntityDescription {
-                room_of: None,
-                table: None,
-                description: Some(
-                    "Expected production for the whole day, all arrays together. Not a \
-                     measurement."
-                        .to_owned(),
-                ),
-                unique_id: id(unique_id)?,
-                name: Some(name(title)?),
-                device_unique_id: Some(id("forecast")?),
-                suggested_object_id: None,
-                capabilities: Capabilities::Sensor(SensorCapabilities {
+            Ok(EntityDescription::new(
+                id(unique_id)?,
+                Capabilities::Sensor(SensorCapabilities {
                     value_type: SensorValueType::Number,
                     device_class: Some(SensorClass::Energy),
                     unit: Some("kWh".to_owned()),
@@ -62,8 +44,14 @@ pub fn entities() -> Result<Vec<EntityDescription>, String> {
                     state_class: None,
                     options: Vec::new(),
                 }),
-                entity_category: None,
-            })
+            )
+            .with_description(Some(
+                "Expected production for the whole day, all arrays together. Not a \
+                     measurement."
+                    .to_owned(),
+            ))
+            .with_name(Some(name(title)?))
+            .with_device_unique_id(Some(id("forecast")?)))
         })
         .collect()
 }

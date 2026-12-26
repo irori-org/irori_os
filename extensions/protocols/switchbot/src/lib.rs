@@ -1366,22 +1366,19 @@ impl World {
         let name = Name::try_from(known.listed.name.as_str())
             .or_else(|_| Name::try_from(known.listed.device_type.as_str()))
             .map_err(drop)?;
-        let device = DeviceDescription {
-            unique_id: device_id.clone(),
-            name,
-            manufacturer: Some("SwitchBot".into()),
-            model: Some(crate::model::readable(&known.listed.device_type).to_owned()),
-            sw_version: known.reading.version.clone(),
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: known
-                .listed
-                .hub
-                .as_deref()
-                .and_then(|hub| UniqueId::try_from(hub).ok()),
-            connections: Vec::new(),
-        };
+        let device = DeviceDescription::new(device_id.clone(), name)
+            .with_manufacturer(Some("SwitchBot".into()))
+            .with_model(Some(
+                crate::model::readable(&known.listed.device_type).to_owned(),
+            ))
+            .with_sw_version(known.reading.version.clone())
+            .with_via_device_unique_id(
+                known
+                    .listed
+                    .hub
+                    .as_deref()
+                    .and_then(|hub| UniqueId::try_from(hub).ok()),
+            );
         if self.ctx.describe_device(device).await.is_err() {
             tracing::warn!("a SwitchBot device could not be added");
             return Err(());
@@ -1393,17 +1390,13 @@ impl World {
             if known.described.contains(entity.key) {
                 continue;
             }
-            let description = EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: entity_id(&known.listed.id, entity.key)?,
-                name: entity.name.and_then(|name| Name::try_from(name).ok()),
-                device_unique_id: Some(device_id.clone()),
-                suggested_object_id: None,
-                capabilities: entity.capabilities,
-                entity_category: entity.category,
-            };
+            let description = EntityDescription::new(
+                entity_id(&known.listed.id, entity.key)?,
+                entity.capabilities,
+            )
+            .with_name(entity.name.and_then(|name| Name::try_from(name).ok()))
+            .with_device_unique_id(Some(device_id.clone()))
+            .with_entity_category(entity.category);
             if self.ctx.describe_entity(description).await.is_err() {
                 tracing::warn!("a SwitchBot entity could not be added");
             }
@@ -1426,13 +1419,11 @@ impl World {
             let Ok(unique_id) = entity_id(&known.listed.id, key) else {
                 continue;
             };
-            self.ctx.report_state(StateReport {
-                unique_id,
-                state: Some(state),
-                attributes: BTreeMap::new(),
-                caused_by: caused_by.clone(),
-                replayed,
-            });
+            self.ctx.report_state(
+                StateReport::new(unique_id, Some(state))
+                    .with_caused_by(caused_by.clone())
+                    .with_replayed(replayed),
+            );
         }
     }
 

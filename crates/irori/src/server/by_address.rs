@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use irori_types::{ExtensionManifest, Permissions};
 use serde::{Deserialize, Serialize};
 
-use super::{AppState, refused, refused_underway, unapproved_full_access};
+use super::{AppState, Approved, refused, refused_underway, unapproved_full_access};
 use crate::packages::{self, Origin};
 
 #[derive(Debug, Deserialize)]
@@ -259,7 +259,7 @@ pub(super) async fn install(State(state): State<AppState>, Json(body): Json<Inst
                 }
             }
             retry = body.sha256.is_some();
-            let id = unapproved_full_access(&dest, None, body.approve_full_access)
+            let id = unapproved_full_access(&dest, None, Approved::all(body.approve_full_access))
                 .map_err(|(status, why)| refused(status, why))?;
             let _claim = host
                 .claim(&id, irori_core::PackageWork::Installing)

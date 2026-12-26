@@ -133,6 +133,8 @@ pub struct Replacement {
     pub origin: Origin,
     #[serde(default)]
     pub full_access: bool,
+    #[serde(default)]
+    pub expose: bool,
 }
 
 /// What the package at an address says about itself (`POST /api/extensions/inspect`).
@@ -172,6 +174,9 @@ pub struct CatalogEntry {
     pub origin: Origin,
     #[serde(default)]
     pub full_access: bool,
+    /// Whether it makes Irori reachable from the internet.
+    #[serde(default)]
+    pub expose: bool,
     /// What Update would install, for a package that has an official extension's id without
     /// being it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

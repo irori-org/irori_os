@@ -571,13 +571,10 @@ async fn apply(ctx: &ProtocolContext, nodes: &mut Nodes, event: Event) {
                 if unchanged && commanded.as_ref() != Some(&unique_id) {
                     continue;
                 }
-                ctx.report_state(StateReport {
-                    unique_id: unique_id.clone(),
-                    state: state.clone(),
-                    attributes: BTreeMap::new(),
-                    caused_by: caused_by.clone(),
-                    replayed: false,
-                });
+                ctx.report_state(
+                    StateReport::new(unique_id.clone(), state.clone())
+                        .with_caused_by(caused_by.clone()),
+                );
                 entry.states.insert(unique_id, state);
             }
         }

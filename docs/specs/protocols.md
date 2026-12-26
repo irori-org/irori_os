@@ -938,6 +938,9 @@ async fn run(config: Config, mut ctx: ProtocolContext) -> Result<(), ProtocolErr
 
 The exact API is settled in M1.1, with `extensions/demo` as the reference protocol to copy.
 
+An extension outside this repository uses the same trait and runs it as a process of its own (§10)
+with `irori_protocol::serve`; `fixtures/outside-extension` is a complete one.
+
 ## 10. External protocols
 
 External protocols are separate processes, in any language. They do the **same operations**,

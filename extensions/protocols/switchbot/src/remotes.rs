@@ -202,21 +202,15 @@ impl Remotes {
         else {
             return;
         };
-        let device = DeviceDescription {
-            unique_id: id.clone(),
-            name,
-            manufacturer: Some("SwitchBot".into()),
-            model: Some(format!("Infrared remote ({})", remote.remote_type)),
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: remote
-                .hub
-                .as_deref()
-                .and_then(|hub| UniqueId::try_from(hub).ok()),
-            connections: Vec::new(),
-        };
+        let device = DeviceDescription::new(id.clone(), name)
+            .with_manufacturer(Some("SwitchBot".into()))
+            .with_model(Some(format!("Infrared remote ({})", remote.remote_type)))
+            .with_via_device_unique_id(
+                remote
+                    .hub
+                    .as_deref()
+                    .and_then(|hub| UniqueId::try_from(hub).ok()),
+            );
         if ctx.describe_device(device).await.is_err() {
             tracing::warn!("a SwitchBot infrared remote could not be added");
             return;
@@ -226,17 +220,12 @@ impl Remotes {
             let Ok(unique_id) = crate::entity_id(&remote.id, &button.key) else {
                 continue;
             };
-            let description = EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
+            let description = EntityDescription::new(
                 unique_id,
-                name: Name::try_from(button.name.as_str()).ok(),
-                device_unique_id: Some(id.clone()),
-                suggested_object_id: None,
-                capabilities: Capabilities::Button(ButtonCapabilities::default()),
-                entity_category: None,
-            };
+                Capabilities::Button(ButtonCapabilities::default()),
+            )
+            .with_name(Name::try_from(button.name.as_str()).ok())
+            .with_device_unique_id(Some(id.clone()));
             if ctx.describe_entity(description).await.is_err() {
                 tracing::warn!("a button of a SwitchBot infrared remote could not be added");
             }

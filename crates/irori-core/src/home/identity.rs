@@ -317,18 +317,11 @@ mod tests {
     use irori_types::{Connection, Name, UniqueId};
 
     fn described(unique_id: &str, serial: Option<&str>) -> DeviceDescription {
-        DeviceDescription {
-            unique_id: UniqueId::try_from(unique_id).expect("valid"),
-            name: Name::try_from("Plug").expect("valid"),
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: serial.map(str::to_owned),
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        }
+        DeviceDescription::new(
+            UniqueId::try_from(unique_id).expect("valid"),
+            Name::try_from("Plug").expect("valid"),
+        )
+        .with_serial_number(serial.map(str::to_owned))
     }
 
     #[test]

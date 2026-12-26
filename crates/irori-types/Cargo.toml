@@ -1,10 +1,15 @@
 [package]
 name = "irori-types"
-description = "Shared types: entities, typed state, registry, traces, API messages. Compiles to native and wasm32."
-version.workspace = true
+description = "Irori's shared types: entities, typed state, the extension manifest and API messages. For native code and wasm32."
+# Its own version, not Irori's: see `crates/CHANGELOG.md`.
+version = "0.1.0"
 edition.workspace = true
-publish.workspace = true
-repository.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/irori-org/irori_os"
+readme = "README.md"
+keywords = ["smart-home", "home-automation", "irori"]
+# The tests read fixtures from the repository, so they stay out of the package.
+include = ["/build.rs", "/next-release", "/src", "/README.md", "/LICENSE"]
 license.workspace = true
 
 [dependencies]
