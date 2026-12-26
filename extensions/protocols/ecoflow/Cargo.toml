@@ -31,6 +31,7 @@ dbus.workspace = true
 
 [dev-dependencies]
 sha2.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [[bin]]
 name = "irori-ext-ecoflow"

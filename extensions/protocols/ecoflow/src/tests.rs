@@ -28,6 +28,7 @@ const QUICK: Timing = Timing {
     fresh: Duration::from_millis(150),
     clock: Duration::from_secs(30),
     confirm: Duration::from_millis(300),
+    catch_up: Duration::from_millis(50),
     silent: Duration::from_secs(30),
     check: Duration::from_millis(50),
     now: || jiff::Timestamp::UNIX_EPOCH,
@@ -63,6 +64,10 @@ fn settings(more: Value) -> Value {
 }
 
 fn world(fake: Fake, settings: Value, table: KeyTable) -> World {
+    timed(fake, settings, table, QUICK)
+}
+
+fn timed(fake: Fake, settings: Value, table: KeyTable, timing: Timing) -> World {
     let (ctx, host) = host::connect();
     let log = Arc::new(Mutex::new(Log::default()));
     let (recorded, asked) = (Arc::clone(&log), fake.clone());
@@ -112,7 +117,7 @@ fn world(fake: Fake, settings: Value, table: KeyTable) -> World {
         kept: Mutex::new(Vec::new()),
         log,
         stop: host.stop,
-        drive: tokio::spawn(drive(settings, ctx, table, QUICK)),
+        drive: tokio::spawn(drive(settings, ctx, table, timing)),
     }
 }
 
@@ -533,4 +538,50 @@ async fn an_esphome_that_refuses_is_named_with_what_to_do() {
     fake.with(|state| state.too_old = true);
     let world = world(fake, settings(json!({})), KeyTable::ECOFLOW);
     world.unhealthy("ESPHome extension 0.9.0 or later").await;
+}
+
+/// With the real timing, on a clock that skips the waits.
+fn real() -> World {
+    let settings = settings(json!({}));
+    timed(Fake::new(), settings, KeyTable::ECOFLOW, Timing::REAL)
+}
+
+/// The confirmation of the first came while the second was being sent, for longer than the first
+/// had left.
+#[tokio::test(start_paused = true)]
+async fn a_change_confirmed_during_a_slow_command_is_not_called_unconfirmed() {
+    let world = real();
+    world.reported("battery", &watts(73.0)).await;
+    world
+        .fake
+        .with(|state| state.slow = Duration::from_millis(4200));
+    let set = Service::NumberSetValue(NumberSetValue { value: 80.0 });
+    let second = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        world.call("max_charge", set).await.1
+    };
+    let ((id, first), second) =
+        tokio::join!(world.call("ac_output", Service::SwitchTurnOff), second);
+    first.expect("confirmed");
+    second.expect("confirmed");
+    let off = State::Switch(SwitchState { on: false });
+    assert_eq!(world.reported("ac_output", &off).await.caused_by, Some(id));
+}
+
+/// It started in time, and would arrive after the core told its caller that it failed.
+#[tokio::test(start_paused = true)]
+async fn a_write_that_takes_too_long_ends_with_the_connection() {
+    let world = real();
+    world.reported("battery", &watts(73.0)).await;
+    world
+        .fake
+        .with(|state| state.slow = Duration::from_secs(12));
+    let error = world.call("ac_output", Service::SwitchTurnOff).await.1;
+    let error = error.expect_err("told before the core gives up");
+    assert!(error.message.contains("may not have reached"), "{error:?}");
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    world.fake.with(|state| {
+        assert_eq!(state.changes.len(), 0, "the output stays on");
+        assert!(state.disconnections >= 1);
+    });
 }

@@ -87,6 +87,8 @@ pub(crate) struct Timing {
     pub clock: Duration,
     /// For a station to report a change, from when the command arrived.
     pub confirm: Duration,
+    /// After something was sent, for reading what the station sent meanwhile.
+    pub catch_up: Duration,
     /// A station that sends nothing for this long is gone.
     pub silent: Duration,
     /// How long a station may be looked for before it's reported as missing, and how often the
@@ -97,7 +99,7 @@ pub(crate) struct Timing {
 }
 
 impl Timing {
-    const REAL: Timing = Timing {
+    pub(crate) const REAL: Timing = Timing {
         poll: Duration::from_secs(2),
         idle: Duration::from_secs(60),
         heard: Duration::from_secs(60),
@@ -108,6 +110,7 @@ impl Timing {
         clock: Duration::from_secs(30),
         // The core waits 10 seconds for a command.
         confirm: Duration::from_secs(8),
+        catch_up: Duration::from_secs(1),
         silent: Duration::from_secs(90),
         check: Duration::from_secs(30),
         now: Timestamp::now,

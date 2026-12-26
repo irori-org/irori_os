@@ -72,7 +72,8 @@ Power is rounded to whole watts. An automation changes these with `switch.turn_o
 - **A command is sent once and never repeated.** One that waits more than 5 seconds for earlier
   commands is not sent. It succeeds when the power station reports the new value. Without that
   report within 8 seconds it fails, and the change may still have been made: the entity shows what
-  the power station says.
+  the power station says. If sending it takes that long, Irori also closes the connection, so that
+  the command does not arrive later, and connects again.
 - **A refused login is not tried again** when the user ID is wrong, or when the power station is
   bound to another account or to none. After correcting it, save the extension's settings to try
   again.

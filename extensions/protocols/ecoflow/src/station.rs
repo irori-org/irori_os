@@ -194,12 +194,16 @@ impl Station {
         let mut clock_told: Option<Instant> = None;
         let mut heard = Instant::now();
         let out = self.out.clone();
+        // Nothing is read during a send, so what came meanwhile is read before anything is late.
+        let mut caught_up = heard;
         let ended = loop {
             let due = pending
                 .iter()
                 .map(|waiting| waiting.until)
-                .fold(heard + self.timing.silent, Instant::min);
+                .fold(heard + self.timing.silent, Instant::min)
+                .max(caught_up);
             tokio::select! {
+                biased;
                 packet = session.receive() => {
                     let packet = match packet {
                         Ok(packet) => packet,
@@ -234,6 +238,7 @@ impl Station {
                             },
                             () = out.closed() => break Ended::Stopping,
                         }
+                        caught_up = Instant::now() + self.timing.catch_up;
                     }
                 }
                 command = self.commands.recv() => {
@@ -253,8 +258,14 @@ impl Station {
                         continue;
                     }
                     let packet = change.packet().protobuf();
+                    let until = at + self.timing.confirm;
+                    // A write that takes longer ends the connection, and the write with it: it
+                    // must not arrive after its caller was told that it failed.
                     let sent = tokio::select! {
-                        sent = session.send(&packet) => sent,
+                        sent = tokio::time::timeout_at(until, session.send(&packet)) => sent
+                            .unwrap_or_else(|_| {
+                                Err("the power station did not respond in time".to_owned())
+                            }),
                         () = out.closed() => {
                             call.reply(Err(ServiceError::unavailable("Irori is stopping")));
                             break Ended::Stopping;
@@ -266,6 +277,7 @@ impl Station {
                         ))));
                         break Ended::Lost(why);
                     }
+                    caught_up = Instant::now() + self.timing.catch_up;
                     // A newer value of the same setting is what the station will report.
                     for older in pending.extract_if(.., |older| older.change.same_setting(change)) {
                         if let Some(call) = older.call {
@@ -280,7 +292,7 @@ impl Station {
                         change,
                         context: call.call.context.id.clone(),
                         call: Some(call),
-                        until: at + self.timing.confirm,
+                        until,
                     });
                 }
                 () = tokio::time::sleep_until(due) => {
