@@ -2123,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "irori-protocol"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2438,8 +2438,11 @@ dependencies = [
 name = "irori-protocol-switchbot"
 version = "0.0.0"
 dependencies = [
+ "aes",
+ "aes-gcm",
  "base64 0.22.1",
  "btleplug",
+ "ctr",
  "dbus",
  "futures-util",
  "getrandom 0.4.3",
@@ -2541,7 +2544,7 @@ dependencies = [
 
 [[package]]
 name = "irori-types"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "jiff",
@@ -5639,6 +5642,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "tempfile",
  "toml 1.1.6+spec-1.1.0",
 ]

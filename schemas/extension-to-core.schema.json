@@ -354,6 +354,17 @@
     {
       "type": "object",
       "properties": {
+        "answer": {
+          "description": "What the page shows, when there is something to say beyond \"done\".",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ActionAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "error": {
           "type": [
             "string",
@@ -834,6 +845,26 @@
     }
   ],
   "$defs": {
+    "ActionAnswer": {
+      "description": "What the page shows when an action is done (`docs/specs/protocols.md` §5.1). Empty, it says\nonly that it's done.",
+      "type": "object",
+      "properties": {
+        "qr": {
+          "description": "A code to scan with a phone, such as a vendor's app sign-in. The action isn't done yet:\nthe page draws the code and calls the same way again with [`IncomingAction::wait`] set,\nuntil it's answered without one. It goes only to the page that asked, and is kept out of\nlogs: whoever reads such a code may be able to use it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "A sentence or two in place of the page's own \"Done\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
     "AlarmStatus": {
       "description": "What a panel is doing. Home Assistant's `AlarmControlPanelState`.",
       "oneOf": [

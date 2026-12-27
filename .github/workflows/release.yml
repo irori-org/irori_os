@@ -7,6 +7,10 @@ name: Release
 # The `image` job then packs the same Linux binaries and extensions into the container image
 # `ghcr.io/<owner>/irori:<version>` (install/docker/Dockerfile), which the Home Assistant app runs.
 #
+# The release also carries `extensions.json`, which says which extension versions are in it, and the
+# last job adds those to the index Irori finds extension updates in. One extension is released
+# without Irori by `release-extension.yml`, on a tag such as `ext-tplink-v0.3.1`.
+#
 # A release can also be started from the GitHub web UI: 'Draft a new release', type a NEW tag
 # (e.g. `v0.4.1`, which GitHub creates on publish) and pick the commit/branch it points at.
 # Publishing pushes the tag and fires this workflow; the binaries are then uploaded into that
@@ -223,9 +227,36 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Apart from the release job, because it compiles code and that one can write to the repository.
+  describe:
+    name: List the extension versions in this release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: xtask
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: extensions-*
+          merge-multiple: true
+          path: dist
+      - name: Write which extension versions this release holds
+        run: cargo xtask extension-index describe --tag "$GITHUB_REF_NAME" --dist dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: extension-versions
+          path: dist/extensions.json
+          if-no-files-found: error
+          retention-days: 1
+
   release:
     name: Publish the GitHub release
-    needs: build
+    needs: [build, describe]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -254,18 +285,27 @@ jobs:
           if [[ "$tag" == *-* ]]; then
             prerelease="--prerelease"
           fi
-          # A release started from the web UI published this tag already and holds it; upload the
-          # built assets into it instead of clobbering its notes with a second release. On a plain
-          # tag push there is no release yet, so create one.
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS install/install.sh --clobber
-          else
-            gh release create "$tag" \
-              --title "Irori $tag" \
-              --generate-notes \
-              $prerelease \
-              dist/*.tar.gz dist/SHA256SUMS install/install.sh
+          # A release started from the web UI is there already, with its notes; it only gets the
+          # files. On a plain tag push one is made. Its notes start at the version of Irori before
+          # this one: left to itself, GitHub could start them at an extension's tag.
+          since="$(.github/scripts/newest-irori.sh "$tag")"
+          cp install/install.sh dist/
+          .github/scripts/upload-release.sh "$tag" dist \
+            --title "Irori $tag" \
+            --generate-notes \
+            ${since:+--notes-start-tag "$since"} \
+            $prerelease
+          # Published last, with all its files in it.
+          if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]; then
+            gh release edit "$tag" --draft=false
           fi
+
+  index:
+    name: Add its extensions to the index
+    needs: release
+    permissions:
+      contents: write
+    uses: ./.github/workflows/extension-index.yml
 
   # The container image, `ghcr.io/<owner>/irori:<version>`, for Linux on amd64 and arm64: the
   # binaries and extensions the build job just made, laid out by install/docker/stage.sh. Nothing

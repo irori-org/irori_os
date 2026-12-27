@@ -442,19 +442,11 @@ impl Made {
     ) -> Result<Self, ProtocolError> {
         let unique = UniqueId::try_from(format!("{what}-{id}"))?;
         Ok(Self {
-            description: EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: unique.clone(),
-                name: Some(name.clone()),
-                device_unique_id: None,
+            description: EntityDescription::new(unique.clone(), capabilities)
+                .with_name(Some(name.clone()))
                 // `switch.guests_over`: a helper's id is chosen by a person, so it reads well
                 // in flows.
-                suggested_object_id: Some(id.clone()),
-                capabilities,
-                entity_category: None,
-            },
+                .with_suggested_object_id(Some(id.clone())),
             unique,
             role,
         })
@@ -1515,17 +1507,13 @@ fn tell(
     said.insert(unique.clone(), outcome.clone());
     ctx.report_state(match outcome {
         Ok(state) => report(unique.clone(), state.clone(), None),
-        Err(why) => StateReport {
-            unique_id: unique.clone(),
-            state: None,
-            attributes: irori_protocol::types::AttributeKey::try_from("problem")
+        Err(why) => StateReport::new(unique.clone(), None).with_attributes(
+            irori_protocol::types::AttributeKey::try_from("problem")
                 .ok()
                 .map(|key| (key, serde_json::json!(why)))
                 .into_iter()
                 .collect(),
-            caused_by: None,
-            replayed: false,
-        },
+        ),
     });
 }
 
@@ -1590,13 +1578,7 @@ fn typed(value: &serde_json::Value) -> Option<Typed> {
 }
 
 fn report(unique_id: UniqueId, state: State, caused_by: Option<ContextId>) -> StateReport {
-    StateReport {
-        unique_id,
-        state: Some(state),
-        attributes: BTreeMap::new(),
-        caused_by,
-        replayed: false,
-    }
+    StateReport::new(unique_id, Some(state)).with_caused_by(caused_by)
 }
 
 #[cfg(test)]

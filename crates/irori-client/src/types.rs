@@ -133,6 +133,8 @@ pub struct Replacement {
     pub origin: Origin,
     #[serde(default)]
     pub full_access: bool,
+    #[serde(default)]
+    pub expose: bool,
 }
 
 /// What the package at an address says about itself (`POST /api/extensions/inspect`).
@@ -152,6 +154,9 @@ pub struct InspectedPackage {
     pub full_access: bool,
     /// Everything it asks for, as in its manifest.
     pub permissions: irori_types::Permissions,
+    /// It takes messages from outside with nobody signed in.
+    #[serde(default)]
+    pub webhook: bool,
     /// Given back with the install, so another package isn't installed in its place.
     pub sha256: String,
 }
@@ -169,6 +174,9 @@ pub struct CatalogEntry {
     pub origin: Origin,
     #[serde(default)]
     pub full_access: bool,
+    /// Whether it makes Irori reachable from the internet.
+    #[serde(default)]
+    pub expose: bool,
     /// What Update would install, for a package that has an official extension's id without
     /// being it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

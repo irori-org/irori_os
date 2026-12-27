@@ -8,18 +8,16 @@ use crate::discovery::ParsedConfig;
 /// `parsed.device`, if any, as a `DeviceDescription` ready for `ctx.describe_device`.
 pub fn device(parsed: &ParsedConfig) -> Option<DeviceDescription> {
     let device = parsed.device.as_ref()?;
-    Some(DeviceDescription {
-        unique_id: device.unique_id.clone(),
-        name: device.name.clone(),
-        manufacturer: device.manufacturer.clone(),
-        model: device.model.clone(),
-        sw_version: device.sw_version.clone(),
-        hw_version: device.hw_version.clone(),
-        serial_number: device.serial_number.clone(),
-        suggested_area: None, // HA discovery has no equivalent of ESPHome's `area`
-        via_device_unique_id: device.via_device_unique_id.clone(),
-        connections: Vec::new(),
-    })
+    // No suggested area: HA discovery has no equivalent of ESPHome's `area`.
+    Some(
+        DeviceDescription::new(device.unique_id.clone(), device.name.clone())
+            .with_manufacturer(device.manufacturer.clone())
+            .with_model(device.model.clone())
+            .with_sw_version(device.sw_version.clone())
+            .with_hw_version(device.hw_version.clone())
+            .with_serial_number(device.serial_number.clone())
+            .with_via_device_unique_id(device.via_device_unique_id.clone()),
+    )
 }
 
 /// `parsed` as an `EntityDescription` ready for `ctx.describe_entity`. `object_id_hint` is the
@@ -27,17 +25,11 @@ pub fn device(parsed: &ParsedConfig) -> Option<DeviceDescription> {
 /// already looks like a slug, since that's the part of the entity id a person would otherwise
 /// have to make up themselves.
 pub fn entity(parsed: &ParsedConfig, object_id_hint: &str) -> EntityDescription {
-    EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: parsed.unique_id.clone(),
-        name: parsed.name.clone(),
-        device_unique_id: parsed.device.as_ref().map(|d| d.unique_id.clone()),
-        suggested_object_id: ObjectId::try_from(object_id_hint).ok(),
-        capabilities: parsed.capabilities.clone(),
-        entity_category: parsed.entity_category,
-    }
+    EntityDescription::new(parsed.unique_id.clone(), parsed.capabilities.clone())
+        .with_name(parsed.name.clone())
+        .with_device_unique_id(parsed.device.as_ref().map(|d| d.unique_id.clone()))
+        .with_suggested_object_id(ObjectId::try_from(object_id_hint).ok())
+        .with_entity_category(parsed.entity_category)
 }
 
 #[cfg(test)]

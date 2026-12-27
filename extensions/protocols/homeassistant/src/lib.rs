@@ -143,6 +143,8 @@ fn turn_away(incoming: Incoming) {
         Incoming::History(history) => history.reply(Err(NOT_CONNECTED.into())),
         Incoming::Ask(ask) => ask.reply(Err(NOT_CONNECTED.into())),
         Incoming::Removing(removing) => removing.reply(Err(NOT_CONNECTED.into())),
+        // Never sent: its manifest doesn't say `webhook`.
+        Incoming::Webhook(hook) => hook.reply(Err(NOT_CONNECTED.into())),
         Incoming::Call(_) | Incoming::Picture(_) | Incoming::Live(_) => {}
     }
 }
@@ -1219,13 +1221,9 @@ impl Session<'_> {
                 }
                 self.reported.insert(id.clone(), value.clone());
                 self.throttle.push(
-                    StateReport {
-                        unique_id: id,
-                        state: value,
-                        attributes: Default::default(),
-                        caused_by,
-                        replayed,
-                    },
+                    StateReport::new(id, value)
+                        .with_caused_by(caused_by)
+                        .with_replayed(replayed),
                     sensor,
                     now,
                 );

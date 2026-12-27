@@ -25,15 +25,9 @@ pub fn describe(
     device: &UniqueId,
     entity: &ListEntitiesSensorResponse,
 ) -> Result<EntityDescription, ProtocolError> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::Sensor, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Sensor(SensorCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::Sensor, entity.key)?,
+        Capabilities::Sensor(SensorCapabilities {
             // ESPHome sensors carry numbers; text comes from `text_sensor` (below).
             value_type: SensorValueType::Number,
             // ESPHome's device classes are Home Assistant's. One Irori doesn't have is left out; the
@@ -52,8 +46,10 @@ pub fn describe(
             },
             options: Vec::new(),
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// `None` when the device says it has no reading right now: the entity becomes unknown rather
@@ -77,15 +73,9 @@ pub fn describe_text(
     device: &UniqueId,
     entity: &ListEntitiesTextSensorResponse,
 ) -> Result<EntityDescription, ProtocolError> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, "text_sensor", entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Sensor(SensorCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, "text_sensor", entity.key)?,
+        Capabilities::Sensor(SensorCapabilities {
             value_type: SensorValueType::Text,
             // Text sensors carry text classes (`date`, `timestamp`) or none at all.
             device_class: SensorClass::from_ha(&entity.device_class),
@@ -93,8 +83,10 @@ pub fn describe_text(
             state_class: None,
             options: Vec::new(),
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// `None` when the device says it has no text right now.

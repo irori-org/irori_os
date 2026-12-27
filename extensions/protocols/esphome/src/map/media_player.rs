@@ -33,15 +33,9 @@ pub fn describe(
         flags => flags,
     };
     let has = |bit: u32| flags & bit != 0;
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::MediaPlayer, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::MediaPlayer(MediaPlayerCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::MediaPlayer, entity.key)?,
+        Capabilities::MediaPlayer(MediaPlayerCapabilities {
             device_class: Some(MediaPlayerClass::Speaker),
             volume: has(VOLUME_SET),
             mute: has(VOLUME_MUTE),
@@ -51,8 +45,10 @@ pub fn describe(
             turn_on: has(TURN_ON),
             turn_off: has(TURN_OFF),
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// ESPHome's `MediaPlayerState` (api.proto); 0 is "none", which says nothing. An announcement

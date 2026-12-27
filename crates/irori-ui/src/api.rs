@@ -1156,6 +1156,8 @@ pub struct Replacement {
     pub source: Option<String>,
     #[serde(default)]
     pub full_access: bool,
+    #[serde(default)]
+    pub expose: bool,
 }
 
 /// An extension, as the Extensions page lists it.
@@ -1181,9 +1183,15 @@ pub struct CatalogEntry {
     /// before it proceeds.
     #[serde(default)]
     pub full_access: bool,
+    /// It makes Irori reachable from the internet. The card says so, and Install asks.
+    #[serde(default)]
+    pub expose: bool,
     /// The internet hosts it connects to; empty when it stays on the local network.
     #[serde(default)]
     pub network: Vec<String>,
+    /// The installed one takes messages from outside with nobody signed in.
+    #[serde(default)]
+    pub webhook: bool,
     /// What Update would install, for a package that has an official extension's id without
     /// being it.
     #[serde(default)]
@@ -1196,6 +1204,10 @@ pub struct CatalogEntry {
     /// The version that's running, when it's installed. `version` is the one Install fetches.
     #[serde(default)]
     pub installed_version: Option<String>,
+    /// Whether to offer `version` in its place: a newer one, another when the installed one
+    /// can't start, or the official one (`replacement`).
+    #[serde(default)]
+    pub update_available: bool,
     /// Whether it has an icon at `/api/extensions/<id>/icon.svg`. Every official extension has,
     /// installed or not.
     pub icon: bool,
@@ -1388,11 +1400,13 @@ pub async fn install_extension(
     id: &str,
     approve_full_access: bool,
     update: bool,
+    version: Option<&str>,
 ) -> Result<(), PackageRefused> {
     let response = post(&format!("/api/extensions/{id}/install"))
         .json(&serde_json::json!({
             "approve_full_access": approve_full_access,
             "update": update,
+            "version": version,
         }))
         .map_err(|e| e.to_string())?
         .send()
@@ -1545,14 +1559,49 @@ pub async fn trigger_action_with(
     extension: &ExtensionId,
     action_id: &str,
     request: &ActionRequest,
-) -> Result<(), String> {
+) -> Result<ActionAnswer, String> {
     let response = post(&format!("/api/extensions/{extension}/actions/{action_id}"))
         .json(request)
         .map_err(|e| e.to_string())?
         .send()
         .await
         .map_err(unreachable)?;
-    checked(response).await
+    answered(response).await
+}
+
+/// Asks what came of the code an action answered with. Answered within half a minute or so: with a
+/// code to go on showing, or with how it ended.
+pub async fn wait_for_action(
+    extension: &ExtensionId,
+    action_id: &str,
+    way: &str,
+) -> Result<ActionAnswer, String> {
+    let response = post(&format!(
+        "/api/extensions/{extension}/actions/{action_id}/wait"
+    ))
+    .json(&serde_json::json!({ "way": way }))
+    .map_err(|e| e.to_string())?
+    .send()
+    .await
+    .map_err(unreachable)?;
+    answered(response).await
+}
+
+async fn answered(response: gloo_net::http::Response) -> Result<ActionAnswer, String> {
+    if response.status() == 204 || !response.ok() {
+        return checked(response).await.map(|()| ActionAnswer::default());
+    }
+    response.json().await.map_err(|e| e.to_string())
+}
+
+/// What the page shows once an action answered (`docs/specs/protocols.md` §5.1): how it went, or
+/// a code to scan, which means it isn't done yet.
+#[derive(Clone, Default, PartialEq, Deserialize)]
+pub struct ActionAnswer {
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub qr: Option<String>,
 }
 
 /// Ends an action that's open before its time is up: closes Zigbee's network to new devices.

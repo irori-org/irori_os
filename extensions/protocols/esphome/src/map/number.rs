@@ -31,15 +31,9 @@ pub fn describe(
         convert(decimal(entity.min_value)),
         convert(decimal(entity.max_value)),
     );
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::Number, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Number(NumberCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::Number, entity.key)?,
+        Capabilities::Number(NumberCapabilities {
             min,
             max,
             // A device that leaves the step out still has one; a hundredth of the range is what a
@@ -61,8 +55,10 @@ pub fn describe(
                 _ => NumberMode::Auto,
             },
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// `None` when the device has no value right now.

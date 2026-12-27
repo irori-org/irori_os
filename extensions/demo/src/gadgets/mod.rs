@@ -638,20 +638,16 @@ pub(crate) async fn describe(ctx: &ProtocolContext) -> Result<(), ProtocolError>
         )?)
         .await?;
         for entity in gadget.entities() {
-            ctx.describe_entity(EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: id(entity.unique_id)?,
-                name: entity.name.map(Name::try_from).transpose()?,
-                device_unique_id: Some(id(described.unique_id)?),
-                suggested_object_id: Some(ObjectId::try_from(object_id(
-                    described.name,
-                    entity.name,
-                ))?),
-                capabilities: entity.capabilities,
-                entity_category: entity.category,
-            })
+            ctx.describe_entity(
+                EntityDescription::new(id(entity.unique_id)?, entity.capabilities)
+                    .with_name(entity.name.map(Name::try_from).transpose()?)
+                    .with_device_unique_id(Some(id(described.unique_id)?))
+                    .with_suggested_object_id(Some(ObjectId::try_from(object_id(
+                        described.name,
+                        entity.name,
+                    ))?))
+                    .with_entity_category(entity.category),
+            )
             .await?;
         }
     }

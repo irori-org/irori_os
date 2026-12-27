@@ -612,26 +612,27 @@ fn describe_device(
         connections.push(connection);
     }
     connections.dedup();
-    let description = DeviceDescription {
-        unique_id,
-        name: label,
-        manufacturer: tidy(&device.manufacturer),
-        model: tidy(&device.model),
-        sw_version: tidy(&device.sw_version),
-        hw_version: tidy(&device.hw_version),
-        serial_number: serial,
-        suggested_area: device
-            .area_id
-            .as_deref()
-            .and_then(|id| areas.get(id))
-            .and_then(|area| name(&area.name)),
-        via_device_unique_id: device
-            .via_device_id
-            .as_deref()
-            .filter(|parent| described.contains(parent) && *parent != device.id)
-            .and_then(|parent| UniqueId::try_from(parent).ok()),
-        connections,
-    };
+    let description = DeviceDescription::new(unique_id, label)
+        .with_manufacturer(tidy(&device.manufacturer))
+        .with_model(tidy(&device.model))
+        .with_sw_version(tidy(&device.sw_version))
+        .with_hw_version(tidy(&device.hw_version))
+        .with_serial_number(serial)
+        .with_suggested_area(
+            device
+                .area_id
+                .as_deref()
+                .and_then(|id| areas.get(id))
+                .and_then(|area| name(&area.name)),
+        )
+        .with_via_device_unique_id(
+            device
+                .via_device_id
+                .as_deref()
+                .filter(|parent| described.contains(parent) && *parent != device.id)
+                .and_then(|parent| UniqueId::try_from(parent).ok()),
+        )
+        .with_connections(connections);
     description.validate().ok()?;
     Some(description)
 }
@@ -660,24 +661,20 @@ fn describe_entity(
     if label.is_none() && device_unique_id.is_none() {
         return None;
     }
-    let description = EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id,
-        name: label,
-        device_unique_id,
-        suggested_object_id: entity
-            .entity_id
-            .split_once('.')
-            .and_then(|(_, object)| ObjectId::try_from(object).ok()),
-        capabilities,
-        entity_category: match entity.entity_category.as_deref() {
+    let description = EntityDescription::new(unique_id, capabilities)
+        .with_name(label)
+        .with_device_unique_id(device_unique_id)
+        .with_suggested_object_id(
+            entity
+                .entity_id
+                .split_once('.')
+                .and_then(|(_, object)| ObjectId::try_from(object).ok()),
+        )
+        .with_entity_category(match entity.entity_category.as_deref() {
             Some("config") => Some(EntityCategory::Config),
             Some("diagnostic") => Some(EntityCategory::Diagnostic),
             _ => None,
-        },
-    };
+        });
     description.validate().ok()?;
     Some(Bridged {
         description,
@@ -2045,17 +2042,8 @@ mod tests {
 
     fn bridged(entity_id: &str, caps: Capabilities) -> Bridged {
         Bridged {
-            description: EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: UniqueId::try_from("x").expect("id"),
-                name: name("X"),
-                device_unique_id: None,
-                suggested_object_id: None,
-                capabilities: caps,
-                entity_category: None,
-            },
+            description: EntityDescription::new(UniqueId::try_from("x").expect("id"), caps)
+                .with_name(name("X")),
             entity_id: entity_id.into(),
         }
     }

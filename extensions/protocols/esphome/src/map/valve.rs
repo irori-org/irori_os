@@ -15,21 +15,17 @@ pub fn describe(
     device: &UniqueId,
     entity: &ListEntitiesValveResponse,
 ) -> Result<EntityDescription, ProtocolError> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::Valve, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Valve(ValveCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::Valve, entity.key)?,
+        Capabilities::Valve(ValveCapabilities {
             device_class: ValveClass::from_ha(&entity.device_class),
             position: entity.supports_position,
             stop: entity.supports_stop,
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// A valve's state, trimmed to what it said it can do.

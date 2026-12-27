@@ -721,13 +721,10 @@ async fn apply(
                 }
                 cam.sensors.push(change.detects);
             }
-            ctx.report_state(StateReport {
-                unique_id: sensor_entity(&id, change.detects)?,
-                state: Some(State::BinarySensor(BinarySensorState { on: change.on })),
-                attributes: BTreeMap::new(),
-                caused_by: None,
-                replayed: false,
-            });
+            ctx.report_state(StateReport::new(
+                sensor_entity(&id, change.detects)?,
+                Some(State::BinarySensor(BinarySensorState { on: change.on })),
+            ));
         }
         Event::Presets { presets, .. } => {
             if cam.presets.is_some() && cam.presets.as_ref() != Some(&presets) {
@@ -756,13 +753,10 @@ async fn apply(
                 }
                 reolink::Report::Now(part, now) => {
                     if cam.parts.contains(&part) {
-                        ctx.report_state(StateReport {
-                            unique_id: extra_entity(&id, part)?,
-                            state: Some(extra_state(part, now)),
-                            attributes: BTreeMap::new(),
-                            caused_by: None,
-                            replayed: false,
-                        });
+                        ctx.report_state(StateReport::new(
+                            extra_entity(&id, part)?,
+                            Some(extra_state(part, now)),
+                        ));
                     }
                 }
             }
@@ -775,9 +769,9 @@ async fn apply(
 
 /// The camera's state: `streaming` while anyone watches, else `idle`, with its presets.
 fn report(ctx: &ProtocolContext, id: &str, cam: &Cam) -> Result<(), ProtocolError> {
-    ctx.report_state(StateReport {
-        unique_id: camera_entity(id)?,
-        state: Some(State::Camera(CameraState {
+    ctx.report_state(StateReport::new(
+        camera_entity(id)?,
+        Some(State::Camera(CameraState {
             state: if cam.watched > 0 {
                 CameraStatus::Streaming
             } else {
@@ -786,10 +780,7 @@ fn report(ctx: &ProtocolContext, id: &str, cam: &Cam) -> Result<(), ProtocolErro
             motion_detection: None,
             presets: cam.presets.clone(),
         })),
-        attributes: BTreeMap::new(),
-        caused_by: None,
-        replayed: false,
-    });
+    ));
     Ok(())
 }
 
@@ -928,6 +919,8 @@ fn handle(incoming: Incoming, cams: &BTreeMap<String, Cam>, events: &mpsc::Sende
         Incoming::Ask(ask) => ask.reply(Err("cameras answer no questions".into())),
         // Never sent: its manifest doesn't say `tidies_up`.
         Incoming::Removing(removing) => removing.reply(Ok(())),
+        // Never sent: its manifest doesn't say `webhook`.
+        Incoming::Webhook(hook) => hook.reply(Err("cameras take no webhooks".into())),
         Incoming::Call(call) => {
             let extra = reolink::Part::ALL.into_iter().find_map(|part| {
                 let id = call
@@ -1173,29 +1166,16 @@ fn describe(
 ) -> Result<(DeviceDescription, Vec<EntityDescription>), ProtocolError> {
     let device_id = UniqueId::try_from(found.id.as_str())
         .map_err(|error| ProtocolError::new(error.to_string()))?;
-    let device = DeviceDescription {
-        unique_id: device_id.clone(),
-        name: device_name(found, info),
-        manufacturer: info.manufacturer.clone(),
-        model: info.model.clone().or_else(|| found.hardware.clone()),
-        sw_version: info.firmware.clone(),
-        hw_version: None,
-        serial_number: info.serial.clone(),
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    };
-    let entity = EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: camera_entity(&found.id)?,
-        name: None,
-        device_unique_id: Some(device_id),
-        suggested_object_id: None,
-        capabilities: Capabilities::Camera(capabilities(info)),
-        entity_category: None,
-    };
+    let device = DeviceDescription::new(device_id.clone(), device_name(found, info))
+        .with_manufacturer(info.manufacturer.clone())
+        .with_model(info.model.clone().or_else(|| found.hardware.clone()))
+        .with_sw_version(info.firmware.clone())
+        .with_serial_number(info.serial.clone());
+    let entity = EntityDescription::new(
+        camera_entity(&found.id)?,
+        Capabilities::Camera(capabilities(info)),
+    )
+    .with_device_unique_id(Some(device_id));
     let mut entities = vec![entity];
     for detects in &info.detects {
         entities.push(sensor(&found.id, *detects)?);
@@ -1211,23 +1191,18 @@ fn sensor_entity(id: &str, detects: Detects) -> Result<UniqueId, ProtocolError> 
 /// The binary sensor for one thing a camera notices.
 fn sensor(id: &str, detects: Detects) -> Result<EntityDescription, ProtocolError> {
     let device = UniqueId::try_from(id).map_err(|error| ProtocolError::new(error.to_string()))?;
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: sensor_entity(id, detects)?,
-        name: Some(name_of(detects.name())),
-        device_unique_id: Some(device),
-        suggested_object_id: None,
-        capabilities: Capabilities::BinarySensor(BinarySensorCapabilities {
+    Ok(EntityDescription::new(
+        sensor_entity(id, detects)?,
+        Capabilities::BinarySensor(BinarySensorCapabilities {
             device_class: match detects {
                 Detects::Motion => Some(BinarySensorClass::Motion),
                 Detects::Person => Some(BinarySensorClass::Occupancy),
                 Detects::Vehicle | Detects::Animal => None,
             },
         }),
-        entity_category: None,
-    })
+    )
+    .with_name(Some(name_of(detects.name())))
+    .with_device_unique_id(Some(device)))
 }
 
 fn extra_entity(id: &str, part: reolink::Part) -> Result<UniqueId, ProtocolError> {
@@ -1263,17 +1238,12 @@ fn extra(
             Some(EntityCategory::Config),
         ),
     };
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: extra_entity(id, part)?,
-        name: Some(name_of(part.name())),
-        device_unique_id: Some(device),
-        suggested_object_id: None,
-        capabilities,
-        entity_category,
-    })
+    Ok(
+        EntityDescription::new(extra_entity(id, part)?, capabilities)
+            .with_name(Some(name_of(part.name())))
+            .with_device_unique_id(Some(device))
+            .with_entity_category(entity_category),
+    )
 }
 
 fn extra_state(part: reolink::Part, now: reolink::Now) -> State {

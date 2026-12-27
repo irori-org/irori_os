@@ -176,6 +176,7 @@ impl SecretRequest {
 /// entry with the same `unique_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct DeviceDescription {
     /// The protocol's permanent handle for the device, e.g. its MAC address.
     pub unique_id: UniqueId,
@@ -326,6 +327,79 @@ impl<'de> Deserialize<'de> for DeviceDescription {
 }
 
 impl DeviceDescription {
+    /// A device with only what every device has. Set the rest with the `with_…` methods, so that
+    /// a field added later doesn't change this code.
+    pub fn new(unique_id: UniqueId, name: Name) -> Self {
+        Self {
+            unique_id,
+            name,
+            manufacturer: None,
+            model: None,
+            sw_version: None,
+            hw_version: None,
+            serial_number: None,
+            suggested_area: None,
+            via_device_unique_id: None,
+            connections: Vec::new(),
+        }
+    }
+
+    /// Sets [`Self::manufacturer`].
+    #[must_use]
+    pub fn with_manufacturer(mut self, manufacturer: Option<String>) -> Self {
+        self.manufacturer = manufacturer;
+        self
+    }
+
+    /// Sets [`Self::model`].
+    #[must_use]
+    pub fn with_model(mut self, model: Option<String>) -> Self {
+        self.model = model;
+        self
+    }
+
+    /// Sets [`Self::sw_version`].
+    #[must_use]
+    pub fn with_sw_version(mut self, sw_version: Option<String>) -> Self {
+        self.sw_version = sw_version;
+        self
+    }
+
+    /// Sets [`Self::hw_version`].
+    #[must_use]
+    pub fn with_hw_version(mut self, hw_version: Option<String>) -> Self {
+        self.hw_version = hw_version;
+        self
+    }
+
+    /// Sets [`Self::serial_number`].
+    #[must_use]
+    pub fn with_serial_number(mut self, serial_number: Option<String>) -> Self {
+        self.serial_number = serial_number;
+        self
+    }
+
+    /// Sets [`Self::suggested_area`].
+    #[must_use]
+    pub fn with_suggested_area(mut self, suggested_area: Option<Name>) -> Self {
+        self.suggested_area = suggested_area;
+        self
+    }
+
+    /// Sets [`Self::via_device_unique_id`].
+    #[must_use]
+    pub fn with_via_device_unique_id(mut self, via_device_unique_id: Option<UniqueId>) -> Self {
+        self.via_device_unique_id = via_device_unique_id;
+        self
+    }
+
+    /// Sets [`Self::connections`].
+    #[must_use]
+    pub fn with_connections(mut self, connections: Vec<Connection>) -> Self {
+        self.connections = connections;
+        self
+    }
+
     /// Deserialization runs this; call it yourself when building a description in code.
     pub fn validate(&self) -> Result<(), InvariantError> {
         if self.via_device_unique_id.as_ref() == Some(&self.unique_id) {
@@ -343,6 +417,7 @@ impl DeviceDescription {
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::schema::entity_description_name_or_device)]
+#[non_exhaustive]
 pub struct EntityDescription {
     /// The protocol's permanent handle for the entity.
     pub unique_id: UniqueId,
@@ -419,6 +494,71 @@ impl<'de> Deserialize<'de> for EntityDescription {
 }
 
 impl EntityDescription {
+    /// An entity with only what every entity has. Set the rest with the `with_…` methods. It needs
+    /// a name or a device ([`Self::validate`]).
+    pub fn new(unique_id: UniqueId, capabilities: Capabilities) -> Self {
+        Self {
+            unique_id,
+            name: None,
+            device_unique_id: None,
+            suggested_object_id: None,
+            capabilities,
+            entity_category: None,
+            description: None,
+            table: None,
+            room_of: None,
+        }
+    }
+
+    /// Sets [`Self::name`].
+    #[must_use]
+    pub fn with_name(mut self, name: Option<Name>) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Sets [`Self::device_unique_id`].
+    #[must_use]
+    pub fn with_device_unique_id(mut self, device_unique_id: Option<UniqueId>) -> Self {
+        self.device_unique_id = device_unique_id;
+        self
+    }
+
+    /// Sets [`Self::suggested_object_id`].
+    #[must_use]
+    pub fn with_suggested_object_id(mut self, suggested_object_id: Option<ObjectId>) -> Self {
+        self.suggested_object_id = suggested_object_id;
+        self
+    }
+
+    /// Sets [`Self::entity_category`].
+    #[must_use]
+    pub fn with_entity_category(mut self, entity_category: Option<EntityCategory>) -> Self {
+        self.entity_category = entity_category;
+        self
+    }
+
+    /// Sets [`Self::description`].
+    #[must_use]
+    pub fn with_description(mut self, description: Option<String>) -> Self {
+        self.description = description;
+        self
+    }
+
+    /// Sets [`Self::table`].
+    #[must_use]
+    pub fn with_table(mut self, table: Option<crate::TableCell>) -> Self {
+        self.table = table;
+        self
+    }
+
+    /// Sets [`Self::room_of`].
+    #[must_use]
+    pub fn with_room_of(mut self, room_of: Option<crate::EntityId>) -> Self {
+        self.room_of = room_of;
+        self
+    }
+
     /// Deserialization runs this; call it yourself when building a description in code.
     pub fn validate(&self) -> Result<(), InvariantError> {
         if self.name.is_none() && self.device_unique_id.is_none() {
@@ -454,6 +594,7 @@ impl EntityDescription {
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::schema::state_report_requires_state)]
+#[non_exhaustive]
 pub struct StateReport {
     pub unique_id: UniqueId,
     /// The typed value, or `null` if the device doesn't know it (e.g. it just restarted). Must be
@@ -505,6 +646,39 @@ impl<'de> Deserialize<'de> for StateReport {
 }
 
 impl StateReport {
+    /// A value the device just reported, or `None` when it doesn't know it. Set the rest with the
+    /// `with_…` methods.
+    pub fn new(unique_id: UniqueId, state: Option<State>) -> Self {
+        Self {
+            unique_id,
+            state,
+            attributes: Attributes::new(),
+            caused_by: None,
+            replayed: false,
+        }
+    }
+
+    /// Sets [`Self::attributes`].
+    #[must_use]
+    pub fn with_attributes(mut self, attributes: Attributes) -> Self {
+        self.attributes = attributes;
+        self
+    }
+
+    /// Sets [`Self::caused_by`].
+    #[must_use]
+    pub fn with_caused_by(mut self, caused_by: Option<ContextId>) -> Self {
+        self.caused_by = caused_by;
+        self
+    }
+
+    /// Sets [`Self::replayed`].
+    #[must_use]
+    pub fn with_replayed(mut self, replayed: bool) -> Self {
+        self.replayed = replayed;
+        self
+    }
+
     /// Whether it reports something happening (an event's press) rather than a value: each one
     /// counts, so none may stand in for another (`EntityKind::counts_every_report`).
     pub fn is_occurrence(&self) -> bool {
@@ -1623,5 +1797,36 @@ mod connection_tests {
             serde_json::to_value(&bridged).expect("valid")["connections"],
             serde_json::json!([{"kind": "mac", "value": "aabbccddeeff"}])
         );
+    }
+
+    /// `new` leaves out the same things a message may leave out, so an extension built with it
+    /// says nothing it didn't mean to.
+    #[test]
+    fn new_is_the_shortest_message() -> anyhow::Result<()> {
+        let id = |text: &str| UniqueId::try_from(text.to_owned());
+        let device = DeviceDescription::new(id("lamp")?, Name::try_from("Lamp".to_owned())?);
+        assert_eq!(
+            device,
+            serde_json::from_value(serde_json::json!({"unique_id": "lamp", "name": "Lamp"}))?
+        );
+
+        let light = Capabilities::Light(crate::LightCapabilities::default());
+        let entity =
+            EntityDescription::new(id("light")?, light).with_device_unique_id(Some(id("lamp")?));
+        assert_eq!(
+            entity,
+            serde_json::from_value(serde_json::json!({
+                "unique_id": "light",
+                "device_unique_id": "lamp",
+                "capabilities": {"kind": "light"},
+            }))?
+        );
+
+        let report = StateReport::new(id("light")?, None);
+        assert_eq!(
+            report,
+            serde_json::from_value(serde_json::json!({"unique_id": "light", "state": null}))?
+        );
+        Ok(())
     }
 }

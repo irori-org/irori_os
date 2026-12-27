@@ -134,6 +134,10 @@
           "type": "string",
           "const": "action_call"
         },
+        "wait": {
+          "description": "The page shows the QR code this action answered with, and waits for how it ends.",
+          "type": "boolean"
+        },
         "way": {
           "description": "Which of the action's ways the person picked, and what they typed into its fields.\nAbsent for a plain button, so older extensions read the message unchanged.",
           "type": [
@@ -191,6 +195,33 @@
       "required": [
         "type",
         "id"
+      ]
+    },
+    {
+      "description": "A vendor's cloud sent a message to the extension's webhook address. Only sent to a\nprotocol whose manifest says `webhook`, which checks `token` before it believes `body`\n(`docs/specs/protocols.md` §5.8). Answered with `action_result`; an error answers the\nsender as if there was nothing at the address.",
+      "type": "object",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "token": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "webhook"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "token",
+        "body"
       ]
     },
     {

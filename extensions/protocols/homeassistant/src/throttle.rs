@@ -154,24 +154,20 @@ mod tests {
     use irori_types::{ContextId, EventState, SensorState, SensorValue, State};
 
     fn sensor(id: &str, value: f64) -> StateReport {
-        StateReport {
-            unique_id: UniqueId::try_from(id).expect("id"),
-            state: Some(State::Sensor(SensorState {
+        StateReport::new(
+            UniqueId::try_from(id).expect("id"),
+            Some(State::Sensor(SensorState {
                 value: SensorValue::Number(value),
             })),
-            attributes: Default::default(),
-            caused_by: None,
-            replayed: false,
-        }
+        )
     }
 
     fn press(id: &str, kind: &str) -> StateReport {
-        StateReport {
-            state: Some(State::Event(EventState {
-                event_type: kind.into(),
-            })),
-            ..sensor(id, 0.0)
-        }
+        let mut report = sensor(id, 0.0);
+        report.state = Some(State::Event(EventState {
+            event_type: kind.into(),
+        }));
+        report
     }
 
     fn value(report: &StateReport) -> f64 {

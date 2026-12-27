@@ -18,21 +18,17 @@ pub fn describe(
     device: &UniqueId,
     entity: &ListEntitiesUpdateResponse,
 ) -> Result<EntityDescription, ProtocolError> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::Update, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Update(UpdateCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::Update, entity.key)?,
+        Capabilities::Update(UpdateCapabilities {
             device_class: UpdateClass::parse(&entity.device_class),
             install: true,
             check: true,
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// What the device knows of its versions. `None` until it has looked (`missing_state`).

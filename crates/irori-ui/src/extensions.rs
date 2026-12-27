@@ -10,6 +10,7 @@ use leptos::task::spawn_local;
 use crate::api::{self, CatalogEntry};
 use crate::devices::icon;
 use crate::settings_form::SettingsForm;
+use irori_types::ExtensionId;
 
 #[component]
 pub fn Extensions() -> impl IntoView {
@@ -286,6 +287,9 @@ pub fn Extensions() -> impl IntoView {
                     title=format!("{} settings", entry.name)
                     on_close=move || settings_open.set(None)
                 >
+                    {ExtensionId::try_from(id.as_str()).ok().map(|id| view! {
+                        <crate::devices::AccountActions id=id />
+                    })}
                     <SettingsForm
                         id=id.clone()
                         schema=schema
@@ -321,6 +325,15 @@ pub fn Extensions() -> impl IntoView {
                             <p class="ext-access">
                                 "Full access to this machine: it can download and run other "
                                 "programs, like a terminal."
+                            </p>
+                        })}
+                        {entry.expose.then(|| view! {
+                            <p class="ext-access">"Makes Irori reachable from the internet."</p>
+                        })}
+                        {entry.webhook.then(|| view! {
+                            <p class="muted small">
+                                "Can receive messages at a secret web address, without a sign-in. "
+                                "If Irori can be reached from the internet, so can this address."
                             </p>
                         })}
                         {entry.reason.clone().map(|why| view! {
@@ -405,8 +418,8 @@ pub fn Extensions() -> impl IntoView {
             }
         })}
 
-        // Full access is the one install that has to be asked about (extensions.md §7). The
-        // words are the contract's own: "full access to this machine".
+        // Full access, and opening Irori to the internet, are the installs that have to be asked
+        // about (extensions.md §7). The words are the contract's own: "full access to this machine".
         {move || {
             let id = confirm_install.get()?;
             let entry = catalog.get().into_iter().find(|entry| entry.id == id)?;
@@ -415,6 +428,12 @@ pub fn Extensions() -> impl IntoView {
                 .replacement
                 .as_ref()
                 .map_or_else(|| entry.name.clone(), |official| official.name.clone());
+            let (full_access, expose) = entry
+                .replacement
+                .as_ref()
+                .map_or((entry.full_access, entry.expose), |official| {
+                    (official.full_access, official.expose)
+                });
             let id_install = id.clone();
             // The same question for a newer version of one that's installed: it's new code
             // being given the same reach.
@@ -428,13 +447,23 @@ pub fn Extensions() -> impl IntoView {
                     title=format!("{verb} {name}?")
                     on_close=move || confirm_install.set(None)
                 >
-                    <p>
-                        {name}
-                        " has "
-                        <strong>"full access to this machine"</strong>
-                        ". It can download and run other programs, the same as a terminal. "
-                        {format!("{verb} it only if that is what you want.")}
-                    </p>
+                    {full_access.then(|| view! {
+                        <p>
+                            {name.clone()}
+                            " has "
+                            <strong>"full access to this machine"</strong>
+                            ". It can download and run other programs, the same as a terminal."
+                        </p>
+                    })}
+                    {expose.then(|| view! {
+                        <p>
+                            {name.clone()}
+                            " makes Irori "
+                            <strong>"reachable from the internet"</strong>
+                            "."
+                        </p>
+                    })}
+                    <p>{format!("{verb} it only if that is what you want.")}</p>
                     // An update is by whoever wrote the version that goes in, which isn't who
                     // wrote the installed one when that isn't the official extension.
                     {match &entry.replacement {
@@ -495,15 +524,48 @@ fn card(
     let id_marked = id.clone();
     let installed = entry.installed;
     let full_access = entry.full_access;
+    let expose = entry.expose;
+    let needs_approval = full_access || expose;
     // Of the version Update installs, which the installed one may not be an older version of.
-    let update_full_access = entry
+    let update_needs_approval = entry
         .replacement
         .as_ref()
-        .map_or(full_access, |official| official.full_access);
+        .map_or(needs_approval, |official| {
+            official.full_access || official.expose
+        });
     let running = entry.state.as_deref() == Some("running");
     // Nothing is wrong with it — it just hasn't been told something it can't start without, and
     // the way out is the very button next to this.
     let needs_setup = entry.state.as_deref() == Some("needs_setup");
+    // It can sign in to a vendor's account and nobody has: its settings start with that, so the
+    // button says so.
+    let live = expect_context::<crate::Live>();
+    let signs_in = Memo::new({
+        let id = id.clone();
+        move |_| {
+            live.home.with(|home| {
+                home.extensions
+                    .iter()
+                    .find(|(known, _)| known.as_str() == id)
+                    .is_some_and(|(_, extension)| {
+                        extension.actions.iter().any(|action| {
+                            action.place == irori_types::ActionPlace::Account
+                                && !action.ways.is_empty()
+                                && extension.available_actions.contains(&action.id)
+                        })
+                    })
+            })
+        }
+    });
+    let gear_says = move || {
+        if needs_setup {
+            "Set it up"
+        } else if signs_in.get() {
+            "Sign in"
+        } else {
+            "Settings"
+        }
+    };
     // Waiting for its program to dial in is not a failure. The reason is what it's waiting
     // for, shown as ordinary text, and it doesn't mark the log button.
     let waiting = entry.state.as_deref() == Some("waiting");
@@ -561,6 +623,9 @@ fn card(
                     <span class="chip quiet" title=words>{label}</span>
                 })}
                 {full_access.then(|| view! { <span class="chip quiet ext-full">"full access"</span> })}
+                {expose.then(|| view! {
+                    <span class="chip quiet ext-full">"reachable from the internet"</span>
+                })}
                 {(!entry.network.is_empty()).then(|| view! {
                     <span class="chip quiet" title=format!("Connects to {}", entry.network.join(", "))>
                         "uses the internet"
@@ -598,7 +663,7 @@ fn card(
                             class="add ext-btn"
                             disabled=move || is_busy.get()
                             on:click=move |_| {
-                                if full_access {
+                                if needs_approval {
                                     confirm_install.set(Some(id.clone()));
                                 } else {
                                     act(id.clone(), Do::Install, busy, watch, trouble, false, updating);
@@ -613,7 +678,7 @@ fn card(
                     }
                         .into_any()
                 }}
-                {outdated(&entry).then(|| {
+                {entry.update_available.then(|| {
                     let id = id_update.clone();
                     view! {
                         <button
@@ -622,7 +687,7 @@ fn card(
                             disabled=move || is_busy.get()
                             title="Replaces this version with the official one. Its devices, settings and data are kept."
                             on:click=move |_| {
-                                if update_full_access {
+                                if update_needs_approval {
                                     confirm_install.set(Some(id.clone()));
                                 } else {
                                     act(id.clone(), Do::Update, busy, watch, trouble, false, updating);
@@ -643,15 +708,14 @@ fn card(
                         <button
                             type="button"
                             class="ext-settings-btn"
-                            class:wants-setup=needs_setup
-                            aria-label=if needs_setup { "Set it up" } else { "Settings" }
-                            title=if needs_setup { "Set it up" } else { "Settings" }
+                            class:wants-setup=move || needs_setup || signs_in.get()
+                            aria-label=gear_says
+                            title=gear_says
                             on:click=move |_| settings_open.set(Some(id_gear.clone()))
                         >
-                            {if needs_setup {
-                                "Set it up".into_any()
-                            } else {
-                                crate::icons::icon(crate::icons::Icon::Gear)
+                            {move || match gear_says() {
+                                "Settings" => crate::icons::icon(crate::icons::Icon::Gear).into_any(),
+                                says => says.into_any(),
                             }}
                         </button>
                     }
@@ -887,10 +951,20 @@ fn act(
     // time the catalog is.
     updating.0.set((what == Do::Update).then(|| id.clone()));
     busy.set(Some(id.clone()));
+    // The version the card shows as this is pressed. Irori refuses if another one is on offer by
+    // then, so nobody gets one with more reach than they were shown.
+    let version = watch.catalog.with_untracked(|entries| {
+        let entry = entries.iter().find(|entry| entry.id == id);
+        entry.map(|entry| entry.version.clone())
+    });
     spawn_local(async move {
         let result = match what {
-            Do::Install => api::install_extension(&id, approve_full_access, false).await,
-            Do::Update => api::install_extension(&id, approve_full_access, true).await,
+            Do::Install => {
+                api::install_extension(&id, approve_full_access, false, version.as_deref()).await
+            }
+            Do::Update => {
+                api::install_extension(&id, approve_full_access, true, version.as_deref()).await
+            }
             Do::Uninstall => api::uninstall_extension(&id, false).await,
             Do::UninstallAnyway => api::uninstall_extension(&id, true).await,
         };
@@ -908,7 +982,11 @@ fn act(
             // by Irori's own update entity: nothing to put right. The card shows that work
             // from the catalog, which the page keeps reading until it's done.
             Err(refused) if refused.underway.is_some() => watch.refresh().await,
-            Err(refused) => trouble.set(Some(refused.error)),
+            // Read again first: a refusal can be about a version the card doesn't show yet.
+            Err(refused) => {
+                watch.refresh().await;
+                trouble.set(Some(refused.error));
+            }
         }
         let _ = busy.try_set(None);
     });
@@ -980,23 +1058,13 @@ fn unplaced_unmodeled(id: &str) -> Option<String> {
     })
 }
 
-/// Whether a newer version than the one installed is there to update to.
-fn outdated(entry: &CatalogEntry) -> bool {
-    // One that isn't the official extension can become it, whatever version it calls itself.
-    entry.replacement.is_some()
-        || entry
-            .installed_version
-            .as_ref()
-            .is_some_and(|installed| *installed != entry.version)
-}
-
 /// The version to show for an extension: the one running, and the newer one when the catalog
-/// has moved on. An installed extension stays as it was until it's updated.
+/// or a release has moved on. An installed extension stays as it was until it's updated.
 fn version_words(entry: &CatalogEntry) -> String {
     match &entry.installed_version {
         // Its manifest can't be read. `version` is the official one's, or empty.
         None if entry.installed && !entry.official => "version unknown".into(),
-        Some(installed) if *installed != entry.version => {
+        Some(installed) if entry.update_available && *installed != entry.version => {
             format!("{installed} · {} available", entry.version)
         }
         Some(installed) => installed.clone(),
@@ -1019,28 +1087,28 @@ mod tests {
         serde_json::from_value(entry).expect("a catalog entry")
     }
 
-    /// A package with an official id that isn't the official one can always be updated to it,
-    /// and isn't said to be unofficial outright: Irori may not have recorded that it is.
+    /// A package with an official id that isn't the official one isn't said to be unofficial
+    /// outright: Irori may not have recorded that it is.
     #[test]
-    fn a_package_with_an_official_id_can_become_the_official_one() {
+    fn a_package_with_an_official_id_names_the_official_one_it_can_become() {
         let official = entry(serde_json::json!({ "installed_version": "0.3.0" }));
-        assert!(!outdated(&official));
         assert_eq!(unofficial_words(&official), None);
 
         let same_id = entry(serde_json::json!({
             "official": false, "installed_version": "0.3.0", "replacement": { "name": "MQTT" },
+            "update_available": true,
         }));
-        assert!(outdated(&same_id));
+        assert_eq!(version_words(&same_id), "0.3.0");
         // Whatever version it calls itself.
         let newer = entry(serde_json::json!({
             "official": false, "installed_version": "99.0.0", "replacement": { "name": "MQTT" },
+            "update_available": true,
         }));
-        assert!(outdated(&newer));
+        assert_eq!(version_words(&newer), "99.0.0 · 0.3.0 available");
         let label = |entry| unofficial_words(entry).map(|(label, _)| label);
         assert_eq!(label(&same_id), Some("not confirmed official"));
 
         let by_address = entry(serde_json::json!({ "official": false, "version": "" }));
-        assert!(!outdated(&by_address));
         assert_eq!(label(&by_address), Some("not official"));
         assert_eq!(version_words(&by_address), "version unknown");
     }
@@ -1050,6 +1118,20 @@ mod tests {
             .iter()
             .map(|(id, value)| ((*id).to_owned(), (*value).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn the_version_on_offer_is_named_only_when_it_is_an_update() {
+        let entry = |update_available: bool| -> CatalogEntry {
+            serde_json::from_value(serde_json::json!({
+                "id": "tplink", "name": "TP-Link", "category": "protocol", "description": "",
+                "version": "0.10.0", "official": true, "installed": true,
+                "installed_version": "0.9.0", "update_available": update_available, "icon": true,
+            }))
+            .expect("a catalog entry")
+        };
+        assert_eq!(version_words(&entry(true)), "0.9.0 · 0.10.0 available");
+        assert_eq!(version_words(&entry(false)), "0.9.0");
     }
 
     #[test]

@@ -339,6 +339,11 @@ the pages that limit what they can do (`automations.md` §B1, `access.md` §4.1)
 the page, not for a token. A regular user's question is answered only by such an extension,
 as the person who asked, and is `404` for any other.
 
+`POST /api/webhooks/<extension>/<token>` is what a vendor's cloud sends an extension
+([protocols.md](protocols.md) §5.8). It needs no session and no `x-irori-ui` header: the token is the
+secret, and the extension checks it. It answers `204` when the extension took the message, `404` for
+anything else, `413` over 64 KB, and `503` when too many arrive at once.
+
 ### The terminal
 
 The page's terminal is a shell on the Irori machine. Only an owner who is signed in with a

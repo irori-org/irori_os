@@ -1,0 +1,8 @@
+# Versions of official extensions that must not be installed any more. The index of extension
+# releases leaves them out, whichever release carries them (docs/specs/extensions.md §3), once
+# the "Extension index" workflow has run on main. An Irori that shipped one still installs it.
+#
+# [[withdrawn]]
+# id = "tplink"
+# version = "0.3.1"
+# why = "Loses its devices after a restart."

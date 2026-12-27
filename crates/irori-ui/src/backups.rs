@@ -255,7 +255,7 @@ fn Restored(done: api::BackupRestored) -> impl IntoView {
             })}
             {(!done.awaiting_approval.is_empty()).then(|| view! {
                 <p class="muted small">
-                    "These extensions need full access to this machine, so they are not reinstalled automatically. \
+                    "These extensions need your approval, so they are not reinstalled automatically. \
                      Install them from the Extensions page: "{done.awaiting_approval.join(", ")}"."
                 </p>
             })}
