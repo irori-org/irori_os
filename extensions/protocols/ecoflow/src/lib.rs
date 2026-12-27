@@ -113,7 +113,7 @@ pub(crate) struct Timing {
 impl Timing {
     pub(crate) const REAL: Timing = Timing {
         poll: Duration::from_secs(2),
-        idle: Duration::from_secs(60),
+        idle: Duration::from_secs(10),
         heard: Duration::from_secs(60),
         retry: Duration::from_secs(5),
         longest_retry: Duration::from_secs(300),
@@ -746,7 +746,8 @@ impl World {
         let model = serial.model().name();
         let first = known.described.is_empty();
         if first {
-            let Ok(name) = Name::try_from(model) else {
+            // Its label ends the same way, which tells two of a model apart.
+            let Ok(name) = Name::try_from(format!("{model} ({})", serial.short())) else {
                 return false;
             };
             let device = DeviceDescription::new(device_id.clone(), name)

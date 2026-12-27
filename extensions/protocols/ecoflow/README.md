@@ -39,7 +39,7 @@ does not cover it.
    the number of your account (its user ID). Irori keeps only that number: a power station checks it
    at each connection.
 3. **Add.** Power stations nearby are shown under **+ Add device**. Add yours, and Irori connects
-   within a few seconds.
+   usually within a few seconds.
 
 An account that signs in with Apple or Google has no password. Enter its user ID under **Manual
 setup** in the settings instead. The setup form of `ha-ef-ble` in Home Assistant shows it.
