@@ -5,8 +5,9 @@ API of [Forecast.Solar](https://forecast.solar/ "The restful API for solar produ
 which needs no account or key.
 
 It is written from Forecast.Solar's [published documentation](https://doc.forecast.solar/api) and
-tested against a stand-in on the test machine. **It has not been tried against the real service
-yet.**
+tested against a stand-in on the test machine. **No forecast has been received from the real service
+yet**: when it was tried, on 26 December 2026, its solar database (PVGIS) was out of service for new
+locations.
 
 ## What it shows
 
@@ -41,9 +42,9 @@ south; the extension converts it.
   such as Home Assistant, counts towards the same limit.
 - The answers are kept across restarts, so a restart doesn't ask again.
 - **At the limit (429)** it waits until the time Forecast.Solar gives, and at least 30 minutes.
-- When Forecast.Solar doesn't accept the location or the panels, it is asked again after six hours,
-  or as soon as either changes. After any other failure it waits 30 minutes, then longer, up to six
-  hours.
+- When Forecast.Solar doesn't accept the location or the panels, or has no solar data for the
+  location, which can be temporary, it is asked again after six hours, or as soon as either
+  changes. After any other failure it waits 30 minutes, then longer, up to six hours.
 - A forecast is shown for up to 24 hours. After that the device is unavailable.
 
 ## What leaves the home
