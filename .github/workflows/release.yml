@@ -153,7 +153,9 @@ jobs:
             asset_arch: x64
           - label: Mac with an Apple chip
             target: aarch64-apple-darwin
-            os: macos-latest
+            # An Intel runner builds for Apple chips too. GitHub had no Apple-chip runner free for
+            # 1.9.0, and then nothing is published.
+            os: macos-15-intel
             tool: build
             asset_os: darwin
             asset_arch: arm64
