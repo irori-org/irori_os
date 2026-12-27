@@ -41,7 +41,8 @@ does not cover it.
 3. **Add.** Power stations nearby are shown under **+ Add device**. Add yours, and Irori connects
    usually within a few seconds.
 
-An account that signs in with Apple or Google has no password. Enter its user ID under **Manual
+An account that signs in with Apple or Google has no password, and one with a phone number in
+mainland China uses other servers. For those, enter the user ID under **Manual
 setup** in the settings instead. The setup form of `ha-ef-ble` in Home Assistant shows it.
 
 The settings, all optional:

@@ -47,7 +47,7 @@ pub struct Nearby {
 }
 
 /// How long until an adapter that failed is tried again.
-const AGAIN: Duration = Duration::from_secs(60);
+const AGAIN: Duration = Duration::from_secs(20);
 
 /// [`listen`], again and again. `listed` are the stations to connect to.
 pub async fn keep_listening(number: usize, listed: Vec<Serial>, out: mpsc::Sender<Radio>) {
