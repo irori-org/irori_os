@@ -704,6 +704,19 @@ async fn only_so_many_stations_are_shown_as_found() {
     assert!(full(&world.log.lock().expect("log")));
 }
 
+/// Otherwise its owner looks for a problem with Bluetooth.
+#[tokio::test]
+async fn a_model_that_is_not_supported_is_said_to_be() {
+    let fake = Fake::new();
+    fake.with(|state| {
+        state.away = true;
+        state.others = vec!["R331TEST00000001".to_owned()];
+    });
+    let world = empty(fake, settings(json!({})));
+    world.unhealthy("not supported (serial number R331…)").await;
+    assert!(world.log.lock().expect("log").devices.is_empty());
+}
+
 /// The core tells a caller after 10 seconds that a command failed. One still waiting for its turn
 /// must not be sent after that.
 #[tokio::test]

@@ -238,6 +238,8 @@ struct World {
     /// Tasks of stations that left the home, closing their connection.
     ending: Vec<tokio::task::JoinHandle<()>>,
     proxies: Vec<Proxy>,
+    /// The first letters of serial numbers heard of EcoFlow devices of other models.
+    unsupported: BTreeSet<String>,
     /// Why the adapter can't be used, once it said so.
     radio_failed: Option<String>,
     proxies_failed: Option<String>,
@@ -275,6 +277,7 @@ pub(crate) async fn drive(
         added: BTreeSet::new(),
         ending: Vec::new(),
         proxies: Vec::new(),
+        unsupported: BTreeSet::new(),
         radio_failed: None,
         proxies_failed: None,
         health: None,
@@ -670,6 +673,16 @@ impl World {
 
     async fn heard_station(&mut self, serial: &str, heard: Heard) {
         let Ok(serial) = serial.parse::<Serial>() else {
+            let start: String = serial.chars().take(4).collect();
+            if start.len() == 4
+                && start.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                && self.unsupported.len() < MAX_FOUND
+                && self.unsupported.insert(start.clone())
+            {
+                tracing::info!(
+                    "found an EcoFlow device of a model that is not supported: its serial number starts with {start}"
+                );
+            }
             return;
         };
         if !self.stations.contains_key(&serial) {
@@ -919,6 +932,13 @@ impl World {
     /// meant to use isn't known.
     fn not_found(&self) -> String {
         let mut why = Vec::new();
+        if !self.unsupported.is_empty() {
+            let starts: Vec<&str> = self.unsupported.iter().map(String::as_str).collect();
+            why.push(format!(
+                "an EcoFlow device nearby is a model that is not supported (serial number {}…)",
+                starts.join("…, ")
+            ));
+        }
         let able = self.proxies.iter().any(|p| p.online && p.connects);
         let radio = self.settings.bluetooth && self.radio_failed.is_none();
         if radio || able {

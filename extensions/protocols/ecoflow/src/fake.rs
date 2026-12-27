@@ -24,6 +24,8 @@ const ADDRESS: &str = "02:00:00:00:00:01";
 
 #[derive(Debug, Default)]
 pub struct State {
+    /// The station is out of range.
+    pub away: bool,
     /// Other stations the proxy hears.
     pub others: Vec<String>,
     /// How long the station takes to confirm a write.
@@ -160,7 +162,7 @@ impl State {
                     })
                 };
                 // Connected to, a station stops advertising.
-                let own = self.open.is_none().then(|| advert(SERIAL));
+                let own = (self.open.is_none() && !self.away).then(|| advert(SERIAL));
                 let others = self.others.iter().map(|serial| advert(serial));
                 let adverts: Vec<Value> = own.into_iter().chain(others).collect();
                 let proxy = json!({

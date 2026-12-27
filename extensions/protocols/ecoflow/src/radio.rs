@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use btleplug::api::{
-    Central as _, CentralEvent, Characteristic, Manager as _, Peripheral as _, ScanFilter,
-    ValueNotification, WriteType,
+    Central as _, CentralEvent, CentralState, Characteristic, Manager as _, Peripheral as _,
+    ScanFilter, ValueNotification, WriteType,
 };
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures_util::{Stream, StreamExt as _};
@@ -48,6 +48,9 @@ pub struct Nearby {
 
 /// How long until an adapter that failed is tried again.
 const AGAIN: Duration = Duration::from_secs(20);
+/// For the adapter to say whether it's on.
+const READY_WITHIN: Duration = Duration::from_secs(5);
+const NOT_READY: &str = "Bluetooth is not ready on this machine. On a Mac, allow it for the app that runs Irori, in System Settings > Privacy & Security > Bluetooth";
 
 /// [`listen`], again and again. `listed` are the stations to connect to.
 pub async fn keep_listening(number: usize, listed: Vec<Serial>, out: mpsc::Sender<Radio>) {
@@ -69,7 +72,20 @@ async fn listen(
     opening: &Arc<Mutex<()>>,
     out: mpsc::Sender<Radio>,
 ) -> Result<(), String> {
-    let adapter = open(number).await?;
+    let adapter = {
+        let opening = open(number);
+        tokio::pin!(opening);
+        match tokio::time::timeout(READY_WITHIN, &mut opening).await {
+            Ok(adapter) => adapter?,
+            // macOS is asking whether Irori may use Bluetooth, and answers once somebody did.
+            Err(_) => {
+                let _ = out.send(Radio::Failed(NOT_READY.to_owned())).await;
+                opening.await?
+            }
+        }
+    };
+    // A scan can be started before this too. It hears nothing then, and doesn't say so.
+    ready(&adapter.adapter_state().await)?;
     // Only before this run has connections of its own.
     if let Some(listed) = left.take() {
         free(&adapter, &listed).await;
@@ -85,7 +101,15 @@ async fn listen(
     if out.send(Radio::Listening).await.is_err() {
         return Ok(());
     }
+    tracing::info!("listening with this machine's Bluetooth adapter");
+    let mut hears = false;
     while let Some(event) = events.next().await {
+        if let CentralEvent::StateUpdate(state) = &event {
+            ready(&Ok(state.clone()))?;
+        } else if !hears {
+            hears = true;
+            tracing::info!("the Bluetooth adapter hears devices nearby");
+        }
         let CentralEvent::ManufacturerDataAdvertisement {
             id,
             manufacturer_data,
@@ -118,6 +142,16 @@ async fn listen(
         }
     }
     Err("the Bluetooth adapter stopped scanning".into())
+}
+
+/// Whether the adapter can be used as it is, or why not.
+fn ready(state: &btleplug::Result<CentralState>) -> Result<(), String> {
+    match state {
+        Ok(CentralState::PoweredOn) => Ok(()),
+        Ok(CentralState::PoweredOff) => Err("Bluetooth is off on this machine".to_owned()),
+        Ok(CentralState::Unknown) => Err(NOT_READY.to_owned()),
+        Err(error) => Err(format!("Bluetooth is not available: {error}")),
+    }
 }
 
 /// Closes connections to the stations in `listed` that this machine still has from before. BlueZ
@@ -252,4 +286,19 @@ impl Connection {
 /// app out of the station.
 async fn disconnect(peripheral: &Peripheral) {
     let _ = tokio::time::timeout(DISCONNECT_WITHIN, peripheral.disconnect()).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scan started without Bluetooth hears nothing and reports no error.
+    #[test]
+    fn an_adapter_that_cannot_listen_says_why() {
+        assert_eq!(ready(&Ok(CentralState::PoweredOn)), Ok(()));
+        let off = ready(&Ok(CentralState::PoweredOff)).expect_err("off");
+        assert!(off.contains("off"), "{off}");
+        let asking = ready(&Ok(CentralState::Unknown)).expect_err("not ready");
+        assert!(asking.contains("System Settings"), "{asking}");
+    }
 }
