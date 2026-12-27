@@ -268,6 +268,8 @@ fn refuse(incoming: Incoming) {
         Incoming::Ask(ask) => ask.reply(Err(NO.into())),
         Incoming::History(history) => history.reply(Err(NO.into())),
         Incoming::Removing(removing) => removing.reply(Ok(())),
+        // Never sent: its manifest doesn't say `webhook`.
+        Incoming::Webhook(hook) => hook.reply(Err(NO.into())),
     }
 }
 

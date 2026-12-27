@@ -63,6 +63,22 @@ const demoHistory = (() => {
   const grid = (at) =>
     Math.max(0, 320 + 900 * around(at, 7.5, 1.2) + 1700 * around(at, 19.5, 2) - 0.25 * solar(at)
       + 120 * drift("grid", at, 20 * MINUTE));
+  /** Rain in an hour, mm: only from a dark sky. */
+  const rain = (at) => 9 * Math.max(0, 0.5 - clear(at));
+  /** What a day comes to, from its 24 hours. The day is the one `at` is in, or the next. */
+  const whole = (of, sum) => {
+    const days = new Map();
+    return (at) => {
+      const start = midnight(at);
+      if (!days.has(start)) days.set(start, sum(Array.from({ length: 24 }, (_, hour) => of(start + (hour + 0.5) * HOUR))));
+      return days.get(start);
+    };
+  };
+  const added = (all) => all.reduce((sum, one) => sum + one, 0);
+  const rainOf = whole(rain, added);
+  const highOf = whole(outside, (all) => Math.max(...all));
+  const lowOf = whole(outside, (all) => Math.min(...all));
+  const energyOf = whole((at) => solar(at) / 1000, added);
   /** On for `on` of every `every` minutes, starting at a time of its own. */
   const cycling = (id, at, on, every) => (at / MINUTE + chance(id) * every) % every < on;
   const between = (at, from, to) => hourOf(at) >= from && hourOf(at) < to;
@@ -76,7 +92,80 @@ const demoHistory = (() => {
     ["sensor.garden_light_sensor_illuminance", (at) => 42000 * sun(at) * clear(at)],
     ["sensor.echonet_fe00000b02020202020202020202020202_027901_generating", solar],
     ["sensor.echonet_fe00000b03030303030303030303030303_028701_grid_power", grid],
+    ["sensor.met_no_forecast_rain_today", rainOf],
+    ["sensor.met_no_forecast_rain_tomorrow", (at) => rainOf(at + DAY)],
+    ["sensor.met_no_forecast_high_today", highOf],
+    ["sensor.met_no_forecast_high_tomorrow", (at) => highOf(at + DAY)],
+    ["sensor.met_no_forecast_low_today", lowOf],
+    ["sensor.met_no_forecast_low_tomorrow", (at) => lowOf(at + DAY)],
+    ["sensor.forecast_solar_forecast_solar_energy_today", energyOf],
+    ["sensor.forecast_solar_forecast_solar_energy_tomorrow", (at) => energyOf(at + DAY)],
   ]);
+
+  /** The weather at a time, under the same sky as the solar panels and the thermometers. */
+  function weather(at) {
+    const sky = clear(at);
+    const dry = sky < 0.6 ? "cloudy" : sky < 0.8 ? "partlycloudy" : sun(at) > 0 ? "sunny" : "clear-night";
+    return {
+      kind: "weather",
+      condition: rain(at) > 0.1 ? "rainy" : dry,
+      temperature: round(outside(at), 1),
+      humidity: round(88 - 35 * sky - 6 * daily(at, 15), 0),
+      pressure: round(1003 + 14 * sky, 0),
+      wind_speed: round(Math.max(1, 11.5 + MOVES.wind_speed("wind", at)), 1),
+      wind_bearing: round(230 + 40 * drift("bearing", at, 6 * HOUR), 0),
+      cloud_coverage: round(100 * (1 - (sky - 0.35) / 0.65), 0),
+    };
+  }
+
+  /** What is in each calendar, week after week: the day of the week from Sunday, when it starts
+      and ends in hours, and what it is. Without hours it lasts all day. */
+  const AGENDA = {
+    "calendar.family": [
+      [0, 12.5, 14.5, "Lunch with the grandparents"],
+      [1, 16.5, 17.25, "Piano lesson"],
+      [2, 18, 19.5, "Football practice"],
+      [3, 17, 18, "Grocery delivery"],
+      [4, 18, 19.5, "Football practice"],
+      [5, 20, 22, "Film night"],
+      [6, 10, 11.5, "Swimming"],
+    ],
+    "calendar.waste_collection": [
+      [2, null, null, "Recycling"],
+      [5, null, null, "General waste"],
+    ],
+  };
+
+  /** What a calendar says at a time: the event on then and the one after it, or the next one. */
+  function calendar(id, at) {
+    const two = (number) => String(number).padStart(2, "0");
+    const clock = (hour) => `${two(Math.floor(hour))}:${two((hour % 1) * 60)}:00`;
+    const day = (days, hour = 0) => {
+      const date = new Date(midnight(at));
+      date.setDate(date.getDate() + days);
+      date.setHours(0, hour * 60);
+      return date;
+    };
+    const named = (date) => `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+    // Today and the week after it, in order.
+    const coming = Array.from({ length: 9 }, (_, days) =>
+      AGENDA[id].filter(([weekday]) => weekday === day(days).getDay()).map(([, from, to, summary]) => ({
+        begins: day(days, from ?? 0).getTime(),
+        ends: (from == null ? day(days + 1) : day(days, to)).getTime(),
+        event: from == null
+          ? { summary, start: named(day(days)), end: named(day(days + 1)) }
+          : { summary, start: named(day(days)), start_time: clock(from), end: named(day(days)), end_time: clock(to) },
+      }))).flat().filter(({ ends }) => ends > at);
+    const [first, second] = coming;
+    const on = first.begins <= at;
+    return { kind: "calendar", on, event: first.event, ...(on && { next: second.event }) };
+  }
+
+  /** What isn't a number and still depends on the time. Null for everything else. */
+  function timed({ id }) {
+    if (id in AGENDA) return (at) => calendar(id, at);
+    return id === "weather.met_no_forecast_weather" ? weather : null;
+  }
 
   /** The same, for readings that keep the value they were recorded with and only have a past. */
   const WAS = new Map([
@@ -119,7 +208,7 @@ const demoHistory = (() => {
   const wander = (id, at, value) => Math.abs(value) * 0.04 * drift(id, at, 2 * HOUR);
 
   /** Things that hold still for longer than a day, whatever their kind says. */
-  const STILL = /desiccant|odour|litter_|total_layers|planned|uptime|_disk$/;
+  const STILL = /sensitivity|_detection$|desiccant|odour|litter_|total_layers|planned|uptime|_disk$/;
 
   // --- Counters --------------------------------------------------------------------------------
 
@@ -253,11 +342,23 @@ const demoHistory = (() => {
   /** What the state should be when the page opens at `now`: the value for this time of day, and
       for what isn't a number, some minutes since it became so. */
   function opening(entity, state, now) {
+    const by = timed(entity);
+    if (by) return { ...state, state: by(now), last_changed: past(by, now - DAY, now).at(-1).at };
     const set = SET.has(entity.id);
     if (set) return { ...state, state: { ...state.state, value: reading(entity, state.state.value, now)(now) } };
     if (!state.state || typeof state.state.value === "number") return state;
     const ago = MINUTE * (4 + 40 * chance(`${entity.id}/ago`));
     return { ...state, last_changed: new Date(now - ago).toISOString() };
+  }
+
+  /** Each value `by` gives from one time to another, and when it began. */
+  function past(by, from, now) {
+    const found = [];
+    for (let at = Math.ceil(from / (15 * MINUTE)) * 15 * MINUTE; at <= now; at += 15 * MINUTE) {
+      const then = by(at);
+      if (JSON.stringify(found.at(-1)?.then) !== JSON.stringify(then)) found.push({ at: new Date(at).toISOString(), then });
+    }
+    return found;
   }
 
   /** The day before `state`, the one it had when the page opened: its changes, oldest first,
@@ -267,14 +368,17 @@ const demoHistory = (() => {
     if (!value) return [];
     const from = now - DAY;
     const until = Date.parse(state.last_changed);
-    const past = [];
+    const said = [];
     const say = (at, then) => {
       if (at < from || at >= until) return;
-      if (past.length && JSON.stringify(past.at(-1).state) === JSON.stringify(then)) return;
+      if (said.length && JSON.stringify(said.at(-1).state) === JSON.stringify(then)) return;
       const stamp = new Date(at).toISOString();
-      past.push({ ...state, state: then, last_changed: stamp, last_updated: stamp, last_reported: stamp });
+      said.push({ ...state, state: then, last_changed: stamp, last_updated: stamp, last_reported: stamp });
     };
-    if (value.kind === "sensor" && typeof value.value === "number") {
+    const by = timed(entity);
+    if (by) {
+      for (const { at, then } of past(by, from, now)) say(Date.parse(at), then);
+    } else if (value.kind === "sensor" && typeof value.value === "number") {
       const total = entity.capabilities.state_class === "total_increasing";
       const read = total ? counted(entity, value.value, now) : reading(entity, value.value, now);
       for (let at = from; at < now; at += 5 * MINUTE) say(at, { ...value, value: read(at) });
@@ -295,9 +399,9 @@ const demoHistory = (() => {
         say(off, during(value, false));
       }
       // The last of them may have left it as it is now: then it has been so since.
-      if (past.length > 1 && JSON.stringify(past.at(-1).state) === JSON.stringify(value)) past.pop();
+      if (said.length > 1 && JSON.stringify(said.at(-1).state) === JSON.stringify(value)) said.pop();
     }
-    return [...past, state];
+    return [...said, state];
   }
 
   /** What a counter read at a time. One that counts a day starts again at midnight. */

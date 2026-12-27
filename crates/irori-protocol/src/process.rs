@@ -8,7 +8,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use irori_types::{
@@ -104,6 +104,9 @@ pub enum FromExt {
         id: u64,
         #[serde(default)]
         error: Option<String>,
+        /// What the page shows, when there is something to say beyond "done".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<crate::ActionAnswer>,
     },
     /// The answer to `camera_picture`: the picture, or why there's none.
     PictureResult {
@@ -278,6 +281,9 @@ pub enum ToExt {
         way: Option<String>,
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         fields: std::collections::BTreeMap<String, String>,
+        /// The page shows the QR code this action answered with, and waits for how it ends.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
     },
     /// Take a device off the protocol's network. Only sent to a protocol whose manifest says
     /// `unpairs`. Answered with `action_result`.
@@ -292,6 +298,15 @@ pub enum ToExt {
     /// error keeps it installed (`docs/specs/protocols.md` §5.6).
     Removing {
         id: u64,
+    },
+    /// A vendor's cloud sent a message to the extension's webhook address. Only sent to a
+    /// protocol whose manifest says `webhook`, which checks `token` before it believes `body`
+    /// (`docs/specs/protocols.md` §5.8). Answered with `action_result`; an error answers the
+    /// sender as if there was nothing at the address.
+    Webhook {
+        id: u64,
+        token: String,
+        body: String,
     },
     /// A page wants a picture from one of its cameras. Answered with `picture_result`.
     CameraPicture {
@@ -658,7 +673,23 @@ fn read_stdin(
     // reply is still on its way.
     #[cfg(unix)]
     make_blocking(std::io::stdin());
-    let mut reader = std::io::BufReader::new(std::io::stdin());
+    let reader = std::io::BufReader::new(std::io::stdin());
+    read_host(reader, hello, &pending, calls, actions, stop, out, runtime);
+}
+
+/// Reads the host's lines until it hangs up. Told to stop, it goes on reading: a protocol that
+/// saves something on its way out waits for the reply, and would otherwise wait until it's killed.
+#[allow(clippy::too_many_arguments)]
+fn read_host(
+    mut reader: impl BufRead,
+    hello: std::sync::mpsc::SyncSender<ToExt>,
+    pending: &Pending,
+    calls: tokio::sync::mpsc::Sender<IncomingCall>,
+    actions: tokio::sync::mpsc::Sender<IncomingAction>,
+    stop: tokio::sync::watch::Sender<bool>,
+    out: mpsc::Sender<String>,
+    runtime: tokio::runtime::Handle,
+) {
     let mut line = String::new();
     if read_one(&mut reader, &mut line).is_err() {
         return;
@@ -671,15 +702,15 @@ fn read_stdin(
         }
         Err(_) => return,
     }
-    loop {
-        if read_one(&mut reader, &mut line).is_err()
-            || handle_host_line(line.trim(), &pending, &calls, &actions, &out, &runtime)
-                == ReadControl::Stop
+    while read_one(&mut reader, &mut line).is_ok() {
+        if handle_host_line(line.trim(), pending, &calls, &actions, &out, &runtime)
+            == ReadControl::Stop
         {
             let _ = stop.send(true);
-            return;
         }
     }
+    let _ = stop.send(true);
+    pending.hang_up();
 }
 
 #[cfg(unix)]
@@ -710,10 +741,10 @@ fn read_one(reader: &mut impl BufRead, line: &mut String) -> Result<(), ()> {
 /// Hands an action or an unpair to the protocol and answers the host when it replies. A full
 /// queue is answered straight away, for the reason `ServiceCall` gives below. `false` once the
 /// protocol has stopped listening.
-fn queue_action(
+fn queue_action<T: Into<crate::ActionAnswer> + Send + 'static>(
     id: u64,
     incoming: IncomingAction,
-    result: oneshot::Receiver<Result<(), String>>,
+    result: oneshot::Receiver<Result<T, String>>,
     actions: &tokio::sync::mpsc::Sender<IncomingAction>,
     out: &mpsc::Sender<String>,
     runtime: &tokio::runtime::Handle,
@@ -722,12 +753,15 @@ fn queue_action(
         Ok(()) => {
             let out = out.clone();
             runtime.spawn(async move {
-                let error = match result.await {
-                    Ok(Ok(())) => None,
-                    Ok(Err(error)) => Some(error),
-                    Err(_) => Some("the protocol dropped the action call".to_owned()),
+                let (answer, error) = match result.await {
+                    Ok(Ok(answer)) => (Some(answer.into()).filter(|a| !a.is_empty()), None),
+                    Ok(Err(error)) => (None, Some(error)),
+                    Err(_) => (
+                        None,
+                        Some("the protocol dropped the action call".to_owned()),
+                    ),
                 };
-                enqueue_json(&out, &FromExt::ActionResult { id, error });
+                enqueue_json(&out, &FromExt::ActionResult { id, error, answer });
             });
             true
         }
@@ -738,6 +772,7 @@ fn queue_action(
                 &FromExt::ActionResult {
                     id,
                     error: Some("the extension is busy and cannot take this action yet".into()),
+                    answer: None,
                 },
             );
             true
@@ -811,13 +846,17 @@ fn handle_host_line(
             stop,
             way,
             fields,
+            wait,
         } => {
-            let (incoming, result) = if stop {
-                host::incoming_stop(action_id)
+            let queued = if stop {
+                let (incoming, result) = host::incoming_stop(action_id);
+                queue_action(id, incoming, result, actions, out, runtime)
             } else {
-                host::incoming_action_with(action_id, crate::Filled { way, fields })
+                let filled = crate::Filled { way, fields };
+                let (incoming, result) = host::incoming_action_told(action_id, filled, wait);
+                queue_action(id, incoming, result, actions, out, runtime)
             };
-            if !queue_action(id, incoming, result, actions, out, runtime) {
+            if !queued {
                 return ReadControl::Stop;
             }
         }
@@ -833,6 +872,12 @@ fn handle_host_line(
         }
         ToExt::Removing { id } => {
             let (incoming, result) = host::incoming_removing();
+            if !queue_action(id, incoming, result, actions, out, runtime) {
+                return ReadControl::Stop;
+            }
+        }
+        ToExt::Webhook { id, token, body } => {
+            let (incoming, result) = host::incoming_webhook(token, body);
             if !queue_action(id, incoming, result, actions, out, runtime) {
                 return ReadControl::Stop;
             }
@@ -1019,6 +1064,8 @@ type PlaceReply = oneshot::Sender<Result<irori_types::HomeSettings, Rejected>>;
 #[derive(Default)]
 struct Pending {
     next_id: AtomicU64,
+    /// The host hung up: no reply comes any more.
+    gone: AtomicBool,
     replies: Mutex<HashMap<u64, Reply>>,
     loads: Mutex<HashMap<u64, LoadReply>>,
     /// Questions to other extensions, waiting for the core's `answer`.
@@ -1042,6 +1089,39 @@ struct Talk {
 }
 
 impl Pending {
+    /// The host is gone: whoever waits for a reply is told there's none, now and from now on.
+    fn hang_up(&self) {
+        self.gone.store(true, Ordering::SeqCst);
+        self.forget_waiting();
+    }
+
+    /// Lets go of what was just asked if the host is gone. Asked after noting it, so one of this
+    /// and [`hang_up`](Self::hang_up) sees the other.
+    fn noted(&self) {
+        if self.gone.load(Ordering::SeqCst) {
+            self.forget_waiting();
+        }
+    }
+
+    fn forget_waiting(&self) {
+        self.replies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.loads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.asks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.places
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
     /// Passes a talk's words to the host as lines until it ends; its sound goes to the protocol
     /// as `talk_audio` arrives.
     fn start_talk(
@@ -1167,6 +1247,12 @@ impl Pending {
     }
 
     fn encode_op(&self, op: Op) -> Option<FromExt> {
+        let message = self.note_op(op);
+        self.noted();
+        message
+    }
+
+    fn note_op(&self, op: Op) -> Option<FromExt> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         match op {
             Op::DescribeDevice(device, reply) => {
@@ -1968,6 +2054,83 @@ mod tests {
         assert_eq!(control, ReadControl::Continue);
         let busy = out_rx.try_recv().expect("a full queue answers immediately");
         assert!(busy.contains("cannot take this action yet"));
+    }
+
+    /// Told to stop, a protocol can still save something and hear that it was saved. When the
+    /// host is gone, it hears that instead of waiting.
+    #[tokio::test]
+    async fn a_reply_still_comes_after_stop_and_none_after_the_host_is_gone() {
+        use std::io::Write as _;
+        let (reader, mut host) = std::io::pipe().expect("a pipe");
+        let pending = Arc::new(Pending::default());
+        let (hello, _hello) = std::sync::mpsc::sync_channel(1);
+        let (calls, _calls) = tokio::sync::mpsc::channel(1);
+        let (actions, _actions) = tokio::sync::mpsc::channel(1);
+        let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        let (out, _out) = mpsc::channel(STDOUT_QUEUE);
+        let runtime = tokio::runtime::Handle::current();
+        let reading = Arc::clone(&pending);
+        std::thread::spawn(move || {
+            let reader = std::io::BufReader::new(reader);
+            read_host(reader, hello, &reading, calls, actions, stop, out, runtime);
+        });
+        let ask = || {
+            let (reply, answer) = oneshot::channel();
+            pending.encode_op(Op::Store("k".into(), None, reply));
+            answer
+        };
+
+        host.write_all(b"{\"type\":\"hello\",\"settings\":{}}\n{\"type\":\"stop\"}\n")
+            .expect("written");
+        stopped.wait_for(|stop| *stop).await.expect("told to stop");
+        let saved = ask();
+        host.write_all(b"{\"type\":\"reply\",\"id\":0,\"error\":null}\n")
+            .expect("written");
+        let within = std::time::Duration::from_secs(5);
+        let answer = tokio::time::timeout(within, saved).await;
+        assert!(answer.expect("in time").expect("a reply").is_ok());
+
+        let waiting = ask();
+        drop(host);
+        let answer = tokio::time::timeout(within, waiting).await;
+        assert!(answer.expect("in time").is_err());
+        let late = tokio::time::timeout(within, ask()).await;
+        assert!(late.expect("in time").is_err());
+    }
+
+    /// The page's wait for a code to be scanned comes in, and the answer goes out with what the
+    /// page shows. A password in the call isn't printed.
+    #[tokio::test]
+    async fn an_actions_answer_goes_out_with_its_result() {
+        let pending = Pending::default();
+        let (calls, _calls_rx) = tokio::sync::mpsc::channel(1);
+        let (actions, mut actions_rx) = tokio::sync::mpsc::channel(1);
+        let (out_tx, mut out_rx) = mpsc::channel(STDOUT_QUEUE);
+        let runtime = tokio::runtime::Handle::current();
+        let mut answer = async |line: &str, answer: Result<crate::ActionAnswer, String>| {
+            handle_host_line(line, &pending, &calls, &actions, &out_tx, &runtime);
+            let incoming = actions_rx.recv().await.expect("queued");
+            assert!(!format!("{incoming:?}").contains("hunter2"));
+            let wait = incoming.wait;
+            incoming.answer(answer);
+            let sent = out_rx.recv().await.expect("answered");
+            (wait, sent)
+        };
+        let press =
+            r#"{"type":"action_call","id":1,"action_id":"a","way":"w","fields":{"p":"hunter2"}}"#;
+        let (wait, sent) = answer(press, Ok(crate::ActionAnswer::scan("code", "Scan."))).await;
+        assert!(!wait);
+        assert_eq!(
+            sent.trim(),
+            r#"{"type":"action_result","id":1,"error":null,"answer":{"text":"Scan.","qr":"code"}}"#
+        );
+        let on = r#"{"type":"action_call","id":2,"action_id":"a","way":"w","wait":true}"#;
+        let (wait, sent) = answer(on, Ok(crate::ActionAnswer::default())).await;
+        assert!(wait);
+        assert_eq!(
+            sent.trim(),
+            r#"{"type":"action_result","id":2,"error":null}"#
+        );
     }
 
     /// A protocol asking another extension: the question goes out as `ask_extension`, and the

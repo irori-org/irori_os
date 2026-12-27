@@ -541,6 +541,7 @@ async fn read_incoming<R>(
             | ToExt::ActionCall { .. }
             | ToExt::UnpairDevice { .. }
             | ToExt::Removing { .. }
+            | ToExt::Webhook { .. }
             | ToExt::CameraPicture { .. }
             | ToExt::PastHistory { .. } => continue,
         };

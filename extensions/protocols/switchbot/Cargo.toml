@@ -12,6 +12,10 @@ irori-types.workspace = true
 irori-protocol.workspace = true
 irori-cloud.workspace = true
 
+# The cipher of the locks' Bluetooth commands: AES-128, in CTR or GCM mode as the lock says.
+aes = "0.8.4"
+aes-gcm = "0.10.3"
+ctr = "0.9.2"
 base64.workspace = true
 getrandom.workspace = true
 hmac.workspace = true

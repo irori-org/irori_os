@@ -17,6 +17,8 @@ pub mod settings;
 mod wire;
 
 #[cfg(test)]
+mod demo;
+#[cfg(test)]
 mod fake;
 #[cfg(test)]
 mod tests;
