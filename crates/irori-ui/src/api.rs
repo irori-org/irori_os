@@ -2793,6 +2793,8 @@ pub struct PhoneCode {
     pub fingerprint: Option<String>,
     pub home: Option<String>,
     pub outside: Option<String>,
+    /// An extension opens Irori to the internet, but Irori doesn't know its address.
+    pub outside_unknown: bool,
 }
 
 pub async fn make_phone_code() -> Result<PhoneCode, String> {

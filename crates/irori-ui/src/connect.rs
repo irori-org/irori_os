@@ -148,6 +148,7 @@ pub fn Section() -> impl IntoView {
             };
             let https = code.https;
             let unknown = https && code.home.is_none();
+            let tunnel = code.outside_unknown;
             let drawn = move || match text(&code, &home.get(), &outside.get()) {
                 Ok(text) => crate::qr::view(&text),
                 Err(why) => view! { <p class="why">{why}</p> }.into_any(),
@@ -174,7 +175,8 @@ pub fn Section() -> impl IntoView {
                         {unknown.then(|| view! {
                             <p class="muted small">
                                 "Irori did not find its address on your home network. If it was \
-                                 started for this computer only, start it with --bind 0.0.0.0:8480."
+                                 started for this computer only, start it with --bind 0.0.0.0:8480 \
+                                 --allow-unauthenticated-lan."
                             </p>
                         })}
                         {https.then(|| field(
@@ -182,6 +184,13 @@ pub fn Section() -> impl IntoView {
                             "How the phone reaches Irori on your home network.",
                             home,
                         ))}
+                        {tunnel.then(|| view! {
+                            <p class="muted small">
+                                "An extension makes Irori reachable from the internet, but Irori \
+                                 does not know the address. Add that extension's device on the \
+                                 Devices page and create a new code, or enter the address here."
+                            </p>
+                        })}
                         {field(
                             "Outside address",
                             "How the phone reaches Irori from the internet, for example through a \
@@ -211,6 +220,7 @@ mod tests {
             fingerprint: Some("AB:CD".into()),
             home: None,
             outside: None,
+            outside_unknown: false,
         }
     }
 

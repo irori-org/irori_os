@@ -147,14 +147,15 @@ For Irori's own page and the Android app (`android/`), not for programs: a token
 
 ```json
 { "code": "…64 hex…", "seconds": 300, "https": true, "fingerprint": "AB:CD:…",
-  "home": "192.168.1.20:8480", "outside": "home.example.com" }
+  "home": "192.168.1.20:8480", "outside": "home.example.com", "outside_unknown": false }
 ```
 
 `fingerprint` is the SHA-256 of the certificate Irori serves, `null` without `--tls`. `home` and
 `outside` are suggestions, `null` when Irori doesn't know: `home` is the address the browser uses, or
 the machine's own when that one is `localhost`; `outside` is the address the browser came through a
-tunnel by, or the one the tunnel's extension reports once its device is added. In a container, open
-the page by the machine's address, because Irori sees only the container's.
+tunnel by, or the one the tunnel's extension reports once its device is added (until then
+`outside_unknown` is `true`). In a container, open the page by the machine's address, because Irori
+sees only the container's.
 
 `POST /api/session/code` with `{ "code": "…" }` answers as `POST /api/session` does, with the
 session's cookie. A code that expired, was used, or whose maker has signed out is `401`.

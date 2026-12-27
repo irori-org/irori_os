@@ -14607,6 +14607,15 @@ mod tests {
     async fn exposed_home(
         server: &Server,
     ) -> anyhow::Result<(Router, String, irori_core::ExtensionHost)> {
+        exposed_home_by(server, "").await
+    }
+
+    /// The same, by an extension that does `first`, a piece of shell, once it is greeted.
+    #[cfg(unix)]
+    async fn exposed_home_by(
+        server: &Server,
+        first: &str,
+    ) -> anyhow::Result<(Router, String, irori_core::ExtensionHost)> {
         use std::os::unix::fs::PermissionsExt as _;
         let packages = server.dir.path().join("packages");
         let package = packages.join("tunnel");
@@ -14622,7 +14631,7 @@ mod tests {
 
             [[contributes.protocol]]
             iot_class = "local_push"
-            entity_kinds = ["light"]
+            entity_kinds = ["sensor"]
             run = { command = "bin/prog" }
 
             [permissions]
@@ -14630,7 +14639,10 @@ mod tests {
             "#,
         )?;
         let program = package.join("bin/prog");
-        std::fs::write(&program, "#!/bin/sh\nwhile read line; do :; done\n")?;
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\n{first}\nwhile read line; do :; done\n"),
+        )?;
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
         let host = irori_core::ExtensionHost::start_with_packages(
             &server.core,
@@ -15060,6 +15072,52 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let cookie = headers["set-cookie"].to_str()?;
         assert!(cookie.contains("; Secure"), "{cookie}");
+        Ok(())
+    }
+
+    /// The tunnel's own extension says what the public address is, once its device is added.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_outside_address_is_the_one_the_tunnel_reports() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let says = r#"read hello
+echo '{"type":"describe_device","id":1,"device":{"unique_id":"tunnel","name":"Tunnel"}}'
+read answer
+echo '{"type":"describe_entity","id":2,"entity":{"unique_id":"address","name":"Public address","device_unique_id":"tunnel","capabilities":{"kind":"sensor","value_type":"text"}}}'
+read answer
+echo '{"type":"state_report","report":{"unique_id":"address","state":{"kind":"sensor","value":"https://home.example.com, https://b.example.com"}}}'"#;
+        let (app, cookie, _host) = exposed_home_by(&server, says).await?;
+        let code = || async {
+            let (_, made, _) =
+                ask(&app, "POST", "/api/phones/code", None, Some(&cookie), true).await?;
+            anyhow::Ok(made)
+        };
+        for _ in 0..500 {
+            if !server.core.held_devices().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let held = server.core.held_devices();
+        let made = code().await?;
+        assert_eq!(held.len(), 1, "it waits to be added");
+        assert_eq!(made["outside"], serde_json::Value::Null);
+        assert_eq!(made["outside_unknown"], true);
+
+        let add = Some(serde_json::json!({ "protocol": "tunnel" }));
+        let (status, why, _) =
+            ask(&app, "POST", "/api/devices/add", add, Some(&cookie), true).await?;
+        assert_eq!(status, StatusCode::OK, "{why}");
+        let mut made = code().await?;
+        for _ in 0..500 {
+            if !made["outside"].is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            made = code().await?;
+        }
+        assert_eq!(made["outside"], "home.example.com");
+        assert_eq!(made["outside_unknown"], false);
         Ok(())
     }
 

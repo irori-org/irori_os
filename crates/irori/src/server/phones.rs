@@ -101,6 +101,8 @@ struct Connect {
     fingerprint: Option<String>,
     home: Option<String>,
     outside: Option<String>,
+    /// An extension opens Irori to the internet, but at which address isn't known here.
+    outside_unknown: bool,
 }
 
 /// `POST /api/phones/code`: a sign-in code for the person asking, for their own phone.
@@ -130,6 +132,10 @@ pub async fn make(
     let host = headers
         .get(header::HOST)
         .and_then(|host| host.to_str().ok());
+    let outside = host
+        .filter(|_| from.outside)
+        .map(str::to_owned)
+        .or_else(|| public_address(&state.0.core));
     Json(Connect {
         code,
         seconds: CODE_LIFE.as_secs(),
@@ -137,10 +143,8 @@ pub async fn make(
         home: serving
             .filter(|serving| serving.fingerprint.is_some())
             .and_then(|serving| home_address(host.filter(|_| !from.outside), serving.address)),
-        outside: host
-            .filter(|_| from.outside)
-            .map(str::to_owned)
-            .or_else(|| public_address(&state.0.core)),
+        outside_unknown: outside.is_none() && state.0.core.exposed(),
+        outside,
         fingerprint,
     })
     .into_response()

@@ -23,9 +23,10 @@ import java.util.concurrent.Executors
 class ScanActivity : ComponentActivity() {
     private val reader = Executors.newSingleThreadExecutor()
     private lateinit var hint: TextView
+    private var started = false
 
     private val permission = registerForActivityResult(RequestPermission()) { allowed ->
-        if (allowed) start() else hint.setText(R.string.scan_no_permission)
+        if (allowed) start()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,12 +36,19 @@ class ScanActivity : ComponentActivity() {
         matchBarsToTheme(this, findViewById(R.id.root))
         hint = findViewById(R.id.hint)
         findViewById<Button>(R.id.cancel).setOnClickListener { finish() }
-        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            start()
-        } else if (savedInstanceState == null) {
+        if (!allowed() && savedInstanceState == null) {
             permission.launch(Manifest.permission.CAMERA)
         }
     }
+
+    /** Also when the person comes back from the phone's settings, where they allowed the camera. */
+    override fun onStart() {
+        super.onStart()
+        if (allowed()) start() else hint.setText(R.string.scan_no_permission)
+    }
+
+    private fun allowed() =
+        checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
     override fun onDestroy() {
         reader.shutdown()
@@ -48,6 +56,9 @@ class ScanActivity : ComponentActivity() {
     }
 
     private fun start() {
+        if (started) return
+        started = true
+        hint.setText(R.string.scan_hint)
         val coming = ProcessCameraProvider.getInstance(this)
         coming.addListener({
             if (isDestroyed) return@addListener
