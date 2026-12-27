@@ -16,6 +16,11 @@ pub const BASE: &str = "https://api.forecast.solar";
 /// An answer is a few kB.
 const MOST_BYTES: usize = 512 * 1024;
 
+/// The code in an error for a location its solar database (PVGIS) has nothing for. Seen for
+/// places in Germany and Norway while that database was out of service (December 2026); not in the
+/// documentation.
+const NO_SOLAR_DATA: i64 = 601;
+
 /// Watt hours for each day, by its date at the home.
 pub type Days = BTreeMap<Date, f64>;
 
@@ -31,6 +36,8 @@ pub enum Trouble {
     Unreachable,
     /// 400, 404 or 422: it has no forecast for this location or these panels.
     Refused(u16),
+    /// The same statuses with [`NO_SOLAR_DATA`]: nothing is wrong with the settings.
+    NoData,
     /// 429, and when it may be asked again, in seconds since 1970, when it says.
     Busy(Option<i64>),
     Failed(u16),
@@ -45,6 +52,10 @@ impl std::fmt::Display for Trouble {
                 f,
                 "api.forecast.solar does not accept the location or the array settings \
                  (HTTP {status})"
+            ),
+            Self::NoData => f.write_str(
+                "api.forecast.solar has no solar data for this location at the moment. This can \
+                 be temporary",
             ),
             Self::Busy(_) => f.write_str(
                 "the hourly request limit of api.forecast.solar is reached (HTTP 429); other \
@@ -103,7 +114,13 @@ impl Service {
             }
             status @ (StatusCode::BAD_REQUEST
             | StatusCode::NOT_FOUND
-            | StatusCode::UNPROCESSABLE_ENTITY) => return Err(Trouble::Refused(status.as_u16())),
+            | StatusCode::UNPROCESSABLE_ENTITY) => {
+                let body = read_up_to(response, MOST_BYTES).await.unwrap_or_default();
+                return Err(match code(&body) {
+                    Some(NO_SOLAR_DATA) => Trouble::NoData,
+                    _ => Trouble::Refused(status.as_u16()),
+                });
+            }
             status => return Err(Trouble::Failed(status.as_u16())),
         }
         let body = read_up_to(response, MOST_BYTES)
@@ -111,6 +128,14 @@ impl Service {
             .ok_or(Trouble::Unreadable)?;
         read(&body).ok_or(Trouble::Unreadable)
     }
+}
+
+/// The code of an error. Its text is left alone: it quotes the location.
+fn code(body: &[u8]) -> Option<i64> {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()?
+        .pointer("/message/code")?
+        .as_i64()
 }
 
 fn read(body: &[u8]) -> Option<Days> {

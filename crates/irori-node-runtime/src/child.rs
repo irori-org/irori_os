@@ -32,6 +32,9 @@ pub struct LogStyle {
     /// even on stderr, where some programs write their warnings (matter.js does): otherwise a
     /// "BLE is not enabled" warning would read as an error, and as the reason it stopped.
     pub ordinary: fn(&str) -> bool,
+    /// Takes out of a line what must not be in a log, before anything else is done with it.
+    /// `std::convert::identity` for a program that logs no secrets.
+    pub clean: fn(String) -> String,
 }
 
 /// The running program, and the two background tasks forwarding its stdout/stderr into Irori's
@@ -148,6 +151,7 @@ async fn log_lines(
     loop {
         match lines.next_line().await {
             Ok(Some(line)) => {
+                let line = (style.clean)(line);
                 let said = (style.error)(&line)
                     .or_else(|| {
                         (from_stderr && !(style.ordinary)(&line)).then(|| line.trim().to_owned())
@@ -198,6 +202,7 @@ mod tests {
         name: "test",
         error: after_error,
         ordinary: |line| line.contains("warn:"),
+        clean: std::convert::identity,
     };
 
     fn command(program: &str, arg: &Path) -> Command {

@@ -1,0 +1,159 @@
+{
+  "devices": [
+    {
+      "manufacturer": "MET Norway",
+      "model": "Locationforecast 2.0",
+      "name": "Weather forecast",
+      "unique_id": "forecast"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "kind": "weather"
+      },
+      "description": "Forecast for the current hour at the location of the home. Not a measurement.",
+      "device_unique_id": "forecast",
+      "name": "Weather",
+      "unique_id": "weather"
+    },
+    {
+      "capabilities": {
+        "device_class": "precipitation",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "mm",
+        "value_type": "number"
+      },
+      "description": "Expected precipitation for the whole day. Snow is counted as the water it melts to. Hours that have passed are included as last forecast.",
+      "device_unique_id": "forecast",
+      "name": "Rain today",
+      "unique_id": "rain_today"
+    },
+    {
+      "capabilities": {
+        "device_class": "temperature",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "°C",
+        "value_type": "number"
+      },
+      "device_unique_id": "forecast",
+      "name": "High today",
+      "unique_id": "high_today"
+    },
+    {
+      "capabilities": {
+        "device_class": "temperature",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "°C",
+        "value_type": "number"
+      },
+      "device_unique_id": "forecast",
+      "name": "Low today",
+      "unique_id": "low_today"
+    },
+    {
+      "capabilities": {
+        "device_class": "precipitation",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "mm",
+        "value_type": "number"
+      },
+      "description": "Expected precipitation for the whole day. Snow is counted as the water it melts to.",
+      "device_unique_id": "forecast",
+      "name": "Rain tomorrow",
+      "unique_id": "rain_tomorrow"
+    },
+    {
+      "capabilities": {
+        "device_class": "temperature",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "°C",
+        "value_type": "number"
+      },
+      "device_unique_id": "forecast",
+      "name": "High tomorrow",
+      "unique_id": "high_tomorrow"
+    },
+    {
+      "capabilities": {
+        "device_class": "temperature",
+        "kind": "sensor",
+        "state_class": "measurement",
+        "unit": "°C",
+        "value_type": "number"
+      },
+      "device_unique_id": "forecast",
+      "name": "Low tomorrow",
+      "unique_id": "low_tomorrow"
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 12.5
+      },
+      "unique_id": "high_today"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 12.5
+      },
+      "unique_id": "high_tomorrow"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 12.5
+      },
+      "unique_id": "low_today"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 12.5
+      },
+      "unique_id": "low_tomorrow"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 1.8
+      },
+      "unique_id": "rain_today"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 2.4
+      },
+      "unique_id": "rain_tomorrow"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "cloud_coverage": 80.0,
+        "condition": "cloudy",
+        "humidity": 72.0,
+        "kind": "weather",
+        "pressure": 1014.0,
+        "temperature": 12.5,
+        "wind_bearing": 230.0,
+        "wind_speed": 10.8
+      },
+      "unique_id": "weather"
+    }
+  ]
+}

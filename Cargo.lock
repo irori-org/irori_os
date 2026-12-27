@@ -2413,8 +2413,11 @@ dependencies = [
 name = "irori-protocol-switchbot"
 version = "0.0.0"
 dependencies = [
+ "aes",
+ "aes-gcm",
  "base64 0.22.1",
  "btleplug",
+ "ctr",
  "dbus",
  "futures-util",
  "getrandom 0.4.3",

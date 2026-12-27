@@ -922,6 +922,7 @@ async fn supervise(
             engine: false,
             answers: contribution.answers.clone(),
             tidies_up: contribution.tidies_up,
+            webhook: contribution.webhook,
             exposes: false,
         },
     );
@@ -1527,6 +1528,7 @@ async fn supervise_package(
                 engine: false,
                 answers: Vec::new(),
                 tidies_up: false,
+                webhook: false,
                 exposes: false,
             },
         );
@@ -1610,6 +1612,7 @@ async fn supervise_package(
                 .map(|contribution| contribution.answers.clone())
                 .unwrap_or_default(),
             tidies_up: contribution.is_some_and(|contribution| contribution.tidies_up),
+            webhook: contribution.is_some_and(|contribution| contribution.webhook),
             exposes: manifest.permissions.expose,
         },
     );
@@ -2319,6 +2322,13 @@ fn action_message(id: u64, incoming: &IncomingAction) -> ToExt {
     if incoming.removing() {
         return ToExt::Removing { id };
     }
+    if let Some((token, body)) = incoming.webhook() {
+        return ToExt::Webhook {
+            id,
+            token: token.to_owned(),
+            body: body.to_owned(),
+        };
+    }
     if let Some((from, method, params)) = incoming.asking() {
         return ToExt::AppRequest {
             id,
@@ -2355,6 +2365,7 @@ fn action_message(id: u64, incoming: &IncomingAction) -> ToExt {
             stop: incoming.stop,
             way: incoming.way.clone(),
             fields: incoming.fields.clone(),
+            wait: incoming.wait,
         },
     }
 }
@@ -2829,10 +2840,10 @@ async fn apply_from_ext(
             }
             Ok(None)
         }
-        FromExt::ActionResult { id, error } => {
+        FromExt::ActionResult { id, error, answer } => {
             if let Some(incoming) = pending_actions.remove(&id) {
-                incoming.reply(match error {
-                    None => Ok(()),
+                incoming.answer(match error {
+                    None => Ok(answer.unwrap_or_default()),
                     Some(error) => Err(error),
                 });
             }
