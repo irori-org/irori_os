@@ -38,8 +38,8 @@ pub struct Settings {
     /// start, which is recommended for a new network. Required only to join an existing network.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_key: Option<Secret>,
-    /// Pins Zigbee2MQTT to one version. If not set, the first start installs the current release
-    /// and keeps that version. To update later, set a version here and reinstall.
+    /// Pins Zigbee2MQTT to one version. If not set, the first start installs the version this
+    /// extension was tested with, and keeps it. To update later, set a version here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zigbee2mqtt_version: Option<String>,
     /// The port of the embedded MQTT broker that this extension runs for its Zigbee2MQTT, on the
