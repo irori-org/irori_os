@@ -1,7 +1,7 @@
 [extension]
 id = "tuya"
 name = "Tuya"
-version = "0.1.1"
+version = "0.1.2"
 irori = ">=1.10.0"
 description = "Local control of Tuya Wi-Fi presence sensors and plugs, using each device's local key. Does not use the Tuya cloud."
 author = "Irori contributors"

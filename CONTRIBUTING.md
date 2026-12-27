@@ -100,6 +100,23 @@ If you changed the Android app, run `./gradlew build` in `android/` ([android/RE
 CI runs on every pull request and every push to `main`. It also builds `x86_64` and `aarch64`
 musl binaries, smoke-tests the `aarch64` one under QEMU, and uploads them as workflow artifacts.
 
+### Changing a locked version
+
+The Zigbee and Matter extensions install a program from npm. Their `npm/` folder has a lockfile, so
+every home gets the same packages. To change the program's version, for example of Zigbee2MQTT:
+
+1. Change the version in `extensions/protocols/zigbee/npm/package.json` and `DEFAULT_VERSION` in
+   `src/provision.rs` (`src/server.rs` for Matter).
+2. In the `npm/` folder, run `corepack pnpm install --lockfile-only`. Commit the three files.
+3. In a copy of that folder, run `corepack pnpm install --frozen-lockfile`. If pnpm names a package
+   with a build script that is not decided yet, add it to `allow_builds` or `decline_builds` in the
+   code and to `pnpm-workspace.yaml`.
+4. Check the licences and the build scripts of the new packages in the lockfile's diff, and the
+   version in the extension's README.
+
+The extension's tests fail if the lockfile is for another version, or if a package in it has no
+checksum. To change the version of pnpm itself, run `corepack use pnpm@<version>` in the folder.
+
 ### The extension crates' version
 
 `irori-types` and `irori-protocol` share one version, separate from Irori's. If
