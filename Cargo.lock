@@ -2518,6 +2518,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "irori-sandbox"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "irori-types",
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "irori-types"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,40 @@
+[package]
+name = "irori-sandbox"
+description = "Starts an extension so that it reaches only what it declared, and connects it to the hosts it declared."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+irori-types.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.189"
+rustix = { workspace = true, features = ["mount", "stdio", "thread"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# Its program is also the launcher and the isolated program, so it has a `main` of its own.
+[[test]]
+name = "isolation"
+harness = false
+
+# The workspace forbids `unsafe`. Entering a namespace, loading a system call filter and turning on
+# the loopback interface have no safe interface, so this crate denies it instead and allows it on
+# the few functions in `sys.rs` that make those calls.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"

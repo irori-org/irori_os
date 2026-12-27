@@ -41,6 +41,8 @@ const BANNED_IN_PROTOCOL_FREE: &[&str] = &[
 const ALLOWED_WORKSPACE_DEPS: &[(&str, &[&str])] = &[
     ("irori-types", &[]),
     ("irori-protocol", &["irori-types"]),
+    // Isolates an extension from the machine. Knows nothing of the core that decides how.
+    ("irori-sandbox", &["irori-types"]),
     ("irori-rules", &["irori-types"]),
     // The flow engine's documents: shared with its wasm page, so no CEL (`irori-rules` without
     // its `engine` feature).
