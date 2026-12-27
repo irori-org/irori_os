@@ -42,8 +42,8 @@ class ScanActivity : ComponentActivity() {
     }
 
     /** Also when the person comes back from the phone's settings, where they allowed the camera. */
-    override fun onStart() {
-        super.onStart()
+    override fun onResume() {
+        super.onResume()
         if (allowed()) start() else hint.setText(R.string.scan_no_permission)
     }
 
