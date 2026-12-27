@@ -190,7 +190,7 @@ pub fn Section(
         spawn_local(async move {
             let asked =
                 api::fetch_audit((!who.is_empty()).then_some(who.as_str()), outcome, before).await;
-            if latest.get_value() != mine {
+            if latest.try_get_value() != Some(mine) {
                 return;
             }
             match asked {
