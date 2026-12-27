@@ -138,6 +138,41 @@ A service call made with a token is recorded as `origin.type = "api"` and that t
 `/api/dev/…` is gone. The same paths live at `/api/…`, with the same methods and bodies.
 `/api/health`, `/api/session`, and `/api/setup` were already there.
 
+### 3.1 Connecting a phone
+
+For Irori's own page and the Android app (`android/`), not for programs: a token gets `403`.
+
+`POST /api/phones/code`, from a signed-in page, makes a sign-in code for the person asking
+([config.md](config.md) §3.10) and says what the QR code needs:
+
+```json
+{ "code": "…64 hex…", "seconds": 300, "https": true, "fingerprint": "AB:CD:…",
+  "home": "192.168.1.20:8480", "outside": "home.example.com" }
+```
+
+`fingerprint` is the SHA-256 of the certificate Irori serves, `null` without `--tls`. `home` and
+`outside` are suggestions, `null` when Irori doesn't know: `home` is the address the browser uses, or
+the machine's own when that one is `localhost`; `outside` is the address the browser came through a
+tunnel by, or the one the tunnel's extension reports once its device is added. In a container, open
+the page by the machine's address, because Irori sees only the container's.
+
+`POST /api/session/code` with `{ "code": "…" }` answers as `POST /api/session` does, with the
+session's cookie. A code that expired, was used, or whose maker has signed out is `401`.
+
+The page puts the QR code together, so correcting an address makes no new code. It is plain text and
+not a link, so that no other app on the phone offers to open it. One thing a line, an absent one an
+empty line:
+
+```
+Irori phone 1
+<home address>
+<outside address>
+<fingerprint>
+<code>
+```
+
+### 3.2 Everything else
+
 `GET /api/health` is open: anyone who can reach the port may ask it. Besides the version, the
 uptime, the boot id and the database's state, it counts what Irori lost by falling behind since
 this start: `history.dropped_changes` (state changes the recorder couldn't save) and

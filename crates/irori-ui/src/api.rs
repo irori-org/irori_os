@@ -2782,6 +2782,23 @@ pub async fn sign_in(user: &str, password: &str) -> Result<Session, String> {
     read(response).await
 }
 
+/// What the QR code that connects a phone is made from (`server/phones.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PhoneCode {
+    /// Signs one phone in, once.
+    pub code: String,
+    pub seconds: u64,
+    /// Whether Irori serves https itself.
+    pub https: bool,
+    pub fingerprint: Option<String>,
+    pub home: Option<String>,
+    pub outside: Option<String>,
+}
+
+pub async fn make_phone_code() -> Result<PhoneCode, String> {
+    read(post("/api/phones/code").send().await.map_err(unreachable)?).await
+}
+
 pub async fn sign_out() -> Result<(), String> {
     checked(delete(SESSION_URL).send().await.map_err(unreachable)?).await
 }

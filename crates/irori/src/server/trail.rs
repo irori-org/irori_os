@@ -97,6 +97,8 @@ use Log::{Quiet, Row as Later, Sync as Now};
 pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("POST", "/api/session", Now("sign_in")),
     ("DELETE", "/api/session", Now("sign_out")),
+    ("POST", "/api/session/code", Now("phone_signed_in")),
+    ("POST", "/api/phones/code", Now("phone_code_made")),
     ("POST", "/api/setup", Now("owner_set_up")),
     ("POST", "/api/setup/code", Now("setup_code_given")),
     ("POST", "/api/users", Now("person_added")),
@@ -260,9 +262,7 @@ pub async fn record(
         }
     };
     let actor = notes.actor.unwrap_or(AuditActor::Nobody);
-    if matches!(actor, AuditActor::Nobody)
-        && !matches!(action, "sign_in" | "owner_set_up" | "setup_code_given")
-    {
+    if matches!(actor, AuditActor::Nobody) && !getting_in(action) {
         return;
     }
     // Codes sent while their sender waits out the wrong ones: only the wrong ones are kept.
@@ -284,13 +284,21 @@ pub async fn record(
         .or_else(|| (log == Log::Row("change")).then(|| format!("{method} {pattern}")));
     row.context_id = notes.context_id;
     // Where from, for the rows that are about getting in or being turned away.
-    if matches!(action, "sign_in" | "owner_set_up" | "setup_code_given") || outcome != Outcome::Ok {
+    if getting_in(action) || outcome != Outcome::Ok {
         row.client = notes.client.map(|ip| ip.to_string());
     }
     match log {
         Log::Sync(_) => audit.record_and_wait(row).await,
         _ => audit.record(row),
     }
+}
+
+/// The rows about getting in, which are kept from somebody who is nobody yet too.
+fn getting_in(action: &str) -> bool {
+    matches!(
+        action,
+        "sign_in" | "phone_signed_in" | "owner_set_up" | "setup_code_given"
+    )
 }
 
 #[cfg(test)]

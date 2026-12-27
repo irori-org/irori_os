@@ -210,7 +210,7 @@ on what, **whether it was allowed** (`ok`, `denied`, `failed`), and a few words 
 
 | Recorded | Not recorded |
 |---|---|
-| Sign-in, wrong password, locked out, sign-out | Reading anything |
+| Sign-in, wrong password, locked out, sign-out, a code made to connect a phone, a phone signed in with one | Reading anything |
 | A person added, removed, renamed, given another role, other rooms, a new password | The password, key, code or secret itself, ever |
 | An access token made or revoked | Calls made by an automation (the trace has them) |
 | A command sent by a person or a token, and one refused; talking through a camera | State changes (history has them) |
@@ -233,7 +233,7 @@ home is set up"). The person is told what a thing that is out of their rooms alw
 it is not there (§2); the owner reading the log is told what it was.
 
 A person who is **nobody** (a wrong password, a request with no sign-in) leaves a row only for
-signing in and for setting the home up, and at most 30 of them a minute: anyone who can reach Irori
+signing in (a phone's code that is no good included) and for setting the home up, and at most 30 of them a minute: anyone who can reach Irori
 can make those, and a log that wrote them all would be a way to push out what matters. The ones
 over are counted and said once (`tries_unwritten`). A wrong password for a name that is somebody
 names them; a name that is nobody's is written as "a name nobody has" and never as what was

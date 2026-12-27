@@ -20,6 +20,8 @@ pub enum Icon {
     /// Where the home is: a pin.
     Place,
     Users,
+    /// The phone app: a phone.
+    Phone,
     /// A program's access token.
     Key,
     Logs,
@@ -353,6 +355,9 @@ fn drawing(icon: Icon) -> &'static str {
             r#"<circle cx="12" cy="10" r="2.5"/>"#,
         ),
         Icon::Users => r#"<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>"#,
+        Icon::Phone => {
+            r#"<rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2"/>"#
+        }
         Icon::Key => r#"<circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M21 12v2"/>"#,
         Icon::Activity => {
             r#"<rect x="5" y="4.5" width="14" height="16.5" rx="2"/><path d="M9 4.5V3h6v1.5M9 12.5l2 2 4-4.5M9 18h6"/>"#

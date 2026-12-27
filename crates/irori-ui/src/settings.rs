@@ -19,13 +19,14 @@ use crate::fold::{Head, fold};
 use crate::icons::{Icon, icon};
 
 /// The rows, by the id each goes by in the address (`/settings#assistant`).
-const SECTIONS: [&str; 11] = [
+const SECTIONS: [&str; 12] = [
     "system",
     "appearance",
     "assistant",
     "location",
     "floors-and-areas",
     "users",
+    "phone",
     "programs",
     "history",
     "backups",
@@ -310,6 +311,13 @@ pub fn Settings() -> impl IntoView {
                 "Users",
                 (move || people.with(|people| crate::users::summary(people))).into_any(),
                 view! { <crate::users::Section /> }.into_any(),
+            )}
+            {row(
+                "phone",
+                Icon::Phone,
+                "Phone app",
+                "Android".into_any(),
+                view! { <crate::connect::Section /> }.into_any(),
             )}
             {move || owner().then(|| row(
                 "programs",

@@ -18,6 +18,7 @@ mod camera_talk;
 mod camera_turn;
 mod chart;
 mod choices;
+mod connect;
 mod count;
 mod dashboards;
 mod device;
