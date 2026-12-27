@@ -2,8 +2,11 @@
 # by a pull request that a maintainer reviews: CONTRIBUTING.md says what is checked, and
 # docs/specs/extensions.md §3.1 describes each field.
 #
-# The list does not accept entries yet (CONTRIBUTING.md).
-#
+# Irori reads this file from the main branch: a merged change is in use within a day. Releases that
+# are already out read it too, so its format can't change.
+
+format = 1
+
 # [[extension]]
 # id = "example"
 # name = "Example"

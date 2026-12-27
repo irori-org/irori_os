@@ -172,7 +172,8 @@ xtask/         repository automation (`cargo xtask …`)
 the Extensions page to show. **The review is the protection:** Irori does not limit an extension to
 the access it declares, so an extension can do anything Irori can.
 
-**The list does not accept entries yet.** Until it does, an extension is installed by its address.
+Irori reads the list from `main`. A merged change is in use within a day, and a package is never
+installed without checking the current list first.
 
 A pull request adds or changes one entry and nothing else. The fields are in
 [docs/specs/extensions.md](docs/specs/extensions.md) §3.1. To try the entry first, start Irori with
@@ -191,7 +192,7 @@ A pull request adds or changes one entry and nothing else. The fields are in
 
 A review can miss a bug or a harmful library, and the page tells people to install only extensions
 whose author they trust. An entry whose extension turns out to be harmful, or is no longer available,
-is removed.
+is removed. That stops new installs. It does not uninstall the extension from a home that has it.
 
 ## AI-assisted work
 

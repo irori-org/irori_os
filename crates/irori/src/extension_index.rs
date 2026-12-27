@@ -24,14 +24,16 @@ use crate::packages::{Download, Official, RELEASES_URL};
 /// The release that holds the index, and the index in it.
 const ASSET: &str = "extension-index/index.json";
 
+const WHAT: &str = "The index of extension releases";
+
 /// The one layout of the index this build can read.
 const FORMAT: u32 = 1;
 
 /// The last good copy, in the data folder. A backup leaves it out, and a restore never takes one.
 pub const FILE: &str = "extension-index.json";
 
-/// How long the index gets to arrive, with somebody waiting for an install to start, and the most
-/// of it that is read.
+/// How long a file gets to arrive, with somebody waiting for an install to start, and the most of
+/// it that is read.
 const PATIENCE: Duration = Duration::from_secs(10);
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
@@ -42,8 +44,27 @@ const LATELY: Duration = Duration::from_secs(60 * 60);
 /// extension after a restore would otherwise wait for each of them.
 const AFTER_FAILURE: Duration = Duration::from_secs(60);
 
-/// When this process last tried to download the index, and whether it did.
-static TRIED: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+static TRIED: Tried = Tried::new();
+
+/// When this process last tried to download something, and whether it did.
+pub struct Tried(Mutex<Option<(Instant, bool)>>);
+
+impl Tried {
+    pub const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    pub fn now(&self, read: bool) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), read));
+    }
+
+    /// Whether the last try was read, unless that is longer ago than `lately`, or than
+    /// [`AFTER_FAILURE`] when it wasn't.
+    pub fn lately(&self, lately: Duration) -> Option<bool> {
+        let (at, read) = (*self.0.lock().unwrap_or_else(PoisonError::into_inner))?;
+        (at.elapsed() < if read { lately } else { AFTER_FAILURE }).then_some(read)
+    }
+}
 
 /// The index as last read. Empty until then.
 static INDEX: RwLock<Vec<Release>> = RwLock::new(Vec::new());
@@ -136,13 +157,10 @@ pub async fn refresh() -> Result<(), String> {
     if !crate::packages::is_distributed_release() {
         return Ok(());
     }
-    let read = tokio::time::timeout(PATIENCE, fetch(RELEASES_URL))
+    let read = fetch(&format!("{RELEASES_URL}/{ASSET}"), WHAT)
         .await
-        .unwrap_or_else(|_| {
-            Err("The index of extension releases took too long to arrive.".to_owned())
-        })
         .and_then(|bytes| Ok((parse(&bytes)?, bytes)));
-    *TRIED.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), read.is_ok()));
+    TRIED.now(read.is_ok());
     let (releases, bytes) = read?;
     set(releases);
     if let Some(path) = KEPT.get() {
@@ -156,8 +174,7 @@ pub async fn refresh() -> Result<(), String> {
 /// for the install has asked for a download already, so this doesn't wait for `[updates] check`.
 /// Without an answer, what is known already decides.
 pub async fn refresh_for_install() {
-    let tried = *TRIED.lock().unwrap_or_else(PoisonError::into_inner);
-    if tried.is_some_and(|(at, read)| at.elapsed() < if read { LATELY } else { AFTER_FAILURE }) {
+    if TRIED.lately(LATELY).is_some() {
         return;
     }
     if let Err(why) = refresh().await {
@@ -165,12 +182,17 @@ pub async fn refresh_for_install() {
     }
 }
 
-async fn fetch(base: &str) -> Result<Vec<u8>, String> {
-    let unreachable = |error: reqwest::Error| {
-        format!("Could not download the index of extension releases: {error}.")
-    };
+/// Downloads a small file that Irori publishes. `what` names it in an error.
+pub async fn fetch(url: &str, what: &str) -> Result<Vec<u8>, String> {
+    tokio::time::timeout(PATIENCE, fetch_patiently(url, what))
+        .await
+        .unwrap_or_else(|_| Err(format!("{what} took too long to arrive.")))
+}
+
+async fn fetch_patiently(url: &str, what: &str) -> Result<Vec<u8>, String> {
+    let unreachable = |error: reqwest::Error| format!("{what} could not be downloaded: {error}.");
     let mut response = crate::self_update::client()?
-        .get(format!("{base}/{ASSET}"))
+        .get(url)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
@@ -178,7 +200,7 @@ async fn fetch(base: &str) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(unreachable)? {
         if bytes.len() + chunk.len() > MAX_BYTES {
-            return Err("The index of extension releases is too large to read.".to_owned());
+            return Err(format!("{what} is too large to read."));
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -186,8 +208,8 @@ async fn fetch(base: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Written beside and renamed, so a stop halfway leaves the copy from before.
-fn keep(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let new = path.with_extension("json.new");
+pub fn keep(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let new = path.with_added_extension("new");
     std::fs::write(&new, bytes)?;
     std::fs::rename(&new, path)
 }
@@ -327,14 +349,19 @@ mod tests {
     async fn the_index_is_read_from_its_one_address_and_kept() {
         let base =
             crate::packages::tests::release_host(vec![(format!("/{ASSET}"), PUBLISHED.to_vec())]);
-        let bytes = fetch(&base).await.expect("downloaded");
+        let bytes = fetch(&format!("{base}/{ASSET}"), WHAT)
+            .await
+            .expect("downloaded");
         let data = tempfile::tempdir().expect("temp dir");
         let path = data.path().join("extension-index.json");
         keep(&path, &bytes).expect("kept");
         assert_eq!(std::fs::read(&path).expect("there"), PUBLISHED);
 
         let empty = crate::packages::tests::release_host(Vec::new());
-        assert!(fetch(&empty).await.is_err(), "404 is not an index");
+        assert!(
+            fetch(&format!("{empty}/{ASSET}"), WHAT).await.is_err(),
+            "404 is not an index"
+        );
     }
 
     #[test]

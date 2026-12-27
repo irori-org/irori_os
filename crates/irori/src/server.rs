@@ -3333,7 +3333,10 @@ async fn install_by_id(
     let host = state.0.host.clone();
     let (approved, shown) = (asked.approve_full_access, asked.version);
     let placed = match listed {
-        Some(item) => place_listed(host, item, what, approved, shown).await,
+        Some(item) => match crate::community::for_install(item, shown.as_ref()).await {
+            Ok(item) => place_listed(host, item, what, approved).await,
+            Err(why) => Err(NotPlaced::Failed(StatusCode::CONFLICT, why)),
+        },
         None => place_official(host, id, what, approved, shown).await,
     };
     match placed {
@@ -3526,24 +3529,17 @@ pub(crate) async fn place_official(
     .await
 }
 
-/// The same for an extension from another author on the reviewed list. There is only the version
-/// that was reviewed, so nothing newer is looked for.
+/// The same for an extension from another author, as the current list has it
+/// ([`crate::community::for_install`]). There is only the version that was reviewed.
 async fn place_listed(
     host: irori_core::ExtensionHost,
     item: crate::community::Listed,
     what: Placing,
     approved: bool,
-    shown: Option<irori_types::Version>,
 ) -> Result<(), NotPlaced> {
     let refuse = |why| NotPlaced::Failed(StatusCode::CONFLICT, why);
     if let Some(why) = item.unavailable() {
         return Err(refuse(why));
-    }
-    if shown.is_some_and(|shown| shown != item.version) {
-        return Err(refuse(format!(
-            "`{}` {} is available now. Check it on the Extensions page and try again.",
-            item.id, item.version
-        )));
     }
     let claim = claim(&host, &item.id, &what)?;
     to_the_end(async move {
@@ -6453,31 +6449,23 @@ mod tests {
             Placing::Update(Some(Box::new(overview)))
         };
 
-        let place = |what, shown| place_listed(host.clone(), item.clone(), what, false, shown);
+        let place = |what| place_listed(host.clone(), item.clone(), what, false);
         let refused = |placed: Result<(), NotPlaced>| match placed {
             Err(NotPlaced::Failed(StatusCode::CONFLICT, why)) => why,
             other => panic!("{other:?}"),
         };
-        let why = refused(place(installed("0.2.0"), Some(version("0.1.0"))).await);
-        assert!(why.contains("0.2.0 is available now"), "{why}");
-        assert!(dir.join("runtime/node").exists());
-
         // Whatever version the other package calls itself.
-        assert!(
-            place(installed("9.0.0"), Some(version("0.2.0")))
-                .await
-                .is_ok()
-        );
+        assert!(place(installed("9.0.0")).await.is_ok());
         assert!(crate::packages::is_listed_install(home.path(), &id));
         assert!(!dir.join("runtime/node").exists());
 
         std::fs::write(dir.join("runtime"), "its own")?;
-        let why = refused(place(installed("0.3.0"), None).await);
+        let why = refused(place(installed("0.3.0")).await);
         assert!(why.contains("0.3.0 is installed"), "{why}");
-        assert!(place(installed("0.1.0"), None).await.is_ok());
+        assert!(place(installed("0.1.0")).await.is_ok());
         assert!(dir.join("runtime").exists());
         assert!(matches!(
-            place(Placing::Install, None).await,
+            place(Placing::Install).await,
             Err(NotPlaced::Installed(_))
         ));
         host.shutdown().await;
@@ -6636,7 +6624,7 @@ mod tests {
         ] {
             let item = crate::community::tests::one(&[change]);
             for what in [Placing::Install, Placing::Update(None)] {
-                match place_listed(host.clone(), item.clone(), what, false, None).await {
+                match place_listed(host.clone(), item.clone(), what, false).await {
                     Err(NotPlaced::Failed(StatusCode::CONFLICT, why)) => {
                         assert!(why.contains(said), "{why}");
                     }

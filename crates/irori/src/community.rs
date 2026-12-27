@@ -10,9 +10,16 @@
 //! What was reviewed is therefore what is installed: a package that has changed since, or whose
 //! manifest asks for more than its entry says, is refused. Such an install leaves a mark in the
 //! package (`packages::is_listed_install`): the id and the author in a package prove nothing.
+//!
+//! The list in use is the one on the main branch, so an entry can be added or taken off without a
+//! release of Irori. It is read with the look for a newer Irori, and before an install, which does
+//! not go ahead without it: the entry may have been taken off for a reason. The last good copy is
+//! kept in the data folder, and the list this build shipped is used until there is one.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, PoisonError, RwLock};
+use std::time::{Duration, SystemTime};
 
 use irori_types::{
     Author, CoreRequirement, Description, ExtensionId, ExtensionManifest, LicenseExpression, Name,
@@ -20,7 +27,38 @@ use irori_types::{
 };
 use serde::Deserialize;
 
+use crate::extension_index::Tried;
+
 const LIST: &str = include_str!("../../../extensions/community.toml");
+
+/// The list as it is now. A build can be pointed at another address, to test this without changing
+/// the real list. It is read when Irori is compiled and not when it runs, as
+/// [`crate::packages::RELEASES_URL`] is.
+const URL: &str = match option_env!("IRORI_COMMUNITY_LIST_URL") {
+    Some(url) => url,
+    None => "https://raw.githubusercontent.com/irori-org/irori_os/main/extensions/community.toml",
+};
+
+const WHAT: &str = "The list of extensions from other authors";
+
+/// The one layout of the list this build can read. A file without it is not the list. Every
+/// released Irori reads the same file, so a new layout needs a file of its own.
+const FORMAT: i64 = 1;
+
+/// The last good copy, in the data folder. A backup leaves it out, and a restore never takes one.
+pub const FILE: &str = "community-list.toml";
+
+/// How old a read may be for an install to go by it. GitHub answers with a copy up to five
+/// minutes old anyway.
+const LATELY: Duration = Duration::from_secs(5 * 60);
+
+static TRIED: Tried = Tried::new();
+
+/// The list as last read, or `None` while it is the one this build shipped.
+static CURRENT: RwLock<Option<Vec<Listed>>> = RwLock::new(None);
+
+/// Where the last good copy is kept. Unset in a process that never opens a home.
+static KEPT: OnceLock<PathBuf> = OnceLock::new();
 
 /// Reads the list from this file instead, to try an entry before proposing it.
 const LIST_FILE: &str = "IRORI_COMMUNITY_LIST";
@@ -135,25 +173,145 @@ impl Listed {
 
 /// Every listed extension, in the file's order.
 pub fn listed() -> Vec<Listed> {
-    read().0
-}
-
-fn read() -> (Vec<Listed>, Vec<String>) {
-    match std::env::var_os(LIST_FILE) {
-        Some(path) => match std::fs::read_to_string(&path) {
-            Ok(text) => parse(&text),
-            Err(e) => (Vec::new(), vec![e.to_string()]),
-        },
-        None => parse(LIST),
+    if let Some(path) = std::env::var_os(LIST_FILE) {
+        return read_file(Path::new(&path)).map_or_else(|_| Vec::new(), |(entries, _)| entries);
+    }
+    let current = CURRENT.read().unwrap_or_else(PoisonError::into_inner);
+    match &*current {
+        Some(entries) => entries.clone(),
+        None => parse(LIST).map_or_else(|_| Vec::new(), |(entries, _)| entries),
     }
 }
 
-/// Logs what is wrong with the list, once at start: whoever tries an entry has to be told why it
-/// is not shown.
-pub fn report() {
-    for problem in read().1 {
-        tracing::warn!("the list of extensions from other authors: {problem}");
+fn read_file(path: &Path) -> Result<(Vec<Listed>, Vec<String>), String> {
+    parse(&std::fs::read_to_string(path).map_err(|error| error.to_string())?)
+}
+
+/// Takes up the copy kept in `data`, and keeps later ones there. Logs what is wrong with
+/// `IRORI_COMMUNITY_LIST`: whoever tries an entry has to be told why it is not shown.
+pub fn open(data: &Path) {
+    if let Some(path) = std::env::var_os(LIST_FILE) {
+        let problems = read_file(Path::new(&path)).map_or_else(|why| vec![why], |read| read.1);
+        for problem in problems {
+            tracing::warn!("{LIST_FILE}: {problem}");
+        }
     }
+    let path = data.join(FILE);
+    if reads_current()
+        && let Some(entries) = kept(&path, crate::build_info::BUILT_AT)
+    {
+        set(entries);
+    }
+    let _ = KEPT.set(path);
+}
+
+/// The copy at `path`, unless this build is later and so may have shipped a later one.
+fn kept(path: &Path, built_at: &str) -> Option<Vec<Listed>> {
+    let saved = std::fs::metadata(path)
+        .and_then(|file| file.modified())
+        .ok()?;
+    let built = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M UTC", built_at)
+        .and_then(|at| at.to_zoned(jiff::tz::TimeZone::UTC))
+        .ok()?;
+    if saved < SystemTime::from(built) {
+        return None;
+    }
+    match read_file(path) {
+        Ok((entries, _)) => Some(entries),
+        Err(why) => {
+            tracing::warn!(path = %path.display(), "{WHAT}: {why}");
+            None
+        }
+    }
+}
+
+fn set(entries: Vec<Listed>) {
+    *CURRENT.write().unwrap_or_else(PoisonError::into_inner) = Some(entries);
+}
+
+/// Whether the list on the main branch is the one to use. A development build uses its own, and
+/// so does one that was given a file.
+fn reads_current() -> bool {
+    crate::packages::is_distributed_release() && std::env::var_os(LIST_FILE).is_none()
+}
+
+/// Downloads the list and keeps it. A failure changes nothing: the one from before stays.
+pub async fn refresh() -> Result<(), String> {
+    if !reads_current() {
+        return Ok(());
+    }
+    let read = fetch(URL).await;
+    TRIED.now(read.is_ok());
+    let (entries, bytes) = read?;
+    set(entries);
+    // The entry is in use either way, so an install doesn't stop for this.
+    if let Some(path) = KEPT.get()
+        && let Err(error) = crate::extension_index::keep(path, &bytes)
+    {
+        tracing::warn!(path = %path.display(), "{WHAT} could not be saved: {error}.");
+    }
+    Ok(())
+}
+
+async fn fetch(url: &str) -> Result<(Vec<Listed>, Vec<u8>), String> {
+    let bytes = crate::extension_index::fetch(url, WHAT).await?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| format!("{WHAT}: {error}."))?;
+    let (entries, problems) = parse(text).map_err(|why| format!("{WHAT}: {why}."))?;
+    // An entry for a later Irori is one of these, so they are no warning.
+    for problem in problems {
+        tracing::debug!("{WHAT}: {problem}");
+    }
+    Ok((entries, bytes))
+}
+
+/// The entry to install for somebody who was shown `before`, at version `shown` if they said
+/// which. The current list decides, and is read first unless that was done just now.
+pub async fn for_install(before: Listed, shown: Option<&Version>) -> Result<Listed, String> {
+    let read = match TRIED.lately(LATELY) {
+        Some(read) => read,
+        None => refresh()
+            .await
+            .inspect_err(|why| tracing::warn!("{why}"))
+            .is_ok(),
+    };
+    if !read {
+        return Err(format!(
+            "Irori could not read the current list of extensions from other authors, so it cannot \
+             tell whether `{}` is still on it. Check the internet connection and try again.",
+            before.id
+        ));
+    }
+    let now = listed_by_id(&before.id);
+    still_as_shown(&before, now, shown)
+}
+
+fn still_as_shown(
+    before: &Listed,
+    now: Option<Listed>,
+    shown: Option<&Version>,
+) -> Result<Listed, String> {
+    let Some(now) = now else {
+        return Err(format!(
+            "`{}` was taken off the list of extensions from other authors.",
+            before.id
+        ));
+    };
+    if now.version != *shown.unwrap_or(&before.version) {
+        return Err(format!(
+            "`{}` {} is available now. Check it on the Extensions page and try again.",
+            now.id, now.version
+        ));
+    }
+    let more = now.permissions.beyond(&before.permissions);
+    if !more.is_empty() {
+        return Err(format!(
+            "The list now says that `{}` also asks for {}. Check it on the Extensions page and \
+             try again.",
+            now.id,
+            more.join("; ")
+        ));
+    }
+    Ok(now)
 }
 
 pub fn listed_by_id(id: &ExtensionId) -> Option<Listed> {
@@ -161,16 +319,22 @@ pub fn listed_by_id(id: &ExtensionId) -> Option<Listed> {
 }
 
 /// The entries of a list that can be used, and what is wrong with the others. One bad entry does
-/// not hide the rest.
-fn parse(text: &str) -> (Vec<Listed>, Vec<String>) {
-    let mut file: toml::Table = match toml::from_str(text) {
-        Ok(file) => file,
-        Err(e) => return (Vec::new(), vec![e.to_string()]),
-    };
+/// not hide the rest. An error says that `text` is not a list this Irori can read.
+fn parse(text: &str) -> Result<(Vec<Listed>, Vec<String>), String> {
+    let mut file: toml::Table = toml::from_str(text).map_err(|error| error.to_string())?;
+    match file.get("format").and_then(toml::Value::as_integer) {
+        Some(FORMAT) => {}
+        Some(other) => {
+            return Err(format!(
+                "it has format {other}, and this Irori reads {FORMAT}"
+            ));
+        }
+        None => return Err("it does not say `format`".into()),
+    }
     let items = match file.remove("extension") {
         Some(toml::Value::Array(items)) => items,
-        Some(_) => return (Vec::new(), vec!["`extension` is not a list".into()]),
-        None => return (Vec::new(), Vec::new()),
+        Some(_) => return Err("`extension` is not a list".into()),
+        None => return Ok((Vec::new(), Vec::new())),
     };
     let mut taken: BTreeSet<ExtensionId> = crate::packages::official()
         .into_iter()
@@ -192,7 +356,7 @@ fn parse(text: &str) -> (Vec<Listed>, Vec<String>) {
             Err(why) => problems.push(why),
         }
     }
-    (entries, problems)
+    Ok((entries, problems))
 }
 
 /// Downloads a listed extension's package into `dest`, checking it before unpacking anything.
@@ -255,8 +419,13 @@ pub(crate) mod tests {
         }
     }
 
+    /// What is read from a list of these entries.
+    fn list(entries: &[String]) -> (Vec<Listed>, Vec<String>) {
+        parse(&format!("format = 1\n{}", entries.join("\n"))).expect("a list")
+    }
+
     pub(crate) fn one(changes: &[(&str, &str)]) -> Listed {
-        let (mut entries, problems) = parse(&example(changes));
+        let (mut entries, problems) = list(&[example(changes)]);
         assert!(problems.is_empty(), "{problems:?}");
         entries.remove(0)
     }
@@ -283,7 +452,7 @@ pub(crate) mod tests {
     /// What a pull request that adds an entry is checked by.
     #[test]
     fn every_entry_in_the_shipped_list_can_be_used() {
-        let (_, problems) = parse(LIST);
+        let (_, problems) = parse(LIST).expect("a list");
         assert!(problems.is_empty(), "{problems:#?}");
     }
 
@@ -307,18 +476,87 @@ pub(crate) mod tests {
         ] {
             let bad = example(&[(from, to)]);
             let good = example(&[("id = \"example\"", "id = \"other\"")]);
-            let (entries, problems) = parse(&format!("{bad}\n{good}"));
+            let (entries, problems) = list(&[bad, good]);
             let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
             assert_eq!(ids, ["other"], "{to}");
             assert_eq!(problems.len(), 1, "{problems:?}");
             assert!(problems[0].contains(said), "{problems:?}");
         }
         // The same id twice: the first stays.
-        let twice = format!("{}\n{}", example(&[]), example(&[]));
-        assert_eq!(parse(&twice).0.len(), 1);
+        assert_eq!(list(&[example(&[]), example(&[])]).0.len(), 1);
         // A field from a later Irori is not a problem.
         let newer = example(&[("name =", "signed_by = \"key\"\nname =")]);
-        assert_eq!(parse(&newer).0.len(), 1);
+        assert_eq!(list(&[newer]).0.len(), 1);
+    }
+
+    /// Something else that arrives in its place must not empty the list.
+    #[tokio::test]
+    async fn only_the_list_is_taken_for_the_list() {
+        let text = format!("format = 1\n{}", example(&[]));
+        let host = crate::packages::tests::release_host(vec![
+            ("/list".into(), text.clone().into_bytes()),
+            ("/none".into(), b"format = 1\n".to_vec()),
+            ("/empty".into(), Vec::new()),
+            ("/page".into(), b"<html>Sign in</html>".to_vec()),
+            ("/later".into(), b"format = 2\n".to_vec()),
+        ]);
+        let (entries, bytes) = fetch(&format!("{host}/list")).await.expect("the list");
+        assert_eq!((entries.len(), bytes), (1, text.into_bytes()));
+        let (entries, _) = fetch(&format!("{host}/none")).await.expect("a list");
+        assert!(entries.is_empty(), "every entry was taken off");
+        for other in ["empty", "page", "later", "missing"] {
+            assert!(fetch(&format!("{host}/{other}")).await.is_err(), "{other}");
+        }
+    }
+
+    /// An update of Irori can bring a later list than the one kept from before it.
+    #[test]
+    fn the_kept_list_is_used_unless_this_irori_is_later() {
+        let data = tempfile::tempdir().expect("temp dir");
+        let path = data.path().join(FILE);
+        assert!(kept(&path, "2026-01-01 00:00 UTC").is_none());
+        let text = format!("format = 1\n{}", example(&[]));
+        crate::extension_index::keep(&path, text.as_bytes()).expect("kept");
+        assert_eq!(
+            kept(&path, "2026-01-01 00:00 UTC").map(|k| k.len()),
+            Some(1)
+        );
+        assert!(kept(&path, "2999-01-01 00:00 UTC").is_none());
+        assert!(kept(&path, crate::build_info::BUILT_AT).is_some());
+        std::fs::write(&path, "cut o").expect("written");
+        assert!(kept(&path, "2026-01-01 00:00 UTC").is_none());
+    }
+
+    #[test]
+    fn what_is_installed_is_what_the_current_list_has_and_the_person_was_shown() {
+        let before = one(&[]);
+        let version = |text: &str| Version::try_from(text).expect("a version");
+        let changed = |from: &str, to: &str| Some(one(&[(from, to)]));
+        let same = still_as_shown(&before, Some(before.clone()), Some(&version("0.2.0")));
+        assert!(same.is_ok());
+        assert!(still_as_shown(&before, Some(before.clone()), None).is_ok());
+        // The checksum was corrected: the entry of now is the one to go by.
+        let corrected = changed(&"a".repeat(64), &"b".repeat(64));
+        let now = still_as_shown(&before, corrected, None).expect("the same version");
+        assert_eq!(now.packages[TARGET].sha256, "b".repeat(64));
+        // The page was read from the current list, and this process had the one before it.
+        let newer = || changed("\"0.2.0\"", "\"0.3.0\"");
+        assert!(still_as_shown(&before, newer(), Some(&version("0.3.0"))).is_ok());
+
+        for (now, shown, said) in [
+            (None, None, "taken off the list"),
+            (newer(), None, "0.3.0 is available now"),
+            (newer(), Some("0.2.0"), "0.3.0 is available now"),
+            (
+                changed("network =", "lan = true\nnetwork ="),
+                None,
+                "local network",
+            ),
+        ] {
+            let shown = shown.map(version);
+            let why = still_as_shown(&before, now, shown.as_ref()).expect_err(said);
+            assert!(why.contains(said), "{why}");
+        }
     }
 
     #[test]

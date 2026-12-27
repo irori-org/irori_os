@@ -161,10 +161,21 @@ How packages are signed is still Phase 3 (ROADMAP §8.1).
 `extensions/community.toml` in this repository is a list of extensions that are not official. An
 entry is added by a pull request and reviewed (CONTRIBUTING.md says what is checked). The Extensions
 page shows the list in a section of its own, "From other authors", and each card names the author.
-The list is built into the binary, so an entry reaches a home with the next release of Irori.
+
+A released Irori reads the list from the `main` branch, with the look for a newer version of itself
+([config.md](config.md), `[updates] check`), and before an install or an update of a listed extension
+when it has not read it in the last five minutes. So an entry can be added, or taken off, without a
+release of Irori. An install does not go ahead when the current list can't be read, no longer has the
+extension, or says something else than the person was shown (another version, or more access).
+Irori keeps the last copy in `$DATA/community-list.toml`. Until there is one, or when Irori itself was
+built after it was read, the list in the binary is shown. A development build uses its own list only.
+Taking an entry off does not uninstall the extension from a home that has it.
+
+Every released Irori reads the same file. It starts with `format = 1`; a file without that is not
+taken for the list, and a layout that these releases can't read needs a file of its own.
 
 **The review is the protection.** Irori does not limit an extension to the access it declares (§7), so
-each version is reviewed, code included, before it is listed. The list has no entries yet. While it is
+each version is reviewed, code included, before it is listed. While the list is
 empty, and no extension from another author is installed, the section is not shown.
 
 | Field | Type | Required | Notes |

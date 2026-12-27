@@ -209,6 +209,7 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
     let packages_dir = packages::packages_dir(&data);
     let _ = std::fs::create_dir_all(&packages_dir);
     extension_index::open(&data);
+    community::open(&data);
 
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -296,7 +297,6 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
             // extensions are trusted to limit what a regular user can do with their page: the
             // packages put there by an official install, not whatever has the same id.
             let installed = packages::packages_dir(&data);
-            community::report();
             core.trust_with_people_if(move |id| packages::is_official_install(&installed, id));
             core.use_config_dir(config.clone());
             core.use_local_url(cli_origin(address, tls));

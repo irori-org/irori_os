@@ -322,11 +322,12 @@ your password. `"off"` removes it. A reverse proxy on the Irori machine, other t
 makes every visitor look local. If you use one, set `"off"`. The terminal works on macOS and Linux only.
 
 `[updates] check` is whether Irori looks for newer releases of itself and of its official
-extensions on its own: once after it starts and twice a day, one request to GitHub for each,
-neither of which says anything about the home. It is the only thing Irori asks the internet
+extensions, and for the current list of extensions from other authors, on its own: once after it
+starts and twice a day, one request to GitHub for each, none of which says anything about the home. It is the only thing Irori asks the internet
 without being told to. Left out, it is `true`. With `false`, the update on Irori's own device
-still looks for both when it is asked to (`update.check`), and installing or updating an official
-extension still finds its newest release. Read at startup.
+still looks for all three when it is asked to (`update.check`), and installing or updating an official
+extension still finds its newest release, and one from another author still reads the current list.
+Read at startup.
 
 `[recorder]` is how long entity history is kept. It applies while Irori runs: the History row
 in Settings writes it, and an edit of the file is picked up within a couple of seconds.
