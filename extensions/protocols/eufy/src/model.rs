@@ -116,18 +116,16 @@ pub fn device(listed: &Listed, known: impl Fn(&str) -> bool) -> Option<DeviceDes
         .station
         .as_deref()
         .filter(|station| *station != listed.sn && known(station));
-    Some(DeviceDescription {
-        unique_id: UniqueId::try_from(listed.sn.as_str()).ok()?,
-        name: name(listed.name.as_deref(), &listed.model),
-        manufacturer: Some("Eufy".into()),
-        model: Some(readable(&listed.model).to_owned()),
-        sw_version: None,
-        hw_version: None,
-        serial_number: Some(listed.sn.clone()),
-        suggested_area: None,
-        via_device_unique_id: station.and_then(|station| UniqueId::try_from(station).ok()),
-        connections: Vec::new(),
-    })
+    let unique_id = UniqueId::try_from(listed.sn.as_str()).ok()?;
+    Some(
+        DeviceDescription::new(unique_id, name(listed.name.as_deref(), &listed.model))
+            .with_manufacturer(Some("Eufy".into()))
+            .with_model(Some(readable(&listed.model).to_owned()))
+            .with_serial_number(Some(listed.sn.clone()))
+            .with_via_device_unique_id(
+                station.and_then(|station| UniqueId::try_from(station).ok()),
+            ),
+    )
 }
 
 fn name(given: Option<&str>, model: &str) -> Name {
@@ -219,17 +217,10 @@ pub fn entities(listed: &Listed) -> Vec<(&'static str, EntityDescription)> {
         .filter_map(|(key, name, capabilities, entity_category)| {
             Some((
                 key,
-                EntityDescription {
-                    unique_id: entity_id(&listed.sn, key)?,
-                    name: name.and_then(|name| Name::try_from(name).ok()),
-                    device_unique_id: Some(UniqueId::try_from(listed.sn.as_str()).ok()?),
-                    suggested_object_id: None,
-                    capabilities,
-                    entity_category,
-                    description: None,
-                    table: None,
-                    room_of: None,
-                },
+                EntityDescription::new(entity_id(&listed.sn, key)?, capabilities)
+                    .with_name(name.and_then(|name| Name::try_from(name).ok()))
+                    .with_device_unique_id(Some(UniqueId::try_from(listed.sn.as_str()).ok()?))
+                    .with_entity_category(entity_category),
             ))
         })
         .collect()

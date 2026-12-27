@@ -106,6 +106,7 @@ fn refuse(incoming: Incoming, why: &str) {
         Incoming::History(history) => history.reply(Err(why.into())),
         Incoming::Ask(ask) => ask.reply(Err(why.into())),
         Incoming::Removing(removing) => removing.reply(Ok(())),
+        Incoming::Webhook(hook) => hook.reply(Err(why.into())),
     }
 }
 
@@ -849,13 +850,8 @@ impl World {
         let Some(unique_id) = model::entity_id(sn, key) else {
             return;
         };
-        self.ctx.report_state(StateReport {
-            unique_id,
-            state,
-            attributes: BTreeMap::new(),
-            caused_by,
-            replayed: false,
-        });
+        self.ctx
+            .report_state(StateReport::new(unique_id, state).with_caused_by(caused_by));
     }
 
     async fn property(&mut self, sn: &str, name: &str, value: serde_json::Value) {

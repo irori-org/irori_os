@@ -37,6 +37,8 @@ const STYLE: LogStyle = LogStyle {
         let line = line.trim_start();
         line.is_empty() || line.starts_with("at ") || line.starts_with("Node.js v")
     },
+    // The script keeps the account and the session out of what it writes.
+    clean: std::convert::identity,
 };
 
 pub async fn ensure() -> Result<(), String> {
