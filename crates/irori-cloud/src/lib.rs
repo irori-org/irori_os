@@ -47,6 +47,14 @@ pub async fn read_up_to(mut response: reqwest::Response, most: usize) -> Option<
 /// An address may carry the home's location, so it goes to no other server than the one asked: a
 /// redirect elsewhere isn't followed (its 3xx is the answer), and no `Referer` is sent.
 pub fn client(product: &str) -> Result<reqwest::Client, reqwest::Error> {
+    client_connecting_within(product, CONNECT_TIMEOUT)
+}
+
+/// The same, for calls that can't wait as long for a connection: a command someone is waiting for.
+pub fn client_connecting_within(
+    product: &str,
+    connect: Duration,
+) -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder()
         .user_agent(product)
         .referer(false)
@@ -59,7 +67,7 @@ pub fn client(product: &str) -> Result<reqwest::Client, reqwest::Error> {
             }
         }))
         .timeout(REQUEST_TIMEOUT)
-        .connect_timeout(CONNECT_TIMEOUT)
+        .connect_timeout(connect)
         .build()
 }
 

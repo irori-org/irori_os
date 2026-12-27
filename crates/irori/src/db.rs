@@ -40,6 +40,13 @@ pub fn open(data_dir: &Path) -> anyhow::Result<Database> {
     let path = data_dir.join("irori.db");
     let conn = Connection::open(&path)
         .with_context(|| format!("failed to open database {}", path.display()))?;
+    // A file system without permissions, or a file another user owns, is no reason not to start.
+    if let Err(why) = keep_private(&path) {
+        tracing::warn!(
+            "could not make {} readable only by Irori's own user: {why}",
+            path.display()
+        );
+    }
     wait_when_busy(&conn)?;
     let found = migrations::version(&conn)
         .with_context(|| format!("failed to read database {}", path.display()))?;
@@ -65,6 +72,32 @@ pub fn open(data_dir: &Path) -> anyhow::Result<Database> {
     )?;
 
     Ok(Database { path, journal_mode })
+}
+
+/// Lets only Irori's own user read `irori.db`, like `secrets.toml`: extensions keep sign-ins and
+/// keys in it. SQLite makes its `-wal` and `-shm` files with the database's own mode, so only
+/// ones left from before need narrowing.
+#[cfg(unix)]
+fn keep_private(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let file = Path::new(&file);
+        match std::fs::metadata(file) {
+            Ok(found) if found.permissions().mode() & 0o077 != 0 => {
+                std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))?;
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn keep_private(_: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// What Irori says when it won't start on a file a newer Irori wrote, and the ways out.
@@ -243,6 +276,27 @@ mod tests {
 
         // Opening an existing database must not fail or reset it.
         open(&data)?;
+        Ok(())
+    }
+
+    /// The files hold extensions' sign-ins, so only Irori's own user reads them, also those a
+    /// version before this one made.
+    #[cfg(unix)]
+    #[test]
+    fn only_its_own_user_reads_the_database() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("irori.db");
+        std::fs::write(&path, "")?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+        open(dir.path())?;
+        let conn = connect(&path)?;
+        conn.execute("CREATE TABLE t (x)", [])?;
+        for file in std::fs::read_dir(dir.path())? {
+            let file = file?;
+            let mode = file.metadata()?.permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{:?}", file.file_name());
+        }
         Ok(())
     }
 

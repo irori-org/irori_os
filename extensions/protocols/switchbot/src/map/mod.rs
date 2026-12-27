@@ -45,6 +45,8 @@ impl Entity {
 pub struct Command {
     pub command: String,
     pub parameter: Value,
+    /// A button someone added to an infrared remote in the SwitchBot app, sent by its name.
+    pub custom: bool,
 }
 
 impl Command {
@@ -53,6 +55,15 @@ impl Command {
         Self {
             command: command.to_owned(),
             parameter: Value::String("default".to_owned()),
+            custom: false,
+        }
+    }
+
+    /// The button `name`, added to an infrared remote in the SwitchBot app.
+    pub fn custom(name: &str) -> Self {
+        Self {
+            custom: true,
+            ..Self::plain(name)
         }
     }
 
@@ -60,6 +71,7 @@ impl Command {
         Self {
             command: command.to_owned(),
             parameter: parameter.into(),
+            custom: false,
         }
     }
 }

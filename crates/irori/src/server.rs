@@ -51,6 +51,7 @@ pub const SETUP_CODE_FILE: &str = setup_code::FILE;
 pub const DASHBOARD_GUIDE: &str = dashboards::GUIDE;
 mod tokens;
 mod trail;
+mod webhooks;
 
 /// Who commands are attributed to in a home where nobody has been set up.
 static UNAUTHENTICATED: LazyLock<UserId> =
@@ -96,6 +97,8 @@ struct Inner {
     auth: auth::Auth,
     /// What a home with no owner asks for before it answers (`server/setup_code.rs`).
     setup_code: setup_code::SetupCode,
+    /// Webhook messages being passed on, so a crowd outside can't take the server up.
+    webhooks: tokio::sync::Semaphore,
     /// Live sockets and extension sockets, so a sign-out or a revocation can close them.
     sockets: live::Sockets,
     /// The keys in dashboards' addresses, and the lock their writes take.
@@ -130,6 +133,7 @@ impl AppState {
             boot_id: boot_id(),
             auth: auth::Auth::open(&db),
             setup_code: setup_code::SetupCode::new(db.path.parent().unwrap_or(&db.path)),
+            webhooks: tokio::sync::Semaphore::new(webhooks::AT_ONCE),
             sockets: live::Sockets::default(),
             dashboards: dashboards::Boards::default(),
             db,
@@ -305,6 +309,10 @@ pub fn router(state: AppState) -> Router {
             "/api/extensions/{id}/actions/{action_id}",
             post(trigger_extension_action).delete(stop_extension_action),
         )
+        .route(
+            "/api/extensions/{id}/actions/{action_id}/wait",
+            post(wait_for_extension_action),
+        )
         .route("/api/catalog", get(catalog))
         .route("/api/extensions/{id}/install", post(install_official))
         .route("/api/extensions/install", post(by_address::install))
@@ -323,6 +331,12 @@ pub fn router(state: AppState) -> Router {
         // Extensions' own pages and their engines (`docs/specs/automations.md` §B3).
         .route("/api/apps", get(apps::list))
         .route("/api/apps/{id}/rpc", post(apps::rpc))
+        // What a vendor's cloud sends an extension (`docs/specs/protocols.md` §5.8).
+        .route(
+            "/api/webhooks/{id}/{token}",
+            post(webhooks::receive)
+                .layer(axum::extract::DefaultBodyLimit::max(webhooks::MOST_BODY)),
+        )
         // Their files. Not under `/apps/`: those addresses are the shell's own pages that show
         // them, and must reach the shell when reloaded.
         .route("/pages/{id}/", get(apps::index))
@@ -2520,10 +2534,54 @@ async fn trigger_extension_action(
         }
     }
 
-    match core.call_action(&id, &action_id, filled).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    action_answered(core.call_action(&id, &action_id, filled).await)
+}
+
+/// An action's answer for the page: 204 when there's nothing to show beyond "done", else what to
+/// show. A code to scan may let whoever reads it sign in, so nothing on the way keeps a copy.
+fn action_answered(
+    answered: Result<irori_protocol::ActionAnswer, irori_core::CallActionError>,
+) -> Response {
+    match answered {
+        Ok(answer) if answer.is_empty() => StatusCode::NO_CONTENT.into_response(),
+        Ok(answer) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(answer),
+        )
+            .into_response(),
         Err(why) => refused(StatusCode::BAD_REQUEST, why.to_string()),
     }
+}
+
+/// Which way answered with the code being waited on.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WaitBody {
+    way: String,
+}
+
+/// The page that shows a QR code an action answered with asks what came of it, again and again
+/// until there's no code in the answer (`docs/specs/protocols.md` §5.1).
+async fn wait_for_extension_action(
+    State(state): State<AppState>,
+    Path((id, action_id)): Path<(ExtensionId, String)>,
+    Json(WaitBody { way }): Json<WaitBody>,
+) -> Response {
+    let core = &state.0.core;
+    let known = core.extensions().remove(&id).is_some_and(|overview| {
+        overview.info.as_ref().is_some_and(|info| {
+            info.actions
+                .iter()
+                .any(|action| action.id == action_id && action.ways.iter().any(|w| w.id == way))
+        })
+    });
+    if !known {
+        return refused(
+            StatusCode::NOT_FOUND,
+            format!("`{id}` has no such way of `{action_id}`"),
+        );
+    }
+    action_answered(core.wait_for_action(&id, &action_id, Some(way)).await)
 }
 
 /// How long an action whose settings changed waits for the extension to be back. Matter starts
@@ -2623,8 +2681,13 @@ fn check_filled(
         fields: BTreeMap::new(),
     };
     for field in &chosen.fields {
-        let text = fields.get(&field.id).map(|t| t.trim()).unwrap_or_default();
-        if text.is_empty() {
+        let typed = fields
+            .get(&field.id)
+            .map(String::as_str)
+            .unwrap_or_default();
+        // A password can begin or end with a space.
+        let text = if field.secret { typed } else { typed.trim() };
+        if text.trim().is_empty() {
             return Err(format!("fill in \"{}\" first", field.label));
         }
         if text.len() > irori_types::MAX_ACTION_INPUT {
@@ -2641,7 +2704,9 @@ fn check_filled(
 
 /// What can come with an action that has ways: which way, what was typed into its fields, and
 /// any of the settings it lists. No body at all is a plain press.
-#[derive(Debug, Default, Deserialize)]
+///
+/// It has no `Debug`: what was typed may be a password.
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ActionBody {
     #[serde(default)]
@@ -3031,6 +3096,9 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
                 full_access: item.full_access,
                 expose: item.expose,
                 network: item.network,
+                webhook: overview
+                    .and_then(|o| o.info.as_ref())
+                    .is_some_and(|info| info.webhook),
                 replacement: item.replacement,
                 installed: overview.is_some(),
                 busy,
@@ -3100,6 +3168,10 @@ struct CatalogEntry {
     /// The internet hosts it connects to. Empty for one that stays on the local network.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     network: Vec<String>,
+    /// The installed one takes messages from outside with nobody signed in
+    /// (`/api/webhooks/<id>/…`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    webhook: bool,
     /// What Update would install, for an installed package that has an official extension's id
     /// without being it. The fields above are then the installed package's own, except `version`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -5897,6 +5969,7 @@ mod tests {
         assert!(shown.get("source").is_none(), "{shown}");
         assert!(shown.get("official_name").is_none(), "{shown}");
         assert_eq!(shown["full_access"], false);
+        assert_eq!(shown["webhook"], false);
         assert_eq!(shown["permissions"]["host_fs"][0], "$CONFIG", "{shown}");
         let listed = |catalog: &serde_json::Value| {
             catalog
@@ -6848,6 +6921,17 @@ mod tests {
             label = "Relabel the door, then dial"
             settings = ["label"]
             fields = [{ id = "combination", label = "Combination" }]
+
+            # Shows a code for a phone to scan, like SwitchBot's sign-in, after a password.
+            [[contributes.protocol.actions]]
+            id = "lend"
+            label = "Lend a key"
+            place = "account"
+
+            [[contributes.protocol.actions.ways]]
+            id = "phone"
+            label = "To a phone"
+            fields = [{ id = "password", label = "Password", secret = true }]
         "#;
         async fn run(
             settings: SafeSettings,
@@ -6905,10 +6989,30 @@ mod tests {
             // Only offered once it has a code — same idea as `zigbee`'s permit_join only
             // showing up once it's actually found a Z2M bridge.
             if settings.code.is_some() {
-                ctx.set_available_actions(vec!["open".to_owned(), "dial".to_owned()])
-                    .await;
+                ctx.set_available_actions(vec![
+                    "open".to_owned(),
+                    "dial".to_owned(),
+                    "lend".to_owned(),
+                ])
+                .await;
             }
+            let mut waits = 0;
             while let Some(incoming) = ctx.next_action().await {
+                if incoming.action_id == "lend" {
+                    let answer = match (incoming.wait, incoming.field("password")) {
+                        (false, Some(" open sesame ")) => {
+                            Ok(irori_protocol::ActionAnswer::scan("first", "Scan this."))
+                        }
+                        (true, None) if waits == 0 => {
+                            waits += 1;
+                            Ok(irori_protocol::ActionAnswer::scan("second", "Scan this."))
+                        }
+                        (true, None) => Ok(irori_protocol::ActionAnswer::said("Lent.")),
+                        (_, typed) => Err(format!("typed {typed:?}")),
+                    };
+                    incoming.answer(answer);
+                    continue;
+                }
                 let dialled = incoming.field("combination");
                 let answer = match (incoming.action_id.as_str(), incoming.way.as_deref()) {
                     ("open", None) => Ok(()),
@@ -7221,6 +7325,7 @@ mod tests {
             iot_class = "local_push"
             entity_kinds = ["switch"]
             unpairs = true
+            webhook = true
 
             [[contributes.protocol.actions]]
             id = "join"
@@ -7299,6 +7404,11 @@ mod tests {
                         ask.reply(Err("the mesh answers no questions".into()));
                     }
                     irori_protocol::Incoming::Removing(removing) => removing.reply(Ok(())),
+                    // Its webhook's secret, and nothing else, gets in.
+                    irori_protocol::Incoming::Webhook(hook) => {
+                        let right = hook.token == "s".repeat(32) && hook.body == "ding";
+                        hook.reply(right.then_some(()).ok_or_else(|| "no".into()));
+                    }
                 }
             }
             Ok(())
@@ -8268,7 +8378,7 @@ mod tests {
             )
             .await?;
         waiting_for(&core, 0).await?;
-        available_actions_for(&core, 2).await?;
+        available_actions_for(&core, 3).await?;
 
         let (status, body) = server
             .json(
@@ -8299,7 +8409,7 @@ mod tests {
             )
             .await?;
         waiting_for(&core, 0).await?;
-        available_actions_for(&core, 2).await?;
+        available_actions_for(&core, 3).await?;
         let dial = "/api/extensions/safe/actions/dial";
         let typed = |combination: &str| serde_json::json!({"way": "typed", "fields": {"combination": combination}});
 
@@ -8365,6 +8475,60 @@ mod tests {
         Ok(())
     }
 
+    /// An action answers with a code to scan, and the page asks what came of it until there's no
+    /// code in the answer. A password reaches the extension as typed.
+    #[tokio::test]
+    async fn an_action_shows_a_code_until_it_ends() -> anyhow::Result<()> {
+        let (core, host) = safe().await?;
+        let server = Server::new(core.clone())?;
+        server
+            .json(
+                "PUT",
+                "/api/extensions/safe/secrets",
+                serde_json::json!({"path": ["code"], "value": "1234-5678"}),
+            )
+            .await?;
+        waiting_for(&core, 0).await?;
+        available_actions_for(&core, 3).await?;
+        let lend = "/api/extensions/safe/actions/lend";
+        let wait = "/api/extensions/safe/actions/lend/wait";
+        let press = serde_json::json!({"way": "phone", "fields": {"password": " open sesame "}});
+        let on = serde_json::json!({"way": "phone"});
+
+        let (status, body) = server.json("POST", lend, press).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body,
+            serde_json::json!({"text": "Scan this.", "qr": "first"})
+        );
+        // The code is the page's alone.
+        let (_, home) = server
+            .json("GET", "/api/home", serde_json::Value::Null)
+            .await?;
+        assert!(!home.to_string().contains("first"));
+        let (_, body) = server.json("POST", wait, on.clone()).await?;
+        assert_eq!(body["qr"], "second");
+        let (status, body) = server.json("POST", wait, on).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, serde_json::json!({"text": "Lent."}));
+
+        let blank = serde_json::json!({"way": "phone", "fields": {"password": "  "}});
+        let (status, _) = server.json("POST", lend, blank).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        for (path, way) in [
+            (wait, "post"),
+            ("/api/extensions/safe/actions/open/wait", "phone"),
+            ("/api/extensions/nobody/actions/lend/wait", "phone"),
+        ] {
+            let (status, _) = server
+                .json("POST", path, serde_json::json!({"way": way}))
+                .await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path} {way}");
+        }
+        host.shutdown().await;
+        Ok(())
+    }
+
     /// A way that carries settings saves them first and waits for the extension to start again
     /// with them, so the action runs on the new settings. Settings that change nothing don't
     /// restart it.
@@ -8380,7 +8544,7 @@ mod tests {
             )
             .await?;
         waiting_for(&core, 0).await?;
-        available_actions_for(&core, 2).await?;
+        available_actions_for(&core, 3).await?;
         let safe_id = ExtensionId::try_from("safe")?;
         let starts = || core.extensions()[&safe_id].starts;
         let relabel = serde_json::json!({
@@ -14501,6 +14665,62 @@ mod tests {
         Some(serde_json::json!({ "user": "nico", "password": password }))
     }
 
+    /// Sends `body` to a webhook address, as a vendor's cloud does: nobody signed in, and none
+    /// of the headers Irori's page sends.
+    async fn ring(app: &Router, path: &str, body: impl Into<Body>) -> anyhow::Result<StatusCode> {
+        let request = Request::post(path)
+            .header("host", "home.example.com")
+            .header("content-type", "application/json")
+            .header("cf-connecting-ip", "203.0.113.9")
+            .header("cf-ray", "1-NRT")
+            .header("cf-visitor", r#"{"scheme":"https"}"#)
+            .header("x-forwarded-proto", "https")
+            .body(body.into())?;
+        Ok(app.clone().oneshot(request).await?.status())
+    }
+
+    /// A vendor's cloud gets in with the secret in the address and nothing else, learns nothing
+    /// without it, and the secret is in no row of the activity log.
+    #[tokio::test]
+    async fn a_webhook_takes_only_the_secret_in_its_address() -> anyhow::Result<()> {
+        let core = core();
+        let _host = mesh_on(&core).await?;
+        let server = Server::new(core)?;
+        let secret = "s".repeat(32);
+        let right = format!("/api/webhooks/mesh/{secret}");
+        // With no owner password, nothing from outside is answered, this included.
+        let open = reached_from(server.app()?, "127.0.0.1:50000")?;
+        assert_eq!(ring(&open, &right, "ding").await?, StatusCode::FORBIDDEN);
+
+        let (app, cookie) = locked_home(&server).await?;
+        let app = reached_from(app, "127.0.0.1:50000")?;
+        assert_eq!(ring(&app, &right, "ding").await?, StatusCode::NO_CONTENT);
+        for wrong in [
+            format!("/api/webhooks/mesh/{}", "x".repeat(32)),
+            "/api/webhooks/mesh/short".to_owned(),
+            format!("/api/webhooks/nobody/{secret}"),
+            format!("/api/webhooks/No%20body/{secret}"),
+        ] {
+            assert_eq!(
+                ring(&app, &wrong, "ding").await?,
+                StatusCode::NOT_FOUND,
+                "{wrong}"
+            );
+        }
+        let long = "x".repeat(webhooks::MOST_BODY + 1);
+        assert_eq!(
+            ring(&app, &right, long).await?,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let (_, log, _) = ask(&app, "GET", "/api/audit", None, Some(&cookie), true).await?;
+        let log = log.to_string();
+        assert!(
+            log.contains("owner_set_up") && !log.contains(&secret),
+            "{log}"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn a_home_without_an_owner_password_answers_nothing_from_outside() -> anyhow::Result<()> {
         let server = Server::new(core())?;
@@ -16882,6 +17102,7 @@ mod tests {
         ("POST", "/api/extensions/{id}/settings", Run),
         ("POST", "/api/extensions/{id}/actions/{action_id}", Run),
         ("DELETE", "/api/extensions/{id}/actions/{action_id}", Run),
+        ("POST", "/api/extensions/{id}/actions/{action_id}/wait", Run),
         ("GET", "/api/catalog", Whole),
         ("POST", "/api/extensions/{id}/install", Run),
         ("POST", "/api/extensions/install", Run),
@@ -16897,6 +17118,7 @@ mod tests {
         ("GET", "/api/extensions/{id}/log", Run),
         ("GET", "/api/apps", Filtered),
         ("POST", "/api/apps/{id}/rpc", Hidden),
+        ("POST", "/api/webhooks/{id}/{token}", Open),
         ("GET", "/api/assistant", Filtered),
         ("PUT", "/api/assistant", Run),
         ("POST", "/api/assistant/turns", Asks),

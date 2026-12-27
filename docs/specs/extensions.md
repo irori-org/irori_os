@@ -71,7 +71,7 @@ Irori reachable from the internet (`expose`) or connects to more internet hosts,
 **By address, a person sees the package before it is installed.** `POST /api/extensions/inspect`
 with `{"url": …}` downloads the package and answers with what its manifest says: `id`,
 `name`, `version`, `description`, `author`, `license`, `source`, `full_access`, `permissions` (the
-manifest's own table) and the package's `sha256`. When its `id` is an official extension's,
+manifest's own table), `webhook` and the package's `sha256`. When its `id` is an official extension's,
 `official_name` is that extension's name, and `install-url` says that Irori cannot confirm that the
 package is that extension. Fields the manifest doesn't give are left out. Irori keeps
 the last package it showed for 15 minutes, and an install request with that address and `sha256`
@@ -296,8 +296,9 @@ One list per contribution kind, written as TOML arrays of tables (`[[contributes
 | `missing_hint` | string (1–300) | no | What to check when a device isn't found. Shown on its "+ Add device" screen with a button that opens its settings |
 | `answers` | list of extension ids, no repeats | no | The extensions that may ask it questions about what it bridges, e.g. `["automations"]` ([protocols.md](protocols.md) §5.5). Nobody else may. Needs `irori = ">=1.9.0"`: an older core refuses the field |
 | `tidies_up` | bool | no | Removing it first asks it to undo what it changed outside Irori; an error keeps it installed unless the owner uninstalls it anyway ([protocols.md](protocols.md) §5.6). Needs `irori = ">=1.9.0"`: an older core refuses the field |
+| `webhook` | bool | no | A vendor's cloud may send it messages at `/api/webhooks/<id>/<token>`, with nobody signed in. The Extensions page says so for an installed extension, and `install-url` says so before it installs one. It must check the token itself ([protocols.md](protocols.md) §5.8). Needs `irori = ">=1.10.0"`: an older core refuses the field |
 | `history` | bool | no | It can lend the history the system it bridges kept before Irori did, and is asked for it ([protocols.md](protocols.md) §5.7) |
-| `actions` | list of `{ id, label, seconds?, place?, ways?, answer_within_seconds?, on_open? }` | no | Buttons on its "+ Add device" screen, or on the network map with `place = "network"`. `ways = [{ id, label, hint?, fields?, settings? }]` makes it a form: a choice of way, the settings that way changes, and lines of text (`fields = [{ id, label, hint?, placeholder? }]`); `answer_within_seconds` (1–300) is how long the core waits for the answer ([protocols.md](protocols.md) §5.1); `on_open = true` runs a plain action once each time its "+ Add device" screen opens, with no button (a search) |
+| `actions` | list of `{ id, label, seconds?, place?, ways?, answer_within_seconds?, on_open? }` | no | Buttons on its "+ Add device" screen, on the network map with `place = "network"`, or in its settings with `place = "account"` (signing in to a vendor's account). `ways = [{ id, label, hint?, fields?, settings? }]` makes it a form: a choice of way, the settings that way changes, and lines of text (`fields = [{ id, label, hint?, placeholder?, secret? }]`, `secret` for a password); `answer_within_seconds` (1–300) is how long the core waits for the answer ([protocols.md](protocols.md) §5.1); `on_open = true` runs a plain action once each time its "+ Add device" screen opens, with no button (a search) |
 
 **At most one protocol per extension** in this version (D25). The protocol's id is the
 extension id.

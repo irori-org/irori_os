@@ -333,6 +333,13 @@ fn package_lines(package: &InspectedPackage) -> Vec<String> {
     if package.permissions.expose {
         lines.push("It makes Irori reachable from the internet.".to_owned());
     }
+    if package.webhook {
+        lines.push(
+            "It can receive messages at a secret web address, without a sign-in. If Irori can be \
+             reached from the internet, so can this address."
+                .to_owned(),
+        );
+    }
     lines
 }
 
@@ -798,6 +805,10 @@ mod tests {
         assert!(!said.contains("official"), "{said}");
         assert!(said.contains("Source: not given"), "{said}");
         assert!(!said.contains("full access"), "{said}");
+        assert!(!said.contains("without a sign-in"), "{said}");
+        package.webhook = true;
+        let said = package_lines(&package).join("\n");
+        assert!(said.contains("without a sign-in"), "{said}");
         package.full_access = true;
         package.permissions.expose = true;
         let said = package_lines(&package).join("\n");

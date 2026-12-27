@@ -264,6 +264,10 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                     }
                     // Never sent: its manifest doesn't say `tidies_up`.
                     Some(irori_protocol::Incoming::Removing(removing)) => removing.reply(Ok(())),
+                    // Never sent: its manifest doesn't say `webhook`.
+                    Some(irori_protocol::Incoming::Webhook(hook)) => {
+                        hook.reply(Err("Zigbee takes no webhooks".into()));
+                    }
                     None => break Ok(()),
                 }
             }
