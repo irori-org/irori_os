@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Weather">
-  <!-- Drawn for Irori: the sun behind a cloud, with rain. Not MET Norway's logo. -->
-  <circle cx="9" cy="8.5" r="4.5" fill="#F5B301"/>
-  <path fill="#7FA6C9" d="M8 18a4 4 0 0 1-.5-7.97A5.5 5.5 0 0 1 18 11.6 3.25 3.25 0 0 1 17.75 18Z"/>
-  <path fill="none" stroke="#2F7DD1" stroke-linecap="round" stroke-width="1.5" d="m9 20-.7 1.8M13 20l-.7 1.8M17 20l-.7 1.8"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-11.44 -4.01 48 48" role="img" aria-label="MET Norway">
+  <!-- The symbol of the Norwegian Meteorological Institute (MET Norway), its trademark, from the logo
+       on met.no/en/About-us/logo. The name beside it is left out, as in met.no's own site icon. -->
+  <path fill="#0091AA" d="M12.44,24.46C5.7,24.46.22,18.97.22,12.23S5.7,0,12.44,0s12.23,5.49,12.23,12.23-5.49,12.23-12.23,12.23ZM12.44,1.84C6.72,1.84,2.05,6.5,2.05,12.23s4.66,10.39,10.39,10.39,10.39-4.66,10.39-10.39S18.18,1.84,12.44,1.84Z"/>
+  <polygon fill="#0091AA" points="19.74 39.98 14.96 35.2 10.17 39.98 5.39 35.2 1.2 39.38 0 38.18 5.39 32.8 10.17 37.58 14.96 32.8 19.74 37.58 23.92 33.4 25.12 34.6 19.74 39.98"/>
 </svg>
