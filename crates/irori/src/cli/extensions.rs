@@ -330,7 +330,9 @@ fn access_lines(permissions: &Permissions) -> Vec<String> {
         lines.push("It asks for access to:".to_owned());
         lines.extend(asks.into_iter().map(|line| format!("  - {line}")));
     }
-    lines.push("This is what the author declares. Irori does not limit the extension to it.".to_owned());
+    lines.push(
+        "This is what the author declares. Irori does not limit the extension to it.".to_owned(),
+    );
     lines
 }
 
@@ -384,9 +386,8 @@ impl Offer<'_> {
                 self.name, self.version
             ));
             lines.extend(origin_lines(self.origin));
-            lines.push(
-                "Irori's maintainers reviewed this version before it was listed.".to_owned(),
-            );
+            lines
+                .push("Irori's maintainers reviewed this version before it was listed.".to_owned());
             if let Some(permissions) = self.permissions {
                 lines.extend(access_lines(permissions));
             }
