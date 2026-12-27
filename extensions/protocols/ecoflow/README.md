@@ -94,9 +94,10 @@ Power is rounded to whole watts. An automation changes these with `switch.turn_o
 
 ## Not yet
 
-- **Tried on a real power station.** Everything here was built against a stand-in, from the public
-  description of the protocol. The parts of the login are checked against published values, and the
-  packet layout against a packet captured from a real power station; a complete login is not.
+- **Tried on every model, and in every way.** Signing in, the readings and the discharge limit were
+  tried on a real River 3 Plus, through a Mac's own Bluetooth adapter. Not tried on real hardware:
+  a River 3, an ESPHome Bluetooth proxy, the AC output, the charge limit and the AC charging power.
+  Those were tried only on the stand-in below.
 - The 12 V and USB outputs, energy totals, backup reserve, temperatures, the extra battery and the
   light of a River 3 Plus.
 - Other EcoFlow models.
