@@ -330,7 +330,7 @@ fn access_lines(permissions: &Permissions) -> Vec<String> {
         lines.push("It asks for access to:".to_owned());
         lines.extend(asks.into_iter().map(|line| format!("  - {line}")));
     }
-    lines.push("Irori records this list. It does not yet prevent all other access.".to_owned());
+    lines.push("This is what the author declares. Irori does not limit the extension to it.".to_owned());
     lines
 }
 
@@ -385,7 +385,7 @@ impl Offer<'_> {
             ));
             lines.extend(origin_lines(self.origin));
             lines.push(
-                "Irori's maintainers reviewed its entry on the list, not its code.".to_owned(),
+                "Irori's maintainers reviewed this version before it was listed.".to_owned(),
             );
             if let Some(permissions) = self.permissions {
                 lines.extend(access_lines(permissions));
@@ -900,8 +900,8 @@ mod tests {
             "Source: not given",
             "saved passwords",
             "api.example.com",
-            "not its code",
-            "does not yet prevent",
+            "reviewed this version",
+            "does not limit",
         ] {
             assert!(said.contains(expected), "{expected}: {said}");
         }

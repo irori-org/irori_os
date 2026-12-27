@@ -781,9 +781,9 @@ fn card(
 }
 
 /// What being on the list means, and what it does not.
-const REVIEW_NOTE: &str = "Irori's maintainers review the list's entries, not the code. The \
-     access an extension declares is shown but not fully enforced, so install only extensions \
-     whose author you trust.";
+const REVIEW_NOTE: &str = "Irori's maintainers review each version on the list. Irori does \
+     not limit an extension to the access it declares, so install only extensions whose author \
+     you trust.";
 
 /// Whether an entry stands with the official extensions: one that is official, or that has the id
 /// of one and may be it.

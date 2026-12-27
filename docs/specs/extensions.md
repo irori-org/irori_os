@@ -163,9 +163,9 @@ entry is added by a pull request and reviewed (CONTRIBUTING.md says what is chec
 page shows the list in a section of its own, "From other authors", and each card names the author.
 The list is built into the binary, so an entry reaches a home with the next release of Irori.
 
-**The list is empty until Irori enforces the network, file and device access that an extension
-declares** (part of ROADMAP C26), and a test keeps it so. While it is empty, and no extension from
-another author is installed, the section is not shown.
+**The review is the protection.** Irori does not limit an extension to the access it declares (§7), so
+each version is reviewed, code included, before it is listed. The list has no entries yet. While it is
+empty, and no extension from another author is installed, the section is not shown.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
@@ -200,8 +200,8 @@ Being on the list gives an extension nothing else. It is not marked official, so
 trusted with regular users (§7); it is not among the updates on Irori's own device; and restoring a
 backup does not install it again. Update is offered on the page, when the list has a later version.
 Installing or updating one always asks first, on the page and on the command line. Both show its
-author, licence, source and everything it asks for, and say that the review is of the entry and not
-of the code, and that its access is not fully enforced. A script passes `--yes`, or
+author, licence, source and everything it asks for, and say that the listed version was reviewed
+and that Irori does not limit an extension to the access it declares. A script passes `--yes`, or
 `--approve-full-access` for one that has full access or makes Irori reachable from the internet.
 
 An extension installed from an address, or whose entry has been removed from the list, stays on the
@@ -419,10 +419,10 @@ page and the CLI say which of the two an extension has. An approval covers only 
 
 **Enforcement.** API scopes are enforced on every engine request over the wire
 ([automations.md](automations.md) §B2) and by the shell's bridge for app pages (§B4). `lan`, `bluetooth`,
-`network`, `serial`, and host access are recorded, shown, and approved, but only enforced where the OS
-makes it practical (ROADMAP M1.5). The UI must not suggest otherwise. When `network` is enforced,
-it has to check the addresses a name resolves to as well: a public-looking name can point at a
-local address.
+`network`, `serial`, and host access are what the author declares. They are recorded, shown and
+approved, and not enforced: an extension's process can do what Irori's own user can. The UI must not
+suggest otherwise. Irori relies on review instead (§3.1), and whoever installs a package from an
+address accepts the risk.
 
 ## 8. Lifecycle
 
@@ -530,4 +530,4 @@ ROADMAP M0.6 sketched the manifest. This spec changes it:
 1. **Reserved ids.** Should ids like `irori`, `core`, or `system` be reserved, so an extension
    can't look like part of Irori in logs and contexts? Likely yes; decide in M1.1.
 2. **Permission granularity for `lan`.** Is "the whole local network" enough, or should an
-   extension be able to ask for a subnet or specific addresses? Revisit when enforcement exists.
+   extension be able to ask for a subnet or specific addresses? Only of use if access is ever enforced.
