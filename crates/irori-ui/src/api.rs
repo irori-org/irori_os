@@ -1422,12 +1422,14 @@ pub async fn install_extension(
     approve_full_access: bool,
     update: bool,
     version: Option<&str>,
+    permissions: Option<&irori_types::Permissions>,
 ) -> Result<(), PackageRefused> {
     let response = post(&format!("/api/extensions/{id}/install"))
         .json(&serde_json::json!({
             "approve_full_access": approve_full_access,
             "update": update,
             "version": version,
+            "permissions": permissions,
         }))
         .map_err(|e| e.to_string())?
         .send()

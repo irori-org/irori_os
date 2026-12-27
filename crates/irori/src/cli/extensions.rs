@@ -67,6 +67,7 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
                 "approve_full_access": offer.needs_approval() || approve_full_access,
                 "update": update,
                 "version": entry.version,
+                "permissions": offer.permissions,
             });
             link.client
                 .empty_slow(

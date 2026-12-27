@@ -1040,20 +1040,28 @@ fn act(
     // time the catalog is.
     updating.0.set((what == Do::Update).then(|| id.clone()));
     busy.set(Some(id.clone()));
-    // The version the card shows as this is pressed. Irori refuses if another one is on offer by
-    // then, so nobody gets one with more reach than they were shown.
-    let version = watch.catalog.with_untracked(|entries| {
+    // The version and the access the card shows as this is pressed. Irori refuses if it is another
+    // version or more access by then, so nobody gets one with more reach than they were shown.
+    let (version, permissions) = watch.catalog.with_untracked(|entries| {
         let entry = entries.iter().find(|entry| entry.id == id);
-        entry.map(|entry| entry.version.clone())
+        entry
+            .map(|entry| (entry.version.clone(), incoming(entry).permissions))
+            .unzip()
     });
+    let permissions = permissions.flatten();
     spawn_local(async move {
+        let install = |update| {
+            api::install_extension(
+                &id,
+                approve_full_access,
+                update,
+                version.as_deref(),
+                permissions.as_ref(),
+            )
+        };
         let result = match what {
-            Do::Install => {
-                api::install_extension(&id, approve_full_access, false, version.as_deref()).await
-            }
-            Do::Update => {
-                api::install_extension(&id, approve_full_access, true, version.as_deref()).await
-            }
+            Do::Install => install(false).await,
+            Do::Update => install(true).await,
             Do::Uninstall => api::uninstall_extension(&id, false).await,
             Do::UninstallAnyway => api::uninstall_extension(&id, true).await,
         };

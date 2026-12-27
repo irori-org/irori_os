@@ -264,45 +264,47 @@ async fn fetch(url: &str) -> Result<(Vec<Listed>, Vec<u8>), String> {
     Ok((entries, bytes))
 }
 
-/// The entry to install for somebody who was shown `before`, at version `shown` if they said
-/// which. The current list decides, and is read first unless that was done just now.
-pub async fn for_install(before: Listed, shown: Option<&Version>) -> Result<Listed, String> {
-    let read = match TRIED.lately(LATELY) {
-        Some(read) => read,
-        None => refresh()
-            .await
-            .inspect_err(|why| tracing::warn!("{why}"))
-            .is_ok(),
-    };
-    if !read {
-        return Err(format!(
-            "Irori could not read the current list of extensions from other authors, so it cannot \
-             tell whether `{}` is still on it. Check the internet connection and try again.",
-            before.id
-        ));
-    }
-    let now = listed_by_id(&before.id);
-    still_as_shown(&before, now, shown)
+/// What a person was shown of an entry before they said yes. What is `None` was not said, and is
+/// taken from the list this process had when they asked.
+#[derive(Debug, Default)]
+pub struct Shown {
+    pub version: Option<Version>,
+    pub permissions: Option<Permissions>,
 }
 
-fn still_as_shown(
-    before: &Listed,
-    now: Option<Listed>,
-    shown: Option<&Version>,
-) -> Result<Listed, String> {
+/// The entry to install for somebody who asked for `before`. The current list decides, and is read
+/// first unless that was done just now. A failure is not remembered: whoever tries again has
+/// perhaps put the connection right.
+pub async fn for_install(before: Listed, shown: Shown) -> Result<Listed, String> {
+    if TRIED.lately(LATELY) != Some(true) {
+        refresh().await.map_err(|why| {
+            tracing::warn!("{why}");
+            format!(
+                "{why} Irori cannot tell whether `{}` is still on it, so it was not installed. \
+                 Check the internet connection and try again.",
+                before.id
+            )
+        })?;
+    }
+    let now = listed_by_id(&before.id);
+    still_as_shown(&before, now, &shown)
+}
+
+fn still_as_shown(before: &Listed, now: Option<Listed>, shown: &Shown) -> Result<Listed, String> {
     let Some(now) = now else {
         return Err(format!(
             "`{}` was taken off the list of extensions from other authors.",
             before.id
         ));
     };
-    if now.version != *shown.unwrap_or(&before.version) {
+    if now.version != *shown.version.as_ref().unwrap_or(&before.version) {
         return Err(format!(
             "`{}` {} is available now. Check it on the Extensions page and try again.",
             now.id, now.version
         ));
     }
-    let more = now.permissions.beyond(&before.permissions);
+    let permissions = shown.permissions.as_ref().unwrap_or(&before.permissions);
+    let more = now.permissions.beyond(permissions);
     if !more.is_empty() {
         return Err(format!(
             "The list now says that `{}` also asks for {}. Check it on the Extensions page and \
@@ -532,31 +534,40 @@ pub(crate) mod tests {
         let before = one(&[]);
         let version = |text: &str| Version::try_from(text).expect("a version");
         let changed = |from: &str, to: &str| Some(one(&[(from, to)]));
-        let same = still_as_shown(&before, Some(before.clone()), Some(&version("0.2.0")));
-        assert!(same.is_ok());
-        assert!(still_as_shown(&before, Some(before.clone()), None).is_ok());
+        let shown = |text: &str| Shown {
+            version: Some(version(text)),
+            permissions: None,
+        };
+        let nothing = Shown::default();
+        assert!(still_as_shown(&before, Some(before.clone()), &shown("0.2.0")).is_ok());
+        assert!(still_as_shown(&before, Some(before.clone()), &nothing).is_ok());
         // The checksum was corrected: the entry of now is the one to go by.
         let corrected = changed(&"a".repeat(64), &"b".repeat(64));
-        let now = still_as_shown(&before, corrected, None).expect("the same version");
+        let now = still_as_shown(&before, corrected, &nothing).expect("the same version");
         assert_eq!(now.packages[TARGET].sha256, "b".repeat(64));
         // The page was read from the current list, and this process had the one before it.
         let newer = || changed("\"0.2.0\"", "\"0.3.0\"");
-        assert!(still_as_shown(&before, newer(), Some(&version("0.3.0"))).is_ok());
+        assert!(still_as_shown(&before, newer(), &shown("0.3.0")).is_ok());
 
+        let more = || changed("network =", "lan = true\nnetwork =");
         for (now, shown, said) in [
-            (None, None, "taken off the list"),
-            (newer(), None, "0.3.0 is available now"),
-            (newer(), Some("0.2.0"), "0.3.0 is available now"),
-            (
-                changed("network =", "lan = true\nnetwork ="),
-                None,
-                "local network",
-            ),
+            (None, Shown::default(), "taken off the list"),
+            (newer(), Shown::default(), "0.3.0 is available now"),
+            (newer(), shown("0.2.0"), "0.3.0 is available now"),
+            (more(), Shown::default(), "local network"),
         ] {
-            let shown = shown.map(version);
-            let why = still_as_shown(&before, now, shown.as_ref()).expect_err(said);
+            let why = still_as_shown(&before, now, &shown).expect_err(said);
             assert!(why.contains(said), "{why}");
         }
+        // The list changed under a page that stayed open: this process has the new entry already,
+        // and the person was shown the one before it.
+        let page = Shown {
+            version: Some(version("0.2.0")),
+            permissions: Some(before.permissions.clone()),
+        };
+        let current = more().expect("an entry");
+        let why = still_as_shown(&current, more(), &page).expect_err("not what was shown");
+        assert!(why.contains("local network"), "{why}");
     }
 
     #[test]

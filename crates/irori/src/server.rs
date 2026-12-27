@@ -3307,6 +3307,10 @@ struct InstallApproval {
     /// installed. Without it, only a version found during the request itself is compared.
     #[serde(default)]
     version: Option<irori_types::Version>,
+    /// What the person was shown that one from another author asks for. When the list says it asks
+    /// for more by now, nothing is installed.
+    #[serde(default)]
+    permissions: Option<irori_types::Permissions>,
 }
 
 async fn install_by_id(
@@ -3333,10 +3337,14 @@ async fn install_by_id(
     let host = state.0.host.clone();
     let (approved, shown) = (asked.approve_full_access, asked.version);
     let placed = match listed {
-        Some(item) => match crate::community::for_install(item, shown.as_ref()).await {
-            Ok(item) => place_listed(host, item, what, approved).await,
-            Err(why) => Err(NotPlaced::Failed(StatusCode::CONFLICT, why)),
-        },
+        Some(item) => {
+            let shown = crate::community::Shown {
+                version: shown,
+                permissions: asked.permissions,
+            };
+            let current = crate::community::for_install(item, shown);
+            place_listed(host, id, what, approved, current).await
+        }
         None => place_official(host, id, what, approved, shown).await,
     };
     match placed {
@@ -3529,21 +3537,24 @@ pub(crate) async fn place_official(
     .await
 }
 
-/// The same for an extension from another author, as the current list has it
-/// ([`crate::community::for_install`]). There is only the version that was reviewed.
+/// The same for an extension from another author. `current` reads its entry in the current list
+/// ([`crate::community::for_install`]), with the package claimed. There is only the version that
+/// was reviewed.
 async fn place_listed(
     host: irori_core::ExtensionHost,
-    item: crate::community::Listed,
+    id: ExtensionId,
     what: Placing,
     approved: bool,
+    current: impl Future<Output = Result<crate::community::Listed, String>> + Send + 'static,
 ) -> Result<(), NotPlaced> {
-    let refuse = |why| NotPlaced::Failed(StatusCode::CONFLICT, why);
-    if let Some(why) = item.unavailable() {
-        return Err(refuse(why));
-    }
-    let claim = claim(&host, &item.id, &what)?;
+    let claim = claim(&host, &id, &what)?;
     to_the_end(async move {
         let _claim = claim;
+        let refuse = |why| NotPlaced::Failed(StatusCode::CONFLICT, why);
+        let item = current.await.map_err(refuse)?;
+        if let Some(why) = item.unavailable() {
+            return Err(refuse(why));
+        }
         fetch_and_put(&host, Offer::Listed(item), &what, approved).await
     })
     .await
@@ -6449,7 +6460,10 @@ mod tests {
             Placing::Update(Some(Box::new(overview)))
         };
 
-        let place = |what| place_listed(host.clone(), item.clone(), what, false);
+        let place = |what| {
+            let current = std::future::ready(Ok(item.clone()));
+            place_listed(host.clone(), id.clone(), what, false, current)
+        };
         let refused = |placed: Result<(), NotPlaced>| match placed {
             Err(NotPlaced::Failed(StatusCode::CONFLICT, why)) => why,
             other => panic!("{other:?}"),
@@ -6468,6 +6482,27 @@ mod tests {
             place(Placing::Install).await,
             Err(NotPlaced::Installed(_))
         ));
+
+        // The page is closed while the list is read. It is still done, and nobody else can start
+        // the same in the meantime.
+        let on_disk = dir.join("irori-extension.toml");
+        std::fs::write(&on_disk, format!("{manifest}\n# before"))?;
+        let (read, reading) = tokio::sync::oneshot::channel();
+        let current = async move { reading.await.map_err(|error| error.to_string()) };
+        let update = installed("0.1.0");
+        let asked = place_listed(host.clone(), id.clone(), update, false, current);
+        let gone = tokio::time::timeout(std::time::Duration::from_millis(50), asked).await;
+        assert!(gone.is_err());
+        let second = place(installed("0.1.0")).await;
+        assert!(matches!(second, Err(NotPlaced::Underway(_))), "{second:?}");
+        assert!(read.send(item.clone()).is_ok(), "still waited for");
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while !host.work().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        assert_eq!(std::fs::read_to_string(&on_disk)?, manifest);
         host.shutdown().await;
         Ok(())
     }
@@ -6624,7 +6659,8 @@ mod tests {
         ] {
             let item = crate::community::tests::one(&[change]);
             for what in [Placing::Install, Placing::Update(None)] {
-                match place_listed(host.clone(), item.clone(), what, false).await {
+                let current = std::future::ready(Ok(item.clone()));
+                match place_listed(host.clone(), item.id.clone(), what, false, current).await {
                     Err(NotPlaced::Failed(StatusCode::CONFLICT, why)) => {
                         assert!(why.contains(said), "{why}");
                     }

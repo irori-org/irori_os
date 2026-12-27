@@ -166,7 +166,8 @@ A released Irori reads the list from the `main` branch, with the look for a newe
 ([config.md](config.md), `[updates] check`), and before an install or an update of a listed extension
 when it has not read it in the last five minutes. So an entry can be added, or taken off, without a
 release of Irori. An install does not go ahead when the current list can't be read, no longer has the
-extension, or says something else than the person was shown (another version, or more access).
+extension, or says something else than the person was shown: another version than `"version"` in the
+request, or more access than its `"permissions"` (the `[permissions]` that was shown).
 Irori keeps the last copy in `$DATA/community-list.toml`. Until there is one, or when Irori itself was
 built after it was read, the list in the binary is shown. A development build uses its own list only.
 Taking an entry off does not uninstall the extension from a home that has it.
