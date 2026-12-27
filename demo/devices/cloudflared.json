@@ -1,0 +1,49 @@
+{
+  "devices": [
+    {
+      "manufacturer": "Cloudflare",
+      "model": "cloudflared",
+      "name": "Cloudflare Tunnel",
+      "sw_version": "2026.12.2",
+      "unique_id": "tunnel"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "device_class": "connectivity",
+        "kind": "binary_sensor"
+      },
+      "device_unique_id": "tunnel",
+      "name": "Connected",
+      "unique_id": "tunnel-connected"
+    },
+    {
+      "capabilities": {
+        "kind": "sensor",
+        "value_type": "text"
+      },
+      "device_unique_id": "tunnel",
+      "name": "Public address",
+      "unique_id": "tunnel-address"
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": "https://home.example.com"
+      },
+      "unique_id": "tunnel-address"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "binary_sensor",
+        "on": true
+      },
+      "unique_id": "tunnel-connected"
+    }
+  ]
+}
