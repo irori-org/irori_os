@@ -184,6 +184,7 @@ slug_id!(
 impl ExtensionId {
     /// The ids no extension may have. Each names a table of `secrets.toml` that is Irori's own
     /// (`docs/specs/config.md` §3.4), and an extension is given the table with its id.
+    /// A new table of Irori's own there has to be added here.
     pub const RESERVED: [&'static str; 3] = ["assistant", "backup", "users"];
 
     pub fn is_reserved(&self) -> bool {
@@ -200,6 +201,7 @@ impl ExtensionId {
         Ok(())
     }
 }
+
 slug_id!(
     /// The part of an [`EntityId`] after the `.`, e.g. `hallway` in `light.hallway`.
     ObjectId,

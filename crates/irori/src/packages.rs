@@ -222,9 +222,7 @@ pub fn unofficial_manifest(
 pub fn read_manifest(dir: &Path) -> Result<irori_types::ExtensionManifest, String> {
     let path = dir.join("irori-extension.toml");
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let manifest = irori_protocol::parse_manifest(&text)?;
-    manifest.extension.id.check_not_reserved()?;
-    Ok(manifest)
+    irori_protocol::parse_manifest(&text)
 }
 
 /// Install an official extension into `dest` (`packages_dir/<id>`), and mark it the catalog's.

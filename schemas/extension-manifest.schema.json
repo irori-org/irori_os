@@ -530,7 +530,14 @@
         },
         "id": {
           "description": "Also the id of the protocol it contributes, if any (ROADMAP D25).",
-          "$ref": "#/$defs/ExtensionId"
+          "$ref": "#/$defs/ExtensionId",
+          "not": {
+            "enum": [
+              "assistant",
+              "backup",
+              "users"
+            ]
+          }
         },
         "inbound": {
           "description": "The program connects to Irori, instead of Irori starting it (`docs/specs/api.md` §6).\nNo `run` command: there is no binary in the package to launch.",

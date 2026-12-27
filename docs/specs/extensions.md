@@ -473,6 +473,7 @@ ROADMAP M0.6 sketched the manifest. This spec changes it:
 ## 12. Open questions
 
 1. **Reserved ids.** Should ids like `irori`, `core`, or `system` be reserved, so an extension
-   can't look like part of Irori in logs and contexts? Likely yes; decide in M1.1.
+   can't look like part of Irori in logs and contexts? Likely yes; decide in M1.1. `assistant`,
+   `backup` and `users` already are, because of their tables in `secrets.toml` (§5).
 2. **Permission granularity for `lan`.** Is "the whole local network" enough, or should an
    extension be able to ask for a subnet or specific addresses? Revisit when enforcement exists.
