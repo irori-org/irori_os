@@ -901,7 +901,7 @@ pub fn Chat(
         writing.track();
         asking.track();
         request_animation_frame(move || {
-            if let Some(log) = log.get_untracked() {
+            if let Some(log) = log.try_get_untracked().flatten() {
                 log.set_scroll_top(log.scroll_height());
             }
         });
@@ -1780,7 +1780,10 @@ pub fn Section() -> impl IntoView {
         }
         spawn_local(async move {
             let models = api::assistant_models(&fields).await;
-            if (preset.get_untracked(), base_url.get_untracked()) == asked {
+            // Also dropped when the form has gone by now.
+            if preset.try_get_untracked().as_ref() == Some(&asked.0)
+                && base_url.try_get_untracked().as_ref() == Some(&asked.1)
+            {
                 suggested.set(models);
             }
         });

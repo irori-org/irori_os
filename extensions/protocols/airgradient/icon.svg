@@ -1,13 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="AirGradient">
-  <!-- An original mark, not AirGradient's logo: three currents of air, the lowest carrying particles. -->
-  <g fill="none" stroke="#3b8fd9" stroke-width="3.5" stroke-linecap="round">
-    <path d="M6 16h22a5 5 0 1 0-5-5"/>
-    <path d="M6 25h30a5 5 0 1 1-5 5"/>
-    <path d="M6 34h14"/>
-  </g>
-  <g fill="#3b8fd9">
-    <circle cx="27" cy="38" r="2"/>
-    <circle cx="35" cy="41" r="1.5"/>
-    <circle cx="41" cy="36" r="1.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="12.86 -28.64 344.28 344.28" role="img" aria-label="AirGradient">
+  <!-- The swirl of AirGradient's logo, its trademark, from the logo on airgradient.com. The name
+       across it is left out, as in the site's own icon. -->
+  <g fill="#1C75BC">
+    <path d="M192.2,266.9c-19.1,5-38.2,6.1-57.6,2.1c-24.2-5-47.1-17-64.6-34.6c-32.9-33-43.3-82.9-30.3-127.2 c13.8-47,56-84.1,105.6-87c44.3-2.6,86.3,26.6,95.3,70.6c-7.6-19-20.3-34.5-38.3-44.6c-21.5-12.1-46.7-14.4-70.2-7.1 c-50.3,15.6-79.9,66.6-76.7,117.8c2.2,35.3,20.3,67.1,49.2,87.4C130.6,262.5,160.9,269.3,192.2,266.9z"/>
+    <path d="M335.3,97.6c-1.4-10.7-4-21.3-7.9-31.4c-7.7-20.2-19.8-37-35.5-51.6c18.3,24.5,29.3,52.6,30.3,83.1H335.3z"/>
+    <path d="M302.7,169.8c-8.3,13.1-19,24.8-31.9,34.2c-45.1,32.8-109,35.4-152.7-1.6c-20.4-17.3-33-41.7-34.4-68.5 c-1.2-22.4,5.5-43.1,18.5-61.1c-35.1,34-37.4,89.4-9.2,128.6c31.6,43.8,90.2,60.9,141.3,46.1c40-11.5,74.1-40.1,90.9-77.7H302.7z"/>
   </g>
 </svg>
