@@ -102,11 +102,12 @@ musl binaries, smoke-tests the `aarch64` one under QEMU, and uploads them as wor
 
 ### Changing a locked version
 
-The Zigbee and Matter extensions install a program from npm. Their `npm/` folder has a lockfile, so
-every home gets the same packages. To change the program's version, for example of Zigbee2MQTT:
+The Zigbee, Matter and Eufy extensions install a program from npm. Their `npm/` folder has a
+lockfile, so every home gets the same packages. To change the program's version, for example of
+Zigbee2MQTT:
 
 1. Change the version in `extensions/protocols/zigbee/npm/package.json` and `DEFAULT_VERSION` in
-   `src/provision.rs` (`src/server.rs` for Matter).
+   `src/provision.rs` (`src/server.rs` for Matter, `VERSION` in `src/install.rs` for Eufy).
 2. In the `npm/` folder, run `corepack pnpm install --lockfile-only`. Commit the three files.
 3. In a copy of that folder, run `corepack pnpm install --frozen-lockfile`. If pnpm names a package
    with a build script that is not decided yet, add it to `allow_builds` or `decline_builds` in the

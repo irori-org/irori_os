@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use irori_node_runtime::child::{self, LogStyle, Spawned};
-use irori_node_runtime::install::{self, Package};
+use irori_node_runtime::install::{self, Lock, Package};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -14,7 +14,8 @@ use tokio::process::Command;
 use crate::link::{self, Link};
 
 /// The version the bridge was written against. The library is young and changes often, so there
-/// is no setting for another one: a new version comes with a new version of this extension.
+/// is no setting for another one: a new version comes with a new version of this extension. Its
+/// lockfile is in `npm/`.
 const VERSION: &str = "0.7.0";
 
 const SDK: Package = Package {
@@ -25,6 +26,12 @@ const SDK: Package = Package {
     entry: "package.json",
     allow_builds: &[],
     decline_builds: &[],
+    lock: Lock {
+        version: VERSION,
+        manifest: include_str!("../npm/package.json"),
+        workspace: include_str!("../npm/pnpm-workspace.yaml"),
+        lockfile: include_str!("../npm/pnpm-lock.yaml"),
+    },
 };
 
 const BRIDGE: &str = include_str!("../bridge/bridge.mjs");
@@ -43,7 +50,7 @@ const STYLE: LogStyle = LogStyle {
 
 pub async fn ensure() -> Result<(), String> {
     install::ensure_node().await?;
-    SDK.ensure(Some(VERSION), VERSION).await
+    SDK.ensure(Some(VERSION)).await
 }
 
 /// How long the script has to stop its streams and close its connections.
@@ -160,5 +167,15 @@ impl Process {
             .expect("it exits when its connection closes")
             .expect("a status");
         assert!(status.success(), "{status}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lockfile_is_for_the_default_version() {
+        assert_eq!(SDK.check_lock(), Ok(()));
     }
 }

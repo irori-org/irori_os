@@ -18,7 +18,10 @@ Three parts:
 
 - **The library** runs on Node.js. The extension downloads both, through `irori-node-runtime`, only
   after an account is entered. The version of the library is fixed: a new version comes with a new
-  version of this extension.
+  version of this extension. [`npm/pnpm-lock.yaml`](npm) names every package it needs, with its
+  version and checksum, so every home gets the same ones. A package that does not match its
+  checksum is refused. See
+  [Changing a locked version](../../../CONTRIBUTING.md#changing-a-locked-version).
 - **[`bridge/bridge.mjs`](bridge/bridge.mjs)** loads the library and passes on only what Irori uses.
   It exits when its connection to the extension closes, so a camera does not keep sending because
   the extension stopped.
