@@ -23,7 +23,7 @@
     <string name="connect_body">The code leads to:\n\n%1$s\n\nContinue only if this is your own Irori.</string>
     <string name="connect">Connect</string>
     <string name="connecting">Connecting…</string>
-    <string name="code_not_taken">The addresses are saved, but the code did not sign you in. It may have expired. Sign in with your password.</string>
+    <string name="code_not_taken">The code did not sign you in. Use your password.</string>
     <string name="error_not_irori_code">This is not the QR code from Irori\'s settings.</string>
     <string name="error_code_certificate">The device at the home address does not show the certificate from the code, so the app sent it nothing. Make sure that the phone is on your home network, then create a new code.</string>
     <string name="error_code_no_answer">Irori does not answer at the addresses in the code. Make sure that the phone is on your home network and that Irori runs.</string>

@@ -147,6 +147,7 @@ pub fn Section() -> impl IntoView {
                 }.into_any();
             };
             let https = code.https;
+            let unknown = https && code.home.is_none();
             let drawn = move || match text(&code, &home.get(), &outside.get()) {
                 Ok(text) => crate::qr::view(&text),
                 Err(why) => view! { <p class="why">{why}</p> }.into_any(),
@@ -168,6 +169,12 @@ pub fn Section() -> impl IntoView {
                             <p class="muted small">
                                 "Irori does not serve https, so the app cannot connect at home. \
                                  Start Irori with --tls, or enter only an outside address."
+                            </p>
+                        })}
+                        {unknown.then(|| view! {
+                            <p class="muted small">
+                                "Irori did not find its address on your home network. If it was \
+                                 started for this computer only, start it with --bind 0.0.0.0:8480."
                             </p>
                         })}
                         {https.then(|| field(

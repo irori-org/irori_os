@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.util.Size
 import android.widget.Button
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -12,6 +13,8 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import java.util.concurrent.Executors
@@ -60,7 +63,17 @@ class ScanActivity : ComponentActivity() {
     private fun show(cameras: ProcessCameraProvider) {
         val preview = Preview.Builder().build()
         preview.surfaceProvider = findViewById<PreviewView>(R.id.preview).surfaceProvider
+        // The usual 640 x 480 leaves too few points for each square of a code this full.
+        val size = ResolutionSelector.Builder()
+            .setResolutionStrategy(
+                ResolutionStrategy(
+                    Size(1280, 960),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                ),
+            )
+            .build()
         val analysis = ImageAnalysis.Builder()
+            .setResolutionSelector(size)
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .build()
         analysis.setAnalyzer(reader) { image -> image.use(::read) }
