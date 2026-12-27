@@ -1,13 +1,14 @@
 [extension]
 id = "switchbot"
 name = "SwitchBot"
-version = "0.2.1"
+version = "0.3.0"
 irori = ">=1.10.0"
+# 1.10.0 is the first core that reads `webhook` below and passes SwitchBot's events on.
 # 1.9.0 is the first core that passes a protocol's questions to another extension: what the ESPHome
 # Bluetooth proxies hear.
 # 1.6.0 is the first core whose network map has a vendor's cloud on it, and the first that knows
 # the bluetooth permission.
-description = "SwitchBot meters, sensors, locks, plugs, curtains, humidifiers and vacuums, through SwitchBot's cloud and over Bluetooth nearby."
+description = "SwitchBot meters, sensors, locks, plugs, curtains, humidifiers and vacuums, through SwitchBot's cloud and over Bluetooth nearby, and the infrared remotes of its hubs."
 author = "Irori contributors"
 license = "Apache-2.0"
 source = "https://github.com/irori-org/irori_os"
@@ -15,13 +16,45 @@ config_schema = "config.schema.json"
 icon = "icon.svg"
 
 # Readings and commands go through SwitchBot's servers, which also reach the devices behind a
-# hub. The token and secret key stay on this machine. Devices near this machine are also read
+# hub. The account's token stays on this machine. Devices near this machine are also read
 # from what they broadcast over Bluetooth, which spends none of the account's calls.
 [[contributes.protocol]]
 iot_class = "cloud_polling"
 entity_kinds = ["sensor", "binary_sensor", "lock", "switch", "button", "cover", "humidifier", "vacuum"]
 run = { command = "bin/irori-ext-switchbot" }
+# SwitchBot sends its events to Irori when the owner gives it a public address. Removing the
+# extension deletes that address from the account.
+webhook = true
+tidies_up = true
+
+# Signing in once gets the account's API token and the locks' Bluetooth keys. The password is used
+# for the sign-in and not kept.
+[[contributes.protocol.actions]]
+id = "sign_in"
+label = "Sign in to SwitchBot"
+place = "account"
+answer_within_seconds = 120
+
+[[contributes.protocol.actions.ways]]
+id = "app"
+label = "With the SwitchBot app"
+hint = "Irori shows a QR code. Scan it with the SwitchBot app on your phone. This works for every account, including those that use Apple, Google or two-step verification."
+
+[[contributes.protocol.actions.ways]]
+id = "password"
+label = "With a password"
+hint = "Irori sends the password to SwitchBot once and does not save it."
+fields = [
+  { id = "email", label = "SwitchBot email address" },
+  { id = "password", label = "SwitchBot password", secret = true },
+]
+
+[[contributes.protocol.actions]]
+id = "sign_out"
+label = "Sign out of SwitchBot"
+place = "account"
+answer_within_seconds = 60
 
 [permissions]
-network = ["api.switch-bot.com"]
+network = ["api.switch-bot.com", "*.api.switchbot.net"]
 bluetooth = true

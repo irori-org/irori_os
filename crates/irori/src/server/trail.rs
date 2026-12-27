@@ -133,6 +133,8 @@ pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("POST", "/api/extensions/{id}/settings", Later("extension_settings_changed")),
     ("POST", "/api/extensions/{id}/actions/{action_id}", Later("extension_action_started")),
     ("DELETE", "/api/extensions/{id}/actions/{action_id}", Later("extension_action_stopped")),
+    // The page asking how an action it started goes on.
+    ("POST", "/api/extensions/{id}/actions/{action_id}/wait", Quiet),
     ("POST", "/api/extensions/{id}/install", Later("extension_installed")),
     ("POST", "/api/extensions/install", Later("extension_installed")),
     ("POST", "/api/extensions/inspect", Quiet),
@@ -144,6 +146,8 @@ pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("DELETE", "/api/helpers/{table}/{id}", Later("helper_removed")),
     // What an extension's page asks of its engine. The engine says what it was (`apps.rs`).
     ("POST", "/api/apps/{id}/rpc", Quiet),
+    // A vendor's cloud, with no name here, and an address that holds a secret.
+    ("POST", "/api/webhooks/{id}/{token}", Quiet),
     ("PUT", "/api/assistant", Later("assistant_changed")),
     ("POST", "/api/assistant/turns", Quiet),
     ("POST", "/api/assistant/turns/{scope}/stop", Quiet),

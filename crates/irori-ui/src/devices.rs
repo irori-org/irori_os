@@ -1456,6 +1456,10 @@ fn ProtocolActions(
     closing: RwSignal<BTreeMap<String, f64>>,
     /// What its forms hold, kept across redraws.
     forms: ActionForms,
+    /// In the extension's settings, which show signing in and out; "+ Add device" shows only
+    /// signing in.
+    #[prop(optional)]
+    account: bool,
 ) -> impl IntoView {
     let sending = RwSignal::new(None::<String>);
     let trouble = RwSignal::new(None::<String>);
@@ -1465,7 +1469,11 @@ fn ProtocolActions(
     let actions: Vec<_> = extension
         .actions
         .iter()
-        .filter(|action| action.place != irori_types::ActionPlace::Network && !action.on_open)
+        .filter(|action| match action.place {
+            irori_types::ActionPlace::AddDevice => !action.on_open,
+            irori_types::ActionPlace::Network => false,
+            irori_types::ActionPlace::Account => account || !action.ways.is_empty(),
+        })
         .cloned()
         .collect();
     if actions.is_empty() {
@@ -1474,6 +1482,11 @@ fn ProtocolActions(
     let (usable, waiting_on): (Vec<_>, Vec<_>) = actions.into_iter().partition(|action| {
         extension.available_actions.contains(&action.id) || forms.holding(&action.id)
     });
+    // Signing in isn't offered to someone signed in, nor signing out to someone who isn't.
+    let waiting_on: Vec<_> = waiting_on
+        .into_iter()
+        .filter(|action| action.place != irori_types::ActionPlace::Account)
+        .collect();
 
     let not_yet = (!waiting_on.is_empty()).then(|| {
         let names = waiting_on
@@ -1521,7 +1534,8 @@ fn ProtocolActions(
         .into_iter()
         .map(|action| {
             let state = forms.of(&id, &action);
-            view! { <ActionForm id=id.clone() action=action state=state /> }
+            let offered = extension.available_actions.contains(&action.id);
+            view! { <ActionForm id=id.clone() action=action state=state offered=offered /> }
         })
         .collect_view();
 
@@ -1533,6 +1547,7 @@ fn ProtocolActions(
                 .into_iter()
                 .map(|action| {
                     let id = id.clone();
+                    let forms = forms.clone();
                     let action_id = action.id.clone();
                     let seconds = action.seconds;
                     // One that opens for a while is confirmed by the extension, and waited for.
@@ -1608,6 +1623,7 @@ fn ProtocolActions(
                                 let action_id = action_id.clone();
                                 let closing_it = is_open.get_untracked();
                                 let asked_of = asked_of.clone();
+                                let forms = forms.clone();
                                 sending.set(Some(action_id.clone()));
                                 spawn_local(async move {
                                     let asked = if closing_it {
@@ -1631,6 +1647,7 @@ fn ProtocolActions(
                                         }
                                         Ok(()) => {
                                             trouble.set(None);
+                                            forms.forget_done();
                                             crate::refresh(live);
                                         }
                                         Err(why) => trouble.set(Some(why)),
@@ -1690,14 +1707,19 @@ fn ProtocolActions(
 /// went. Kept by the add-device screen rather than by the form, which is drawn again whenever
 /// its extension changes; and a way that changes settings restarts the extension, so the answer
 /// comes back to a form drawn after the one that asked.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct FormState {
     chosen: RwSignal<String>,
     /// One box per field id, shared by the ways that ask for it: switching ways keeps the code.
     typed: BTreeMap<String, RwSignal<String>>,
     sending: RwSignal<bool>,
     trouble: RwSignal<Option<String>>,
-    done: RwSignal<bool>,
+    /// How it went, once it's done.
+    done: RwSignal<Option<String>>,
+    /// The code to scan, and what to do with it, while the action waits for that.
+    scan: RwSignal<Option<crate::api::ActionAnswer>>,
+    /// Counts the presses and the cancels, so an answer to one that was cancelled is left out.
+    round: RwSignal<u32>,
     /// The settings its ways change, once read from the catalog.
     rows: RwSignal<Option<crate::settings_form::SettingRows>>,
 }
@@ -1714,7 +1736,9 @@ impl FormState {
                 .collect(),
             sending: RwSignal::new(false),
             trouble: RwSignal::new(None),
-            done: RwSignal::new(false),
+            done: RwSignal::new(None),
+            scan: RwSignal::new(None),
+            round: RwSignal::new(0),
             rows: RwSignal::new(None),
         };
         // The settings a way changes come from the catalog, which has the schema and what's
@@ -1750,14 +1774,14 @@ impl FormState {
 
 /// The add-device screen's action forms, by action id, made under the screen's own owner so
 /// they last as long as it does.
-#[derive(Debug, Clone)]
-struct ActionForms {
+#[derive(Clone)]
+pub(crate) struct ActionForms {
     owner: Owner,
     forms: StoredValue<BTreeMap<String, FormState>>,
 }
 
 impl ActionForms {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             owner: Owner::current().unwrap_or_default(),
             forms: StoredValue::new(BTreeMap::new()),
@@ -1778,13 +1802,26 @@ impl ActionForms {
         state
     }
 
+    /// Leaves out how the forms went, once a button did something after them: "Signed in" isn't
+    /// true any more after signing out.
+    fn forget_done(&self) {
+        self.forms.with_value(|forms| {
+            for state in forms.values() {
+                state.done.try_set(None);
+            }
+        });
+    }
+
     /// Whether this action's form has something to show even when the extension doesn't offer
     /// the action: it's waiting for its answer, through the extension's restart, or the answer
-    /// was why it failed (the extension stopped with the new settings, say).
+    /// was why it failed (the extension stopped with the new settings, say) or how it went (a
+    /// sign-in, which isn't offered again).
     fn holding(&self, action_id: &str) -> bool {
         self.forms.with_value(|forms| {
             forms.get(action_id).is_some_and(|state| {
-                state.sending.get_untracked() || state.trouble.with_untracked(Option::is_some)
+                state.sending.get_untracked()
+                    || state.trouble.with_untracked(Option::is_some)
+                    || state.done.with_untracked(Option::is_some)
             })
         })
     }
@@ -1802,6 +1839,9 @@ fn ActionForm(
     action: crate::api::ProtocolActionInfo,
     /// What's in it, kept by the screen (`ActionForms`).
     state: FormState,
+    /// Whether the extension offers it now. Not once a sign-in worked: then only how it went is
+    /// shown.
+    offered: bool,
 ) -> impl IntoView {
     let live = expect_context::<crate::Live>();
     let ways = action.ways.clone();
@@ -1811,8 +1851,16 @@ fn ActionForm(
         sending,
         trouble,
         done,
+        scan,
+        round,
         rows,
     } = state;
+    if !offered && done.with_untracked(Option::is_some) {
+        return view! {
+            <p class="small" role="status">{move || done.get()}</p>
+        }
+        .into_any();
+    }
 
     let way_of = {
         let ways = ways.clone();
@@ -1833,9 +1881,15 @@ fn ActionForm(
             for field in &way.fields {
                 let text = typed
                     .get(&field.id)
-                    .map(|value| value.get_untracked().trim().to_owned())
+                    .map(|value| value.get_untracked())
                     .unwrap_or_default();
-                if text.is_empty() {
+                // A password can begin or end with a space.
+                let text = if field.secret {
+                    text
+                } else {
+                    text.trim().to_owned()
+                };
+                if text.trim().is_empty() {
                     trouble.set(Some(format!("Fill in \"{}\" first.", field.label)));
                     return;
                 }
@@ -1861,11 +1915,30 @@ fn ActionForm(
             let action_id = action_id.clone();
             let typed = typed.clone();
             sending.set(true);
-            done.set(false);
+            round.update(|round| *round += 1);
+            let mine = round.get_untracked();
+            // Neither cancelled nor gone with the screen.
+            let current = move || round.try_get_untracked() == Some(mine);
+            done.set(None);
             trouble.set(None);
             spawn_local(async move {
-                match crate::api::trigger_action_with(&id, &action_id, &request).await {
-                    Ok(()) => {
+                let mut answered = crate::api::trigger_action_with(&id, &action_id, &request).await;
+                // A code to scan is shown and asked about until it's answered without one.
+                while let Ok(answer) = &answered
+                    && answer.qr.is_some()
+                {
+                    if !current() {
+                        return;
+                    }
+                    scan.set(Some(answer.clone()));
+                    answered = crate::api::wait_for_action(&id, &action_id, &request.way).await;
+                }
+                if !current() {
+                    return;
+                }
+                scan.set(None);
+                match answered {
+                    Ok(answer) => {
                         for value in typed.values() {
                             value.set(String::new());
                         }
@@ -1874,7 +1947,9 @@ fn ActionForm(
                                 rows.saved();
                             }
                         });
-                        done.set(true);
+                        done.set(Some(answer.text.unwrap_or_else(|| {
+                            "Done. It is listed under the found devices.".to_owned()
+                        })));
                         crate::refresh(live);
                     }
                     Err(why) => trouble.set(Some(why)),
@@ -1897,7 +1972,7 @@ fn ActionForm(
             move |picked| {
                 chosen.set(picked);
                 trouble.set(None);
-                done.set(false);
+                done.set(None);
             },
         )
     });
@@ -1930,10 +2005,12 @@ fn ActionForm(
         let typed = typed.clone();
         move || {
             let way = way_of(&chosen.get())?;
+            let asks_password = way.fields.iter().any(|field| field.secret);
             Some(
                 way.fields
                     .into_iter()
                     .map(|field| {
+                        let secret = field.secret;
                         let value = typed.get(&field.id).copied().unwrap_or_default();
                         let placeholder = field
                             .placeholder
@@ -1943,8 +2020,15 @@ fn ActionForm(
                             <label class="settings-field">
                                 <span>{field.label.clone()}</span>
                                 <input
-                                    type="text"
-                                    autocomplete="off"
+                                    type=if secret { "password" } else { "text" }
+                                    // The one here before a password is who it belongs to, which
+                                    // is what a password manager looks for.
+                                    autocomplete=match (secret, asks_password) {
+                                        (true, _) => "current-password",
+                                        (false, true) => "username",
+                                        (false, false) => "off",
+                                    }
+                                    autocapitalize="none"
                                     spellcheck="false"
                                     placeholder=placeholder
                                     prop:value=value
@@ -1974,9 +2058,27 @@ fn ActionForm(
             {way_hint}
             {way_settings}
             {way_fields}
+            {move || scan.get().map(|answer| view! {
+                <div class="action-scan">
+                    {answer.text.map(|text| view! { <p role="status">{text}</p> })}
+                    {answer.qr.map(|code| crate::qr::view(&code))}
+                    <button
+                        type="button"
+                        class="quiet-button"
+                        on:click=move |_| {
+                            round.update(|round| *round += 1);
+                            scan.set(None);
+                            sending.set(false);
+                        }
+                    >
+                        "Cancel"
+                    </button>
+                </div>
+            })}
             <button
                 type="submit"
                 class="add"
+                hidden=move || scan.with(Option::is_some)
                 class:join-waiting=move || sending.get()
                 aria-busy=move || sending.get().to_string()
                 disabled=move || sending.get()
@@ -1992,10 +2094,51 @@ fn ActionForm(
                 }}
             </button>
             {move || trouble.get().map(|why| view! { <p class="why">{why}</p> })}
-            {move || done.get().then(|| view! {
-                <p class="muted small" role="status">"Done. It is listed under the found devices."</p>
+            {move || done.get().map(|text| view! {
+                <p class="muted small" role="status">{text}</p>
             })}
         </form>
+    }
+    .into_any()
+}
+
+/// Signing in to a vendor's account, or out of it, at the top of the extension's settings.
+/// Nothing for an extension without either.
+#[component]
+pub(crate) fn AccountActions(id: ExtensionId) -> impl IntoView {
+    let live = expect_context::<crate::Live>();
+    let forms = ActionForms::new();
+    let closing = RwSignal::new(BTreeMap::new());
+    // Only what these buttons are drawn from: a reading that changes elsewhere in the home must
+    // not draw the form again while someone types a password.
+    let extension = Memo::new({
+        let id = id.clone();
+        move |_| {
+            live.home.with(|home| {
+                let (_, extension) = home.extensions.iter().find(|(known, _)| **known == id)?;
+                let mut extension = extension.clone();
+                extension.open_actions.clear();
+                extension
+                    .actions
+                    .retain(|action| action.place == irori_types::ActionPlace::Account);
+                (!extension.actions.is_empty()).then_some(extension)
+            })
+        }
+    });
+    move || {
+        extension.get().map(|extension| {
+            view! {
+                <div class="settings-account">
+                    <ProtocolActions
+                        id=id.clone()
+                        extension=extension
+                        closing=closing
+                        forms=forms.clone()
+                        account=true
+                    />
+                </div>
+            }
+        })
     }
 }
 

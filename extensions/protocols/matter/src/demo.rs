@@ -38,11 +38,6 @@ fn nodes() -> Value {
         node["attributes"]["0/40/1"] = json!("Demo");
         node["attributes"]["0/40/3"] = json!(model);
         node["attributes"]["0/40/5"] = json!(name);
-        // The thermostat heats and cools, but doesn't choose between them by itself: the page
-        // has no way yet to set the two temperatures that takes.
-        if let Some(features) = node["attributes"].get_mut("1/513/65532") {
-            *features = json!(0b11);
-        }
         node
     })
     .collect()

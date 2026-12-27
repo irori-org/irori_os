@@ -149,13 +149,13 @@ full_access = true
 id = "switchbot"
 name = "SwitchBot"
 category = "protocol"
-description = "SwitchBot meters, sensors, locks, plugs, curtains, humidifiers and vacuums, through SwitchBot's cloud and over Bluetooth nearby."
-version = "0.2.1"
+description = "SwitchBot meters, sensors, locks, plugs, curtains, humidifiers and vacuums, through SwitchBot's cloud and over Bluetooth nearby, and the infrared remotes of its hubs."
+version = "0.3.0"
 source = "extensions/protocols/switchbot"
 crate = "irori-protocol-switchbot"
 bin = "irori-ext-switchbot"
 # Its manifest's `permissions.network`: the card says it uses the internet.
-network = ["api.switch-bot.com"]
+network = ["api.switch-bot.com", "*.api.switchbot.net"]
 
 [[extension]]
 id = "petkit"

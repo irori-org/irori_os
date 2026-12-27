@@ -45,6 +45,7 @@ mod phone;
 mod place;
 mod places;
 mod programs;
+mod qr;
 mod removal;
 mod rich;
 mod segmented;

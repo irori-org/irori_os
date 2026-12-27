@@ -154,6 +154,10 @@ async fn run(config: Config, mut ctx: ProtocolContext) -> Result<(), ProtocolErr
                     }
                     // Never sent: its manifest doesn't say `tidies_up`.
                     Some(Incoming::Removing(removing)) => removing.reply(Ok(())),
+                    // Never sent: its manifest doesn't say `webhook`.
+                    Some(Incoming::Webhook(hook)) => {
+                        hook.reply(Err("the demo takes no webhooks".into()));
+                    }
                     Some(Incoming::Action(action)) if action.action_id == SCAN_NETWORK => {
                         if action.stop {
                             action.reply(Err("a scan cannot be stopped once it is under way".into()));

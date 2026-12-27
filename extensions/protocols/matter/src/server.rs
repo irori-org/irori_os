@@ -44,6 +44,7 @@ const STYLE: LogStyle = LogStyle {
     name: "matter-server",
     error: error_sentence,
     ordinary: below_error,
+    clean: std::convert::identity,
 };
 
 pub async fn ensure_node() -> Result<(), String> {
