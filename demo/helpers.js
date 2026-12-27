@@ -7,7 +7,7 @@
 const demoHelpers = (fetchRules, irori) => {
   "use strict";
 
-  const { home, dayOf, add, remove, itself, changed, timeZone } = irori;
+  const { home, there, dayOf, add, remove, itself, changed, timeZone } = irori;
 
   // --- Irori's rules ---------------------------------------------------------------------------
 
@@ -40,6 +40,13 @@ const demoHelpers = (fetchRules, irori) => {
   /** By the entity it is: `{ table, id, settings, entities, sources, computed }`. */
   const made = new Map();
   const timers = new Map();
+  // Those the home was recorded with. Only lists: the others also have a clock, or something
+  // they are worked out from.
+  for (const { kind: table, id, entity_id, entities, ...settings } of there) {
+    if (table !== "lists") throw new Error(`the demo can't take over a recorded helper of \`${table}\``);
+    file[table] = { ...file[table], [id]: settings };
+    made.set(entity_id, { table, id, settings, main: true, entities, reads: [], computed: false });
+  }
 
   /** An id from a name, as `irori_core::new_area_id` makes one. */
   const slug = (name, or = "area") =>
@@ -219,7 +226,9 @@ const demoHelpers = (fetchRules, irori) => {
     }
   }
 
-  let items_ever = 0;
+  /** How many items there have ever been. An item's id comes from it, and is never used again. */
+  let items_ever = Math.max(0, ...home().states.flatMap(({ state }) => state?.items ?? [])
+    .map(({ id }) => Number(id.replace("item-", ""))));
 
   /** `crates/irori-helpers/src/list.rs`: the items after a command, or null for another one. */
   function list(items, command, data) {
