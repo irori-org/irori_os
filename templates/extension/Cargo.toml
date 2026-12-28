@@ -3,7 +3,7 @@ name = "irori-ext-air-monitor"
 description = "Example Irori extension: AirGradient air monitors, read over their local HTTP API."
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "0BSD"
 # An extension is released as a package on GitHub (`.github/workflows/release.yml`), not as a crate.
 publish = false
 

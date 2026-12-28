@@ -59,9 +59,9 @@ Copy this repository (on GitHub, **Use this template**), then:
 1. **Choose an id**, in lowercase letters, digits and `_`, such as `acme_thermostat`. It is
    permanent: devices and settings are kept by it. Do not use the id of an official extension.
 2. **Choose a program name**, such as `irori-ext-acme-thermostat`.
-3. In `Cargo.toml`, set `name` to the program name, and set `description`. What you copied stays
-   under Apache-2.0, so keep that text in `LICENSE`. For another licence on your own code, add its
-   text to the same file and set `license` to both, such as `MIT AND Apache-2.0`.
+3. In `Cargo.toml`, set `name` to the program name, and set `description`. Choose a
+   licence for your extension: replace the text in `LICENSE` and set `license` to match (see
+   [Licence](#licence)).
 4. In `irori-extension.toml`, set `id`, `name`, `description`, the program name in `run`, the
    `entity_kinds` you bring, and `iot_class`. Set `[permissions]` to what your program needs and
    no more: a device on the internet needs `network = ["api.example.com"]` in place of `lan`.
@@ -131,3 +131,10 @@ IRORI_SOURCE=../irori_os scripts/cargo.sh test
 gives the Irori release each crate version was made with, which is the safe value. This template
 names an older one, because it uses nothing newer and is tested with it. Raise the value when you
 use an entity kind, a field or a manifest line that a later Irori added.
+
+## Licence
+
+This template is under the [BSD Zero Clause License](LICENSE) (0BSD): copy it, change it and
+publish it under any licence, with no notice to keep. This covers only the template. The program
+you build also contains `irori-protocol`, `irori-types` (both Apache-2.0) and other libraries.
+When you share it, follow their licences: include the licence texts that they ask for.
