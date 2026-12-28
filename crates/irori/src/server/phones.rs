@@ -77,6 +77,15 @@ impl Codes {
             .map(|made| (made.user, made.session))
     }
 
+    /// Ends every code of `user`. Their password changed: the sign-in it was changed from stays,
+    /// and would keep its code good.
+    pub(super) fn forget(&self, user: &UserId) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|_, made| &made.user != user);
+    }
+
     #[cfg(test)]
     fn age(&self, by: Duration) {
         let mut codes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -248,7 +257,8 @@ pub async fn sign_in(
         .0
         .phone_codes
         .take(&given.code)
-        // Signed out since, or their password was changed or taken away: the code went with it.
+        // Signed out since, or their password was taken away: the code went with it. One that
+        // was changed ends the codes itself.
         .filter(|(user, session)| state.0.auth.still_in(session, user))
         .filter(|(user, _)| people.hashes.contains_key(user))
         .and_then(|(user, _)| people.user(&user).cloned());

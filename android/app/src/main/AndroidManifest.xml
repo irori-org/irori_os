@@ -45,8 +45,11 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- Not made again when the phone is turned: a scanned code signs in once, and its answer
+             must find the screen that asked. -->
         <activity
             android:name=".SetupActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:exported="false"
             android:label="@string/setup_title"
             android:windowSoftInputMode="adjustResize" />

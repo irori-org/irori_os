@@ -14,13 +14,16 @@ import com.google.zxing.qrcode.QRCodeReader
  */
 fun readCode(light: ByteArray, stride: Int, width: Int, height: Int): String? {
     val whole = if (light.size < stride * height) light.copyOf(stride * height) else light
-    val source = PlanarYUVLuminanceSource(whole, stride, height, 0, 0, width, height, false)
     return try {
+        val source = PlanarYUVLuminanceSource(whole, stride, height, 0, 0, width, height, false)
         QRCodeReader().decode(
             BinaryBitmap(HybridBinarizer(source)),
             mapOf(DecodeHintType.TRY_HARDER to true),
         ).text
     } catch (_: ReaderException) {
+        null
+    } catch (_: RuntimeException) {
+        // The decoder trips over some pictures. The next one is a moment away.
         null
     }
 }

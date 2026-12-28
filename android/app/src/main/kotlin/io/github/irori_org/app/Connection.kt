@@ -61,7 +61,10 @@ fun connect(
     }
     // Away from home another machine can have the same address. The outside one still works.
     if (to.outside != null && answersOutside(to.outside)) {
-        return Connected.Yes(home, signIn(to.outside, null, to.code))
+        // Any answer will do to save the address, but only Irori is given the code: the address may
+        // be mistyped, and a lock in front of the home has no use for it.
+        val irori = probe(to.outside, null) == Answer.Irori
+        return Connected.Yes(home, if (irori) signIn(to.outside, null, to.code) else null)
     }
     return if (inside is Answer.Stranger) Connected.Stranger else Connected.Unreachable
 }

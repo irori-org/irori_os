@@ -15024,6 +15024,16 @@ mod tests {
             ask(&app, "PATCH", "/api/users/mia", new, Some(&owner), true).await?;
         assert_eq!(status, StatusCode::OK, "{why}");
         assert!(refused(code).await?);
+        // They changed it themselves, on the screen that made the code and stays signed in.
+        let code = phone_code(&app, &owner).await?;
+        let new = Some(serde_json::json!({
+            "password": "another one",
+            "current_password": "correct horse"
+        }));
+        let (status, why, _) =
+            ask(&app, "PATCH", "/api/users/nico", new, Some(&owner), true).await?;
+        assert_eq!(status, StatusCode::OK, "{why}");
+        assert!(refused(code).await?);
         // Taken out of the files.
         let code = phone_code(&app, &owner).await?;
         forget_password_in_the_files(&server, "nico").await?;

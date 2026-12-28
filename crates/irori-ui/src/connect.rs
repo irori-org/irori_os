@@ -15,26 +15,63 @@ use crate::api::{self, PhoneCode};
 /// the phone offer to open it, and take the sign-in code.
 const MARK: &str = "Irori phone 1";
 
-/// An address as it goes into the code: without its scheme and what follows the host. `Err` with
-/// what is wrong with it; an empty one is no address.
+/// An address as it goes into the code: a host as browsers write it, with a port that isn't
+/// https's own. `Err` with what is wrong with it; an empty one is no address. What passes here
+/// must pass `Address.kt` in `android/`, which reads it.
 fn address(typed: &str) -> Result<String, &'static str> {
-    let typed = typed.trim();
-    if typed.len() >= 7 && typed.is_char_boundary(7) && typed[..7].eq_ignore_ascii_case("http://") {
-        return Err("The app connects over https only.");
+    const INVALID: &str = "This is not a valid address.";
+    let typed = typed.trim().to_lowercase();
+    if typed.is_empty() {
+        return Ok(String::new());
     }
-    let host = typed
-        .strip_prefix("https://")
-        .unwrap_or(typed)
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
-    if host.contains(|c: char| c.is_whitespace() || c.is_control() || c == '@') {
-        return Err("This is not a valid address.");
+    let rest = match typed.split_once("://") {
+        Some(("https", rest)) => rest,
+        Some(("http", _)) => return Err("The app connects over https only."),
+        Some(_) => return Err(INVALID),
+        None => &typed,
+    };
+    let place = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // The last colon of `[::1]` is not before a port.
+    let (host, port) = match place.rsplit_once(':') {
+        Some((host, port)) if !port.ends_with(']') => (host, Some(port)),
+        _ => (place, None),
+    };
+    if !is_host(host) {
+        return Err(INVALID);
     }
-    if host.is_empty() && !typed.is_empty() {
-        return Err("This is not a valid address.");
+    match port {
+        None | Some("443") => Ok(host.to_owned()),
+        Some(port) if port.bytes().all(|b| b.is_ascii_digit()) => match port.parse::<u16>() {
+            Ok(number) if number > 0 => Ok(format!("{host}:{number}")),
+            _ => Err(INVALID),
+        },
+        Some(_) => Err(INVALID),
     }
-    Ok(host.to_owned())
+}
+
+fn is_host(host: &str) -> bool {
+    if let Some(inner) = host.strip_prefix('[') {
+        return inner
+            .strip_suffix(']')
+            .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok());
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    let labels = name.split('.').all(|label| {
+        !label.is_empty()
+            && label.chars().all(|c| {
+                c.is_ascii_alphanumeric()
+                    || c == '-'
+                    || c == '_'
+                    || (!c.is_ascii() && c.is_alphanumeric())
+            })
+    });
+    // Browsers read a name that ends in a number as an IPv4 address.
+    let last = name.rsplit('.').next().unwrap_or_default();
+    let numeric = last.bytes().all(|b| b.is_ascii_digit())
+        || last
+            .strip_prefix("0x")
+            .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    labels && (!numeric || host.parse::<std::net::Ipv4Addr>().is_ok())
 }
 
 /// The text of the QR code: one thing a line, an absent one an empty line.
@@ -246,6 +283,21 @@ mod tests {
     }
 
     #[test]
+    fn an_address_is_written_as_the_app_reads_it() {
+        for (typed, written) in [
+            ("HTTPS://Home.Example.com/settings", "home.example.com"),
+            ("home.example.com:443", "home.example.com"),
+            ("192.168.1.20:08480", "192.168.1.20:8480"),
+            ("[FD00::1]:8480", "[fd00::1]:8480"),
+            ("[fd00::1]", "[fd00::1]"),
+            ("my_home.local", "my_home.local"),
+            ("münchen.example", "münchen.example"),
+        ] {
+            assert_eq!(address(typed).as_deref(), Ok(written), "{typed}");
+        }
+    }
+
+    #[test]
     fn an_address_the_app_cannot_use_draws_no_code() {
         for (home, outside) in [
             ("", " "),
@@ -255,6 +307,17 @@ mod tests {
             ("me@home", ""),
             ("https://", ""),
             ("same.example", "https://same.example/"),
+            ("same.example", "HTTPS://Same.Example:443"),
+            ("ftp://a.example", ""),
+            ("a.example:0", ""),
+            ("a.example:99999", ""),
+            ("a.example:", ""),
+            ("a.example:+80", ""),
+            ("a..example", ""),
+            ("192.168.1.020", ""),
+            ("192.168.1", ""),
+            ("fd00::1", ""),
+            ("[fd00::1", ""),
         ] {
             assert!(
                 text(&made(), home, outside).is_err(),

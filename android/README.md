@@ -57,9 +57,9 @@ You can also enter the addresses yourself:
 - **Outside address:** Irori from the internet, for example through a Cloudflare Tunnel. Its
   certificate must be one that phones trust.
 
-One address is enough. If you enter them, you sign in once at each. To change them later, hold the app's icon and select
-**Change addresses**. You can do that away from home too: a home address that is already saved does
-not have to answer.
+One address is enough. If you enter them, you sign in once at each. To change them later, hold the
+app's icon and select **Change addresses**. You can do that away from home too: a home address that
+is already saved does not have to answer.
 
 ## Which address it uses
 

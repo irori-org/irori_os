@@ -46,13 +46,14 @@ class ConnectionTest {
         atHome: Answer,
         away: Boolean,
         taken: Boolean = true,
+        outsideIs: Answer = Answer.Irori,
     ): Pair<Connected, List<Address>> {
         val sent = mutableListOf<Address>()
         val result = connect(
             to,
             { address, pin ->
-                assertEquals(inside to print, address to pin)
-                atHome
+                assertEquals(print.takeIf { address == inside }, pin)
+                if (address == inside) atHome else outsideIs
             },
             { address -> assertEquals(outside, address); away },
             { address, pin, given ->
@@ -71,6 +72,17 @@ class ConnectionTest {
         assertEquals(Connected.Yes(home, cookies) to listOf(inside), use(both, Answer.Irori, true))
         assertEquals(Connected.Yes(home, cookies) to listOf(outside), use(both, Answer.Nobody, true))
         assertEquals(Connected.Yes(home, null) to listOf(inside), use(both, Answer.Irori, true, taken = false))
+    }
+
+    @Test
+    fun `only Irori is given the code outside`() {
+        val home = Home(inside, print, outside)
+        for (other in listOf(Answer.NotIrori, Answer.Nobody, Answer.Stranger("CD"))) {
+            assertEquals(
+                Connected.Yes(home, null) to emptyList<Address>(),
+                use(both, Answer.Nobody, true, outsideIs = other),
+            )
+        }
     }
 
     @Test
@@ -93,5 +105,7 @@ class ConnectionTest {
         }
         assertEquals(text, readCode(light, stride, width, height))
         assertNull(readCode(ByteArray(light.size) { 120 }, stride, width, height))
+        // A picture the decoder itself refuses is one without a code, not the end of the app.
+        assertNull(readCode(light, width - 1, width, height))
     }
 }
