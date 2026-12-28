@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# Irori's published image: `ghcr.io/nicosandller/irori:<version>`, for Linux on Intel/AMD
+# Irori's published image: `ghcr.io/irori-org/irori:<version>`, for Linux on Intel/AMD
 # (amd64) and on ARM (arm64, a Raspberry Pi 4 or 5, Home Assistant Green or Yellow). The
 # Home Assistant app (`install/home-assistant/irori`) runs this image, and so does
 # `install/docker/compose.yaml`.
