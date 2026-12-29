@@ -1,0 +1,76 @@
+name: Supply chain
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "19 6 * * 1"
+  workflow_dispatch:
+
+# Least privilege: read-only is all these supply-chain checks need.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cargo-deny:
+    name: Check Rust advisories and crate sources
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check advisories sources
+
+  dependency-review:
+    name: Review dependency changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+
+  workflow-pins:
+    name: Check all third-party workflow actions are SHA-pinned
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Verify every third-party uses reference is a 40-char commit SHA
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          pin_re = re.compile(r'^[^@]+@[0-9a-f]{40}$')
+          uses_re = re.compile(r'^\s*(?:-\s*)?uses:\s*([^\s#]+)')
+          unpinned = []
+
+          for path in sorted(pathlib.Path('.github/workflows').glob('*.y*ml')):
+              for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+                  m = uses_re.match(line)
+                  if not m:
+                      continue
+                  ref = m.group(1).strip('"\'')
+                  if ref.startswith('./') or ref.startswith('docker://'):
+                      continue
+                  if not pin_re.match(ref):
+                      unpinned.append(f'{path}:{lineno}: {ref}')
+
+          if unpinned:
+              print('Unpinned third-party GitHub Actions found:', file=sys.stderr)
+              for item in unpinned:
+                  print(f'  {item}', file=sys.stderr)
+              sys.exit(1)
+          PY
