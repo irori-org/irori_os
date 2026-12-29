@@ -1,0 +1,51 @@
+name: PR review status
+
+# Advisory, single updating summary comment showing who needs to act next on
+# each open pull request ("Waiting on author", "Waiting on review", or
+# "Ready to merge") with direct links to unresolved review threads.
+#
+# Security: runs on `pull_request_target` / `pull_request_review` so it can
+# update the PR summary comment, so it must only check out the trusted default
+# branch script and never run pull request code.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+    branches: [main]
+  pull_request_review:
+    types: [submitted, dismissed]
+  pull_request_review_comment:
+    types: [created, deleted]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull request number to refresh"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  summary:
+    name: Update PR review status summary
+    if: github.repository == 'irori-org/irori_os'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: pr-review-status-${{ github.event.pull_request.number || github.event.inputs.pr_number }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted summary script
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - name: Update summary comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/pr-status-comment.mjs
