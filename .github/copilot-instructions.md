@@ -154,4 +154,11 @@ more than volume: one verified finding beats five guesses.
 - Cases where the Rust types in `crates/irori-types` and the generated JSON Schemas in
   `schemas/` would accept different inputs. They must agree; see `fixtures/README.md`.
 - Error messages that don't name the field and what's allowed (`docs/specs/entities.md` §7).
-- Security issues in `dev/pi review`, the workflows, and anything network-facing.
+- Security and supply-chain issues on **every** PR regardless of author (including repeat
+  contributors and maintainers):
+  - `dev/pi review`, install scripts (`install/`), and anything network-facing.
+  - Build-time execution risks in `build.rs`, proc-macro crates, `Cargo.toml`/`Cargo.lock`
+    source or dependency changes, and `xtask/`.
+  - Workflow regressions: unpinned third-party Actions, widened `permissions`, unsafe
+    `pull_request_target` checkouts or shell interpolation, or test/fixture changes that weaken
+    checks.

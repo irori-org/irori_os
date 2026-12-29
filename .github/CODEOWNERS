@@ -1,0 +1,12 @@
+# High-risk CI, release, install, build-script, and dependency paths.
+# Once require_code_owner_review is enabled in the main ruleset, changes to
+# these paths require approval from a code owner listed below.
+/.github/                   @nicosandller @superflyer11
+/Cargo.toml                 @nicosandller @superflyer11
+/Cargo.lock                 @nicosandller @superflyer11
+/rust-toolchain.toml        @nicosandller @superflyer11
+/deny.toml                  @nicosandller @superflyer11
+/**/build.rs                @nicosandller @superflyer11
+/install/                   @nicosandller @superflyer11
+/xtask/                     @nicosandller @superflyer11
+/extensions/official.toml   @nicosandller @superflyer11
