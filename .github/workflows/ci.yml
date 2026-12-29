@@ -33,6 +33,9 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-nextest@0.9.154
 
       - name: Check code formatting
         run: cargo fmt --all --check
@@ -43,9 +46,13 @@ jobs:
       - name: Check the code for common mistakes (minimal build)
         run: cargo clippy --locked -p irori --no-default-features --all-targets -- -D warnings
       - name: Run the tests (full build)
-        run: cargo test --locked --workspace --all-features
+        run: |
+          cargo nextest run --locked --workspace --all-features
+          cargo test --doc --locked --workspace --all-features
       - name: Run the tests (minimal build)
-        run: cargo test --locked -p irori --no-default-features
+        run: |
+          cargo nextest run --locked -p irori --no-default-features
+          cargo test --doc --locked -p irori --no-default-features
       - name: Check each part of the code only uses the parts it is allowed to
         run: cargo xtask check-deps
       - name: Check the published data schemas are up to date
