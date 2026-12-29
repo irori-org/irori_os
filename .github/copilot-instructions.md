@@ -6,8 +6,10 @@ more than volume: one verified finding beats five guesses.
 ## Before reporting
 
 - **CI decides whether code compiles.** Don't report compile errors, type errors, or borrow
-  checker problems (e.g. "this moves out of `&self`") unless the CI run for that commit failed.
-  CI runs `cargo fmt --check`, `cargo clippy -D warnings`, and `cargo test` on every pull request.
+  checker problems (e.g. "this moves out of `&self`") when CI ran and passed for that commit.
+  If CI failed — or is pending or unavailable (for example, a fork PR awaiting workflow
+  approval) — only report compile or type errors you have independently reproduced. CI runs
+  `cargo fmt --check`, `cargo clippy -D warnings`, and `cargo test` on every pull request.
 - **Only enabled lints count.** Lints are configured in `[workspace.lints]` in `Cargo.toml`.
   Don't report lints from groups that aren't enabled there, such as `clippy::pedantic`
   (`unused_async`, …).
