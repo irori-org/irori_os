@@ -86,6 +86,12 @@ jobs:
   ui:
     name: Web page builds and stays small to download
     runs-on: ubuntu-latest
+    env:
+      # Use parallel thin LTO in CI while keeping fat LTO + codegen-units=1 in
+      # Cargo.toml for release builds (`release.yml`). Still enforces the 5 MB
+      # brotli download budget below.
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 4
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -140,7 +146,13 @@ jobs:
           for file in crates/irori/ui/*.wasm crates/irori/ui/*.js crates/irori/ui/*.html \
                       extensions/automations/app/dist/*.wasm extensions/automations/app/dist/*.js \
                       extensions/automations/app/dist/*.html; do
-            size=$(brotli -q 11 -c "$file" | wc -c)
+            # `cargo xtask ui` already wrote quality-11 `.br` files for `crates/irori/ui/*`;
+            # reuse them instead of compressing the main WASM a second time.
+            if [ -f "$file.br" ]; then
+              size=$(stat -c %s "$file.br")
+            else
+              size=$(brotli -q 11 -c "$file" | wc -c)
+            fi
             echo "$(basename "$file"): $size bytes brotli"
             total=$((total + size))
           done
@@ -162,6 +174,11 @@ jobs:
     name: Build for ${{ matrix.label }}
     runs-on: ubuntu-latest
     needs: ui
+    env:
+      # Parallel thin LTO for PR/main CI smoke builds; `release.yml` still uses
+      # fat LTO + codegen-units=1 from Cargo.toml.
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 4
     strategy:
       fail-fast: false
       matrix:
@@ -174,10 +191,6 @@ jobs:
             target: aarch64-unknown-linux-musl
             runner: qemu-aarch64-static
             features: ""
-          - label: Linux on ARM, such as a Raspberry Pi (minimal build)
-            target: aarch64-unknown-linux-musl
-            runner: qemu-aarch64-static
-            features: --no-default-features
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -249,5 +262,71 @@ jobs:
         with:
           name: irori-${{ matrix.target }}${{ matrix.features == '--no-default-features' && '-barebones' || '' }}
           path: target/${{ matrix.target }}/release/irori
+          if-no-files-found: error
+          retention-days: 14
+
+  # Separate from `cross`: the barebones build disables the `ui` feature, so it does not need to
+  # wait for the WASM UI build before starting.
+  cross-barebones:
+    name: Build for Linux on ARM, such as a Raspberry Pi (minimal build)
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 4
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: aarch64-unknown-linux-musl--no-default-features
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.14.1
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-zigbuild@0.25.1
+      - name: Install the ARM emulator (to run the ARM build on this machine)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static || sudo apt-get install -y qemu-user
+          if ! command -v qemu-aarch64-static >/dev/null; then
+            sudo ln -s "$(command -v qemu-aarch64)" /usr/local/bin/qemu-aarch64-static
+          fi
+          qemu-aarch64-static --version
+      - name: Build the program
+        run: |
+          rustup target add aarch64-unknown-linux-musl
+          cargo zigbuild --locked --release -p irori --target aarch64-unknown-linux-musl --no-default-features
+      - name: Start it and check it works (version, health, clean shutdown)
+        env:
+          RUNNER: qemu-aarch64-static
+          BIN: target/aarch64-unknown-linux-musl/release/irori
+        run: |
+          set -euo pipefail
+          file "$BIN"
+          $RUNNER "$BIN" version --json
+
+          data="$(mktemp -d)"
+          config="$(mktemp -d)"
+          $RUNNER "$BIN" serve --data "$data" --config "$config" --bind 127.0.0.1:8480 &
+          pid=$!
+          IRORI_SETUP_CODE_FILE="$data/setup.code" dev/smoke-test.sh http://127.0.0.1:8480 30
+          kill -TERM "$pid"
+          wait "$pid"
+          test -f "$data/irori.db"
+          test -f "$config/areas.toml" && test -f "$config/devices.toml"
+      - name: Report the program's file size
+        run: |
+          size=$(stat -c %s target/aarch64-unknown-linux-musl/release/irori)
+          echo "| aarch64-unknown-linux-musl --no-default-features | $(numfmt --to=iec-i --suffix=B $size) ($size bytes) |" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: irori-aarch64-unknown-linux-musl-barebones
+          path: target/aarch64-unknown-linux-musl/release/irori
           if-no-files-found: error
           retention-days: 14
