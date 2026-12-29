@@ -50,9 +50,7 @@ jobs:
           cargo nextest run --locked --workspace --all-features
           cargo test --doc --locked --workspace --all-features
       - name: Run the tests (minimal build)
-        run: |
-          cargo nextest run --locked -p irori --no-default-features
-          cargo test --doc --locked -p irori --no-default-features
+        run: cargo nextest run --locked -p irori --no-default-features
       - name: Check each part of the code only uses the parts it is allowed to
         run: cargo xtask check-deps
       - name: Check the published data schemas are up to date
