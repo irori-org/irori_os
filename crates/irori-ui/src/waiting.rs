@@ -114,6 +114,22 @@ pub fn WaitingFor(extension: ExtensionId) -> impl IntoView {
     }
 }
 
+/// What to do, a paragraph to a line. A line that is only an address looks like one.
+pub fn reason_view(reason: &str) -> impl IntoView + use<> {
+    let lines = reason
+        .lines()
+        .map(|line| {
+            let line = line.to_owned();
+            if line.starts_with("https://") && !line.contains(' ') {
+                view! { <p><code>{line}</code></p> }.into_any()
+            } else {
+                view! { <p>{line}</p> }.into_any()
+            }
+        })
+        .collect_view();
+    view! { <div class="why-waiting">{lines}</div> }
+}
+
 /// Text a step asks the person to put somewhere else, with its Copy button.
 pub fn copy_view(copy: WaitingCopy) -> impl IntoView {
     let copied = RwSignal::new(None::<bool>);
@@ -141,7 +157,7 @@ pub fn copy_view(copy: WaitingCopy) -> impl IntoView {
         </div>
         {move || (copied.get() == Some(false)).then(|| view! {
             <p class="why">
-                "The browser did not let Irori copy it. Select the text and copy it yourself."
+                "The browser blocked the copy. Select the text and copy it."
             </p>
         })}
     }
@@ -214,7 +230,7 @@ fn Item(extension: ExtensionId, through: String, item: Waiting) -> impl IntoView
                 <span class="badge">{through}</span>
                 <span class="muted small id">{item.unique_id.to_string()}</span>
             </div>
-            <p class="why-waiting">{item.reason.clone()}</p>
+            {reason_view(&item.reason)}
             {item.copy.clone().map(copy_view)}
             {item.link.clone().map(link_view)}
             {secret.map(|secret| {

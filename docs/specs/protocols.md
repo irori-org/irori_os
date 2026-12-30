@@ -604,7 +604,7 @@ stopped protocol is out of date.
 |---|---|---|---|
 | `unique_id` | `UniqueId` | yes | The handle the device will have once it's in the registry, so what a person provides now stays attached to it (ROADMAP D31) |
 | `name` | `Name` | yes | What it announced itself as |
-| `reason` | string | yes | What's needed: `it wants an encryption key`, `the encryption key doesn't match`. A step done elsewhere may take a few lines (where to go, what to do, what to expect); line breaks are kept |
+| `reason` | string | yes | What's needed: `it wants an encryption key`, `the encryption key doesn't match`. A step done elsewhere may take a few lines (where to go, what to do, what to expect); each line is a paragraph, and a line that is only an `https://` address is shown as an address |
 | `secret` | `{ path, label, hint? }` | no | Where a secret that would unlock it goes |
 | `link` | `{ label, url }` | no | A page to open for the step, when it's done somewhere else: signing in to a vendor, adding a key to a car in its app. `https://` only, up to 2048 characters; opened in a new tab |
 | `copy` | `{ label, text }` | no | Text the person puts somewhere else, shown with a Copy button and its line breaks kept: a public key for their website. Up to 4 KB |

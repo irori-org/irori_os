@@ -1101,7 +1101,7 @@ mod protocol {
         )
         .await;
         home.until("the trouble", |log| match log.health.last() {
-            Some(Health::Degraded(why)) if why.contains("could not be read") => Some(()),
+            Some(Health::Degraded(why)) if why.contains("could not read the answer") => Some(()),
             _ => None,
         })
         .await;
@@ -1376,7 +1376,7 @@ mod reading {
             })
             .await;
         assert!(
-            why.starts_with("Tesla will not let Irori read Red car"),
+            why.starts_with("Tesla does not let Irori read Red car"),
             "{why}"
         );
         assert!(!why.contains("Blue car"));

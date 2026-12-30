@@ -840,7 +840,7 @@ impl World {
             return;
         }
         let Some(slot) = self.cars.get_mut(vin) else {
-            call.reply(Err(ServiceError::failed("no such car")));
+            call.reply(Err(ServiceError::failed("there is no such car")));
             return;
         };
         slot.refreshes.push(call);
@@ -858,7 +858,7 @@ impl World {
             return;
         }
         let Some(slot) = self.sites.get_mut(id) else {
-            call.reply(Err(ServiceError::failed("no such site")));
+            call.reply(Err(ServiceError::failed("there is no such site")));
             return;
         };
         slot.refreshes.push(call);
@@ -874,7 +874,7 @@ impl World {
         }
         let now = self.now();
         let Some(slot) = self.cars.get(vin) else {
-            call.reply(Err(ServiceError::failed("no such car")));
+            call.reply(Err(ServiceError::failed("there is no such car")));
             return;
         };
         // Awake by a read moments ago, or already being woken (by Wake or a command): a wake

@@ -13,26 +13,22 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer};
 
 /// Shown at the top of the settings form, so someone new knows where to start.
-const GUIDE: &str = "Irori reaches your Tesla through Tesla's official API. You need your Tesla \
-account and a website you control that can serve one file over HTTPS (any static host works). \
-Tesla bills API use to your developer account against a monthly credit ($10 in the US), and \
-Irori paces itself to stay inside an allowance you set.
+const GUIDE: &str = "You need a Tesla account and a website that you control. The website \
+must use HTTPS.
 
-1. Put your website online first, such as https://home.example.com. An empty page is enough. Its \
-name must not contain \"tesla\": Tesla refuses such a name, and a website it cannot reach.
+1. Put the website online. An empty page is sufficient. Its address must not contain \"tesla\".
 
-2. Go to <https://developer.tesla.com>, sign in and create an app. Tesla may ask for billing \
-details. Set Allowed Origin to your website, and Allowed Redirect URI to the same address \
-followed by /irori/tesla. That page does not have to exist. If Tesla says that a new website is \
-not valid, wait some minutes and try again.
+2. Go to <https://developer.tesla.com> and create an app. If Tesla does not accept a new website, \
+wait some minutes and try again.
 
-3. Give the app all of its access: vehicle information, location, commands and charging, and \
-energy information and commands.
+3. Set Allowed Origin to your website, for example https://home.example.com. Set Allowed \
+Redirect URI to https://home.example.com/irori/tesla. This page does not have to exist.
 
-4. Copy the app's Client ID and Client Secret below, enter your website's domain, and save. \
-Leave Private key blank: Irori makes one.
+4. Give the app all vehicle and energy permissions.
 
-Irori then shows the next step here.";
+5. Enter the Client ID, the Client Secret and the domain below, then save.
+
+Tesla bills API use to your developer account. Each account has a monthly credit ($10 in the US).";
 
 #[derive(Debug, Clone, PartialEq, JsonSchema)]
 #[schemars(description = GUIDE)]
@@ -40,24 +36,21 @@ pub struct Settings {
     /// The Client ID of your app on developer.tesla.com.
     #[schemars(title = "Client ID")]
     pub client_id: String,
-    /// The Client Secret shown beside it.
+    /// The Client Secret of the same app.
     #[schemars(title = "Client secret")]
     pub client_secret: Secret,
-    /// The website Tesla finds your public key on, without https://: the app's Allowed Origin,
-    /// e.g. home.example.com.
+    /// Your website without https://, for example home.example.com.
     #[schemars(title = "Domain")]
     pub domain: String,
-    /// Leave blank and Irori makes a key, then shows you what to put on your website and how to
-    /// add it to the car. Only if this developer app already has a key: paste its private key
-    /// here, and the website and the car stay as they are.
+    /// Leave this blank, and Irori makes a key. If another program uses the same Tesla app, paste
+    /// the private key of that program.
     #[schemars(title = "Private key")]
     pub private_key: Option<Secret>,
-    /// Where Tesla sends you after signing in. It has to be one of the app's Allowed Redirect
-    /// URIs; the page there does not have to exist. Blank: https://{domain}/irori/tesla.
+    /// The page that Tesla opens after you sign in. It must be an Allowed Redirect URI of the app.
+    /// If blank: https://{domain}/irori/tesla.
     #[schemars(title = "Redirect address", extend("x-irori-group" = "Advanced"))]
     pub redirect_uri: Option<String>,
-    /// What Tesla takes off each month's bill. Tesla gives every account the same, in its
-    /// currency: $10 in the US.
+    /// The credit that Tesla gives each month. In the US, this is $10.
     #[schemars(
         title = "Monthly credit",
         default = "default_credit",
@@ -65,32 +58,32 @@ pub struct Settings {
         extend("x-irori-group" = "Billing")
     )]
     pub monthly_credit: f64,
-    /// The currency Tesla bills the account in, as Tesla's dashboard shows it.
+    /// The currency of your Tesla bill, for example USD.
     #[schemars(
         title = "Currency",
         default = "default_currency",
         extend("x-irori-group" = "Billing")
     )]
     pub currency: String,
-    /// How many requests for a car's data one unit of the currency buys, from Tesla's pricing.
+    /// The number of data requests for one unit of the currency. See Tesla's price list.
     #[schemars(
-        title = "Data requests per 1",
+        title = "Data requests per currency unit",
         default = "default_data",
         range(min = 1, max = 1_000_000),
         extend("x-irori-group" = "Billing")
     )]
     pub data_per_unit: u32,
-    /// How many commands one unit of the currency buys.
+    /// The number of commands for one unit of the currency.
     #[schemars(
-        title = "Commands per 1",
+        title = "Commands per currency unit",
         default = "default_commands",
         range(min = 1, max = 1_000_000),
         extend("x-irori-group" = "Billing")
     )]
     pub commands_per_unit: u32,
-    /// How many wakes one unit of the currency buys.
+    /// The number of wakes for one unit of the currency.
     #[schemars(
-        title = "Wakes per 1",
+        title = "Wakes per currency unit",
         default = "default_wakes",
         range(min = 1, max = 1_000_000),
         extend("x-irori-group" = "Billing")
@@ -170,7 +163,7 @@ fn bare_host(text: &str) -> Result<String, String> {
         Ok(host)
     } else {
         Err(format!(
-            "the domain is a website's name like home.example.com, not `{text}`"
+            "the domain must be a website's name such as home.example.com, not `{text}`"
         ))
     }
 }
@@ -198,14 +191,14 @@ impl<'de> Deserialize<'de> for Settings {
         if let Some(uri) = &redirect_uri
             && !uri.starts_with("https://")
         {
-            return Err(fail("the redirect address starts with https://"));
+            return Err(fail("the redirect address must start with https://"));
         }
         if !raw.monthly_credit.is_finite() || !(0.0..=10_000.0).contains(&raw.monthly_credit) {
-            return Err(fail("the monthly credit is between 0 and 10000"));
+            return Err(fail("the monthly credit must be between 0 and 10000"));
         }
         let currency = raw.currency.trim().to_ascii_uppercase();
         if currency.is_empty() || currency.len() > 8 {
-            return Err(fail("the currency is a short code like USD"));
+            return Err(fail("the currency must be a short code such as USD"));
         }
         for (what, per) in [
             ("data requests", raw.data_per_unit),
@@ -213,7 +206,7 @@ impl<'de> Deserialize<'de> for Settings {
             ("wakes", raw.wakes_per_unit),
         ] {
             if per == 0 {
-                return Err(fail(format!("{what} per 1 cannot be 0")));
+                return Err(fail(format!("{what} per currency unit cannot be 0")));
             }
         }
         Ok(Settings {

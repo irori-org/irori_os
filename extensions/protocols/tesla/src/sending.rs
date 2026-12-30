@@ -116,7 +116,7 @@ fn failure(error: ApiError) -> Failure {
     match error {
         ApiError::SignedOut(_) | ApiError::Billing(_) => Failure::Account(error),
         ApiError::Unreachable(_) | ApiError::Server(_) => Failure::Unsure(format!(
-            "{}, so the command may or may not have reached the car",
+            "{}. Irori does not know if the car received the command",
             error.describe()
         )),
         error => Failure::Failed(error.describe()),
@@ -149,7 +149,7 @@ pub(crate) async fn car(
                 Check::AlreadyDone => return Ok(Some(data)),
                 Check::LookFirst => {
                     return Err(Failure::Failed(
-                        "the car did not say whether the trunk is open, so Irori did not send the \
+                        "the car did not report if the trunk is open. Irori did not send the \
                          command"
                             .into(),
                     ));
@@ -165,7 +165,7 @@ pub(crate) async fn car(
     match tokio::time::timeout_at(deadline, sending).await {
         Ok(result) => result,
         Err(_) => Err(Failure::Unsure(
-            "Tesla did not answer in time, so the command may or may not have reached the car"
+            "Tesla did not answer in time. Irori does not know if the car received the command"
                 .into(),
         )),
     }
@@ -272,7 +272,7 @@ async fn send(
                 resyncs += 1;
                 if resyncs > RESYNCS {
                     return Err(Failure::Failed(
-                        "the car and Irori could not agree on a session".into(),
+                        "Irori could not start a session with the car".into(),
                     ));
                 }
                 continue;
@@ -293,7 +293,7 @@ async fn send(
                 busy += 1;
                 // A handshake is always safe to repeat; a command only if repeating it is.
                 if !(handshake || command.repeatable()) || busy > BUSY_TRIES {
-                    return Err(Failure::Failed("the car is busy: try again".into()));
+                    return Err(Failure::Failed("the car is busy. Try again".into()));
                 }
                 tokio::time::sleep(patience.busy).await;
             }
@@ -357,7 +357,7 @@ pub(crate) async fn site(
     match tokio::time::timeout(patience.deadline, sending).await {
         Ok(result) => result.map_err(failure),
         Err(_) => Err(Failure::Unsure(
-            "Tesla did not answer in time, so the change may or may not have been made".into(),
+            "Tesla did not answer in time. Irori does not know if the site made the change".into(),
         )),
     }
 }
@@ -391,7 +391,7 @@ impl World {
             Ok(key) => key.secret().clone(),
             Err(why) => {
                 call.reply(Err(ServiceError::failed(format!(
-                    "Irori has no key to sign commands with: {why}"
+                    "Irori has no key to sign commands: {why}"
                 ))));
                 return;
             }
@@ -520,8 +520,8 @@ impl World {
             Err(Failure::Unsure(why)) => call.reply(Err(ServiceError::failed(why))),
             Err(Failure::Failed(why)) if self.known.unsigned.contains(&device) => {
                 call.reply(Err(ServiceError::failed(format!(
-                    "{why}. Tesla lists this car as one that takes its older, unsigned \
-                     commands, which Irori does not send"
+                    "{why}. This car accepts only older, unsigned commands. Irori does not send \
+                     them"
                 ))));
             }
             Err(Failure::Failed(why)) => call.reply(Err(ServiceError::failed(why))),
@@ -580,8 +580,8 @@ impl World {
     /// Why a car without Irori's key can't be commanded, and how to put it on.
     fn not_paired(&self, vin: &str) -> String {
         format!(
-            "Irori's key is not on this car yet: open {} on a phone with the Tesla app, and \
-             approve it in the car",
+            "Irori's key is not on this car. Open {} on the phone that has the Tesla app, and \
+             approve the key",
             setup::virtual_key_address(&self.settings.domain, vin)
         )
     }
@@ -619,7 +619,7 @@ mod tests {
     fn only_a_command_that_surely_failed_is_sent_again() {
         assert!(matches!(
             failure(ApiError::Unreachable("no connection".into())),
-            Failure::Unsure(why) if why.contains("may or may not")
+            Failure::Unsure(why) if why.contains("does not know if")
         ));
         assert!(matches!(
             failure(ApiError::Billing("over".into())),

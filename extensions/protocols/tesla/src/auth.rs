@@ -361,9 +361,8 @@ impl Session {
 /// Irori sent them with.
 pub fn parse_landed(address: &str, state: &str) -> Result<String, String> {
     let address = address.trim();
-    let url = Url::parse(address).map_err(|_| {
-        "paste the whole address from the browser's address bar, starting with https://".to_owned()
-    })?;
+    let url = Url::parse(address)
+        .map_err(|_| "paste the full address of the page. It starts with https://".to_owned())?;
     let param = |name: &str| {
         url.query_pairs()
             .find(|(key, _)| key == name)
@@ -375,14 +374,14 @@ pub fn parse_landed(address: &str, state: &str) -> Result<String, String> {
     }
     if param("state").as_deref() != Some(state) {
         return Err(
-            "that address is from an older sign-in: open the sign-in link again and paste the \
-             address you land on"
+            "this address is from an older sign-in. Open the sign-in page again and paste the new \
+             address"
                 .to_owned(),
         );
     }
     param("code")
         .filter(|code| !code.is_empty())
-        .ok_or_else(|| "that address has no sign-in code in it".to_owned())
+        .ok_or_else(|| "this address does not contain a sign-in code".to_owned())
 }
 
 /// A random `state` for a sign-in.
@@ -409,7 +408,7 @@ mod tests {
         assert!(
             parse_landed("NA_abc", "s1")
                 .expect_err("bare")
-                .contains("whole address")
+                .contains("full address")
         );
         let denied = "https://tesla.example.com/irori/tesla?error=access_denied&error_description=The+user+denied&state=s1";
         assert!(

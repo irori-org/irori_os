@@ -107,9 +107,7 @@ impl CarCommand {
             ("climate", Service::ClimateSetTemperature(set)) => match set.temperature {
                 Some(temperature) => Temperature(temperature),
                 None => {
-                    return Some(Err(
-                        "a Tesla takes one cabin temperature, not a range".into()
-                    ));
+                    return Some(Err("the car accepts one temperature, not a range".into()));
                 }
             },
             ("climate", Service::ClimateSetPresetMode(preset)) => {
@@ -120,7 +118,7 @@ impl CarCommand {
                     Some(at) => Keeper(at),
                     None => {
                         return Some(Err(format!(
-                            "no climate mode called {}",
+                            "there is no climate mode with the name {}",
                             preset.preset_mode
                         )));
                     }
@@ -149,7 +147,12 @@ impl CarCommand {
                 let seat = SEATS.iter().position(|(seat, _, _)| *seat == key)?;
                 match SEAT_LEVELS.iter().position(|level| *level == choice.option) {
                     Some(level) => SeatHeater { seat, level },
-                    None => return Some(Err(format!("no level called {}", choice.option))),
+                    None => {
+                        return Some(Err(format!(
+                            "there is no level with the name {}",
+                            choice.option
+                        )));
+                    }
                 }
             }
             _ => return None,
@@ -441,7 +444,10 @@ impl SiteCommand {
                 match MODES.iter().find(|mode| **mode == choice.option) {
                     Some(mode) => SiteCommand::Mode(mode),
                     None => {
-                        return Some(Err(format!("no operation mode called {}", choice.option)));
+                        return Some(Err(format!(
+                            "there is no operation mode with the name {}",
+                            choice.option
+                        )));
                     }
                 }
             }

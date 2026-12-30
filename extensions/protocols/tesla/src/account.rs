@@ -104,9 +104,9 @@ pub fn entities(currency: &str) -> Vec<Entity> {
         )
         .config()
         .described(
-            "Only for an account that other apps use too, such as Home Assistant: they spend from \
-             the same credit, and Tesla tells no app what the others spent. Enter the amount from \
-             developer.tesla.com, Billing and usage. Irori then leaves room for the other apps.",
+            "Use this only if other apps use the same Tesla developer account. Enter the amount \
+             from developer.tesla.com, Billing and usage. Irori then keeps credit for the other \
+             apps.",
         ),
     ]
 }
@@ -141,14 +141,14 @@ pub fn state(key: &str, usage: &Usage, outlook: &Outlook) -> Option<State> {
 pub fn warning(outlook: &Outlook, plan: &Plan, currency: &str) -> Option<String> {
     let others = (outlook.others_per_day > 0).then(|| {
         format!(
-            " Other apps on the account spend about {} a day.",
+            " Other apps on the account use approximately {} each day.",
             price::money(outlook.others_per_day, currency)
         )
     });
     if plan.starved {
         return Some(format!(
-            "Nothing is left of the {} allowance for reading this month: cars and sites are \
-             read only on Refresh, and commands still go out.{}",
+            "Nothing is left of the {} allowance for this month. Irori reads cars and sites only \
+             when you press Refresh. Commands continue to work.{}",
             price::money(outlook.allowance, currency),
             others.unwrap_or_default()
         ));
@@ -158,8 +158,8 @@ pub fn warning(outlook: &Outlook, plan: &Plan, currency: &str) -> Option<String>
     let settled = outlook.now.saturating_sub(outlook.month_start) >= 86_400;
     (settled && outlook.over()).then(|| {
         format!(
-            "At this rate the month ends at {}, over the {} allowance, so Irori reads less \
-             often.{}",
+            "The projected cost this month is {}, which is over the {} allowance. Irori reads less \
+             frequently.{}",
             price::money(outlook.projected, currency),
             price::money(outlook.allowance, currency),
             others.unwrap_or_default()
@@ -182,13 +182,14 @@ pub fn asked_by(origin: &irori_types::Origin) -> String {
 
 /// A polling mode from its label, as the select gives it.
 pub fn mode(option: &str) -> Result<Mode, String> {
-    Mode::from_label(option).ok_or_else(|| format!("no polling mode called {option}"))
+    Mode::from_label(option)
+        .ok_or_else(|| format!("there is no polling mode with the name {option}"))
 }
 
 /// An amount as a number entity gives it, in [`Micros`].
 pub fn amount(value: f64) -> Result<Micros, String> {
     if !(0.0..=MOST_ALLOWANCE).contains(&value) {
-        return Err(format!("the amount is 0 to {MOST_ALLOWANCE}"));
+        return Err(format!("the amount must be between 0 and {MOST_ALLOWANCE}"));
     }
     Ok((value * MICROS as f64).round() as Micros)
 }
@@ -269,7 +270,10 @@ mod tests {
             starved: false,
         };
         let why = warning(&outlook, &plan, "USD").expect("over");
-        assert!(why.starts_with("At this rate the month ends at $"), "{why}");
+        assert!(
+            why.starts_with("The projected cost this month is $"),
+            "{why}"
+        );
         assert!(why.contains("over the $0.01 allowance"), "{why}");
         let starved = Plan {
             starved: true,

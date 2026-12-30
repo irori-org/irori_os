@@ -37,14 +37,16 @@ impl Key {
         let der = base64::engine::general_purpose::STANDARD
             .decode(body.as_bytes())
             .map_err(|_| {
-                "the private key is not a PEM key: paste the whole file, from \
-                 -----BEGIN to -----END"
+                "the private key is not a PEM key. Paste the full file, from -----BEGIN to \
+                 -----END"
                     .to_owned()
             })?;
         SecretKey::from_sec1_der(&der)
             .or_else(|_| SecretKey::from_pkcs8_der(&der))
             .map(|secret| Self { secret })
-            .map_err(|_| "the private key is not a P-256 key, which is what Tesla uses".to_owned())
+            .map_err(|_| {
+                "the private key is not a P-256 key. Tesla uses only P-256 keys".to_owned()
+            })
     }
 
     /// A new key, from the system's randomness.
@@ -56,7 +58,7 @@ impl Key {
                 return Ok(Self { secret });
             }
         }
-        Err("could not make a key".to_owned())
+        Err("Irori could not make a key".to_owned())
     }
 
     /// As kept in the store: PKCS#8, base64.
@@ -64,17 +66,17 @@ impl Key {
         let der = self
             .secret
             .to_pkcs8_der()
-            .map_err(|error| format!("could not keep the key: {error}"))?;
+            .map_err(|error| format!("Irori could not save the key: {error}"))?;
         Ok(base64::engine::general_purpose::STANDARD.encode(der.as_bytes()))
     }
 
     pub fn from_stored(text: &str) -> Result<Self, String> {
         let der = base64::engine::general_purpose::STANDARD
             .decode(text)
-            .map_err(|_| "the stored key is damaged".to_owned())?;
+            .map_err(|_| "the saved key is damaged".to_owned())?;
         SecretKey::from_pkcs8_der(&der)
             .map(|secret| Self { secret })
-            .map_err(|_| "the stored key is damaged".to_owned())
+            .map_err(|_| "the saved key is damaged".to_owned())
     }
 
     pub fn public(&self) -> PublicKey {

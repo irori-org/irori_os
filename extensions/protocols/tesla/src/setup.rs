@@ -114,9 +114,9 @@ mod step {
 pub fn checking_step(trouble: Option<String>) -> Waiting {
     let reason = match trouble {
         Some(why) => {
-            format!("Irori could not check your website with Tesla: {why}. It tries again.")
+            format!("Irori could not check the key with Tesla: {why}. Irori will try again.")
         }
-        None => "Irori checks your website with Tesla. This takes a few seconds.".to_owned(),
+        None => "Irori checks the key with Tesla.".to_owned(),
     };
     Waiting {
         step: Some(step::KEY),
@@ -148,8 +148,8 @@ pub fn secret_step(words: &str) -> Waiting {
     Waiting {
         step: Some(step::APP),
         ..account_step(format!(
-            "{}. Copy the Client ID and the Client Secret again from your app on \
-             developer.tesla.com, and save.",
+            "Tesla did not accept the Client ID or the Client Secret ({}). Copy them again from \
+             developer.tesla.com, then save.",
             words.trim_end_matches('.')
         ))
     }
@@ -164,20 +164,18 @@ pub fn key_step(domain: &str, key: &Key, why: &Registered, asked: bool) -> Waiti
     let trouble = match why {
         Registered::Yes | Registered::BadSecret(_) => String::new(),
         Registered::KeyDiffers => format!(
-            "\nTesla has a different key for {domain} now. If another program uses this Tesla \
-             app, do not replace its key. Open step 1 and paste that program's private key: then \
-             nothing changes on the website or the car."
+            "Tesla has a different key for {domain}. Replace it with the key below. If another \
+             program uses that key, paste its private key in step 1 instead.\n"
         ),
         Registered::Refused(_) if !asked => String::new(),
         Registered::Refused(words) => format!(
-            "\nTesla's answer to the last check: {words}. If your website shows the key, check that \
-             {domain} is the Allowed Origin of your app on developer.tesla.com."
+            "Tesla did not accept the key: {words}. Make sure that the website shows the key, and \
+             that the Allowed Origin of your Tesla app is https://{domain}.\n"
         ),
     };
     let reason = format!(
-        "Tesla reads this key from your website to know that Irori is yours. Save the text below \
-         as a file at this address:\n{address}\n\
-         Open the address to see that it shows the key. Then press Check the key.{trouble}"
+        "{trouble}Save the public key as a file on your website, at this address:\n{address}\n\
+         Make sure that the address shows the key. Then press Check the key."
     );
     Waiting {
         link: Some(WaitingLink {
@@ -197,19 +195,19 @@ pub fn key_step(domain: &str, key: &Key, why: &Registered, asked: bool) -> Waiti
 /// The step that signs in, with the link to Tesla's sign-in page.
 pub fn sign_in_step(url: String, again: bool) -> Waiting {
     let first = if again {
-        "Tesla signed Irori out, so sign in again. "
+        "Tesla signed Irori out. "
     } else {
         ""
     };
     Waiting {
         link: Some(WaitingLink {
-            label: "Open Tesla's sign-in page".into(),
+            label: "Open the sign-in page".into(),
             url,
         }),
         step: Some(step::SIGN_IN),
         action: Some("sign_in".into()),
         ..account_step(format!(
-            "{first}Open Tesla's sign-in page, sign in, and allow everything that Irori asks for."
+            "{first}Open the sign-in page, sign in, and allow all access."
         ))
     }
 }
@@ -221,10 +219,9 @@ pub fn virtual_key_step(domain: &str, vin: &str, name: &str) -> Option<Waiting> 
         name: Name::try_from(name.trim())
             .or_else(|_| Name::try_from(vin))
             .ok()?,
-        reason: "Irori can read this car now. To send it commands, the car needs Irori's key.\n\
-                 On the phone that has the Tesla app, open the link below and approve the key. If \
-                 the car asks, tap your key card on the console. Then press the button below.\n\
-                 Without this step, everything except commands to the car works."
+        reason: "Irori can read this car. To send commands, Irori needs a key on the car.\n\
+                 Open the link on the phone that has the Tesla app, and approve the key. If the car \
+                 asks for your key card, put the card on the console. Then press I approved the key."
             .into(),
         secret: None,
         link: Some(WaitingLink {

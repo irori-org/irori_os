@@ -338,17 +338,27 @@ impl World {
             Incoming::Action(action) => self.action(action).await,
             Incoming::Call(call) => self.call(call).await,
             Incoming::Unpair(unpair) => {
-                unpair.reply(Err("a Tesla car or site is removed in the Tesla app".into()));
+                unpair.reply(Err("remove the car or site in the Tesla app".into()));
             }
-            Incoming::Picture(picture) => picture.reply(Err("Tesla has no cameras here".into())),
-            Incoming::Live(live) => live.feed.end(Some("Tesla has no cameras here".into())),
-            Incoming::Talk(talk) => talk.line.end(Some("Tesla has no cameras here".into())),
-            Incoming::Ask(ask) => ask.reply(Err("Tesla answers no other extension".into())),
+            Incoming::Picture(picture) => {
+                picture.reply(Err("the Tesla extension has no cameras".into()))
+            }
+            Incoming::Live(live) => live
+                .feed
+                .end(Some("the Tesla extension has no cameras".into())),
+            Incoming::Talk(talk) => talk
+                .line
+                .end(Some("the Tesla extension has no cameras".into())),
+            Incoming::Ask(ask) => ask.reply(Err(
+                "the Tesla extension does not answer other extensions".into(),
+            )),
             Incoming::History(history) => {
-                history.reply(Err("Tesla lends no history".into()));
+                history.reply(Err("the Tesla extension has no history to give".into()));
             }
             // Never sent: its manifest does not ask for `webhook`.
-            Incoming::Webhook(hook) => hook.reply(Err("Tesla takes no messages here".into())),
+            Incoming::Webhook(hook) => {
+                hook.reply(Err("the Tesla extension does not accept messages".into()))
+            }
             Incoming::Removing(removing) => removing.reply(Ok(())),
         }
     }
@@ -358,7 +368,7 @@ impl World {
     async fn call(&mut self, call: IncomingCall) {
         let id = call.call.unique_id.as_str().to_owned();
         let Some((device, key)) = id.split_once(':') else {
-            call.reply(Err(ServiceError::failed("no such entity")));
+            call.reply(Err(ServiceError::failed("there is no such entity")));
             return;
         };
         let is_car = self.cars.contains_key(device);
@@ -388,14 +398,14 @@ impl World {
             (key, service) if is_car => match CarCommand::from_call(key, service) {
                 Some(Ok(command)) => self.command_car(device, command, call),
                 Some(Err(why)) => call.reply(Err(ServiceError::failed(why))),
-                None => call.reply(Err(ServiceError::failed("a Tesla cannot do that"))),
+                None => call.reply(Err(ServiceError::failed("the car cannot do that"))),
             },
             (key, service) if is_site => match SiteCommand::from_call(key, service) {
                 Some(Ok(command)) => self.command_site(device, command, call),
                 Some(Err(why)) => call.reply(Err(ServiceError::failed(why))),
-                None => call.reply(Err(ServiceError::failed("an energy site cannot do that"))),
+                None => call.reply(Err(ServiceError::failed("the energy site cannot do that"))),
             },
-            _ => call.reply(Err(ServiceError::failed("no such entity"))),
+            _ => call.reply(Err(ServiceError::failed("there is no such entity"))),
         }
     }
 
@@ -410,7 +420,7 @@ impl World {
             let mut usage = self
                 .meter
                 .lock()
-                .map_err(|_| "the meter is unavailable".to_owned())?;
+                .map_err(|_| "the cost data is not available".to_owned())?;
             if let Some(mode) = mode {
                 usage.prefs.mode = mode;
             }
@@ -432,7 +442,7 @@ impl World {
         let now = self.now();
         self.meter
             .lock()
-            .map_err(|_| "the meter is unavailable".to_owned())?
+            .map_err(|_| "the cost data is not available".to_owned())?
             .calibrate(now, spent)?;
         self.save().await;
         self.replan();
@@ -494,7 +504,7 @@ impl World {
             "sign_in" => self.finish_sign_in(action).await,
             "check_key" => {
                 if self.key.is_err() || self.registration == Registration::Checking {
-                    action.reply(Err("the key is being checked already".into()));
+                    action.reply(Err("Irori already checks the key".into()));
                 } else {
                     self.register(Some(action));
                 }
@@ -509,7 +519,7 @@ impl World {
                 });
             }
             "sign_out" => self.sign_out(action).await,
-            other => action.reply(Err(format!("no action called {other}"))),
+            other => action.reply(Err(format!("there is no action with the name {other}"))),
         }
     }
 
@@ -517,7 +527,9 @@ impl World {
     fn register(&mut self, asked: Option<IncomingAction>) {
         let Ok(key) = self.key.clone() else {
             if let Some(action) = asked {
-                action.reply(Err("the private key in the settings cannot be used".into()));
+                action.reply(Err(
+                    "Irori cannot use the private key in the settings".into()
+                ));
             }
             return;
         };
@@ -562,13 +574,14 @@ impl World {
     async fn finish_sign_in(&mut self, action: IncomingAction) {
         let Some(state) = self.sign_in_state.clone() else {
             action.reply(Err(
-                "open Tesla's sign-in page first, then paste the address that you land on".into(),
+                "open the sign-in page first, then paste the address of the page that Tesla opens"
+                    .into(),
             ));
             return;
         };
         let code = match action
             .field("address")
-            .ok_or_else(|| "paste the address that you landed on".to_owned())
+            .ok_or_else(|| "paste the address of the page that Tesla opened".to_owned())
             .and_then(|address| auth::parse_landed(address, &state))
         {
             Ok(code) => code,
@@ -599,10 +612,12 @@ impl World {
                 let answer = match &result {
                     Ok(Registered::Yes) => Ok(ActionAnswer::said("Tesla has Irori's key.")),
                     Ok(Registered::KeyDiffers) => {
-                        Err("Tesla has a different public key for the domain".to_owned())
+                        Err("Tesla has a different key for the domain".to_owned())
                     }
                     Ok(Registered::BadSecret(words)) => Err(words.clone()),
-                    Ok(Registered::Refused(words)) => Err(format!("Tesla refused: {words}")),
+                    Ok(Registered::Refused(words)) => {
+                        Err(format!("Tesla did not accept the key: {words}"))
+                    }
                     Err(error) => Err(error.describe()),
                 };
                 match result {
@@ -638,14 +653,12 @@ impl World {
                         .store(stored::SIGN_IN_STATE, serde_json::Value::Null)
                         .await;
                     self.next_list = Some(Instant::now());
-                    action.answer(Ok(ActionAnswer::said(
-                        "Signed in to Tesla. Irori gets your cars and energy sites now.",
-                    )));
+                    action.answer(Ok(ActionAnswer::said("Signed in to Tesla.")));
                 }
                 // A code works once, so the same address cannot be pasted again.
                 Err(ApiError::SignedOut(why)) => action.reply(Err(format!(
-                    "Tesla did not accept that sign-in ({why}). Open Tesla's sign-in page \
-                     again and paste the new address"
+                    "Tesla did not accept the sign-in ({why}). Open the sign-in page again and \
+                     paste the new address"
                 ))),
                 Err(error) => action.reply(Err(error.describe())),
             },
@@ -658,8 +671,8 @@ impl World {
                         self.keep_known().await;
                         self.account_worked();
                         action.reply(if keys.paired.is_empty() {
-                        Err("Tesla says that the car does not have the key yet. Approve it in the \
-                             Tesla app, then press the button again"
+                        Err("The car does not have the key yet. Approve it in the Tesla app, then \
+                             try again"
                             .into())
                     } else {
                         Ok(())
@@ -866,37 +879,40 @@ impl World {
         if let Err(why) = &self.key {
             if self.settings.private_key.is_none() {
                 return Health::Degraded(format!(
-                    "{}. Restart Irori. Irori does not make a new key by itself, because the \
-                     website and the cars have the earlier one.",
+                    "{}. Restart Irori. Irori does not make a new key, because the website and the \
+                     cars use the old key.",
                     capitalise(why)
                 ));
             }
             return Health::Degraded(format!(
-                "The private key in the settings cannot be used: {why}. Then save."
+                "Irori cannot use the private key in the settings: {why}. Correct the key, then save."
             ));
         }
         match &self.trouble {
             Some(ApiError::Billing(_)) => Health::Degraded(format!(
-                "Tesla suspended the API: the account's billing limit is reached. Raise it on \
-                 developer.tesla.com (Billing and usage), then press Refresh on a car or site. \
-                 Without that, Irori tries once a day, and readings resume on {}.",
+                "The account is at its billing limit, and Tesla stopped the API. Increase the limit \
+                 on developer.tesla.com (Billing and usage), then press Refresh on a car or site. \
+                 If you do not increase it, readings start again on {}.",
                 usage::next_month_label(self.now())
             )),
             Some(ApiError::SignedOut(_)) if self.signed_out => {
-                Health::Degraded("Tesla signed Irori out: sign in again.".into())
+                Health::Degraded("Tesla signed Irori out. Sign in again.".into())
             }
             // Before the person signs in, it is the app itself that lacks the permission.
             Some(ApiError::Forbidden(why)) if !self.signed_in => Health::Degraded(format!(
-                "Tesla refused the app a permission ({why}). Check on developer.tesla.com that \
-                 the app has all of its vehicle and energy access."
+                "The Tesla app does not have a necessary permission ({why}). Give the app all \
+                 vehicle and energy permissions on developer.tesla.com."
             )),
             Some(ApiError::Forbidden(why)) => Health::Degraded(format!(
-                "Tesla refused Irori a permission ({why}). Sign in again and allow everything \
-                 Irori asks for."
+                "Irori does not have a necessary permission ({why}). Sign in again and allow all \
+                 access."
             )),
             Some(
                 error @ (ApiError::Server(_) | ApiError::Unreachable(_) | ApiError::RateLimited(_)),
-            ) => Health::Degraded(format!("{}; trying again.", capitalise(&error.describe()))),
+            ) => Health::Degraded(format!(
+                "{}. Irori will try again.",
+                capitalise(&error.describe())
+            )),
             _ => {
                 let mut notes = Vec::new();
                 let (_, plan) = self.plan();
@@ -907,7 +923,7 @@ impl World {
                 let refused = self.refused();
                 if !refused.is_empty() {
                     notes.push(format!(
-                        "Tesla will not let Irori read {}.",
+                        "Tesla does not let Irori read {}.",
                         refused.join("; ")
                     ));
                 }
@@ -1041,7 +1057,7 @@ async fn load_key(settings: &Settings, ctx: &ProtocolContext) -> Result<Key, Str
     let kept = ctx
         .load(keys::STORED)
         .await
-        .map_err(|_| "Irori could not read the key it made earlier".to_owned())?;
+        .map_err(|_| "Irori could not read its key".to_owned())?;
     if let Some(kept) = kept {
         return Key::from_stored(kept.as_str().unwrap_or_default());
     }
@@ -1049,7 +1065,7 @@ async fn load_key(settings: &Settings, ctx: &ProtocolContext) -> Result<Key, Str
     let value = serde_json::Value::from(key.to_stored()?);
     ctx.store(keys::STORED, value)
         .await
-        .map_err(|_| "could not keep the key Irori made".to_owned())?;
+        .map_err(|_| "Irori could not save its key".to_owned())?;
     Ok(key)
 }
 

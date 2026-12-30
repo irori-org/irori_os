@@ -6,7 +6,7 @@ irori = ">=1.10.0"
 # 1.10.0 is the first core that waits longer than 10 seconds for a protocol that asks (a car has
 # to wake before it hears a command), works out whether a GPS tracker is home, and shows a
 # vendor's setup steps in the extension's settings.
-description = "Tesla cars and Powerwall sites, through Tesla's Fleet API, with what the API costs this month in view."
+description = "Reads and controls Tesla cars and energy sites, and shows the monthly cost of Tesla's API."
 author = "Irori contributors"
 license = "Apache-2.0"
 source = "https://github.com/irori-org/irori_os"
@@ -49,8 +49,8 @@ answer_within_seconds = 30
 [[contributes.protocol.actions.ways]]
 id = "landed"
 label = "I signed in"
-hint = "After you sign in, Tesla opens a page of your website. The page is empty or shows a 404 error. That means the sign-in worked. Copy the whole address of that page from the browser's address bar, and paste it here. The address works for a few minutes only."
-fields = [{ id = "address", label = "Address of that page", placeholder = "https://…?code=…&state=…" }]
+hint = "Tesla then opens a page of your website. The page can be empty or show a 404 error. This is correct. Copy the full address of the page and paste it here. The address expires after a few minutes."
+fields = [{ id = "address", label = "Address of the page", placeholder = "https://…?code=…&state=…" }]
 
 # Step 4: look now whether the car has the key, instead of at the next daily list.
 [[contributes.protocol.actions]]

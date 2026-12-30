@@ -271,7 +271,7 @@ impl Channel {
     ) -> Reply {
         // The car may leave the echo out (VCSEC often does), but never names another message.
         if !reply.request_uuid.is_empty() && reply.request_uuid != sent.uuid {
-            return Reply::Refused("the car answered another message".into());
+            return Reply::Refused("the car answered a different message".into());
         }
         let mut took_info = false;
         if let Some(routable::Payload::SessionInfo(info)) = &reply.payload {
@@ -305,7 +305,7 @@ impl Channel {
             // Timed out, or failed inside: it may have acted before it said so.
             2 | 11 => {
                 return Reply::Unsure(
-                    "the car timed out answering, so the command may or may not have happened"
+                    "the car did not answer in time. Irori does not know if the car did the command"
                         .into(),
                 );
             }
@@ -331,8 +331,8 @@ impl Channel {
         now: Instant,
     ) -> Result<(), Reply> {
         let refused = |why: &str| Reply::Refused(why.to_owned());
-        let info =
-            SessionInfo::decode(bytes).map_err(|_| refused("the car's answer is garbled"))?;
+        let info = SessionInfo::decode(bytes)
+            .map_err(|_| refused("Irori could not read the car's answer"))?;
         if info.public_key.is_empty() {
             // The car has no session for a key it doesn't know, so nothing to tag it with.
             return Err(if info.status == KEY_NOT_ON_WHITELIST {
@@ -347,16 +347,16 @@ impl Channel {
             .is_some_and(|pinned| *pinned != info.public_key)
         {
             return Err(refused(
-                "the car answered with a different key from before, so Irori will not trust it until \
-                 it restarts",
+                "the car answered with a different key. Irori does not accept the new key until you \
+                 restart Irori",
             ));
         }
         let keys = Keys::agree(local, &info.public_key)
             .ok_or_else(|| refused("the car's key is not a P-256 key"))?;
         let metadata = session_info_metadata(vin, challenge);
-        let tag = tag.ok_or_else(|| refused("the car's answer is not tagged"))?;
+        let tag = tag.ok_or_else(|| refused("the car's answer has no signature"))?;
         if !tag_matches(&keys.session_info, &[&metadata, bytes], tag) {
-            return Err(refused("the car's answer did not check out"));
+            return Err(refused("the signature of the car's answer is not correct"));
         }
         if info.status == KEY_NOT_ON_WHITELIST {
             return Err(Reply::NotPaired);
@@ -416,11 +416,9 @@ fn command_tag(
 fn fault_words(fault: i32) -> String {
     match fault {
         7 => "the key on the car is not allowed to do this".into(),
-        8 | 9 | 10 | 13 => {
-            "the car does not know this command (its software may be too old)".into()
-        }
+        8 | 9 | 10 | 13 => "the car does not know this command. Its software can be too old".into(),
         12 => "the command was for another car".into(),
-        21 => "Mobile Access is turned off in the car (Controls → Safety)".into(),
+        21 => "Mobile Access is off in the car (Controls → Safety)".into(),
         fault => format!("the car refused it (fault {fault})"),
     }
 }
@@ -443,7 +441,7 @@ pub fn outcome(domain: Domain, answer: &[u8], done_anyway: &[&str]) -> Outcome {
     match domain {
         Domain::VehicleSecurity => {
             let Ok(message) = FromVcsecMessage::decode(answer) else {
-                return Outcome::Refused("the car's answer is garbled".into());
+                return Outcome::Refused("Irori could not read the car's answer".into());
             };
             match message.sub {
                 None => Outcome::Done,
@@ -461,14 +459,14 @@ pub fn outcome(domain: Domain, answer: &[u8], done_anyway: &[&str]) -> Outcome {
                     2 => Outcome::Refused("a door, the trunk or the frunk is open".into()),
                     5 => Outcome::Refused("the car is not in park".into()),
                     4 | 6 => Outcome::Refused("the car does not allow this from an app".into()),
-                    7 => Outcome::Refused("the car only allows this from a phone key".into()),
+                    7 => Outcome::Refused("the car allows this only from a phone key".into()),
                     _ => Outcome::Refused("the car refused it".into()),
                 },
             }
         }
         _ => {
             let Ok(response) = Response::decode(answer) else {
-                return Outcome::Refused("the car's answer is garbled".into());
+                return Outcome::Refused("Irori could not read the car's answer".into());
             };
             let Some(status) = response.action_status else {
                 return Outcome::Done;

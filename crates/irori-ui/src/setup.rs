@@ -304,7 +304,7 @@ fn step_view(
                 }
                     .into_any()
             } else {
-                view! { <p class="why-waiting">{item.reason.clone()}</p> }.into_any()
+                crate::waiting::reason_view(&item.reason).into_any()
             }}
             {item.copy.map(crate::waiting::copy_view)}
             {item.link.map(crate::waiting::link_view)}
@@ -434,7 +434,7 @@ fn found(
             .into_any()
         } else if here.get() > 0 {
             view! {
-                <p>"Its devices are in your home. "<A href="/devices">"Open Devices"</A></p>
+                <p>"The devices are in your home. "<A href="/devices">"Open Devices"</A></p>
             }
             .into_any()
         } else {

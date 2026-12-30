@@ -150,19 +150,19 @@ impl ApiError {
             ApiError::RateLimited(_) => "Tesla asked Irori to slow down".into(),
             ApiError::SignedOut(why) if why.is_empty() => "Tesla signed Irori out".into(),
             ApiError::SignedOut(why) => format!("Tesla signed Irori out: {why}"),
-            ApiError::Billing(why) => format!("Tesla suspended the API for this account: {why}"),
+            ApiError::Billing(why) => format!("Tesla stopped the API for this account: {why}"),
             ApiError::Forbidden(why) => format!("Tesla does not allow it: {why}"),
             ApiError::NotFound => "Tesla has no such car or site".into(),
             ApiError::Precondition(why) => format!("Tesla refused it: {why}"),
-            ApiError::WrongRegion => "the account lives on Tesla's other server".into(),
+            ApiError::WrongRegion => "the account is on a different Tesla server".into(),
             ApiError::Refused { status, message } if message.is_empty() => {
                 format!("Tesla refused it (HTTP {status})")
             }
             ApiError::Refused { status, message } => {
                 format!("Tesla refused it: {message} (HTTP {status})")
             }
-            ApiError::Server(status) => format!("Tesla's servers failed (HTTP {status})"),
-            ApiError::Unreachable(why) => format!("could not reach Tesla: {why}"),
+            ApiError::Server(status) => format!("Tesla's servers have a problem (HTTP {status})"),
+            ApiError::Unreachable(why) => format!("the connection to Tesla failed: {why}"),
         }
     }
 }
@@ -262,7 +262,7 @@ pub async fn send(
             // A connection that never opened reached nobody; a timeout may have been answered.
             metered.sent = error.is_timeout();
             return Err(ApiError::Unreachable(if error.is_timeout() {
-                "it did not answer in time".into()
+                "there was no answer in time".into()
             } else {
                 "no connection".into()
             }));
@@ -279,7 +279,9 @@ pub async fn send(
     // Every answer that worked says something: one that cannot be read is no answer, or it would
     // clear what is known, and a command that may have reached the car would read as refused.
     if body.is_none() && (200..300).contains(&status) {
-        return Err(ApiError::Unreachable("its answer could not be read".into()));
+        return Err(ApiError::Unreachable(
+            "Irori could not read the answer".into(),
+        ));
     }
     let body = body.unwrap_or(Value::Null);
     Ok(Answer {
@@ -388,7 +390,9 @@ pub fn classify(answer: Answer) -> Result<Value, ApiError> {
 fn listed(answer: Value) -> Result<Vec<Value>, ApiError> {
     match answer {
         Value::Array(entries) => Ok(entries),
-        _ => Err(ApiError::Unreachable("its answer could not be read".into())),
+        _ => Err(ApiError::Unreachable(
+            "Irori could not read the answer".into(),
+        )),
     }
 }
 
@@ -737,7 +741,7 @@ impl Api {
         let status = answer.status;
         let garbled = || ApiError::Refused {
             status,
-            message: "Tesla's answer could not be read".into(),
+            message: "Irori could not read Tesla's answer".into(),
         };
         let response = classify(answer)?;
         let bytes = response
@@ -746,7 +750,7 @@ impl Api {
             .ok_or_else(garbled)?;
         RoutableMessage::decode(bytes.as_slice()).map_err(|_| ApiError::Refused {
             status,
-            message: "the car's answer could not be read".into(),
+            message: "Irori could not read the car's answer".into(),
         })
     }
 
@@ -906,7 +910,7 @@ mod tests {
         let request = reqwest::Client::new().get(format!("http://{address}/history"));
         let answer = send(request, &ask, &meter, || NOV_10).await;
         assert!(
-            matches!(&answer, Err(ApiError::Unreachable(why)) if why.contains("could not be read")),
+            matches!(&answer, Err(ApiError::Unreachable(why)) if why.contains("could not read the answer")),
             "{answer:?}"
         );
         assert_eq!(meter.lock().expect("meter").calls.len(), 1);
