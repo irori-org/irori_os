@@ -15,10 +15,14 @@ the car or the Powerwall on the home network.
 You need a Tesla account with a car or an energy site, and a website you control that can serve
 one file over HTTPS (any static host will do). Tesla reads Irori's public key from it.
 
+Put the website online before you make the app: an empty page is enough. Its name must not contain
+"tesla". Tesla refuses such a name, and a website it cannot reach yet; for a new website, wait some
+minutes and try again.
+
 **1. Make a developer app** at [developer.tesla.com](https://developer.tesla.com):
 
-- **Allowed Origin:** `https://tesla.example.com`, your website.
-- **Allowed Redirect URI:** `https://tesla.example.com/irori/tesla`. The page doesn't have to exist.
+- **Allowed Origin:** `https://home.example.com`, your website.
+- **Allowed Redirect URI:** `https://home.example.com/irori/tesla`. The page doesn't have to exist.
 - **Access:** vehicle data, location, commands and charging commands, and energy data and commands.
 - Set up billing if Tesla asks. Each account gets a monthly credit ($10 in the US).
 
@@ -29,9 +33,9 @@ domain. Leave the private key blank and Irori makes one. The form repeats these 
 [tesla]
 client_id = "…"
 client_secret = "…"          # a secret: kept in secrets.toml, never shown again
-domain = "tesla.example.com" # the app's Allowed Origin, where Tesla finds the public key
+domain = "home.example.com" # the app's Allowed Origin, where Tesla finds the public key
 # private_key = "…"          # only if this developer app already has a key
-# redirect_uri = "https://tesla.example.com/irori/tesla"   # Advanced; must be an Allowed Redirect URI
+# redirect_uri = "https://home.example.com/irori/tesla"   # Advanced; must be an Allowed Redirect URI
 ```
 
 **3. Open Devices, then + Add device, then Tesla.** Irori lists what's left there, one step at a

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Settings",
-  "description": "Irori reaches your Tesla through Tesla's official API. You need your Tesla account and a website you control that can serve one file over HTTPS (any static host works). Tesla bills API use to your developer account against a monthly credit ($10 in the US), and Irori paces itself to stay inside an allowance you set.\n\n1. Go to <https://developer.tesla.com>, sign in and create an app. Tesla may ask for billing details.\n\n2. In the app, set Allowed Origin to your website, such as https://tesla.example.com, and Allowed Redirect URI to the same address followed by /irori/tesla. That page does not have to exist.\n\n3. Give the app all of its access: vehicle information, location, commands and charging, and energy information and commands.\n\n4. Copy the app's Client ID and Client Secret below, enter your website's domain, and save. Leave Private key blank: Irori makes one.\n\nWhat happens next: open Devices, then + Add device, then Tesla. Irori lists what is left there, one step at a time: put a key on your website, sign in to Tesla, and approve the key on your car.",
+  "description": "Irori reaches your Tesla through Tesla's official API. You need your Tesla account and a website you control that can serve one file over HTTPS (any static host works). Tesla bills API use to your developer account against a monthly credit ($10 in the US), and Irori paces itself to stay inside an allowance you set.\n\n1. Put your website online first, such as https://home.example.com. An empty page is enough. Its name must not contain \"tesla\": Tesla refuses such a name, and a website it cannot reach.\n\n2. Go to <https://developer.tesla.com>, sign in and create an app. Tesla may ask for billing details. Set Allowed Origin to your website, and Allowed Redirect URI to the same address followed by /irori/tesla. That page does not have to exist. If Tesla says that a new website is not valid, wait some minutes and try again.\n\n3. Give the app all of its access: vehicle information, location, commands and charging, and energy information and commands.\n\n4. Copy the app's Client ID and Client Secret below, enter your website's domain, and save. Leave Private key blank: Irori makes one.\n\nWhat happens next: open Devices, then + Add device, then Tesla. Irori lists what is left there, one step at a time: put a key on your website, sign in to Tesla, and approve the key on your car.",
   "type": "object",
   "properties": {
     "client_id": {
@@ -43,7 +43,7 @@
     },
     "domain": {
       "title": "Domain",
-      "description": "The website Tesla finds your public key on, without https://: the app's Allowed Origin,\ne.g. tesla.example.com.",
+      "description": "The website Tesla finds your public key on, without https://: the app's Allowed Origin,\ne.g. home.example.com.",
       "type": "string"
     },
     "monthly_credit": {

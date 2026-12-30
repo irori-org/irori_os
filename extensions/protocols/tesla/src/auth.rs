@@ -28,6 +28,11 @@ pub const AUTHORIZE: &str = "https://auth.tesla.com/oauth2/v3/authorize";
 pub const SCOPES: &str = "openid offline_access vehicle_device_data vehicle_location \
                           vehicle_cmds vehicle_charging_cmds energy_device_data energy_cmds";
 
+/// What the app's own token asks for. With less, Tesla registers the app but refuses to say which
+/// key it has (403, "missing scopes").
+pub const PARTNER_SCOPES: &str = "openid vehicle_device_data vehicle_location vehicle_cmds \
+                                  vehicle_charging_cmds energy_device_data energy_cmds";
+
 /// The store key the tokens are kept under.
 pub const STORED: &str = "tokens";
 
@@ -301,7 +306,7 @@ impl Session {
             ("client_id", self.inner.client_id.as_str()),
             ("client_secret", self.inner.client_secret.expose()),
             ("audience", self.inner.hosts.of(region)),
-            ("scope", "openid"),
+            ("scope", PARTNER_SCOPES),
         ];
         let granted = self
             .token(&form, meter)

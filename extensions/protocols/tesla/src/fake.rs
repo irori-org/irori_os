@@ -93,6 +93,8 @@ pub struct State {
     pub routes: BTreeMap<String, Vec<Answer>>,
     /// The key Tesla has on file for the domain, per region host (`na`, `eu`).
     pub registered: BTreeMap<String, String>,
+    /// What the app last asked its own token for.
+    pub partner_scopes: String,
     /// Cars that take signed commands, by VIN.
     pub cars: BTreeMap<String, Car>,
     pub requests: Vec<Request>,
@@ -108,6 +110,7 @@ impl Default for State {
             token: None,
             routes: BTreeMap::new(),
             registered: BTreeMap::new(),
+            partner_scopes: String::new(),
             cars: BTreeMap::new(),
             requests: Vec::new(),
         }
@@ -265,10 +268,13 @@ fn answer(state: &mut State, request: &Request) -> Answer {
                     granted(state)
                 }
                 "authorization_code" => granted(state),
-                "client_credentials" => Answer::with(
-                    200,
-                    json!({ "access_token": format!("partner-{}", field("audience")), "expires_in": 28_800 }),
-                ),
+                "client_credentials" => {
+                    state.partner_scopes = field("scope");
+                    Answer::with(
+                        200,
+                        json!({ "access_token": format!("partner-{}", field("audience")), "expires_in": 28_800 }),
+                    )
+                }
                 _ => Answer::with(400, json!({ "error": "unsupported_grant_type" })),
             }
         }
@@ -293,6 +299,12 @@ fn answer(state: &mut State, request: &Request) -> Answer {
                 car.waking = Some(car.wake_takes);
             }
             Answer::ok(json!({ "vin": vin, "state": if car.asleep { "asleep" } else { "online" } }))
+        }
+        // As Tesla does: it registers an app whose token asks for less, and refuses this.
+        ("GET", [_, "api", "1", "partner_accounts", "public_key"])
+            if !state.partner_scopes.contains("vehicle_device_data") =>
+        {
+            Answer::with(403, json!({ "error": "Unauthorized missing scopes" }))
         }
         ("GET", [region, "api", "1", "partner_accounts", "public_key"]) => {
             match state.registered.get(*region) {

@@ -18,12 +18,13 @@ account and a website you control that can serve one file over HTTPS (any static
 Tesla bills API use to your developer account against a monthly credit ($10 in the US), and \
 Irori paces itself to stay inside an allowance you set.
 
-1. Go to <https://developer.tesla.com>, sign in and create an app. Tesla may ask for billing \
-details.
+1. Put your website online first, such as https://home.example.com. An empty page is enough. Its \
+name must not contain \"tesla\": Tesla refuses such a name, and a website it cannot reach.
 
-2. In the app, set Allowed Origin to your website, such as https://tesla.example.com, and \
-Allowed Redirect URI to the same address followed by /irori/tesla. That page does not have to \
-exist.
+2. Go to <https://developer.tesla.com>, sign in and create an app. Tesla may ask for billing \
+details. Set Allowed Origin to your website, and Allowed Redirect URI to the same address \
+followed by /irori/tesla. That page does not have to exist. If Tesla says that a new website is \
+not valid, wait some minutes and try again.
 
 3. Give the app all of its access: vehicle information, location, commands and charging, and \
 energy information and commands.
@@ -44,7 +45,7 @@ pub struct Settings {
     #[schemars(title = "Client secret")]
     pub client_secret: Secret,
     /// The website Tesla finds your public key on, without https://: the app's Allowed Origin,
-    /// e.g. tesla.example.com.
+    /// e.g. home.example.com.
     #[schemars(title = "Domain")]
     pub domain: String,
     /// Leave blank and Irori makes a key, then shows you what to put on your website and how to
@@ -170,7 +171,7 @@ fn bare_host(text: &str) -> Result<String, String> {
         Ok(host)
     } else {
         Err(format!(
-            "the domain is a website's name like tesla.example.com, not `{text}`"
+            "the domain is a website's name like home.example.com, not `{text}`"
         ))
     }
 }

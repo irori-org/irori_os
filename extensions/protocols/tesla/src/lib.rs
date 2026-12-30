@@ -889,6 +889,11 @@ impl World {
             Some(ApiError::SignedOut(_)) if self.signed_out => {
                 Health::Degraded("Tesla signed Irori out: sign in again.".into())
             }
+            // Before the person signs in, it is the app itself that lacks the permission.
+            Some(ApiError::Forbidden(why)) if !self.signed_in => Health::Degraded(format!(
+                "Tesla refused the app a permission ({why}). Check on developer.tesla.com that \
+                 the app has all of its vehicle and energy access."
+            )),
             Some(ApiError::Forbidden(why)) => Health::Degraded(format!(
                 "Tesla refused Irori a permission ({why}). Sign in again and allow everything \
                  Irori asks for."
