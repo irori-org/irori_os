@@ -726,6 +726,8 @@
 
   /** The changes of an entity's last day, oldest first. */
   function dayOf(home, id) {
+    // A flow may name an entity that is gone.
+    if (!changes.has(id)) return [];
     const [opened, ...since] = changes.get(id);
     // A helper made here has no past.
     if (Date.parse(opened.last_changed) > started) return [opened, ...since];

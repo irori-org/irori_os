@@ -205,6 +205,14 @@ test("an automation that triggers itself does not stop the page", { timeout: 60_
   assert.equal((await flowsOf(window)).find(({ id }) => id === "around").state, "disabled");
 });
 
+test("an automation with an entity that is gone can still be looked back over", async () => {
+  const { window } = await page();
+  const flow = structuredClone(SUNSET);
+  flow.nodes.sunset.trigger = { type: "state", entity: "light.nowhere", to: true };
+  const { would } = await app(window, "backtest", { id: flow.id, flow });
+  assert.deepEqual(would, []);
+});
+
 test("an automation is brought over from Home Assistant, and switched off there", async () => {
   const { window } = await page();
   const there = async () => (await app(window, "home_assistant.automations")).automations.find(({ name }) => name === "Dinner light");
