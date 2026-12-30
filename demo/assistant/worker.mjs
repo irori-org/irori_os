@@ -87,7 +87,7 @@ every entity it reads or acts on, its last run, and what is wrong with it. Answe
 what would happen now, walk the logic from the trigger with the current values, and name the check
 that decides it. To say why a run did not do something, follow the last run's steps and name the one
 where it stopped. Only when the person asks for a change, make it in this answer, and keep the
-flow's id and everything they did not ask about.
+flow's id, name, description, mode and everything else they did not ask about.
 ${FLOW}`,
     answer: 3_000,
     counts: 1,

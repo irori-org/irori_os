@@ -942,11 +942,17 @@ test("the assistant puts a new automation on the canvas, checked and not saved",
 test("the assistant knows an automation, and changes it on the canvas", async () => {
   const flow = JSON.parse(await read("snapshot.json")).flows.tv_time;
   flow.nodes.dim.data.brightness_pct = 5;
+  // A model leaves these out.
+  const { description, mode } = flow;
+  delete flow.description;
+  delete flow.mode;
   const { window, asked } = await saying(`Darker.\n${block("flow", JSON.stringify(flow))}`, "It has six.");
   const { events } = await converse(window, "automation:tv_time", "Make it darker");
   const told = asked[0].input.messages[0].content;
   assert.ok(told.includes("Dim the lights for TV") && told.includes('"brightness_pct":20'));
-  assert.equal(events.find((event) => event.flow).flow.nodes.dim.data.brightness_pct, 5);
+  const { flow: shown } = events.find((event) => event.flow);
+  assert.equal(shown.nodes.dim.data.brightness_pct, 5);
+  assert.deepEqual([shown.description, shown.mode], [description, mode]);
   assert.equal((await app(window, "flow.source", { id: "tv_time" })).flow.nodes.dim.data.brightness_pct, 20);
   await converse(window, "general", "Which automations are there?");
   assert.match(asked[1].input.messages[0].content, /The home's automations:\n(- .*\n?){6}/);

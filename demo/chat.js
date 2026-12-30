@@ -488,7 +488,11 @@ Irori is free and open source, and keeps the home's data on the computer it runs
     /** The canvas, with a flow on it (`propose_flow` and `suggested_flow` in the server). */
     async flow({ scope, blocks: [{ text }], say }) {
       const id = scope === "new-automation" ? null : scope.slice("automation:".length);
-      const { ok, flow, problems = [] } = await automations.ask("flows.propose", { id, flow: read("the flow", text) });
+      const written = read("the flow", text);
+      // The model often leaves out what it was not asked about, which would take it away.
+      const { description, mode } = id ? (await automations.ask("flow.source", { id })).flow : {};
+      const whole = written && typeof written === "object" && !Array.isArray(written) ? { description, mode, ...written } : written;
+      const { ok, flow, problems = [] } = await automations.ask("flows.propose", { id, flow: whole });
       const errors = problems.filter(({ severity }) => severity !== "warning")
         .map(({ node, message }) => (node ? `\`${node}\`: ${message}` : message));
       if (!ok || errors.length) throw new Error(errors.length ? `that would not be saved: ${errors.join(" ")}` : "that is not a flow");
