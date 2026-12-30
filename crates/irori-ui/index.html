@@ -1877,6 +1877,48 @@
     .waiting-copy { margin-top: .25rem; }
     .waiting-copy code { white-space: pre-wrap; max-height: 12rem; overflow: auto; }
     .waiting-list .waiting-link { margin-top: .5rem; }
+    /* Setting an extension up, as steps one under the other: the one to do is open, those before
+       it are ticked, those after it are only named. */
+    .setup-steps { margin: 0; padding: 0; list-style: none; }
+    .setup-step { position: relative; padding: 0 0 1.1rem 2.4rem; }
+    .setup-step:not(:last-child)::before { content: ""; position: absolute; left: .78rem;
+      top: 1.8rem; bottom: .15rem; width: 1px; background: var(--line); }
+    .setup-step-head { display: flex; align-items: center; gap: .6rem; min-height: 1.6rem; }
+    .setup-step-head h3 { margin: 0; flex: 1; font-size: 1rem; font-weight: 500;
+      color: var(--muted); }
+    .setup-step.here .setup-step-head h3 { color: var(--fg); }
+    .setup-step-mark { position: absolute; left: 0; top: 0; width: 1.6rem; height: 1.6rem;
+      display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%;
+      font: .8rem var(--mono); color: var(--muted); background: var(--card); }
+    .setup-step-mark svg { width: .9rem; height: .9rem; }
+    .setup-step.here .setup-step-mark { color: var(--card); background: var(--ember);
+      border-color: var(--ember); }
+    .setup-step.done .setup-step-mark { color: var(--ember); border-color: var(--ember); }
+    .setup-step-do { display: flex; flex-direction: column; align-items: flex-start; gap: .7rem;
+      margin-top: .5rem; }
+    .setup-step-do + .setup-step-do { margin-top: 1.2rem; }
+    .setup-step-do p, .setup-step-do h4 { margin: 0; }
+    .setup-step-do .why-waiting { overflow-wrap: anywhere; line-height: 1.5; }
+    .setup-step-do .waiting-copy, .setup-step-do .action-form { width: 100%; }
+    .setup-step-do .action-form { display: flex; flex-direction: column; gap: .7rem; }
+    .setup-step-do form.action-form > button.add { align-self: flex-start; margin-left: 0; }
+    .setup-step-do .waiting-link .press { padding: .45rem .9rem; font-size: .9rem; }
+    .setup-step-body .settings-form { margin-top: .5rem; }
+    .setup-step-body > .why { margin: .4rem 0 .6rem; font-size: .9rem; line-height: 1.5; }
+    .setup-wait { display: flex; align-items: center; gap: .6rem; margin: .5rem 0 0; }
+    button.press.setup-finish, .setup-step-do .action-form > .add { align-self: flex-start;
+      padding: .45rem .9rem; font: inherit; font-size: .9rem; border: 1px solid var(--ember);
+      border-radius: .4rem; background: var(--ember); color: var(--card); cursor: pointer; }
+    button.press.setup-finish:hover:not(:disabled), .setup-step-do .action-form > .add:hover {
+      background: #ab4717; border-color: #ab4717; color: var(--card); }
+    .setup-found { display: flex; flex-direction: column; align-items: flex-start; gap: .7rem;
+      padding: .9rem 0 0; border-top: 1px solid var(--line); }
+    .setup-found h3, .setup-found p { margin: 0; }
+    .setup-flow .settings-account { margin: 1rem 0 0; padding: .9rem 0 0; border-bottom: none;
+      border-top: 1px solid var(--line); }
+    .setup-hint { display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+      flex-wrap: wrap; margin-bottom: 1rem; }
+    .setup-hint p { margin: 0; }
     .waiting-list p { margin: .25rem 0 0; }
     .nudge { margin: 0 0 1.25rem; padding: .6rem .8rem; border: 1px dashed var(--ember);
              border-radius: .4rem; font-size: .9rem; }

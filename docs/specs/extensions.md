@@ -294,19 +294,19 @@ One list per contribution kind, written as TOML arrays of tables (`[[contributes
 | `run` | `{ command = <package path>, args = [<string>…] }` | external only | How the core starts it. Built-in extensions leave it out |
 | `unpairs` | bool | no | Removing one of its devices takes it off the protocol's network too ([protocols.md](protocols.md) §5.1) |
 | `answer_within_seconds` | integer 1–120 | no | How long the core waits for its answer to a service call, for devices that take a while (a car that has to wake first). Default 10 ([protocols.md](protocols.md) §7.3) |
+| `setup` | list of 1 to 8 titles (1–100 chars each) | no | The steps that set it up, in order, for a protocol whose setup is more than its settings form. The first is that form. They are shown as one flow in its settings window ([protocols.md](protocols.md) §6.6) |
 | `missing_hint` | string (1–300) | no | What to check when a device isn't found. Shown on its "+ Add device" screen with a button that opens its settings |
 | `answers` | list of extension ids, no repeats | no | The extensions that may ask it questions about what it bridges, e.g. `["automations"]` ([protocols.md](protocols.md) §5.5). Nobody else may. Needs `irori = ">=1.9.0"`: an older core refuses the field |
 | `tidies_up` | bool | no | Removing it first asks it to undo what it changed outside Irori; an error keeps it installed unless the owner uninstalls it anyway ([protocols.md](protocols.md) §5.6). Needs `irori = ">=1.9.0"`: an older core refuses the field |
 | `webhook` | bool | no | A vendor's cloud may send it messages at `/api/webhooks/<id>/<token>`, with nobody signed in. The Extensions page says so for an installed extension, and `install-url` says so before it installs one. It must check the token itself ([protocols.md](protocols.md) §5.8). Needs `irori = ">=1.10.0"`: an older core refuses the field |
 | `history` | bool | no | It can lend the history the system it bridges kept before Irori did, and is asked for it ([protocols.md](protocols.md) §5.7) |
-| `actions` | list of `{ id, label, seconds?, place?, ways?, answer_within_seconds?, on_open? }` | no | Buttons on its "+ Add device" screen, on the network map with `place = "network"`, or in its settings with `place = "account"` (signing in to a vendor's account). `ways = [{ id, label, hint?, fields?, settings? }]` makes it a form: a choice of way, the settings that way changes, and lines of text (`fields = [{ id, label, hint?, placeholder?, secret? }]`, `secret` for a password); `answer_within_seconds` (1–300) is how long the core waits for the answer ([protocols.md](protocols.md) §5.1); `on_open = true` runs a plain action once each time its "+ Add device" screen opens, with no button (a search) |
+| `actions` | list of `{ id, label, seconds?, place?, ways?, answer_within_seconds?, on_open? }` | no | Buttons on its "+ Add device" screen, on the network map with `place = "network"`, or in its settings with `place = "account"` (signing in to a vendor's account), or inside a setup step with `place = "setup"`. `ways = [{ id, label, hint?, fields?, settings? }]` makes it a form: a choice of way, the settings that way changes, and lines of text (`fields = [{ id, label, hint?, placeholder?, secret? }]`, `secret` for a password); `answer_within_seconds` (1–300) is how long the core waits for the answer ([protocols.md](protocols.md) §5.1); `on_open = true` runs a plain action once each time its "+ Add device" screen opens, with no button (a search) |
 
 **At most one protocol per extension** in this version (D25). The protocol's id is the
 extension id.
 
 **At most one process per extension**: it contributes a `protocol` or an `automation`, not both.
-An `app` can accompany either, or come alone ([automations.md](automations.md) §B1). Its page
-can ask the process either way: an engine or a protocol answers its own page's `rpc`.
+An `app` can accompany either, or come alone ([automations.md](automations.md) §B1).
 
 ### 6.2 Kinds this version doesn't implement
 

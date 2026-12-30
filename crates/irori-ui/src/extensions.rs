@@ -14,6 +14,7 @@ use irori_types::ExtensionId;
 
 #[component]
 pub fn Extensions() -> impl IntoView {
+    let live = expect_context::<crate::Live>();
     let catalog = RwSignal::new(Vec::<CatalogEntry>::new());
     let trouble = RwSignal::new(None::<String>);
     let busy = RwSignal::new(None::<String>);
@@ -282,6 +283,50 @@ pub fn Extensions() -> impl IntoView {
             let entry = catalog
                 .with_untracked(|entries| entries.iter().find(|entry| entry.id == id).cloned())?;
             let schema = entry.config_schema.clone()?;
+            let extension_id = ExtensionId::try_from(id.as_str()).ok();
+            let place = {
+                let id = extension_id.clone();
+                move |home: &crate::api::Home| {
+                    home.extensions
+                        .iter()
+                        .find(|(known, _)| Some(*known) == id.as_ref())
+                        .and_then(|(_, extension)| crate::setup::place(extension))
+                }
+            };
+            let guided = live.home.with_untracked(&place).is_some();
+            // Setup that is not finished is a flow, and stays one until the window closes, so it
+            // can say it's done. Signing out in the plain window brings the flow back in it.
+            let flow = Memo::new(move |before: Option<&bool>| {
+                before == Some(&true)
+                    || live
+                        .home
+                        .with(&place)
+                        .is_some_and(|place| place != crate::setup::Place::Done)
+            });
+            if let Some(flow_id) = extension_id
+                && flow.get()
+            {
+                return Some(view! {
+                    <crate::modal::Modal
+                        title=format!("Set up {}", entry.name)
+                        on_close=move || {
+                            settings_open.set(None);
+                            reload();
+                        }
+                    >
+                        <crate::setup::SetupFlow
+                            id=flow_id
+                            schema=schema
+                            current=entry.settings.clone()
+                            secrets_set=entry.secrets_set.clone()
+                            on_close=move || {
+                                settings_open.set(None);
+                                reload();
+                            }
+                        />
+                    </crate::modal::Modal>
+                }.into_any());
+            }
             Some(view! {
                 <crate::modal::Modal
                     title=format!("{} settings", entry.name)
@@ -299,9 +344,10 @@ pub fn Extensions() -> impl IntoView {
                             settings_open.set(None);
                             reload();
                         }
+                        no_guide=guided
                     />
                 </crate::modal::Modal>
-            })
+            }.into_any())
         }}
 
         // Everything a card had no room for: the whole description, what access it has, how it
@@ -559,9 +605,22 @@ fn card(
             })
         }
     });
+    let unfinished = Memo::new({
+        let id = id.clone();
+        move |_| {
+            live.home.with(|home| {
+                home.extensions
+                    .iter()
+                    .find(|(known, _)| known.as_str() == id)
+                    .is_some_and(|(_, extension)| crate::setup::unfinished(extension).is_some())
+            })
+        }
+    });
     let gear_says = move || {
         if needs_setup {
             "Set it up"
+        } else if unfinished.get() {
+            "Finish setup"
         } else if signs_in.get() {
             "Sign in"
         } else {
@@ -710,7 +769,7 @@ fn card(
                         <button
                             type="button"
                             class="ext-settings-btn"
-                            class:wants-setup=move || needs_setup || signs_in.get()
+                            class:wants-setup=move || needs_setup || signs_in.get() || unfinished.get()
                             aria-label=gear_says
                             title=gear_says
                             on:click=move |_| settings_open.set(Some(id_gear.clone()))

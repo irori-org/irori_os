@@ -90,6 +90,24 @@ pub fn entities(currency: &str) -> Vec<Entity> {
             }),
         )
         .config(),
+        Entity::new(
+            "dashboard",
+            "Spent this month, from Tesla's dashboard",
+            Capabilities::Number(NumberCapabilities {
+                min: 0.0,
+                max: MOST_ALLOWANCE,
+                step: 0.01,
+                unit: Some(currency.to_owned()),
+                device_class: Some(SensorClass::Monetary),
+                mode: NumberMode::Box,
+            }),
+        )
+        .config()
+        .described(
+            "Only for an account that other apps use too, such as Home Assistant: they spend from \
+             the same credit, and Tesla tells no app what the others spent. Enter the amount from \
+             developer.tesla.com, Billing and usage. Irori then leaves room for the other apps.",
+        ),
     ]
 }
 
@@ -113,6 +131,7 @@ pub fn state(key: &str, usage: &Usage, outlook: &Outlook) -> Option<State> {
         "wakes" => counted(total.wake),
         "polling" => entity::chosen(Some(usage.prefs.mode.label())),
         "allowance" => entity::set_to(Some(units(usage.prefs.allowance))),
+        "dashboard" => entity::set_to(usage.points.last().map(|point| units(point.account))),
         _ => None,
     }
 }
@@ -148,7 +167,7 @@ pub fn warning(outlook: &Outlook, plan: &Plan, currency: &str) -> Option<String>
     })
 }
 
-/// Who asked for a command, as the usage page says it.
+/// Who asked for a command, as the log says it.
 pub fn asked_by(origin: &irori_types::Origin) -> String {
     use irori_types::Origin;
     match origin {
@@ -166,10 +185,10 @@ pub fn mode(option: &str) -> Result<Mode, String> {
     Mode::from_label(option).ok_or_else(|| format!("no polling mode called {option}"))
 }
 
-/// An allowance as the number gives it, in [`Micros`].
-pub fn allowance(value: f64) -> Result<Micros, String> {
+/// An amount as a number entity gives it, in [`Micros`].
+pub fn amount(value: f64) -> Result<Micros, String> {
     if !(0.0..=MOST_ALLOWANCE).contains(&value) {
-        return Err(format!("an allowance is 0 to {MOST_ALLOWANCE}"));
+        return Err(format!("the amount is 0 to {MOST_ALLOWANCE}"));
     }
     Ok((value * MICROS as f64).round() as Micros)
 }
@@ -261,8 +280,8 @@ mod tests {
                 .expect("starved")
                 .starts_with("Nothing is left")
         );
-        assert_eq!(allowance(12.5), Ok(12_500_000));
-        assert!(allowance(-1.0).is_err());
+        assert_eq!(amount(12.5), Ok(12_500_000));
+        assert!(amount(-1.0).is_err());
         assert_eq!(mode("Saving"), Ok(Mode::Saving));
     }
 }

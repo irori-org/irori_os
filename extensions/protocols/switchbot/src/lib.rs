@@ -1222,7 +1222,6 @@ impl World {
             Incoming::Talk(talk) => talk.line.end(Some(NO.into())),
             Incoming::History(history) => history.reply(Err(NO.into())),
             Incoming::Ask(ask) => ask.reply(Err(NO.into())),
-            Incoming::Page(page) => page.answer(Err(NO.into())),
         }
     }
 

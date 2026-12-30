@@ -750,8 +750,18 @@ pub fn SettingsForm(
     #[prop(optional)]
     secrets_set: Vec<String>,
     #[prop(into)] on_close: Callback<()>,
+    /// What a save does instead of `on_close`, where the form is one step of more.
+    #[prop(optional, into)]
+    on_saved: Option<Callback<()>>,
+    /// Leaves out the guide at its top, for someone who is set up already.
+    #[prop(optional)]
+    no_guide: bool,
 ) -> impl IntoView {
-    let guide = guide_from_schema(&schema);
+    let guide = if no_guide {
+        Vec::new()
+    } else {
+        guide_from_schema(&schema)
+    };
     let mut rows: Vec<Row> = fields_from_schema(&schema)
         .into_iter()
         .map(|field| Row::new(field, &current, &secrets_set))
@@ -829,7 +839,9 @@ pub fn SettingsForm(
                 match api::set_extension_settings(&id, &body).await {
                     Ok(()) => {
                         trouble.set(None);
-                        on_close.run(());
+                        saving.set(false);
+                        on_saved.unwrap_or(on_close).run(());
+                        return;
                     }
                     Err(why) => trouble.set(Some(why)),
                 }

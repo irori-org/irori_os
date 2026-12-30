@@ -60,7 +60,7 @@ jobs:
       name: ${{ steps.tag.outputs.name }}
       version: ${{ steps.tag.outputs.version }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
-      page: ${{ steps.tag.outputs.page }}
+      has_page: ${{ steps.tag.outputs.has_page }}
     steps:
       # Catches a tag on the wrong commit. It can't stop somebody who means to: the tagged commit
       # brings its own copy of this file. A tag rule in the repository's settings does that.
@@ -113,7 +113,7 @@ jobs:
   page:
     name: Build the extension's page
     needs: validate
-    if: needs.validate.outputs.page != ''
+    if: needs.validate.outputs.has_page == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -131,7 +131,6 @@ jobs:
             .
             crates/irori-ui
             extensions/automations/app
-            extensions/protocols/tesla/app
       - uses: taiki-e/install-action@76c2e6406e52637deed7160d77bded76bd83e06e # v2
         with:
           tool: trunk
@@ -139,8 +138,8 @@ jobs:
         run: cargo xtask ui
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: page
-          path: ${{ needs.validate.outputs.page }}/dist
+          name: page-automations
+          path: extensions/automations/app/dist
           retention-days: 1
 
   build:
@@ -196,11 +195,11 @@ jobs:
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-zigbuild@0.25.1 # 0.25 or later: Rust 1.101 links ARM musl with a flag zig rejects
-      - if: needs.validate.outputs.page != ''
+      - if: needs.validate.outputs.has_page == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: page
-          path: ${{ needs.validate.outputs.page }}/dist
+          name: page-automations
+          path: extensions/automations/app/dist
 
       - name: Build the extension and pack it
         env:

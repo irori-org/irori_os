@@ -916,11 +916,11 @@ async fn supervise(
             config_schema: Some(builtin.config_schema.clone()),
             actions: contribution.actions.clone(),
             unpairs: contribution.unpairs,
+            setup: contribution.setup.clone(),
             missing_hint: contribution.missing_hint.clone(),
             history: contribution.history,
             app: None,
             engine: false,
-            answers_page: false,
             answer_within_seconds: contribution.answer_within_seconds,
             answers: contribution.answers.clone(),
             tidies_up: contribution.tidies_up,
@@ -1522,11 +1522,11 @@ async fn supervise_package(
                 config_schema: None,
                 actions: Vec::new(),
                 unpairs: false,
+                setup: Vec::new(),
                 missing_hint: None,
                 history: false,
                 app,
                 engine: false,
-                answers_page: false,
                 answer_within_seconds: None,
                 answers: Vec::new(),
                 tidies_up: false,
@@ -1606,11 +1606,13 @@ async fn supervise_package(
                 .map(|contribution| contribution.actions.clone())
                 .unwrap_or_default(),
             unpairs: contribution.is_some_and(|contribution| contribution.unpairs),
+            setup: contribution
+                .map(|contribution| contribution.setup.clone())
+                .unwrap_or_default(),
             missing_hint: contribution.and_then(|contribution| contribution.missing_hint.clone()),
             history: contribution.is_some_and(|contribution| contribution.history),
             app: app.clone(),
             engine: manifest.is_engine(),
-            answers_page: manifest.answers_its_page(),
             answer_within_seconds: contribution
                 .and_then(|contribution| contribution.answer_within_seconds),
             answers: contribution
@@ -1822,11 +1824,7 @@ async fn supervise_package(
             core.link_action(&extension, actions_tx);
         }
         let mut engine = EngineLink::new(&manifest);
-        // An engine and a protocol both answer their own page: the questions travel the same
-        // link either way (`EngineLink`), and the process says what each method does. A
-        // protocol built for an older Irori doesn't, so its page isn't linked: it hears at once
-        // that there's nobody to ask.
-        if manifest.answers_its_page() {
+        if manifest.is_engine() && app.is_some() {
             core.link_app(&extension, engine.app_sender());
         }
         core.set_status(&extension, crate::ExtensionStatus::Running);

@@ -18,6 +18,8 @@ pub struct Entity {
     pub name: String,
     pub capabilities: Capabilities,
     pub category: Option<EntityCategory>,
+    /// What a person needs to know to use it, shown beside its name.
+    pub description: Option<&'static str>,
 }
 
 impl Entity {
@@ -27,6 +29,7 @@ impl Entity {
             name: name.into(),
             capabilities,
             category: None,
+            description: None,
         }
     }
 
@@ -40,6 +43,13 @@ impl Entity {
     pub fn config(self) -> Self {
         Self {
             category: Some(EntityCategory::Config),
+            ..self
+        }
+    }
+
+    pub fn described(self, description: &'static str) -> Self {
+        Self {
+            description: Some(description),
             ..self
         }
     }

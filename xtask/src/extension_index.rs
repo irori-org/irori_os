@@ -118,9 +118,7 @@ pub fn tag(tag: &str) -> anyhow::Result<()> {
     println!("name={}", manifest.extension.name);
     println!("version={version}");
     println!("prerelease={}", version.pre_release().is_some());
-    // The page's folder in the checkout, or nothing: only some extensions bring one.
-    let page = page.map(|page| format!("{}/{page}", item.source));
-    println!("page={}", page.unwrap_or_default());
+    println!("has_page={}", page.is_some());
     Ok(())
 }
 

@@ -569,29 +569,13 @@ mod protocol {
                 .expect("answered")
         }
 
-        /// A question from the usage page, asked as the home's owner or as another person.
-        pub async fn page(
-            &self,
-            method: &str,
-            params: serde_json::Value,
-            owner: bool,
-        ) -> Result<serde_json::Value, String> {
-            let caller = irori_protocol::engine::Caller { user: None, owner };
-            let (incoming, answer) = host::incoming_page(method.to_owned(), params, caller);
-            self.actions.send(incoming).await.expect("running");
-            tokio::time::timeout(Duration::from_secs(5), answer)
-                .await
-                .expect("an answer in time")
-                .expect("answered")
-        }
-
-        pub fn step(&self, starting: &str) -> Option<Waiting> {
+        pub fn step(&self, number: u8) -> Option<Waiting> {
             self.log
                 .lock()
                 .expect("log")
                 .waiting
                 .iter()
-                .find(|step| step.reason.starts_with(starting))
+                .find(|step| step.step == Some(number))
                 .cloned()
         }
     }
@@ -617,7 +601,7 @@ mod protocol {
             .until("the sign-in step", |log| {
                 log.waiting
                     .iter()
-                    .find(|step| step.reason.starts_with("Sign in to Tesla"))
+                    .find(|step| step.action.as_deref() == Some("sign_in"))
                     .cloned()
             })
             .await;
@@ -632,10 +616,10 @@ mod protocol {
             .await;
         assert!(url.contains(&format!("state={state}")));
         home.until("the actions", |log| {
-            (log.actions == ["sign_in", "update_spend"]).then_some(())
+            (log.actions == ["sign_in"]).then_some(())
         })
         .await;
-        assert!(home.step("Put Irori's public key").is_none());
+        assert!(home.step(2).is_none());
         assert!(
             !home
                 .log
@@ -655,20 +639,11 @@ mod protocol {
             .until("the key step", |log| {
                 log.waiting
                     .iter()
-                    .find(|step| step.reason.starts_with("Put Irori's public key"))
+                    .find(|step| step.action.as_deref() == Some("check_key"))
                     .cloned()
             })
             .await;
-        home.until(
-            "signing in beside it: a key that differs stops only commands",
-            |log| {
-                log.waiting
-                    .iter()
-                    .any(|step| step.reason.starts_with("Sign in to Tesla"))
-                    .then_some(())
-            },
-        )
-        .await;
+        assert!(home.step(3).is_none(), "one step at a time");
         let kept = home
             .until("Irori's own key kept", |log| {
                 log.stored
@@ -698,14 +673,14 @@ mod protocol {
             (!log
                 .waiting
                 .iter()
-                .any(|step| step.reason.starts_with("Put Irori's public key")))
+                .any(|step| step.action.as_deref() == Some("check_key")))
             .then_some(())
         })
         .await;
-        home.until("signing in still there", |log| {
+        home.until("signing in comes next", |log| {
             log.waiting
                 .iter()
-                .any(|step| step.reason.starts_with("Sign in to Tesla"))
+                .any(|step| step.action.as_deref() == Some("sign_in"))
                 .then_some(())
         })
         .await;
@@ -727,13 +702,13 @@ mod protocol {
         home.until("the key step", |log| {
             log.waiting
                 .iter()
-                .any(|step| step.reason.starts_with("Put Irori's public key"))
+                .any(|step| step.action.as_deref() == Some("check_key"))
                 .then_some(())
         })
         .await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(
-            home.step("Sign in to Tesla").is_none(),
+            home.step(3).is_none(),
             "Tesla answers nothing for an app it refused"
         );
     }
@@ -774,6 +749,11 @@ mod protocol {
     async fn signing_in_lists_the_cars_and_asks_for_the_key_on_one_without_it() {
         let key = Key::generate().expect("a key");
         let fake = Fake::start().await;
+        let hex = key.public_hex();
+        fake.with(|state| {
+            state.registered.insert("na".into(), hex.clone());
+            state.registered.insert("eu".into(), hex.clone());
+        });
         fake.answer(
             "GET /na/api/1/products",
             vec![Answer::ok(json!([
@@ -817,7 +797,7 @@ mod protocol {
             })
             .await;
         assert_eq!(step.name.as_str(), "Red car");
-        assert!(home.step("Sign in to Tesla").is_none());
+        assert!(home.step(3).is_none());
         let products = home
             .until("the products kept", |log| {
                 log.stored.get("products").cloned()
@@ -829,16 +809,58 @@ mod protocol {
             "no Wall Connector"
         );
         assert!(home.log.lock().expect("log").stored.contains_key("tokens"));
-        home.until("sign_in no longer offered", |log| {
-            (!log.actions.contains(&"sign_in".to_owned())).then_some(())
+        assert_eq!(
+            step.step,
+            Some(4),
+            "the last step, for a car without the key"
+        );
+        // Approved or not is looked at when the person says so, not at the next daily list.
+        assert_eq!(step.action.as_deref(), Some("check_car"));
+        assert!(
+            home.act("check_car", None)
+                .await
+                .expect_err("not approved yet")
+                .contains("does not have the key yet")
+        );
+        home.fake.answer(
+            "POST /na/api/1/vehicles/fleet_status",
+            vec![Answer::ok(
+                json!({ "key_paired_vins": [VIN], "unpaired_vins": [], "vehicle_info": {} }),
+            )],
+        );
+        home.act("check_car", None).await.expect("approved");
+        home.until("no step left", |log| log.waiting.is_empty().then_some(()))
+            .await;
+        home.until("only signing out offered", |log| {
+            (log.actions == ["sign_out"]).then_some(())
         })
         .await;
+
+        // Signing out forgets the tokens and nothing else, so signing in is the step again.
+        let registered = home.log.lock().expect("log").stored["registered"].clone();
+        home.act("sign_out", None).await.expect("signed out");
+        let again = home
+            .until("signing in asked again", |log| {
+                log.waiting
+                    .iter()
+                    .find(|step| step.step == Some(3))
+                    .cloned()
+            })
+            .await;
+        assert!(
+            !again.reason.contains("signed Irori out"),
+            "the person did, not Tesla"
+        );
+        let stored = home.log.lock().expect("log").stored.clone();
+        assert!(stored.get("tokens").is_none_or(Value::is_null));
+        assert_eq!(stored["registered"], registered);
     }
 
     #[tokio::test]
     async fn a_suspended_account_says_billing_not_sign_in() {
         let key = Key::generate().expect("a key");
         let fake = Fake::start().await;
+        takes(&fake, &key);
         let tokens = serde_json::to_value(fake.signed_in()).expect("json");
         fake.answer(
             "GET /na/api/1/products",
@@ -855,13 +877,21 @@ mod protocol {
             _ => None,
         })
         .await;
+        // Signed in with no list yet is not a finished setup, and the step says why.
+        home.until("the step that looks for the cars", |log| {
+            log.waiting
+                .iter()
+                .any(|step| step.step == Some(4) && step.reason.contains("billing limit"))
+                .then_some(())
+        })
+        .await;
         let health = home.log.lock().expect("log").health.last().cloned();
         let Some(Health::Degraded(why)) = health else {
             unreachable!()
         };
         assert!(why.contains("December 1"), "{why}");
         assert!(!why.contains("sign in"));
-        assert!(home.step("Sign in to Tesla").is_none(), "still signed in");
+        assert!(home.step(3).is_none(), "still signed in");
     }
 
     /// The key registered for each region at the fake.
@@ -937,15 +967,12 @@ mod protocol {
         home.until("the step", |log| {
             log.waiting
                 .iter()
-                .any(|step| {
-                    step.reason.starts_with("Correct the Client ID")
-                        && step.reason.contains("invalid_client")
-                })
+                .any(|step| step.step == Some(1) && step.reason.contains("invalid_client"))
                 .then_some(())
         })
         .await;
-        assert!(home.step("Put Irori's public key").is_none());
-        assert!(home.step("Sign in to Tesla").is_none());
+        assert!(home.step(2).is_none());
+        assert!(home.step(3).is_none());
     }
 
     /// Each call a suspended account makes is billed, so nothing is tried again until the month
@@ -1027,6 +1054,28 @@ mod protocol {
         assert_eq!(log.stored["private_key"], json!("damaged!"));
     }
 
+    /// The setup window shows only the steps: a key that cannot be used has to be said there.
+    #[tokio::test]
+    async fn a_pasted_key_that_cannot_be_used_sends_the_person_back_to_the_form() {
+        let mut settings = crate::settings::for_tests();
+        settings.private_key = Some(Secret::from("not a key".to_owned()));
+        let home = home(Fake::start().await, settings, BTreeMap::new()).await;
+        let step = home
+            .until("the form asked for again", |log| {
+                log.waiting
+                    .iter()
+                    .find(|step| step.step == Some(1))
+                    .cloned()
+            })
+            .await;
+        assert!(
+            step.reason.contains("private key in the settings"),
+            "{}",
+            step.reason
+        );
+        assert!(home.step(3).is_none(), "not asked to sign in");
+    }
+
     /// An answer without a list in it isn't an empty account: the cars stay.
     #[tokio::test]
     async fn a_listing_that_cannot_be_read_removes_nothing() {
@@ -1064,9 +1113,13 @@ mod protocol {
         let key = Key::generate().expect("a key");
         let fake = Fake::start().await;
         let home = home(fake, pasted(&key), BTreeMap::new()).await;
-        home.act("update_spend", Some(("dashboard", "spent", "$3.42")))
-            .await
-            .expect("taken");
+        let enter = |value| {
+            home.call(
+                "tesla_account:dashboard",
+                irori_types::Service::NumberSetValue(irori_types::NumberSetValue { value }),
+            )
+        };
+        enter(3.42).await.expect("taken");
         let points = home
             .until("the point kept", |log| {
                 log.stored.get("usage/dashboard").cloned()
@@ -1075,11 +1128,18 @@ mod protocol {
         assert_eq!(points[0]["account"], 3_420_000);
         assert_eq!(points[0]["at"], NOV_10);
         assert!(
-            home.act("update_spend", Some(("dashboard", "spent", "1.00")))
+            enter(1.0)
                 .await
                 .expect_err("lower")
+                .message
                 .contains("only goes up")
         );
+        home.until("the figure and the account's spend shown", |log| {
+            assert!(log.waiting.iter().all(|step| step.step.is_some()));
+            log.state("tesla_account:spent_account")?;
+            (log.state("tesla_account:dashboard")?["value"] == 3.42).then_some(())
+        })
+        .await;
     }
 }
 
@@ -1628,89 +1688,6 @@ mod controls {
             "nothing read on its own"
         );
     }
-
-    #[tokio::test]
-    async fn the_usage_page_reads_the_month_and_changes_it_for_the_owner_only() {
-        let fake = Fake::start().await;
-        fake.answer(
-            &format!("GET /na/api/1/vehicles/{VIN}/vehicle_data"),
-            vec![Answer::with(200, answer("vehicle_data"))],
-        );
-        let home = signed_in(fake, vec![car(VIN, "Red car", "online")], vec![]).await;
-        home.until("the first read", |log| log.state(&format!("{VIN}:battery")))
-            .await;
-
-        let summary = home
-            .page("usage.summary", json!({}), false)
-            .await
-            .expect("a summary");
-        assert_eq!(summary["mode"], "Balanced");
-        assert_eq!(summary["can_change"], false);
-        assert!(summary["irori"]["micros"].as_u64() > Some(0), "{summary}");
-        assert!(summary["others"].is_null());
-
-        let days = home
-            .page("usage.days", json!({}), false)
-            .await
-            .expect("days");
-        let targets = days["this"]["targets"].as_array().expect("targets");
-        assert!(
-            targets
-                .iter()
-                .any(|t| t["name"] == "Red car" && t["kind"] == "car"),
-            "{days}"
-        );
-        let calls = home
-            .page("usage.calls", json!({}), false)
-            .await
-            .expect("calls");
-        assert!(
-            calls
-                .as_array()
-                .expect("calls")
-                .iter()
-                .any(|call| call["target"] == "Red car" && call["what"] == "Reading the car"),
-            "{calls}"
-        );
-
-        let refused = home
-            .page("usage.set", json!({ "mode": "Saving" }), false)
-            .await
-            .expect_err("not the owner");
-        assert!(refused.contains("owner"), "{refused}");
-
-        let changed = home
-            .page(
-                "usage.set",
-                json!({ "mode": "Saving", "allowance": "12" }),
-                true,
-            )
-            .await
-            .expect("changed");
-        assert_eq!(changed["mode"], "Saving");
-        assert_eq!(changed["allowance"]["micros"], 12_000_000);
-        home.until("the select shows it", |log| {
-            (log.state("tesla_account:polling")?["option"] == "Saving").then_some(())
-        })
-        .await;
-
-        let calibrated = home
-            .page("usage.calibrate", json!({ "spent": "3.10" }), true)
-            .await
-            .expect("a figure");
-        assert!(calibrated["others"]["micros"].as_u64() > Some(3_000_000));
-        assert!(calibrated["checked_at"].is_u64());
-        home.until("the account's spend shown", |log| {
-            log.state("tesla_account:spent_account")
-        })
-        .await;
-
-        let unknown = home
-            .page("usage.nothing", json!({}), true)
-            .await
-            .expect_err("no such method");
-        assert!(unknown.contains("usage.nothing"));
-    }
 }
 
 /// Commands: signed for a car, plain for a site; each on the meter, its result shown at once and
@@ -1844,13 +1821,15 @@ mod commands {
         }
     }
 
-    /// The usage page needs the core to route its questions here, which it does only for a
-    /// manifest asking for a release that can answer them.
+    /// The setup steps and the longer wait for a waking car came with 1.10.0: an earlier Irori
+    /// refuses the manifest or the steps.
     #[test]
-    fn the_manifest_asks_for_a_core_that_routes_its_page() {
+    fn the_manifest_asks_for_a_core_that_knows_its_setup_steps() {
         use irori_protocol::Protocol as _;
         let manifest = irori_protocol::parse_manifest(crate::Tesla::MANIFEST).expect("valid");
-        assert!(manifest.answers_its_page());
+        assert_eq!(manifest.extension.irori.to_string(), ">=1.10.0");
+        assert_eq!(manifest.contributes.protocol[0].setup.len(), 4);
+        assert!(manifest.app().is_none(), "no page in the sidebar");
     }
 
     /// Two presses inside one round trip to Tesla: the second sees the first on its way.

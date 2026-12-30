@@ -80,6 +80,11 @@
           "description": "At the top of the extension's settings: signing in to a vendor's account, or out of it.\nOne with `ways` is on \"+ Add device\" as well, since signing in is what finds the devices.",
           "type": "string",
           "const": "account"
+        },
+        {
+          "description": "Inside the setup step that names it (a [`Waiting`](crate::Waiting)'s `action`), and\nnowhere else.",
+          "type": "string",
+          "const": "setup"
         }
       ]
     },
@@ -823,6 +828,16 @@
               "type": "null"
             }
           ]
+        },
+        "setup": {
+          "description": "The steps that set the extension up, by title and in order, for a vendor whose setup takes\nmore than a form: \"Connect your Tesla app\", \"Sign in to Tesla\". The first is always the\nsettings form. The page shows them as one flow in the extension's settings, and a\n[`Waiting`](crate::Waiting) with a `step` says which one is to be done. At most\n[`MAX_SETUP_STEPS`].",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "maxItems": 8
         },
         "tidies_up": {
           "description": "Whether it changed something outside Irori that it has to undo before it's removed\n(`docs/specs/protocols.md` §5.6): a Home Assistant automation it switched off, say. With\nthis set, removing the extension first asks it to tidy up (`removing`), and an error it\nanswers keeps it installed.",

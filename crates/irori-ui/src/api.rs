@@ -177,6 +177,9 @@ pub struct Extension {
     /// so it has to join again to come back (Zigbee).
     #[serde(default)]
     pub unpairs: bool,
+    /// The titles of the steps that set it up, for one whose setup is a flow (`setup.rs`).
+    #[serde(default)]
+    pub setup: Vec<String>,
     /// What to check when a device isn't found, with a button to its settings.
     #[serde(default)]
     pub missing_hint: Option<String>,

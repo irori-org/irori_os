@@ -162,6 +162,8 @@ impl Devices {
                     secret: None,
                     link: None,
                     copy: None,
+                    step: None,
+                    action: None,
                 })
             })
             .collect()

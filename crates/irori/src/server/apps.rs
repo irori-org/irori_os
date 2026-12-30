@@ -29,8 +29,7 @@ pub(super) struct AppEntry {
     has_icon: bool,
     /// What the shell's bridge may hand the page.
     api: Vec<ApiScope>,
-    /// Whether there's a process for the page to ask: an engine, or a protocol answering its own
-    /// page. The name stays from when only engines could.
+    /// Whether there's an engine for the page to ask.
     has_engine: bool,
     /// Whether the page's files are there. A package installed without its page built still
     /// gets an entry, which says so, rather than an empty frame.
@@ -72,7 +71,7 @@ pub(super) async fn list(
                 has_icon: info.icon.is_some(),
                 label: app.label,
                 api: app.api,
-                has_engine: info.answers_page,
+                has_engine: info.engine,
                 entity_format: app.entity_format,
                 built,
                 extension: id,
@@ -132,8 +131,6 @@ pub(super) fn change_of(
         )),
         // How a flow is tested is kept with it, and is the test's own record of what was tried.
         "tests.save" => Some(("flow_test_saved", named(params.get("id")))),
-        // The Tesla usage page: how often Tesla is read, what it may cost, what was spent.
-        "usage.set" | "usage.calibrate" => Some(("usage_changed", None)),
         // A live test makes real calls. A dry run only imagines them.
         "test" if params.get("dry").and_then(serde_json::Value::as_bool) != Some(true) => {
             Some(("flow_test_run", named(params.get("id"))))
@@ -469,13 +466,6 @@ mod tests {
             .map(|(action, _)| action),
             Some("flow_run_cancelled")
         );
-        for method in ["usage.set", "usage.calibrate"] {
-            assert_eq!(
-                named(method, serde_json::json!({})),
-                Some(("usage_changed", None))
-            );
-        }
-        assert_eq!(named("usage.summary", serde_json::json!({})), None);
         // A test that makes real calls is a change; one that imagines them is not.
         assert_eq!(
             named(

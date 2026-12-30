@@ -1061,6 +1061,8 @@ impl Protocol for Keyed {
                 }),
                 link: None,
                 copy: None,
+                step: None,
+                action: None,
             }])
             .await;
         }

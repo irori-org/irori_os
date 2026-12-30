@@ -84,7 +84,7 @@ struct Floors {
     site: Duration,
 }
 
-/// The longest any gap gets: a reading at least every few hours, so the page never looks dead
+/// The longest any gap gets: a reading at least every few hours, so the entities never look dead
 /// while there's anything left at all.
 pub const LONGEST_GAP: Duration = Duration::from_secs(6 * 3600);
 

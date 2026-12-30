@@ -119,14 +119,13 @@ RUN for dir in \
     done
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/target \
-    mkdir -p /ui-out/embedded /ui-out/automations /ui-out/tesla \
+    mkdir -p /ui-out/embedded /ui-out/automations \
     && if [ "$FEATURES" != "--no-default-features" ]; then \
          cargo xtask ui \
          && cp -a crates/irori/ui/. /ui-out/embedded/ \
-         && cp -a extensions/automations/app/dist/. /ui-out/automations/ \
-         && cp -a extensions/protocols/tesla/app/dist/. /ui-out/tesla/ ; \
+         && cp -a extensions/automations/app/dist/. /ui-out/automations/ ; \
        else \
-         touch /ui-out/embedded/.gitkeep /ui-out/automations/.gitkeep /ui-out/tesla/.gitkeep ; \
+         touch /ui-out/embedded/.gitkeep /ui-out/automations/.gitkeep ; \
        fi
 
 FROM wasmtools AS build
@@ -146,7 +145,6 @@ COPY . .
 # The host's crates/irori/ui is dockerignored. These are the pages from the ui stage.
 COPY --from=ui /ui-out/embedded/ crates/irori/ui/
 COPY --from=ui /ui-out/automations/ extensions/automations/app/dist/
-COPY --from=ui /ui-out/tesla/ extensions/protocols/tesla/app/dist/
 # Barebones is irori without the ui feature and without extension binaries. The
 # catalog the smoke test reads is compiled into the binary from official.toml.
 # The lab emulator is its own workspace and is not part of a plain or barebones image.
@@ -187,9 +185,6 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
          && cp extensions/protocols/tesla/irori-extension.toml extensions/protocols/tesla/config.schema.json \
               extensions/protocols/tesla/icon.svg /official/tesla/ \
          && cp /target/release/irori-ext-tesla /official/tesla/bin/ \
-         && if [ -f extensions/protocols/tesla/app/dist/index.html ]; then \
-              cp -r extensions/protocols/tesla/app/dist /official/tesla/app ; \
-            fi \
          && cp extensions/automations/irori-extension.toml extensions/automations/icon.svg /official/automations/ \
          && cp /target/release/irori-ext-automations /official/automations/bin/ \
          && if [ -f extensions/automations/app/dist/index.html ]; then \

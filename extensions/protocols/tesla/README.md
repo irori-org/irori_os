@@ -3,8 +3,8 @@
 Tesla cars and Powerwall or solar sites, through Tesla's Fleet API, with what the API costs kept
 in view. Tesla bills every call to the developer account (reads, commands and wakes, at
 different prices) against a monthly credit; this extension counts what it spends, paces its
-reading so the month ends inside an allowance you set, and shows where the money went on its
-own page, **Tesla usage**.
+reading so the month ends inside an allowance you set, and shows the month on the **Tesla
+account** device.
 
 Commands to cars are signed in Rust with Tesla's vehicle command protocol, so there's no proxy
 or helper program to run. Readings and commands all go through Tesla's servers: nothing talks to
@@ -19,15 +19,32 @@ Put the website online before you make the app: an empty page is enough. Its nam
 "tesla". Tesla refuses such a name, and a website it cannot reach yet; for a new website, wait some
 minutes and try again.
 
-**1. Make a developer app** at [developer.tesla.com](https://developer.tesla.com):
+Install **Tesla** from Extensions and press **Set it up**. The whole setup is in that window, one
+step after the other:
 
-- **Allowed Origin:** `https://home.example.com`, your website.
-- **Allowed Redirect URI:** `https://home.example.com/irori/tesla`. The page doesn't have to exist.
-- **Access:** vehicle data, location, commands and charging commands, and energy data and commands.
-- Set up billing if Tesla asks. Each account gets a monthly credit ($10 in the US).
+1. **Connect your Tesla app.** Make an app at
+   [developer.tesla.com](https://developer.tesla.com), then enter its Client ID, its Client Secret
+   and your website, and save. The step says which values Tesla's form needs:
+   - **Allowed Origin:** `https://home.example.com`, your website.
+   - **Allowed Redirect URI:** `https://home.example.com/irori/tesla`. The page does not have to
+     exist.
+   - **Access:** vehicle data, location, commands and charging commands, and energy data and
+     commands.
+   - Set up billing if Tesla asks. Each account gets a monthly credit ($10 in the US).
+2. **Put Irori's key on your website.** Copy the key into a file at
+   `https://{domain}/.well-known/appspecific/com.tesla.3p.public-key.pem`, then press **Check the
+   key**. Irori registers the app with Tesla, in North America and Europe, and compares the keys.
+   When the website has the right key already, this step is done on its own.
+3. **Sign in to Tesla.** Open Tesla's sign-in page and allow the access. Tesla then opens a page
+   of your website, which is empty or shows a 404 error: that means it worked. Paste its address
+   into the same step.
+4. **Approve Irori's key on your car.** Open the link on the phone that has the Tesla app and
+   approve the key, then press **I approved the key**. Until then Irori reads the car but cannot
+   send it commands. This step is left out when there is no such car.
 
-**2. Install Tesla** from Extensions, press **Set it up**, and fill in the Client ID, secret and
-domain. Leave the private key blank and Irori makes one. The form repeats these steps.
+The window then lists the cars and energy sites it found, with a button to add them to the home.
+
+As a file, the settings are:
 
 ```toml
 [tesla]
@@ -38,24 +55,12 @@ domain = "home.example.com" # the app's Allowed Origin, where Tesla finds the pu
 # redirect_uri = "https://home.example.com/irori/tesla"   # Advanced; must be an Allowed Redirect URI
 ```
 
-**3. Open Devices, then + Add device, then Tesla.** Irori lists what's left there, one step at a
-time, each saying where to go, what to do and what to expect:
-
-1. **The public key on the website.** The card shows it to copy to
-   `https://{domain}/.well-known/appspecific/com.tesla.3p.public-key.pem`. **Check the key
-   again** registers with Tesla and compares.
-2. **Registering** the app with Tesla, in North America and Europe. Done on its own.
-3. **Signing in.** The card links to Tesla's sign-in; afterwards, paste the address you land on
-   into **Finish signing in**. The page there doesn't have to exist. It waits while Tesla refuses
-   to register the app, since Tesla answers nothing until then; if Tesla only has a different key,
-   you can sign in meanwhile and the cars are read, but not sent commands.
-4. **The key on each car.** For a car without Irori's key, the card links to
-   `tesla.com/_ak/{domain}`: open it on the phone with the Tesla app, approve, then tap the key
-   card on the console. Until then the car is read but not commanded.
+**To sign in with another account,** press **Sign out of Tesla** in the extension's settings. The
+app, its key and the devices stay.
 
 **Already have a developer app?** If another program uses one, you can share it: enter its
 Client ID, secret and domain, add the redirect address above, and paste its private key. The
-website and the car already have that key, so steps 1 and 4 are skipped.
+website and the car already have that key, so steps 2 and 4 are skipped.
 
 Setup never waits on a car: a sleeping car is listed, shown as asleep, and read when it wakes.
 
@@ -78,7 +83,7 @@ Setup never waits on a car: a sleeping car is listed, shown as asleep, and read 
 
 ### Polling
 
-A select on the **Tesla account** device, and on the page:
+A select on the **Tesla account** device:
 
 | Mode | Reads |
 |---|---|
@@ -118,12 +123,13 @@ the first time it's seen and held to while Irori runs. The signing follows
 [teslamotors/vehicle-command](https://github.com/teslamotors/vehicle-command) (Apache-2.0); its
 protobuf messages are written out by hand in `src/signed/proto.rs`.
 
-## What it costs, and the usage page
+## What it costs
 
 Tesla bills **every answer below 500, including "asleep" (408) and "slow down" (429)**, and has
 no API that says what an account has spent. So the extension keeps its own meter: every call it
-makes, by car or site, by kind (read, command, wake) and by why (the schedule, Refresh, a command
-and who asked for it, a wake for a command, setup). Before a call leaves it waits for room under
+makes, by car or site and by kind (read, command, wake). The extension's log says why each billed
+call was made (the schedule, Refresh, a command and who asked for it, a wake for a command,
+setup) and what it cost. Before a call leaves it waits for room under
 Tesla's per-car limits (60 reads, 30 commands and 3 wakes a minute), so it never pays to be told
 to slow down.
 
@@ -133,11 +139,6 @@ controls are the polling mode and the **monthly allowance**. Like any device's c
 who may control the device can change them: an owner, and a regular user who has its room, or the
 whole home if it's in none. Put the device in a room only the owners have to keep them to owners.
 
-**Tesla usage**, the extension's page, shows the month against the allowance and when it runs out
-at this rate, each day's calls by kind for this month and last, which car or site spent what,
-the recent billed calls with why each was made (an asleep or rate-limited answer is flagged as
-billed), and the controls. On the page only an owner can change them.
-
 Prices default to Tesla's in US dollars; the settings' **Billing** group takes another currency
 and Tesla's rates for it. Which endpoints are billed as what follows Tesla's docs where they
 could be read; the rest are counted as reads, so the meter errs high.
@@ -145,10 +146,10 @@ could be read; the rest are counted as reads, so the meter errs high.
 ### Sharing the credit with other apps
 
 Every app on the developer account spends from the same monthly credit, and Tesla tells no app
-what the others spent. Now and then, read **Spent so far this month** off Tesla's developer
-dashboard and enter it on the page (or **Update from Tesla's dashboard** on the integration):
-Irori takes what's beyond its own count as the other apps', works out what they spend a day,
-and leaves room for them to the month's end. The page says how long ago the figure was entered.
+what the others spent. Now and then, read what the account spent this month off Tesla's developer
+dashboard, and enter it as **Spent this month, from Tesla's dashboard** on the **Tesla account**
+device. Irori takes what is beyond its own count as the other apps', works out what they spend a
+day, and leaves room for them to the month's end. With no other app, leave it empty.
 
 The allowance is for the whole account, every app on it included. If another program signs
 commands with the same key, its commands move the car's counter: the car turns Irori's next one

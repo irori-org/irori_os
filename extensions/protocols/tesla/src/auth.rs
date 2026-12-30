@@ -158,6 +158,11 @@ impl Session {
         self.inner.tokens.lock().await.is_some()
     }
 
+    /// Lets go of the person's tokens.
+    pub async fn forget(&self) {
+        *self.inner.tokens.lock().await = None;
+    }
+
     #[cfg(test)]
     pub async fn region(&self) -> Option<Region> {
         self.inner.tokens.lock().await.as_ref().map(|t| t.region)

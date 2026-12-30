@@ -47,7 +47,6 @@ exclude = [
     "crates/irori-ui",
     "crates/irori-ui-kit",
     "extensions/automations/app",
-    "extensions/protocols/tesla/app",
 ]
 
 [workspace.package]

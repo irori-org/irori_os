@@ -543,6 +543,8 @@ pub fn plan_keeping(
             secret: None,
             link: None,
             copy: None,
+            step: None,
+            action: None,
         });
     }
 

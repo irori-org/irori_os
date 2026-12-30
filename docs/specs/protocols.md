@@ -134,7 +134,6 @@ core's process.
 | Handle actions | receives an action id, and whether to start it or stop it early; replies with a result | §5.1 |
 | Unpair a device | receives a device `unique_id` and `force`; replies with a result | Only with `unpairs` in its manifest. §5.1 |
 | Send a picture | receives a camera or image entity's `unique_id`; replies with a picture or why there's none | Only for its own `camera` and `image` entities. §5.2 |
-| Answer its page | receives a method, its params and who asked; replies with a JSON value or why not | Only with an `app` in its manifest. The same `app_request`/`app_answer` an engine gets ([automations.md](automations.md) §B3). E.g. Tesla's usage page asking for the month's spend |
 | Send live video | receives a camera entity's `unique_id`, a quality and the codecs the page plays; sends an init segment, then video, until told to stop | Only for its own `camera` entities that say `live`. §5.3 |
 | Answer another extension | receives a question (a method and its parameters) from an extension its manifest names in `answers`; replies with JSON or why not | Only with `answers` in its manifest. §5.5 |
 | Tidy up before removal | is told it's about to be removed; undoes what it changed outside Irori, replies with a result | Only with `tidies_up` in its manifest. An error keeps it installed unless the owner uninstalls it anyway. §5.6 |
@@ -210,6 +209,8 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
     or with how it ended. The page stops asking when the person cancels or leaves.
   - Such a code can let whoever reads it finish the sign-in. The core passes it only to the page that
     asked. It is not in the home's state, the activity list or the log.
+- `place = "setup"` is for an action that finishes a setup step (§6.6). It is drawn only inside the
+  step that names it.
 - `place = "account"` is for signing in to a vendor's account and out of it. The action is at the top
   of the extension's settings, and the settings button on its card says "Sign in" while an action
   with ways is offered. One with ways is also on "+ Add device". The protocol offers signing in while
@@ -607,15 +608,25 @@ stopped protocol is out of date.
 | `secret` | `{ path, label, hint? }` | no | Where a secret that would unlock it goes |
 | `link` | `{ label, url }` | no | A page to open for the step, when it's done somewhere else: signing in to a vendor, adding a key to a car in its app. `https://` only, up to 2048 characters; opened in a new tab |
 | `copy` | `{ label, text }` | no | Text the person puts somewhere else, shown with a Copy button and its line breaks kept: a public key for their website. Up to 4 KB |
+| `step` | integer ≥ 1 | no | Which of the manifest's setup steps this is. Shown in the setup flow instead of among the found devices: see "Setup steps" below |
+| `action` | slug | no | The action that finishes the setup step, drawn inside it |
 
 Waiting items are **not** devices in the registry. Nothing is known about them beyond what they
 announced, and a device with no entities that can't do anything is worse to show than a clear
 "found, needs a key".
 
-**Account steps.** A cloud protocol's setup (sign in, put a key on a website, pair a car) is a
-waiting item too, keyed by the account rather than a device, with `link` and `copy` for the
-parts done elsewhere. Every vendor's setup then looks the same, beside its actions on the
-"+ Add device" step, instead of a page of its own per vendor.
+**Setup steps.** A cloud protocol's setup (connect an app, put a key on a website, sign in) is one
+flow in the extension's settings window. The manifest lists the steps' titles in order (`setup`,
+[extensions.md](extensions.md) §6.1), and the first is always the settings form. The protocol
+says which step is to be done now: a waiting item with its number as `step`, keyed by the account
+or by the device that the step is for. It sends only that step, and the next one when that is
+done. An item with a `step` is shown in the flow only, not among the found devices; "+ Add device"
+links to the flow until it is finished.
+
+What finishes a step is in the step: a `link`, text to `copy`, and `action`, the id of one of its
+actions with `place = "setup"`. A step with none of the three is one the protocol does itself, and
+is shown as busy. Setup is done when no item has a `step` and the protocol offers at least one
+action, so a protocol sends its waiting items before its available actions.
 
 **Secrets.** `secret.path` is a list of table keys inside the protocol's own table in
 `secrets.toml`, e.g. `["keys", "00:11:22:33:44:55"]`. The UI can take a secret for any

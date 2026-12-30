@@ -1030,6 +1030,7 @@ pub(crate) async fn describe(
             .with_name(Name::try_from(entity.name.as_str()).ok())
             .with_device_unique_id(Some(device_id.clone()))
             .with_entity_category(entity.category)
+            .with_description(entity.description.map(str::to_owned))
             .with_suggested_object_id(entity::object_id(device_id.as_str(), entity.key));
         if ctx.describe_entity(description).await.is_ok() {
             described.insert(entity.key, entity);

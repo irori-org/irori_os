@@ -6950,6 +6950,8 @@ mod tests {
                     }),
                     link: None,
                     copy: None,
+                    step: None,
+                    action: None,
                 }])
                 .await;
             }
@@ -7392,9 +7394,6 @@ mod tests {
                     irori_protocol::Incoming::Call(call) => call.reply(Ok(())),
                     irori_protocol::Incoming::Picture(asked) => {
                         asked.reply(Err("no cameras on this mesh".into()));
-                    }
-                    irori_protocol::Incoming::Page(page) => {
-                        page.answer(Err("no page on this mesh".into()));
                     }
                     irori_protocol::Incoming::Live(live) => {
                         live.feed.end(Some("no cameras on this mesh".into()));
@@ -8041,6 +8040,8 @@ mod tests {
                     }),
                     link: None,
                     copy: None,
+                    step: None,
+                    action: None,
                 }]
             };
             ctx.set_waiting(waiting).await;

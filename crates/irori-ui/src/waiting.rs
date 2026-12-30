@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use irori_types::{ExtensionId, Waiting};
+use irori_types::{ExtensionId, Waiting, WaitingCopy, WaitingLink};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -17,7 +17,8 @@ use crate::api;
 /// How long the copy button says it copied.
 const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1600);
 
-/// Everything waiting, by extension. A memo over the extensions alone, not the readings: the key
+/// Everything waiting, by extension, except its setup steps: those are in its settings
+/// (`setup.rs`). A memo over the extensions alone, not the readings: the key
 /// field below has to survive a sensor reporting every second (ROADMAP D33).
 pub fn everything_waiting(
     live: crate::Live,
@@ -27,8 +28,12 @@ pub fn everything_waiting(
             .get()
             .extensions
             .into_iter()
-            .filter(|(_, extension)| !extension.waiting.is_empty())
-            .map(|(id, extension)| (id, (extension.name, extension.waiting)))
+            .map(|(id, extension)| {
+                let mut waiting = extension.waiting;
+                waiting.retain(|item| item.step.is_none());
+                (id, (extension.name, waiting))
+            })
+            .filter(|(_, (_, waiting))| !waiting.is_empty())
             .collect()
     })
 }
@@ -109,6 +114,51 @@ pub fn WaitingFor(extension: ExtensionId) -> impl IntoView {
     }
 }
 
+/// Text a step asks the person to put somewhere else, with its Copy button.
+pub fn copy_view(copy: WaitingCopy) -> impl IntoView {
+    let copied = RwSignal::new(None::<bool>);
+    let text = copy.text.clone();
+    let press = move |_| {
+        let text = text.clone();
+        spawn_local(async move {
+            copied.set(Some(crate::log_window::write_to_clipboard(&text).await));
+            set_timeout(move || copied.set(None), COPIED_FOR);
+        });
+    };
+    view! {
+        <p class="muted small">{copy.label.clone()}</p>
+        <div class="token-secret-row waiting-copy">
+            <code>{copy.text}</code>
+            <button
+                type="button"
+                class="log-copy"
+                class:done=move || copied.get() == Some(true)
+                aria-label=format!("Copy the {}", copy.label.to_lowercase())
+                on:click=press
+            >
+                {crate::log_window::copy_icon()}
+            </button>
+        </div>
+        {move || (copied.get() == Some(false)).then(|| view! {
+            <p class="why">
+                "The browser did not let Irori copy it. Select the text and copy it yourself."
+            </p>
+        })}
+    }
+}
+
+/// The page a step sends the person to.
+pub fn link_view(link: WaitingLink) -> impl IntoView {
+    view! {
+        <p class="waiting-link">
+            <a class="press" href=link.url target="_blank" rel="noopener noreferrer">
+                {link.label}
+            </a>
+            <span class="muted small">" Opens in a new tab."</span>
+        </p>
+    }
+}
+
 #[component]
 fn Item(extension: ExtensionId, through: String, item: Waiting) -> impl IntoView {
     let live = expect_context::<crate::Live>();
@@ -116,7 +166,6 @@ fn Item(extension: ExtensionId, through: String, item: Waiting) -> impl IntoView
     let username = RwSignal::new(String::new());
     let sending = RwSignal::new(false);
     let trouble = RwSignal::new(None::<String>);
-    let copied = RwSignal::new(None::<bool>);
     let secret = item.secret.clone();
 
     let send = {
@@ -166,40 +215,8 @@ fn Item(extension: ExtensionId, through: String, item: Waiting) -> impl IntoView
                 <span class="muted small id">{item.unique_id.to_string()}</span>
             </div>
             <p class="why-waiting">{item.reason.clone()}</p>
-            {item.copy.clone().map(|copy| {
-                let text = copy.text.clone();
-                let label = copy.label.clone();
-                let press = move |_| {
-                    let text = text.clone();
-                    spawn_local(async move {
-                        copied.set(Some(crate::log_window::write_to_clipboard(&text).await));
-                        set_timeout(move || copied.set(None), COPIED_FOR);
-                    });
-                };
-                view! {
-                    <p class="muted small">{copy.label.clone()}</p>
-                    <div class="token-secret-row waiting-copy">
-                        <code>{copy.text.clone()}</code>
-                        <button type="button" class="log-copy"
-                            class:done=move || copied.get() == Some(true)
-                            aria-label=format!("Copy the {}", label.to_lowercase())
-                            on:click=press>
-                            {crate::log_window::copy_icon()}
-                        </button>
-                    </div>
-                    {move || (copied.get() == Some(false)).then(|| view! {
-                        <p class="why">"The browser didn't let Irori copy it. Select it and copy it yourself."</p>
-                    })}
-                }
-            })}
-            {item.link.clone().map(|link| view! {
-                <p class="waiting-link">
-                    <a class="press" href=link.url.clone() target="_blank" rel="noopener noreferrer">
-                        {link.label.clone()}
-                    </a>
-                    <span class="muted small">" Opens in a new tab."</span>
-                </p>
-            })}
+            {item.copy.clone().map(copy_view)}
+            {item.link.clone().map(link_view)}
             {secret.map(|secret| {
                 let send = send.clone();
                 let asks_username = secret.username.is_some();

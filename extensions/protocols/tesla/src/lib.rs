@@ -3,7 +3,7 @@
 //!
 //! One loop owns the protocol's context. Every call to Tesla runs in a task of its own and sends
 //! what came of it back to the loop, so the loop is always free: to save new tokens the moment a
-//! refresh asks (the refresh waits for that), to answer the page, to take the next command.
+//! refresh asks (the refresh waits for that), to take the next command.
 
 mod account;
 mod api;
@@ -15,7 +15,6 @@ mod entity;
 mod fake;
 mod keys;
 mod network;
-mod page;
 mod reading;
 mod sending;
 pub mod settings;
@@ -33,8 +32,7 @@ use std::time::Duration;
 use irori_cloud::Backoff;
 use irori_protocol::{ActionAnswer, IncomingCall};
 use irori_protocol::{
-    Health, Incoming, IncomingAction, IncomingPage, Protocol, ProtocolContext, ProtocolError,
-    ServiceError,
+    Health, Incoming, IncomingAction, Protocol, ProtocolContext, ProtocolError, ServiceError,
 };
 use irori_types::{DeviceDescription, Name, Service, State, UniqueId, Waiting};
 use serde::{Deserialize, Serialize};
@@ -122,6 +120,8 @@ enum Done {
     Registered(Result<Registered, ApiError>, Option<IncomingAction>),
     SignedIn(Result<api::Region, ApiError>, IncomingAction),
     Listed(Result<(Products, Option<KeyStatus>), ApiError>),
+    /// Which cars have Irori's key, when the person says that they approved it.
+    CarKeys(Result<KeyStatus, ApiError>, IncomingAction),
     /// Which cars are awake.
     States(Result<Vec<api::Car>, ApiError>),
     /// A car's data, or (`cached`) what Tesla last heard from it.
@@ -186,10 +186,14 @@ struct World {
     /// Signed in once, and Tesla signed Irori out since.
     signed_out: bool,
     sign_in_state: Option<String>,
+    /// Whether the last check of the key was one the person asked for.
+    checked_by_person: bool,
     /// What went wrong for the whole account last, until a call works again.
     trouble: Option<ApiError>,
     known: Known,
     listing: bool,
+    /// Whether the cars and sites were listed since the person signed in, or since the start.
+    listed: bool,
     next_list: Option<Instant>,
     list_backoff: Backoff,
     /// When registering, which failed, is tried again.
@@ -276,9 +280,11 @@ pub(crate) async fn drive(
         signed_in,
         signed_out: false,
         sign_in_state,
+        checked_by_person: false,
         trouble: None,
         known,
         listing: false,
+        listed: false,
         next_list: signed_in.then(Instant::now),
         list_backoff: Backoff::new(),
         next_register: None,
@@ -331,7 +337,6 @@ impl World {
         match incoming {
             Incoming::Action(action) => self.action(action).await,
             Incoming::Call(call) => self.call(call).await,
-            Incoming::Page(asked) => self.page(asked).await,
             Incoming::Unpair(unpair) => {
                 unpair.reply(Err("a Tesla car or site is removed in the Tesla app".into()));
             }
@@ -367,10 +372,14 @@ impl World {
                 call.reply(result.map_err(ServiceError::failed));
             }
             ("allowance", Service::NumberSetValue(set)) if device == account::ACCOUNT_DEVICE => {
-                let result = account::allowance(set.value);
+                let result = account::amount(set.value);
                 let result = self
                     .set_prefs(result.map(|allowance| (None, Some(allowance))))
                     .await;
+                call.reply(result.map_err(ServiceError::failed));
+            }
+            ("dashboard", Service::NumberSetValue(set)) if device == account::ACCOUNT_DEVICE => {
+                let result = self.calibrate(account::amount(set.value)).await;
                 call.reply(result.map_err(ServiceError::failed));
             }
             ("refresh", Service::ButtonPress) if is_car => self.refresh_car(device, call),
@@ -391,7 +400,7 @@ impl World {
     }
 
     /// Changes the polling mode or the allowance, keeps it, and plans reading again. The
-    /// account's entities, the page and its warning all see the change at once.
+    /// account's entities and its warning both see the change at once.
     async fn set_prefs(
         &mut self,
         change: Result<(Option<usage::Mode>, Option<price::Micros>), String>,
@@ -429,87 +438,6 @@ impl World {
         self.replan();
         self.show_account().await;
         Ok(())
-    }
-
-    /// A question from the usage page. Anyone who can open it can read it; changing the mode,
-    /// the allowance or the dashboard figure is the home owner's.
-    async fn page(&mut self, asked: IncomingPage) {
-        let owner = asked.caller.owner;
-        let writes = matches!(asked.method.as_str(), "usage.set" | "usage.calibrate");
-        if writes && !owner {
-            asked.answer(Err("Only the home's owner can change this.".into()));
-            return;
-        }
-        let answer = match asked.method.as_str() {
-            "usage.summary" => self.summary(owner),
-            "usage.days" => self.usage_with(page::days),
-            "usage.calls" => self.usage_with(page::calls),
-            "usage.set" => {
-                let change = page::change(&asked.params);
-                match self.set_prefs(change).await {
-                    Ok(()) => self.summary(owner),
-                    Err(why) => Err(why),
-                }
-            }
-            "usage.calibrate" => {
-                let spent = page::spent(&asked.params);
-                match self.calibrate(spent).await {
-                    Ok(()) => self.summary(owner),
-                    Err(why) => Err(why),
-                }
-            }
-            other => Err(format!("no page method called {other}")),
-        };
-        asked.answer(answer);
-    }
-
-    fn summary(&self, can_change: bool) -> Result<serde_json::Value, String> {
-        let now = self.now();
-        let (_, plan) = self.plan();
-        let mut usage = self
-            .meter
-            .lock()
-            .map_err(|_| "the meter is unavailable".to_owned())?;
-        usage.roll(now);
-        let outlook = usage.outlook(now);
-        let warning = account::warning(&outlook, &plan, &usage.currency);
-        Ok(page::summary(&usage, &outlook, &plan, warning, can_change))
-    }
-
-    fn usage_with(
-        &self,
-        answer: impl FnOnce(&Usage, &page::Names) -> serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        let names = self.names();
-        let mut usage = self
-            .meter
-            .lock()
-            .map_err(|_| "the meter is unavailable".to_owned())?;
-        usage.roll(self.now());
-        Ok(answer(&usage, &names))
-    }
-
-    /// What the ledger's targets are called: every car and site the account has listed.
-    fn names(&self) -> page::Names {
-        let cars = self.known.cars.iter().map(|car| {
-            (
-                car.vin.clone(),
-                page::Target {
-                    name: car.name.clone(),
-                    kind: "car",
-                },
-            )
-        });
-        let sites = self.known.sites.iter().map(|site| {
-            (
-                site.id.clone(),
-                page::Target {
-                    name: site.name.clone(),
-                    kind: "site",
-                },
-            )
-        });
-        cars.chain(sites).collect()
     }
 
     /// Describes the account device and reports whichever of its states changed.
@@ -571,14 +499,16 @@ impl World {
                     self.register(Some(action));
                 }
             }
-            "update_spend" => {
-                let spent = action
-                    .field("spent")
-                    .ok_or_else(|| "say what Tesla's dashboard shows".to_owned())
-                    .and_then(price::parse_money);
-                let result = self.calibrate(spent).await;
-                action.reply(result);
+            "check_car" => {
+                let api = self.api.clone();
+                let done = self.done.clone();
+                let vins: Vec<String> = self.known.unpaired.iter().cloned().collect();
+                tokio::spawn(async move {
+                    let result = api.fleet_status(&vins, Why::Setup).await;
+                    let _ = done.send(Done::CarKeys(result, action)).await;
+                });
             }
+            "sign_out" => self.sign_out(action).await,
             other => action.reply(Err(format!("no action called {other}"))),
         }
     }
@@ -595,6 +525,7 @@ impl World {
             return;
         }
         self.registration = Registration::Checking;
+        self.checked_by_person = asked.is_some();
         self.next_register = None;
         let api = self.api.clone();
         let domain = self.settings.domain.clone();
@@ -605,16 +536,39 @@ impl World {
         });
     }
 
+    /// Forgets the sign-in. The app, its key and the registration stay, so signing in again is
+    /// all it takes to come back.
+    async fn sign_out(&mut self, action: IncomingAction) {
+        // First, so that a refresh under way cannot save its tokens after this.
+        self.api.session().forget().await;
+        if self
+            .ctx
+            .store(auth::STORED, serde_json::Value::Null)
+            .await
+            .is_err()
+        {
+            action.reply(Err(
+                "Irori could not remove the saved sign-in. Try again".into()
+            ));
+            return;
+        }
+        self.signed_in = false;
+        self.signed_out = false;
+        self.trouble = None;
+        self.next_list = None;
+        action.reply(Ok(()));
+    }
+
     async fn finish_sign_in(&mut self, action: IncomingAction) {
         let Some(state) = self.sign_in_state.clone() else {
             action.reply(Err(
-                "open the sign-in link first, then paste the address you land on".into(),
+                "open Tesla's sign-in page first, then paste the address that you land on".into(),
             ));
             return;
         };
         let code = match action
             .field("address")
-            .ok_or_else(|| "paste the address you landed on".to_owned())
+            .ok_or_else(|| "paste the address that you landed on".to_owned())
             .and_then(|address| auth::parse_landed(address, &state))
         {
             Ok(code) => code,
@@ -676,6 +630,7 @@ impl World {
                 Ok(_) => {
                     self.signed_in = true;
                     self.signed_out = false;
+                    self.listed = false;
                     self.trouble = None;
                     self.sign_in_state = None;
                     let _ = self
@@ -689,16 +644,40 @@ impl World {
                 }
                 // A code works once, so the same address cannot be pasted again.
                 Err(ApiError::SignedOut(why)) => action.reply(Err(format!(
-                    "Tesla did not accept that sign-in ({why}). Open the sign-in link again and \
-                     paste the new address"
+                    "Tesla did not accept that sign-in ({why}). Open Tesla's sign-in page \
+                     again and paste the new address"
                 ))),
                 Err(error) => action.reply(Err(error.describe())),
             },
+            Done::CarKeys(result, action) => {
+                match result {
+                    Ok(keys) => {
+                        for vin in &keys.paired {
+                            self.known.unpaired.remove(vin);
+                        }
+                        self.keep_known().await;
+                        self.account_worked();
+                        action.reply(if keys.paired.is_empty() {
+                        Err("Tesla says that the car does not have the key yet. Approve it in the \
+                             Tesla app, then press the button again"
+                            .into())
+                    } else {
+                        Ok(())
+                    });
+                    }
+                    Err(error) => {
+                        let said = error.describe();
+                        self.trouble_from(error);
+                        action.reply(Err(said));
+                    }
+                }
+            }
             Done::Listed(result) => {
                 self.listing = false;
                 match result {
                     Ok((products, keys)) => {
                         self.list_backoff.succeeded();
+                        self.listed = true;
                         self.account_worked();
                         self.known.cars = products.cars;
                         self.known.sites = products.sites;
@@ -785,6 +764,10 @@ impl World {
     /// Notes an account-wide failure.
     fn trouble_from(&mut self, error: ApiError) {
         if matches!(error, ApiError::SignedOut(_)) {
+            // A call that was under way when the person signed out is no trouble.
+            if !self.signed_in {
+                return;
+            }
             self.signed_out = self.signed_in;
             self.signed_in = false;
         }
@@ -816,26 +799,32 @@ impl World {
         });
     }
 
-    /// The setup steps still to do.
+    /// The setup step to do now, and only that one: each starts when the one before it is done.
+    /// The last one is there for each car without Irori's key.
     async fn waiting(&mut self) -> Vec<Waiting> {
-        let mut steps = Vec::new();
-        if let Registration::Done(Registered::BadSecret(words)) = &self.registration {
-            steps.push(setup::secret_step(words));
-        }
-        if let Ok(key) = &self.key
-            && let Registration::Done(why @ (Registered::KeyDiffers | Registered::Refused(_))) =
-                &self.registration
+        if self.key.is_err()
+            && let Health::Degraded(why) = self.health()
         {
-            steps.push(setup::key_step(&self.settings.domain, key, why));
+            return vec![setup::unusable_key_step(why)];
         }
-        // Tesla answers nothing for an app it refused to register, so signing in waits for that
-        // to be put right. A key that differs only stops commands: the cars can still be listed
-        // and read, so signing in goes ahead beside it.
-        let refused = matches!(
-            self.registration,
-            Registration::Done(Registered::Refused(_) | Registered::BadSecret(_))
-        );
-        if !self.signed_in && !refused {
+        match &self.registration {
+            Registration::Done(Registered::BadSecret(words)) => {
+                return vec![setup::secret_step(words)];
+            }
+            Registration::Done(why @ (Registered::KeyDiffers | Registered::Refused(_))) => {
+                if let Ok(key) = &self.key {
+                    let domain = &self.settings.domain;
+                    return vec![setup::key_step(domain, key, why, self.checked_by_person)];
+                }
+            }
+            // Someone signed in has done this before: Irori checks again by itself.
+            Registration::Later | Registration::Checking if !self.signed_in => {
+                let trouble = self.trouble.as_ref().map(ApiError::describe);
+                return vec![setup::checking_step(trouble)];
+            }
+            _ => {}
+        }
+        if !self.signed_in {
             let state = match &self.sign_in_state {
                 Some(state) => state.clone(),
                 None => {
@@ -852,8 +841,16 @@ impl World {
                 }
             };
             let url = self.api.session().authorize_url(&state);
-            steps.push(setup::sign_in_step(url, self.signed_out));
+            return vec![setup::sign_in_step(url, self.signed_out)];
         }
+        if !self.listed && self.known.cars.is_empty() && self.known.sites.is_empty() {
+            let trouble = match self.health() {
+                Health::Degraded(why) => Some(why),
+                _ => None,
+            };
+            return vec![setup::looking_step(trouble)];
+        }
+        let mut steps = Vec::new();
         for car in &self.known.cars {
             if self.known.unpaired.contains(&car.vin)
                 && let Some(step) =
@@ -875,8 +872,7 @@ impl World {
                 ));
             }
             return Health::Degraded(format!(
-                "The private key in the settings cannot be used: {why}. Paste the whole \
-                 key, or clear it and Irori makes its own."
+                "The private key in the settings cannot be used: {why}. Then save."
             ));
         }
         match &self.trouble {
@@ -932,7 +928,12 @@ impl World {
         if self.key.is_ok() && self.registration != Registration::Done(Registered::Yes) {
             actions.push("check_key".to_owned());
         }
-        actions.push("update_spend".to_owned());
+        if self.signed_in {
+            if !self.known.unpaired.is_empty() {
+                actions.push("check_car".to_owned());
+            }
+            actions.push("sign_out".to_owned());
+        }
         actions
     }
 
@@ -1057,11 +1058,8 @@ async fn load_usage(ctx: &ProtocolContext, settings: &Settings, now: u64) -> Usa
     let credit = (settings.monthly_credit * price::MICROS as f64).round() as price::Micros;
     let fresh = Usage::new(prices, settings.currency.clone(), credit, now);
     let this = usage::month_of(now);
-    let last = usage::previous_month_of(now);
     let stored = usage::Stored {
         month: load(ctx, &usage::keys::month(&this)).await,
-        last_month: load(ctx, &usage::keys::month(&last)).await,
-        calls: load(ctx, usage::keys::CALLS).await,
         points: load(ctx, usage::keys::POINTS).await,
         prefs: load(ctx, usage::keys::PREFS).await,
     };

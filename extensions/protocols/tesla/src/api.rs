@@ -936,7 +936,7 @@ mod tests {
         .await;
         assert!(waited.is_err(), "cut off");
         let usage = meter.lock().expect("meter");
-        let call = usage.calls.back().expect("on the meter");
+        let call = usage.calls.last().expect("on the meter");
         assert_eq!(call.status, price::NO_ANSWER);
         assert_eq!(call.endpoint, Endpoint::SignedCommand);
     }

@@ -225,6 +225,9 @@ pub struct ExtensionInfo {
     /// manifest's `unpairs`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unpairs: bool,
+    /// The titles of the steps that set it up (the manifest's `setup`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<String>,
     /// What to check when a device isn't found (the manifest's `missing_hint`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing_hint: Option<String>,
@@ -238,9 +241,6 @@ pub struct ExtensionInfo {
     /// Whether it's an automation engine.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub engine: bool,
-    /// Whether its process answers its page ([`irori_types::ExtensionManifest::answers_its_page`]).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub answers_page: bool,
     /// How long its protocol's service calls may take, from the manifest; `None` for the usual
     /// [`SERVICE_CALL_TIMEOUT`].
     #[serde(skip_serializing_if = "Option::is_none")]

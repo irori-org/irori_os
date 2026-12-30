@@ -4952,6 +4952,13 @@
       "description": "Something a protocol found but can't use yet, because it needs a person first: a device\nthat wants an encryption key, one that has to be paired, an account that has to be signed in\nto. See `docs/specs/protocols.md` §6.6.\n\nNot a device in the registry. It has no entities and nothing is known about it beyond what\nit announced, so putting it there would show a device that can't do anything. It's listed on\nits extension instead, where the UI can offer to fix it.",
       "type": "object",
       "properties": {
+        "action": {
+          "description": "The action that finishes a setup step, by id: its form or button is inside the step.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "copy": {
           "description": "Text to put somewhere else, shown with a Copy button: a public key a vendor wants on the\nperson's own website, say.",
           "anyOf": [
@@ -4992,6 +4999,16 @@
               "type": "null"
             }
           ]
+        },
+        "step": {
+          "description": "Which of the extension's setup steps this is, counted from 1 (the manifest's `setup`): it\nis then shown in the extension's settings, as part of setting it up, and not among the\nfound devices. Send only the step to do now.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
         },
         "unique_id": {
           "description": "The same handle the device will have once it's in the registry, so what a person\nprovides now is attached to what it's for (ROADMAP D31).",

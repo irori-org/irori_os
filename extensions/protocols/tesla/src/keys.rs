@@ -37,7 +37,7 @@ impl Key {
         let der = base64::engine::general_purpose::STANDARD
             .decode(body.as_bytes())
             .map_err(|_| {
-                "the private key is not a PEM key: paste all of tesla_fleet.key, from \
+                "the private key is not a PEM key: paste the whole file, from \
                  -----BEGIN to -----END"
                     .to_owned()
             })?;

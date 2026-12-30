@@ -6,7 +6,7 @@
 //! developer app needs only its ID, secret and domain.
 //!
 //! How often to read the cars and how much a month to spend aren't settings: they're controls
-//! on the Tesla account device and the usage page, so an automation can change them too.
+//! on the Tesla account device, so an automation can change them too.
 
 use irori_cloud::Secret;
 use schemars::JsonSchema;
@@ -32,8 +32,7 @@ energy information and commands.
 4. Copy the app's Client ID and Client Secret below, enter your website's domain, and save. \
 Leave Private key blank: Irori makes one.
 
-What happens next: open Devices, then + Add device, then Tesla. Irori lists what is left there, \
-one step at a time: put a key on your website, sign in to Tesla, and approve the key on your car.";
+Irori then shows the next step here.";
 
 #[derive(Debug, Clone, PartialEq, JsonSchema)]
 #[schemars(description = GUIDE)]

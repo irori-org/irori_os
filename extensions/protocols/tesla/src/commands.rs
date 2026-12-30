@@ -1,4 +1,4 @@
-//! What each control does: the command it sends to a car or an energy site, what the usage page
+//! What each control does: the command it sends to a car or an energy site, what the log
 //! calls it, and what the car or site shows once it's done.
 //!
 //! Once a command is done, its entity shows the new state straight away, credited to the call:

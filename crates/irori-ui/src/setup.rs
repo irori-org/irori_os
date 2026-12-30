@@ -1,0 +1,510 @@
+//! Setting an extension up as one flow: the steps its manifest lists (`setup`), one under the
+//! other in its settings window. The first is its settings form. The extension says which of the
+//! others is to be done now (a [`Waiting`] with a `step`), and what finishes a step (a link, text
+//! to copy, a field and its button) is inside that step, so nobody looks for the next thing to do
+//! somewhere else. The devices it found are added at the end, in the same window.
+
+use irori_types::{ExtensionId, Waiting};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::components::A;
+
+use crate::api::{self, Extension};
+use crate::devices::{ActionForm, ActionForms};
+use crate::settings_form::SettingsForm;
+
+/// How long after a save the step it finished may still be shown as the one to do: the extension
+/// starts again with the new settings, and until then it says what it said before.
+const RESTARTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Where setting up stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// This step is to be done, counted from 1.
+    Step(usize),
+    /// The extension is starting, or has not said yet.
+    Connecting,
+    Done,
+}
+
+/// Where an extension's setup stands; `None` for one that lists no steps.
+pub fn place(extension: &Extension) -> Option<Place> {
+    if extension.setup.is_empty() {
+        return None;
+    }
+    if extension.state == "needs_setup" {
+        return Some(Place::Step(1));
+    }
+    let step = extension.waiting.iter().filter_map(|item| item.step).min();
+    Some(match step {
+        Some(step) => Place::Step(usize::from(step).clamp(1, extension.setup.len())),
+        // An extension says what it waits for before what it can be asked to do. With neither,
+        // it has only just started.
+        None if extension.available_actions.is_empty() => Place::Connecting,
+        None => Place::Done,
+    })
+}
+
+/// The title of the step to do, for an extension whose setup is not finished.
+pub fn unfinished(extension: &Extension) -> Option<String> {
+    match place(extension)? {
+        Place::Step(step) => extension.setup.get(step - 1).cloned(),
+        Place::Connecting | Place::Done => None,
+    }
+}
+
+/// The flow, inside the extension's settings window.
+#[component]
+pub fn SetupFlow(
+    id: ExtensionId,
+    schema: serde_json::Value,
+    current: serde_json::Map<String, serde_json::Value>,
+    secrets_set: Vec<String>,
+    #[prop(into)] on_close: Callback<()>,
+) -> impl IntoView {
+    let live = expect_context::<crate::Live>();
+    let forms = ActionForms::new();
+    // Only what the flow is drawn from: a reading elsewhere in the home must not redraw it.
+    let extension = {
+        let id = id.clone();
+        Memo::new(move |_| {
+            live.home.with(|home| {
+                let (_, extension) = home.extensions.iter().find(|(known, _)| **known == id)?;
+                let mut extension = extension.clone();
+                extension.open_actions.clear();
+                extension.unmodeled.clear();
+                extension.rejected_reports = 0;
+                extension.dropped_reports = 0;
+                Some(extension)
+            })
+        })
+    };
+    let starts = Memo::new(move |_| extension.with(|e| e.as_ref().map(|e| e.starts)));
+    // The starts there were when the form was saved, until it has started again.
+    let saved_at = RwSignal::new(None::<Option<u64>>);
+    let at = Memo::new(move |_| {
+        if saved_at.get().is_some_and(|then| then == starts.get()) {
+            return Place::Connecting;
+        }
+        extension
+            .with(|e| e.as_ref().and_then(place))
+            .unwrap_or(Place::Connecting)
+    });
+    let titles = extension.with_untracked(|e| e.as_ref().map(|e| e.setup.clone()));
+    let titles = titles.unwrap_or_default();
+    // The step whose content is drawn: while it connects, the one after the form.
+    let shown = Memo::new(move |_| match at.get() {
+        Place::Step(step) => step,
+        Place::Connecting => 2,
+        Place::Done => usize::MAX,
+    });
+    // The form, opened again after it was done.
+    let editing = RwSignal::new(false);
+    let form_open = Memo::new(move |_| shown.get() == 1 || editing.get());
+    let last = titles.len();
+    // Whether there is an account to sign out of.
+    let signs_out = Memo::new(move |_| {
+        extension.with(|e| {
+            e.as_ref().is_some_and(|e| {
+                e.actions.iter().any(|action| {
+                    action.place == irori_types::ActionPlace::Account
+                        && e.available_actions.contains(&action.id)
+                })
+            })
+        })
+    });
+    // What the form starts from: read again after a save.
+    let saved = StoredValue::new((current, secrets_set));
+
+    let form = {
+        let id = id.clone();
+        move || {
+            let (current, secrets_set) = saved.get_value();
+            let wanted = id.to_string();
+            // The guide is for the first time: later the form is there to correct something.
+            let known =
+                extension.with_untracked(|e| e.as_ref().is_some_and(|e| e.state != "needs_setup"));
+            view! {
+                <SettingsForm
+                    id=id.to_string()
+                    schema=schema.clone()
+                    current=current
+                    secrets_set=secrets_set
+                    no_guide=known
+                    on_close=move || {
+                        if shown.get_untracked() == 1 {
+                            on_close.run(());
+                        } else {
+                            editing.set(false);
+                        }
+                    }
+                    on_saved=move || {
+                        saved_at.set(Some(starts.get_untracked()));
+                        set_timeout(
+                            move || {
+                                let _ = saved_at.try_set(None);
+                            },
+                            RESTARTS_WITHIN,
+                        );
+                        editing.set(false);
+                        crate::refresh(live);
+                        let wanted = wanted.clone();
+                        spawn_local(async move {
+                            if let Ok(catalog) = api::fetch_catalog().await
+                                && let Some(entry) =
+                                    catalog.into_iter().find(|entry| entry.id == wanted)
+                            {
+                                let _ = saved.try_set_value((entry.settings, entry.secrets_set));
+                            }
+                        });
+                    }
+                />
+            }
+        }
+    };
+
+    let steps = titles
+        .into_iter()
+        .enumerate()
+        .map(|(index, title)| {
+            let step = index + 1;
+            let done = move || shown.get() > step;
+            let here = Memo::new(move |_| shown.get() == step);
+            let items = Memo::new(move |_| {
+                extension.with(|e| {
+                    e.iter()
+                        .flat_map(|e| &e.waiting)
+                        .filter(|item| item.step.map(usize::from) == Some(step))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+            });
+            let id = id.clone();
+            let forms = forms.clone();
+            let body = move || {
+                if !here.get() {
+                    return ().into_any();
+                }
+                if at.get() == Place::Connecting {
+                    return connecting(extension).into_any();
+                }
+                let items = items.get();
+                let several = items.len() > 1;
+                // The form is the step: what the extension says about it is what was wrong.
+                if step == 1 {
+                    return items
+                        .into_iter()
+                        .map(|item| view! { <p class="why" role="alert">{item.reason}</p> })
+                        .collect_view()
+                        .into_any();
+                }
+                items
+                    .into_iter()
+                    .map(|item| step_view(&id, item, several, extension, &forms))
+                    .collect_view()
+                    .into_any()
+            };
+            let form = (step == 1).then(|| {
+                let form = form.clone();
+                move || form_open.get().then(|| form())
+            });
+            view! {
+                <li
+                    class="setup-step"
+                    class:done=done
+                    class:here=here
+                    aria-current=move || here.get().then_some("step")
+                >
+                    <div class="setup-step-head">
+                        <span class="setup-step-mark" aria-hidden="true">
+                            {move || if done() {
+                                crate::icons::icon(crate::icons::Icon::Check).into_any()
+                            } else {
+                                step.to_string().into_any()
+                            }}
+                        </span>
+                        <h3>{title}</h3>
+                        {move || done().then(|| view! { <span class="visually-hidden">"Done"</span> })}
+                        {(step == 1).then(|| view! {
+                            <button
+                                type="button"
+                                class="quiet-button"
+                                hidden=move || !done() || editing.get()
+                                on:click=move |_| editing.set(true)
+                            >
+                                "Change"
+                            </button>
+                        })}
+                    </div>
+                    <div class="setup-step-body">{body}{form}</div>
+                </li>
+            }
+        })
+        .collect_view();
+
+    view! {
+        <div class="setup-flow">
+            <ol class="setup-steps">{steps}</ol>
+            {found(id.clone(), at, last, extension)}
+            {move || signs_out.get().then(|| view! { <crate::devices::AccountActions id=id.clone() /> })}
+        </div>
+    }
+}
+
+/// While the extension starts: that it does, and what is wrong when it says so.
+fn connecting(extension: Memo<Option<Extension>>) -> impl IntoView {
+    let why = move || extension.with(|e| e.as_ref().and_then(|e| e.reason.clone()));
+    let name = extension
+        .with_untracked(|e| e.as_ref().map(|e| e.name.clone()))
+        .unwrap_or_default();
+    view! {
+        <p class="setup-wait" role="status">
+            <span class="join-wait" aria-hidden="true"></span>
+            {format!("Connecting to {name}…")}
+        </p>
+        {move || why().map(|why| view! { <p class="why">{why}</p> })}
+    }
+}
+
+/// What one step asks for: what to do, then the link, the text to copy and the field or button
+/// that finishes it, in that order.
+fn step_view(
+    id: &ExtensionId,
+    item: Waiting,
+    several: bool,
+    extension: Memo<Option<Extension>>,
+    forms: &ActionForms,
+) -> impl IntoView {
+    let action = item.action.as_ref().and_then(|wanted| {
+        extension.with_untracked(|e| {
+            e.as_ref()
+                .and_then(|e| e.actions.iter().find(|known| known.id == *wanted))
+                .cloned()
+        })
+    });
+    // With nothing to do here, the extension is busy with it itself.
+    let waits = action.is_none() && item.link.is_none() && item.copy.is_none();
+    let finish = action.map(|action| {
+        if action.ways.is_empty() {
+            view! { <PlainAction id=id.clone() action=action /> }.into_any()
+        } else {
+            let state = forms.of(id, &action);
+            view! { <ActionForm id=id.clone() action=action state=state offered=true /> }.into_any()
+        }
+    });
+    view! {
+        <div class="setup-step-do">
+            {several.then(|| view! { <h4>{item.name.to_string()}</h4> })}
+            {if waits {
+                view! {
+                    <p class="setup-wait" role="status">
+                        <span class="join-wait" aria-hidden="true"></span>
+                        {item.reason.clone()}
+                    </p>
+                }
+                    .into_any()
+            } else {
+                view! { <p class="why-waiting">{item.reason.clone()}</p> }.into_any()
+            }}
+            {item.copy.map(crate::waiting::copy_view)}
+            {item.link.map(crate::waiting::link_view)}
+            {finish}
+        </div>
+    }
+}
+
+/// An action without fields, as the button that finishes a step.
+#[component]
+fn PlainAction(id: ExtensionId, action: api::ProtocolActionInfo) -> impl IntoView {
+    let live = expect_context::<crate::Live>();
+    let sending = RwSignal::new(false);
+    let trouble = RwSignal::new(None::<String>);
+    let action_id = action.id.clone();
+    let label = action.label.clone();
+    view! {
+        <button
+            type="button"
+            class="press setup-finish"
+            disabled=move || sending.get()
+            on:click=move |_| {
+                let id = id.clone();
+                let action_id = action_id.clone();
+                sending.set(true);
+                trouble.set(None);
+                spawn_local(async move {
+                    // The step may be gone by the time it is answered: it worked.
+                    match api::trigger_action(&id, &action_id).await {
+                        Ok(()) => crate::refresh(live),
+                        Err(why) => {
+                            let _ = trouble.try_set(Some(why));
+                        }
+                    }
+                    let _ = sending.try_set(false);
+                });
+            }
+        >
+            {move || if sending.get() { "Working…".to_owned() } else { label.clone() }}
+        </button>
+        {move || trouble.get().map(|why| view! { <p class="why">{why}</p> })}
+    }
+}
+
+/// The end of the flow: what was found, and one button to add it all. It is there from the last
+/// step on: before that, there is nothing yet that the person set out to add.
+fn found(
+    id: ExtensionId,
+    at: Memo<Place>,
+    last: usize,
+    extension: Memo<Option<Extension>>,
+) -> impl IntoView {
+    let live = expect_context::<crate::Live>();
+    let adding = RwSignal::new(false);
+    let trouble = RwSignal::new(None::<String>);
+    let name = extension
+        .with_untracked(|e| e.as_ref().map(|e| e.name.clone()))
+        .unwrap_or_default();
+    let held = {
+        let id = id.clone();
+        Memo::new(move |_| {
+            live.home.with(|home| {
+                home.held
+                    .iter()
+                    .filter(|device| device.protocol == id.as_str())
+                    .map(|device| device.name.to_string())
+                    .collect::<Vec<_>>()
+            })
+        })
+    };
+    let here = {
+        let id = id.clone();
+        Memo::new(move |_| {
+            live.home.with(|home| {
+                home.devices
+                    .iter()
+                    .filter(|device| device.protocol.as_str() == id.as_str())
+                    .count()
+            })
+        })
+    };
+    let add = move |_| {
+        let id = id.clone();
+        adding.set(true);
+        trouble.set(None);
+        spawn_local(async move {
+            match api::add_found_devices(&id, None).await {
+                Ok(_) => crate::refresh(live),
+                Err(why) => {
+                    let _ = trouble.try_set(Some(format!("Could not add the devices: {why}")));
+                }
+            }
+            let _ = adding.try_set(false);
+        });
+    };
+    move || {
+        let held = held.get();
+        let done = at.get() == Place::Done;
+        // An extension that is busy with the last step itself may still find more.
+        let asks = extension.with(|e| {
+            e.as_ref()
+                .is_some_and(|e| e.waiting.iter().any(|item| item.action.is_some()))
+        });
+        if !done && (held.is_empty() || at.get() != Place::Step(last) || !asks) {
+            return ().into_any();
+        }
+        let add = add.clone();
+        let what = if !held.is_empty() {
+            let count = held.len();
+            view! {
+                <p>{format!("Irori found: {}.", held.join(", "))}</p>
+                <button
+                    type="button"
+                    class="press setup-finish"
+                    disabled=move || adding.get()
+                    on:click=add
+                >
+                    {move || if adding.get() {
+                        "Adding…".to_owned()
+                    } else if count == 1 {
+                        "Add it to your home".to_owned()
+                    } else {
+                        format!("Add all {count} to your home")
+                    }}
+                </button>
+            }
+            .into_any()
+        } else if here.get() > 0 {
+            view! {
+                <p>"Its devices are in your home. "<A href="/devices">"Open Devices"</A></p>
+            }
+            .into_any()
+        } else {
+            view! { <p class="muted">"Irori looks for your devices…"</p> }.into_any()
+        };
+        view! {
+            <div class="setup-found">
+                {done.then(|| view! { <h3 role="status">{format!("{name} is connected")}</h3> })}
+                {what}
+                {move || extension.with(|e| e.as_ref().and_then(|e| e.reason.clone())).map(|why| {
+                    view! { <p class="why">{why}</p> }
+                })}
+                {move || trouble.get().map(|why| view! { <p class="why">{why}</p> })}
+            </div>
+        }
+        .into_any()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn extension(state: &str, steps: &[u8], actions: &[&str]) -> Extension {
+        let waiting: Vec<_> = steps
+            .iter()
+            .map(|step| {
+                serde_json::json!({
+                    "unique_id": "account", "name": "Account", "reason": "Do it", "step": step
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "name": "Car",
+            "state": state,
+            "setup": ["Connect your app", "Put the key on your website", "Sign in"],
+            "waiting": waiting,
+            "available_actions": actions,
+        }))
+        .expect("an extension")
+    }
+
+    #[test]
+    fn the_flow_goes_from_the_form_to_connected() {
+        let fresh = extension("needs_setup", &[], &[]);
+        assert_eq!(place(&fresh), Some(Place::Step(1)));
+        assert_eq!(unfinished(&fresh).as_deref(), Some("Connect your app"));
+        // Started, and it has said nothing yet: not taken for done.
+        let started = extension("running", &[], &[]);
+        assert_eq!(place(&started), Some(Place::Connecting));
+        assert_eq!(unfinished(&started), None);
+        let signing_in = extension("running", &[3], &["sign_in"]);
+        assert_eq!(place(&signing_in), Some(Place::Step(3)));
+        assert_eq!(unfinished(&signing_in).as_deref(), Some("Sign in"));
+        assert_eq!(
+            place(&extension("running", &[], &["sign_out"])),
+            Some(Place::Done)
+        );
+        // A step the manifest does not list is its last one, not a panic.
+        assert_eq!(
+            place(&extension("running", &[9], &[])),
+            Some(Place::Step(3))
+        );
+    }
+
+    #[test]
+    fn an_extension_without_steps_has_no_flow() {
+        let mut plain = extension("needs_setup", &[], &[]);
+        plain.setup.clear();
+        assert_eq!(place(&plain), None);
+        assert_eq!(unfinished(&plain), None);
+    }
+}

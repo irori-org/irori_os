@@ -92,6 +92,14 @@ pub struct Waiting {
     /// person's own website, say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<WaitingCopy>,
+    /// Which of the extension's setup steps this is, counted from 1 (the manifest's `setup`): it
+    /// is then shown in the extension's settings, as part of setting it up, and not among the
+    /// found devices. Send only the step to do now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u8>,
+    /// The action that finishes a setup step, by id: its form or button is inside the step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
 }
 
 /// The most text a waiting item can hand over to copy.
@@ -1868,6 +1876,17 @@ mod waiting_tests {
             item.copy.expect("text").text.contains('\n'),
             "line breaks are kept"
         );
+    }
+
+    #[test]
+    fn a_setup_step_says_which_it_is_and_what_finishes_it() {
+        let item = waiting(serde_json::json!({ "step": 3, "action": "sign_in" })).expect("valid");
+        assert_eq!(
+            (item.step, item.action.as_deref()),
+            (Some(3), Some("sign_in"))
+        );
+        let plain = serde_json::to_value(waiting(serde_json::json!({})).expect("valid"));
+        assert!(plain.expect("json").get("step").is_none());
     }
 
     #[test]
