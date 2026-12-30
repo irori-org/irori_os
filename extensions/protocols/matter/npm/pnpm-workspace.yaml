@@ -1,0 +1,6 @@
+allowBuilds:
+  "@serialport/bindings-cpp": false
+  "@stoprocent/bleno": false
+  "@stoprocent/bluetooth-hci-socket": false
+  "@stoprocent/noble": false
+  "usb": false

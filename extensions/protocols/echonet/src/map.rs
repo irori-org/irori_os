@@ -356,83 +356,76 @@ pub fn describe(setup: &Setup) -> Result<Described, String> {
             Some(model) => format!("{class_name} {model}"),
             None => class_name,
         };
-        devices.push(DeviceDescription {
-            unique_id: device.clone(),
-            name: name(&device_name)?,
-            manufacturer: object
-                .manufacturer
-                .or(setup.manufacturer)
-                .and_then(manufacturer_name)
-                .map(str::to_owned),
-            model: object.product.clone(),
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        });
+        devices.push(
+            DeviceDescription::new(device.clone(), name(&device_name)?)
+                .with_manufacturer(
+                    object
+                        .manufacturer
+                        .or(setup.manufacturer)
+                        .and_then(manufacturer_name)
+                        .map(str::to_owned),
+                )
+                .with_model(object.product.clone()),
+        );
         if is_heater(object) {
-            entities.push(EntityDescription {
-                room_of: None,
-                table: None,
-                description: Some(HEATER_ABOUT.to_owned()),
-                unique_id: heater_id(&setup.id, object)?,
+            entities.push(
+                EntityDescription::new(
+                    heater_id(&setup.id, object)?,
+                    Capabilities::WaterHeater(heater_capabilities(object)),
+                )
+                .with_description(Some(HEATER_ABOUT.to_owned()))
                 // The device's main feature: it takes the device's name.
-                name: None,
-                device_unique_id: Some(device.clone()),
-                suggested_object_id: None,
-                capabilities: Capabilities::WaterHeater(heater_capabilities(object)),
-                entity_category: None,
-            });
+                .with_name(None)
+                .with_device_unique_id(Some(device.clone())),
+            );
         }
         for reading in readings(object) {
-            entities.push(EntityDescription {
-                room_of: None,
-                table: classes::reading_cell(object.eoj.class, reading),
-                description: classes::reading_about(object.eoj.class, reading.epc)
-                    .map(str::to_owned),
-                unique_id: id(format!("{key}-{}", reading.suffix))?,
-                name: Some(name(reading.name)?),
-                device_unique_id: Some(device.clone()),
-                suggested_object_id: None,
-                capabilities: match reading.kind {
-                    Kind::Sensor {
-                        class,
-                        unit,
-                        state_class,
-                        category: _,
-                    } => Capabilities::Sensor(SensorCapabilities {
-                        value_type: SensorValueType::Number,
-                        device_class: class,
-                        unit: Some(unit.to_owned()),
-                        state_class: Some(state_class),
-                        options: Vec::new(),
-                    }),
-                    Kind::Binary { class } => {
-                        Capabilities::BinarySensor(BinarySensorCapabilities {
+            entities.push(
+                EntityDescription::new(
+                    id(format!("{key}-{}", reading.suffix))?,
+                    match reading.kind {
+                        Kind::Sensor {
+                            class,
+                            unit,
+                            state_class,
+                            category: _,
+                        } => Capabilities::Sensor(SensorCapabilities {
+                            value_type: SensorValueType::Number,
                             device_class: class,
-                        })
-                    }
-                },
-                entity_category: match reading.kind {
+                            unit: Some(unit.to_owned()),
+                            state_class: Some(state_class),
+                            options: Vec::new(),
+                        }),
+                        Kind::Binary { class } => {
+                            Capabilities::BinarySensor(BinarySensorCapabilities {
+                                device_class: class,
+                            })
+                        }
+                    },
+                )
+                .with_table(classes::reading_cell(object.eoj.class, reading))
+                .with_description(
+                    classes::reading_about(object.eoj.class, reading.epc).map(str::to_owned),
+                )
+                .with_name(Some(name(reading.name)?))
+                .with_device_unique_id(Some(device.clone()))
+                .with_entity_category(match reading.kind {
                     Kind::Sensor { category, .. } => category,
                     Kind::Binary { .. } => None,
-                },
-            });
+                }),
+            );
         }
         for setting in settings(object) {
-            entities.push(EntityDescription {
-                room_of: None,
-                table: None,
-                description: Some(setting.about.to_owned()),
-                unique_id: setting_id(&setup.id, object, &setting)?,
-                name: Some(name(setting.name)?),
-                device_unique_id: Some(device.clone()),
-                suggested_object_id: None,
-                capabilities: setting_capabilities(&setting, object.set_map.contains(&setting.epc)),
-                entity_category: setting.category,
-            });
+            entities.push(
+                EntityDescription::new(
+                    setting_id(&setup.id, object, &setting)?,
+                    setting_capabilities(&setting, object.set_map.contains(&setting.epc)),
+                )
+                .with_description(Some(setting.about.to_owned()))
+                .with_name(Some(name(setting.name)?))
+                .with_device_unique_id(Some(device.clone()))
+                .with_entity_category(setting.category),
+            );
         }
     }
     Ok(Described { devices, entities })

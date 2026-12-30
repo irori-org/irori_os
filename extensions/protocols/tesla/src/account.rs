@@ -218,17 +218,12 @@ mod tests {
         usage.calibrate(NOV_10, MICROS).expect("a figure");
         let outlook = usage.outlook(NOV_10);
         for entity in entities("USD") {
-            let description = irori_types::EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: entity::id(ACCOUNT_DEVICE, entity.key).expect("an id"),
-                name: irori_types::Name::try_from(entity.name.as_str()).ok(),
-                device_unique_id: None,
-                suggested_object_id: None,
-                capabilities: entity.capabilities.clone(),
-                entity_category: entity.category,
-            };
+            let description = irori_types::EntityDescription::new(
+                entity::id(ACCOUNT_DEVICE, entity.key).expect("an id"),
+                entity.capabilities.clone(),
+            )
+            .with_name(irori_types::Name::try_from(entity.name.as_str()).ok())
+            .with_entity_category(entity.category);
             let wire = serde_json::to_value(&description).expect("serialises");
             let back: irori_types::EntityDescription =
                 serde_json::from_value(wire).expect("the core takes it");

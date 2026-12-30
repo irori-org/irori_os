@@ -106,7 +106,7 @@ until opened; each says in a word what it holds.
 
 | Field | Default | Notes |
 |---|---|---|
-| `matter_server_version` | 1.4.0 | Pins the server's version. Left out, the first start installs the version this extension was tested with and keeps it. A different version reinstalls. |
+| `matter_server_version` | 1.4.0 | Pins the server's version. Left out, the first start installs the version this extension was tested with and keeps it. A different version reinstalls. See [What gets installed](#what-gets-installed). |
 | `port` | 15580 | The server's loopback port. Change it only if something else here uses it. |
 | `primary_interface` | the server picks | The network interface Matter devices are on (`eth0`, `wlan0`), for a machine with more than one. |
 | `allow_test_devices` | off | Accept devices made with development certificates: Matter SDK samples, the dev lab's devices, a prototype. A shop-bought device never needs it. |
@@ -118,6 +118,19 @@ until opened; each says in a word what it holds.
 
 The two secrets are kept in Irori's `secrets.toml`, never shown again once saved, and handed to
 the Matter server each time it starts.
+
+## What gets installed
+
+The first start downloads Node.js and the Matter server. For version 1.4.0,
+[`npm/pnpm-lock.yaml`](npm) names every package that the server needs, with its version and
+checksum. Every home that installs it gets the same packages, and a package that does not match its
+checksum is refused.
+
+A different `matter_server_version` has no such list. The npm registry then decides, on the day of
+the installation, which versions of the other packages it gets. A home that already has the server
+keeps what it has.
+
+To change the version, see [Changing a locked version](../../../CONTRIBUTING.md#changing-a-locked-version).
 
 ## Adding over Bluetooth
 

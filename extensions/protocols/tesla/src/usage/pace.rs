@@ -454,11 +454,11 @@ mod tests {
         assert_eq!(outlook.for_reading(), 0, "nothing is left for reading");
         let plan = plan(&outlook, Mode::Balanced, usage.prices, reading(1, 0));
         assert!(plan.starved);
-        assert_eq!(plan.car, None, "the car isn't read on a schedule");
+        assert_eq!(plan.car, None, "the car is not read on a schedule");
         assert_eq!(
             plan.state,
             Some(LONGEST_GAP),
-            "but it's still looked in on, rarely"
+            "but it is still looked in on, rarely"
         );
     }
 
@@ -586,7 +586,7 @@ mod tests {
                 }),
             },
         );
-        assert!(!plan.starved, "there's money left");
+        assert!(!plan.starved, "there is money left");
         assert_eq!(plan.car, Some(LONGEST_GAP));
     }
 
@@ -595,7 +595,7 @@ mod tests {
         let mut activity = Activity::default();
         activity.saw("A", Doing::Busy, 0);
         activity.saw("A", Doing::Asleep, 3_600);
-        assert_eq!(activity.shares(), None, "an hour isn't enough");
+        assert_eq!(activity.shares(), None, "an hour is not enough");
         activity.saw("A", Doing::Idle, 3_600 * 8);
         activity.saw("A", Doing::Asleep, 3_600 * 10);
         let shares = activity.shares().expect("ten hours seen");

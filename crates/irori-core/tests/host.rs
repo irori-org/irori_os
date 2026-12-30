@@ -30,52 +30,35 @@ fn lamp_id(protocol: &str) -> EntityId {
 }
 
 async fn describe_lamp(ctx: &ProtocolContext) -> Result<(), ProtocolError> {
-    ctx.describe_device(DeviceDescription {
-        unique_id: uid("lamp"),
-        name: Name::try_from("Lamp")?,
-        manufacturer: None,
-        model: None,
-        sw_version: None,
-        hw_version: None,
-        serial_number: None,
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    })
-    .await?;
-    ctx.describe_entity(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: uid("lamp-light"),
-        name: None,
-        device_unique_id: Some(uid("lamp")),
-        suggested_object_id: None,
-        capabilities: Capabilities::Light(LightCapabilities {
-            brightness: true,
-            color_temp_kelvin: None,
-            rgb: false,
-        }),
-        entity_category: None,
-    })
+    ctx.describe_device(DeviceDescription::new(uid("lamp"), Name::try_from("Lamp")?))
+        .await?;
+    ctx.describe_entity(
+        EntityDescription::new(
+            uid("lamp-light"),
+            Capabilities::Light(LightCapabilities {
+                brightness: true,
+                color_temp_kelvin: None,
+                rgb: false,
+            }),
+        )
+        .with_device_unique_id(Some(uid("lamp"))),
+    )
     .await?;
     Ok(())
 }
 
 fn light(on: bool, brightness: Option<u8>, caused_by: Option<ContextId>) -> StateReport {
-    StateReport {
-        unique_id: uid("lamp-light"),
-        state: Some(State::Light(LightState {
+    StateReport::new(
+        uid("lamp-light"),
+        Some(State::Light(LightState {
             on,
             brightness,
             color_mode: None,
             color_temp_kelvin: None,
             rgb: None,
         })),
-        attributes: BTreeMap::new(),
-        caused_by,
-        replayed: false,
-    }
+    )
+    .with_caused_by(caused_by)
 }
 
 /// Someone using the UI.
@@ -628,7 +611,7 @@ async fn an_action_gets_its_text_and_as_long_as_it_says_it_takes() {
     // Thirty seconds is past the usual ten, and within the sixty this action asked for.
     let started = tokio::time::Instant::now();
     let paired = core.call_action(&pairer, "pair", code("1234")).await;
-    assert_eq!(paired, Ok(()));
+    assert_eq!(paired, Ok(irori_protocol::ActionAnswer::default()));
     assert_eq!(started.elapsed(), Duration::from_secs(30));
 
     let wrong = core.call_action(&pairer, "pair", code("9999")).await;
@@ -1573,7 +1556,10 @@ async fn updating_replaces_the_package_and_keeps_what_it_fetched_for_itself() {
         "a plain install does not replace what is there"
     );
 
-    let id = host.update_package(stage.clone()).await.expect("updates");
+    let id = host
+        .update_package(stage.clone(), true)
+        .await
+        .expect("updates");
     assert_eq!(id.as_str(), "loud");
     eventually("the new one runs", || {
         matches!(
@@ -1595,6 +1581,21 @@ async fn updating_replaces_the_package_and_keeps_what_it_fetched_for_itself() {
         .map(|entry| entry.file_name())
         .collect();
     assert_eq!(left, vec![std::ffi::OsString::from("loud")], "{left:?}");
+
+    // Told not to carry anything over, it leaves what somebody else's package fetched behind.
+    let stage = packages_dir.path().join("download-2");
+    write_package(&stage, "0.3.0", "this is the official one");
+    host.update_package(stage, false).await.expect("updates");
+    assert!(package.join("bin/prog").is_file());
+    assert!(!package.join("runtime").exists());
+    assert!(!package.join(".irori-not-carried").exists());
+    assert_eq!(
+        std::fs::read_dir(packages_dir.path())
+            .expect("readable")
+            .count(),
+        1,
+        "the replaced package is deleted"
+    );
 
     host.shutdown().await;
 }
@@ -1665,18 +1666,7 @@ async fn an_inbound_program_connects_and_describes_its_device() {
     to_host
         .send(FromExt::DescribeDevice {
             id: 1,
-            device: DeviceDescription {
-                unique_id: uid("lamp"),
-                name: Name::try_from("Lamp").expect("valid"),
-                manufacturer: None,
-                model: None,
-                sw_version: None,
-                hw_version: None,
-                serial_number: None,
-                suggested_area: None,
-                via_device_unique_id: None,
-                connections: Vec::new(),
-            },
+            device: DeviceDescription::new(uid("lamp"), Name::try_from("Lamp").expect("valid")),
         })
         .await
         .expect("the host is listening");
@@ -1864,6 +1854,16 @@ async fn what_a_stopped_install_left_is_cleared_and_a_stopped_update_is_undone()
     write_manifest(&dir.join("download-4.old"), &other);
     std::fs::create_dir_all(dir.join("download-4.old/node/bin")).expect("made it");
     std::fs::write(dir.join("download-4.old/node/bin/node"), "#!").expect("written");
+    // The same, for an update that was to carry nothing over: the old one goes, all of it.
+    let fake = LAMP_MANIFEST
+        .replace(r#"id = "lamp""#, r#"id = "fake""#)
+        .replace(r#"name = "Lamp""#, r#"name = "Fake""#);
+    write_manifest(&dir.join("fake"), &fake);
+    write_manifest(&dir.join("download-6.old"), &fake);
+    std::fs::write(dir.join("download-6.old/.irori-not-carried"), "").expect("written");
+    std::fs::create_dir_all(dir.join("download-6.old/node")).expect("made it");
+    // One whose deletion stopped halfway is only a stale download.
+    write_manifest(&dir.join("download-7.gone"), &fake);
     // One that can't be read could be the only copy of a package: it stays.
     std::fs::create_dir_all(dir.join("download-5.old")).expect("made it");
     std::fs::write(
@@ -1888,7 +1888,14 @@ async fn what_a_stopped_install_left_is_cleared_and_a_stopped_update_is_undone()
         })
         .collect();
     left.sort();
-    assert_eq!(left, ["bridge", "download-5.old", "lamp", "notes", "other"]);
+    assert_eq!(
+        left,
+        ["bridge", "download-5.old", "fake", "lamp", "notes", "other"]
+    );
+    assert!(
+        !dir.join("fake/node").exists(),
+        "nothing of a package that was not to be carried over"
+    );
     assert!(
         dir.join("other/node/bin/node").is_file(),
         "what the old version had fetched is carried over"
@@ -1981,35 +1988,18 @@ async fn a_long_message_interrupted_by_a_call_still_arrives_whole() {
     let line = |message: &FromExt| serde_json::to_string(message).expect("serializes") + "\n";
     let head = line(&FromExt::DescribeDevice {
         id: 1,
-        device: DeviceDescription {
-            unique_id: uid("lamp"),
-            name: Name::try_from("Lamp").expect("valid"),
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        },
+        device: DeviceDescription::new(uid("lamp"), Name::try_from("Lamp").expect("valid")),
     }) + &line(&FromExt::DescribeEntity {
         id: 2,
-        entity: EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: uid("lamp-light"),
-            name: None,
-            device_unique_id: Some(uid("lamp")),
-            suggested_object_id: None,
-            capabilities: Capabilities::Light(LightCapabilities {
+        entity: EntityDescription::new(
+            uid("lamp-light"),
+            Capabilities::Light(LightCapabilities {
                 brightness: true,
                 color_temp_kelvin: None,
                 rgb: false,
             }),
-            entity_category: None,
-        },
+        )
+        .with_device_unique_id(Some(uid("lamp"))),
     });
     const BLOB: usize = 1_000_000;
     let mut big = light(true, Some(100), None);
@@ -2190,35 +2180,18 @@ fn flooding_lamp(dir: &std::path::Path) {
     let line = |message: &FromExt| serde_json::to_string(message).expect("serializes") + "\n";
     let head = line(&FromExt::DescribeDevice {
         id: 1,
-        device: DeviceDescription {
-            unique_id: uid("lamp"),
-            name: Name::try_from("Lamp").expect("valid"),
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        },
+        device: DeviceDescription::new(uid("lamp"), Name::try_from("Lamp").expect("valid")),
     }) + &line(&FromExt::DescribeEntity {
         id: 2,
-        entity: EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: uid("lamp-light"),
-            name: None,
-            device_unique_id: Some(uid("lamp")),
-            suggested_object_id: None,
-            capabilities: Capabilities::Light(LightCapabilities {
+        entity: EntityDescription::new(
+            uid("lamp-light"),
+            Capabilities::Light(LightCapabilities {
                 brightness: true,
                 color_temp_kelvin: None,
                 rgb: false,
             }),
-            entity_category: None,
-        },
+        )
+        .with_device_unique_id(Some(uid("lamp"))),
     });
     let report = |on: bool| {
         let mut report = light(on, Some(100), None);
@@ -2948,21 +2921,17 @@ impl Protocol for SilentLender {
     "#;
     async fn run(_: NoSettings, mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
         for n in ["one", "two", "three"] {
-            ctx.describe_entity(EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: uid(n),
-                name: Some(Name::try_from(n)?),
-                device_unique_id: None,
-                suggested_object_id: None,
-                capabilities: Capabilities::Light(LightCapabilities {
-                    brightness: true,
-                    color_temp_kelvin: None,
-                    rgb: false,
-                }),
-                entity_category: None,
-            })
+            ctx.describe_entity(
+                EntityDescription::new(
+                    uid(n),
+                    Capabilities::Light(LightCapabilities {
+                        brightness: true,
+                        color_temp_kelvin: None,
+                        rgb: false,
+                    }),
+                )
+                .with_name(Some(Name::try_from(n)?)),
+            )
             .await?;
         }
         // Held, not answered and not dropped.

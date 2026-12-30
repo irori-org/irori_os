@@ -7,6 +7,9 @@ irori = ">=1.10.0"
 # to wake before it hears a command), lets a protocol answer its own page, works out whether a
 # GPS tracker is home, and shows a waiting step's link and text to copy.
 description = "Tesla cars and Powerwall sites, through Tesla's Fleet API, with what the API costs this month in view."
+author = "Irori contributors"
+license = "Apache-2.0"
+source = "https://github.com/irori-org/irori_os"
 config_schema = "config.schema.json"
 icon = "icon.svg"
 

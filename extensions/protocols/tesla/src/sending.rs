@@ -149,7 +149,7 @@ pub(crate) async fn car(
                 Check::AlreadyDone => return Ok(Some(data)),
                 Check::LookFirst => {
                     return Err(Failure::Failed(
-                        "the car didn't say whether the trunk is open, so Irori didn't send the \
+                        "the car did not say whether the trunk is open, so Irori did not send the \
                          command"
                             .into(),
                     ));
@@ -165,7 +165,7 @@ pub(crate) async fn car(
     match tokio::time::timeout_at(deadline, sending).await {
         Ok(result) => result,
         Err(_) => Err(Failure::Unsure(
-            "Tesla didn't answer in time, so the command may or may not have reached the car"
+            "Tesla did not answer in time, so the command may or may not have reached the car"
                 .into(),
         )),
     }
@@ -184,7 +184,7 @@ async fn look(
     patience: Patience,
     deadline: Instant,
 ) -> Result<Value, Failure> {
-    let too_late = || Failure::Failed("the car didn't wake up in time".into());
+    let too_late = || Failure::Failed("the car did not wake up in time".into());
     loop {
         match api.vehicle_data(vin, false, why.clone()).await {
             Ok(data) => return Ok(data),
@@ -207,7 +207,7 @@ async fn look(
             // Nothing was sent to the car yet, so nothing can have happened.
             Err(error) => {
                 return Err(Failure::Failed(format!(
-                    "Irori couldn't read the car before sending the command: {}",
+                    "Irori could not read the car before sending the command: {}",
                     error.describe()
                 )));
             }
@@ -251,7 +251,7 @@ async fn send(
             Err(ApiError::Asleep) => {
                 // The car never got it: wake it (once for every command waiting) and try again.
                 if Instant::now() + patience.retry >= deadline {
-                    return Err(Failure::Failed("the car didn't wake up in time".into()));
+                    return Err(Failure::Failed("the car did not wake up in time".into()));
                 }
                 wake(api, link, vin, &command.what(), patience).await?;
                 tokio::time::sleep(patience.retry).await;
@@ -263,7 +263,7 @@ async fn send(
         let outcome = match reply {
             Reply::Answer(_) if handshake => {
                 if !channel.ready() {
-                    return Err(Failure::Failed("the car didn't start a session".into()));
+                    return Err(Failure::Failed("the car did not start a session".into()));
                 }
                 continue;
             }
@@ -272,7 +272,7 @@ async fn send(
                 resyncs += 1;
                 if resyncs > RESYNCS {
                     return Err(Failure::Failed(
-                        "the car and Irori couldn't agree on a session".into(),
+                        "the car and Irori could not agree on a session".into(),
                     ));
                 }
                 continue;
@@ -357,7 +357,7 @@ pub(crate) async fn site(
     match tokio::time::timeout(patience.deadline, sending).await {
         Ok(result) => result.map_err(failure),
         Err(_) => Err(Failure::Unsure(
-            "Tesla didn't answer in time, so the change may or may not have been made".into(),
+            "Tesla did not answer in time, so the change may or may not have been made".into(),
         )),
     }
 }
@@ -521,7 +521,7 @@ impl World {
             Err(Failure::Failed(why)) if self.known.unsigned.contains(&device) => {
                 call.reply(Err(ServiceError::failed(format!(
                     "{why}. Tesla lists this car as one that takes its older, unsigned \
-                     commands, which Irori doesn't send"
+                     commands, which Irori does not send"
                 ))));
             }
             Err(Failure::Failed(why)) => call.reply(Err(ServiceError::failed(why))),
@@ -580,7 +580,7 @@ impl World {
     /// Why a car without Irori's key can't be commanded, and how to put it on.
     fn not_paired(&self, vin: &str) -> String {
         format!(
-            "Irori's key isn't on this car yet: open {} on a phone with the Tesla app, and \
+            "Irori's key is not on this car yet: open {} on a phone with the Tesla app, and \
              approve it in the car",
             setup::virtual_key_address(&self.settings.domain, vin)
         )

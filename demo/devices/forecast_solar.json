@@ -1,0 +1,53 @@
+{
+  "devices": [
+    {
+      "manufacturer": "Forecast.Solar",
+      "name": "Solar forecast",
+      "unique_id": "forecast"
+    }
+  ],
+  "entities": [
+    {
+      "capabilities": {
+        "device_class": "energy",
+        "kind": "sensor",
+        "unit": "kWh",
+        "value_type": "number"
+      },
+      "description": "Expected production for the whole day, all arrays together. Not a measurement.",
+      "device_unique_id": "forecast",
+      "name": "Solar energy today",
+      "unique_id": "energy_today"
+    },
+    {
+      "capabilities": {
+        "device_class": "energy",
+        "kind": "sensor",
+        "unit": "kWh",
+        "value_type": "number"
+      },
+      "description": "Expected production for the whole day, all arrays together. Not a measurement.",
+      "device_unique_id": "forecast",
+      "name": "Solar energy tomorrow",
+      "unique_id": "energy_tomorrow"
+    }
+  ],
+  "states": [
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 18.25
+      },
+      "unique_id": "energy_today"
+    },
+    {
+      "attributes": {},
+      "state": {
+        "kind": "sensor",
+        "value": 14.6
+      },
+      "unique_id": "energy_tomorrow"
+    }
+  ]
+}

@@ -109,7 +109,7 @@ pub fn key_step(domain: &str, key: &Key, why: &Registered) -> Waiting {
     let next = match why {
         Registered::Refused(_) => "signing in comes next",
         Registered::Yes | Registered::KeyDiffers => {
-            "until then you can sign in, but the cars can't be sent commands"
+            "until then you can sign in, but the cars cannot be sent commands"
         }
     };
     let reason = format!(
@@ -144,7 +144,7 @@ pub fn sign_in_step(url: String, again: bool) -> Waiting {
         "{first}\n\
          What to do: open the link below, sign in, and allow everything Irori asks for.\n\
          What to expect: Tesla sends you to an address on your website, which may show a \
-         \"not found\" page. That's fine. Copy the whole address from the browser's address bar \
+         \"not found\" page. That is fine. Copy the whole address from the browser's address bar \
          and paste it into Finish signing in on this page. Your cars and energy sites then \
          appear here, ready to add."
     );

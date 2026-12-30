@@ -378,13 +378,11 @@ async fn apply_status(
         .await
         .map_err(|error| ProtocolError::new(error.to_string()))?;
     }
-    ctx.report_state(StateReport {
-        unique_id: entity,
-        state: Some(State::MediaPlayer(state)),
-        attributes: std::collections::BTreeMap::new(),
-        caused_by,
-        replayed: false,
-    });
+    ctx.report_state(
+        StateReport::new(entity, Some(State::MediaPlayer(state)))
+            .with_attributes(std::collections::BTreeMap::new())
+            .with_caused_by(caused_by),
+    );
     Ok(())
 }
 

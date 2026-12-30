@@ -713,20 +713,17 @@ impl World {
         let Ok(device_id) = UniqueId::try_from(vin) else {
             return;
         };
-        let device = DeviceDescription {
-            unique_id: device_id.clone(),
-            name: Name::try_from(slot.car.name.trim())
+        let device = DeviceDescription::new(
+            device_id.clone(),
+            Name::try_from(slot.car.name.trim())
                 .or_else(|_| Name::try_from(vin))
                 .expect("a VIN is a name"),
-            manufacturer: Some("Tesla".into()),
-            model: slot.reading.model().map(str::to_owned),
-            sw_version: slot.reading.version(),
-            hw_version: None,
-            serial_number: Some(vin.to_owned()),
-            suggested_area: None,
-            via_device_unique_id: UniqueId::try_from(ACCOUNT_DEVICE).ok(),
-            connections: Vec::new(),
-        };
+        )
+        .with_manufacturer(Some("Tesla".into()))
+        .with_model(slot.reading.model().map(str::to_owned))
+        .with_sw_version(slot.reading.version())
+        .with_serial_number(Some(vin.to_owned()))
+        .with_via_device_unique_id(UniqueId::try_from(ACCOUNT_DEVICE).ok());
         let mut entities = vehicle::entities(&slot.reading);
         entities.push(entity::button(
             "refresh",
@@ -768,27 +765,23 @@ impl World {
         let Ok(device_id) = UniqueId::try_from(id) else {
             return;
         };
-        let device = DeviceDescription {
-            unique_id: device_id.clone(),
-            name: Name::try_from(slot.site.name.trim())
+        let device = DeviceDescription::new(
+            device_id.clone(),
+            Name::try_from(slot.site.name.trim())
                 .or_else(|_| Name::try_from("Energy site"))
                 .expect("a name"),
-            manufacturer: Some("Tesla".into()),
-            model: Some(
-                if slot.site.battery {
-                    "Powerwall"
-                } else {
-                    "Solar"
-                }
-                .to_owned(),
-            ),
-            sw_version: slot.reading.version(),
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: UniqueId::try_from(ACCOUNT_DEVICE).ok(),
-            connections: Vec::new(),
-        };
+        )
+        .with_manufacturer(Some("Tesla".into()))
+        .with_model(Some(
+            if slot.site.battery {
+                "Powerwall"
+            } else {
+                "Solar"
+            }
+            .to_owned(),
+        ))
+        .with_sw_version(slot.reading.version())
+        .with_via_device_unique_id(UniqueId::try_from(ACCOUNT_DEVICE).ok());
         let mut entities = energy::entities(&slot.site, &slot.reading);
         let refresh = prices.call(Endpoint::LiveStatus) + prices.call(Endpoint::EnergyHistory);
         entities.push(entity::button(
@@ -1007,7 +1000,7 @@ pub(crate) async fn describe(
     let device_id = device.unique_id.clone();
     if described_device.as_ref() != Some(&device) {
         if ctx.describe_device(device.clone()).await.is_err() {
-            tracing::warn!("a Tesla device couldn't be added");
+            tracing::warn!("a Tesla device could not be added");
             return false;
         }
         *described_device = Some(device);
@@ -1020,21 +1013,14 @@ pub(crate) async fn describe(
         let Some(unique_id) = entity::id(device_id.as_str(), entity.key) else {
             continue;
         };
-        let description = EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id,
-            name: Name::try_from(entity.name.as_str()).ok(),
-            device_unique_id: Some(device_id.clone()),
-            suggested_object_id: None,
-            capabilities: entity.capabilities.clone(),
-            entity_category: entity.category,
-        };
+        let description = EntityDescription::new(unique_id, entity.capabilities.clone())
+            .with_name(Name::try_from(entity.name.as_str()).ok())
+            .with_device_unique_id(Some(device_id.clone()))
+            .with_entity_category(entity.category);
         if ctx.describe_entity(description).await.is_ok() {
             described.insert(entity.key, entity);
         } else {
-            tracing::warn!(key = entity.key, "a Tesla entity couldn't be added");
+            tracing::warn!(key = entity.key, "a Tesla entity could not be added");
         }
     }
     let stale: Vec<&'static str> = described
@@ -1083,13 +1069,11 @@ fn send_report(
     let Some(unique_id) = entity::id(device, key) else {
         return;
     };
-    ctx.report_state(StateReport {
-        unique_id,
-        state: Some(state),
-        attributes: BTreeMap::new(),
-        caused_by,
-        replayed,
-    });
+    ctx.report_state(
+        StateReport::new(unique_id, Some(state))
+            .with_caused_by(caused_by)
+            .with_replayed(replayed),
+    );
 }
 
 #[cfg(test)]

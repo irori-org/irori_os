@@ -1,0 +1,11 @@
+[extension]
+id = "outside_extension"
+name = "Outside extension"
+version = "0.1.0"
+irori = ">=1.10.0"
+description = "One lamp that exists only in this program."
+
+[[contributes.protocol]]
+iot_class = "local_push"
+entity_kinds = ["light"]
+run = { command = "bin/outside-extension" }

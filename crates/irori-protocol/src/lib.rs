@@ -19,7 +19,8 @@ use irori_types::{
     StateReport, UniqueId, Unmodeled, UserId, Waiting,
 };
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 pub use irori_types as types;
@@ -347,6 +348,8 @@ impl Picture {
 /// picture's carries the picture.
 #[derive(Debug)]
 enum ActionReply {
+    /// An action's own: what the page shows once it's done.
+    Told(oneshot::Sender<Result<ActionAnswer, String>>),
     Done(oneshot::Sender<Result<(), String>>),
     Picture(oneshot::Sender<Result<Picture, String>>),
     History(oneshot::Sender<Result<Past, String>>),
@@ -384,26 +387,106 @@ struct PageAsk {
 
 /// What a person filled in for an action with ways: which way, and its fields by id. Empty for a
 /// plain button.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Filled {
     pub way: Option<String>,
     pub fields: BTreeMap<String, String>,
 }
 
+impl fmt::Debug for Filled {
+    /// What was typed may be a password.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Filled")
+            .field("way", &self.way)
+            .field("fields", &self.fields.keys())
+            .finish()
+    }
+}
+
+/// The most text an action's answer says, in bytes.
+pub const MAX_ANSWER_TEXT: usize = 1000;
+
+/// The most a QR code of an action's answer holds, in bytes.
+pub const MAX_ANSWER_QR: usize = 1000;
+
+/// What the page shows when an action is done (`docs/specs/protocols.md` §5.1). Empty, it says
+/// only that it's done.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ActionAnswer {
+    /// A sentence or two in place of the page's own "Done".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A code to scan with a phone, such as a vendor's app sign-in. The action isn't done yet:
+    /// the page draws the code and calls the same way again with [`IncomingAction::wait`] set,
+    /// until it's answered without one. It goes only to the page that asked, and is kept out of
+    /// logs: whoever reads such a code may be able to use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qr: Option<String>,
+}
+
+impl ActionAnswer {
+    /// An answer that says how it went.
+    pub fn said(text: impl Into<String>) -> Self {
+        Self {
+            text: Some(text.into()),
+            qr: None,
+        }
+    }
+
+    /// A code to scan, and what to do with it.
+    pub fn scan(qr: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            text: Some(text.into()),
+            qr: Some(qr.into()),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_none() && self.qr.is_none()
+    }
+
+    /// Whether it's within [`MAX_ANSWER_TEXT`] and [`MAX_ANSWER_QR`].
+    pub fn fits(&self) -> bool {
+        self.text
+            .as_ref()
+            .is_none_or(|t| t.len() <= MAX_ANSWER_TEXT)
+            && self.qr.as_ref().is_none_or(|q| q.len() <= MAX_ANSWER_QR)
+    }
+}
+
+impl fmt::Debug for ActionAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ActionAnswer")
+            .field("text", &self.text)
+            .field("qr", &self.qr.as_ref().map(|_| "…"))
+            .finish()
+    }
+}
+
+impl From<()> for ActionAnswer {
+    fn from((): ()) -> Self {
+        Self::default()
+    }
+}
+
 /// A UI-triggered action waiting for its result (`docs/specs/protocols.md` §5, the manifest's
 /// `contributes.protocol.actions`). Reply exactly once; dropping it without replying reports a
 /// failure.
-#[derive(Debug)]
 pub struct IncomingAction {
     pub action_id: String,
     /// Asked to end early an action it said is open (`set_action_open`): close the window
     /// rather than open it.
     pub stop: bool,
+    /// The page shows the QR code this action answered with ([`ActionAnswer::qr`]) and waits for
+    /// what comes of it. Reply within about half a minute: with the code again to be asked again,
+    /// with another one to replace it, or with how it ended. `fields` is empty.
+    pub wait: bool,
     /// Which of the action's ways the person picked (its manifest's `ways`), e.g. `new`.
     /// `None` for a plain button.
     pub way: Option<String>,
     /// What the person typed into that way's fields, by field id: `code`, say. Every field the
-    /// way declares is here, trimmed and not empty; nothing else is.
+    /// way declares is here, trimmed (one marked `secret` is as typed) and not empty; nothing
+    /// else is.
     pub fields: BTreeMap<String, String>,
     /// Set when this isn't an action at all but an unpair, which travels the same way.
     /// [`ProtocolContext::next`] hands those out as [`Incoming::Unpair`].
@@ -431,7 +514,24 @@ pub struct IncomingAction {
     /// Set when the core is about to remove this extension and its manifest says it tidies up
     /// first (`tidies_up`). [`ProtocolContext::next`] hands those out as [`Incoming::Removing`].
     removing: bool,
+    /// Set when a vendor's cloud sent this extension a message (`webhook`).
+    /// [`ProtocolContext::next`] hands those out as [`Incoming::Webhook`].
+    webhook: Option<Box<Hook>>,
     reply: ActionReply,
+}
+
+/// What came in on an extension's webhook address: the address's last part, and the body.
+#[derive(Clone)]
+struct Hook {
+    token: String,
+    body: String,
+}
+
+impl fmt::Debug for Hook {
+    /// The token is a secret, and the body may be anything.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Hook(…)")
+    }
 }
 
 /// What another extension asked: a method and its parameters, and who asked.
@@ -442,7 +542,30 @@ struct Question {
     params: serde_json::Value,
 }
 
+impl fmt::Debug for IncomingAction {
+    /// What was typed may be a password.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IncomingAction")
+            .field("action_id", &self.action_id)
+            .field("stop", &self.stop)
+            .field("wait", &self.wait)
+            .field("way", &self.way)
+            .field("fields", &self.fields.keys())
+            .finish_non_exhaustive()
+    }
+}
+
 impl IncomingAction {
+    /// Replies with something for the page to show: how it went, or a code to scan.
+    pub fn answer(self, result: Result<ActionAnswer, String>) {
+        match self.reply {
+            ActionReply::Told(reply) => {
+                let _ = reply.send(result);
+            }
+            reply => Self { reply, ..self }.reply(result.map(|_| ())),
+        }
+    }
+
     /// What was typed into one of the way's fields.
     pub fn field(&self, id: &str) -> Option<&str> {
         self.fields.get(id).map(String::as_str)
@@ -452,6 +575,9 @@ impl IncomingAction {
         match self.reply {
             ActionReply::Done(reply) => {
                 let _ = reply.send(result);
+            }
+            ActionReply::Told(reply) => {
+                let _ = reply.send(result.map(ActionAnswer::from));
             }
             ActionReply::Picture(reply) => {
                 let _ = reply.send(result.and_then(|()| Err("it sent no picture".to_owned())));
@@ -474,6 +600,9 @@ impl IncomingAction {
             }
             ActionReply::Done(reply) => {
                 let _ = reply.send(result.map(|_| ()));
+            }
+            ActionReply::Told(reply) => {
+                let _ = reply.send(result.map(|_| ActionAnswer::default()));
             }
             ActionReply::Picture(reply) => {
                 let _ = reply.send(result.and_then(|_| Err("it sent no picture".to_owned())));
@@ -501,6 +630,9 @@ impl IncomingAction {
             ActionReply::Done(reply) => {
                 let _ = reply.send(result.map(|_| ()));
             }
+            ActionReply::Told(reply) => {
+                let _ = reply.send(result.map(|_| ActionAnswer::default()));
+            }
             ActionReply::History(reply) => {
                 let _ = reply.send(result.and_then(|_| Err("it sent a picture".to_owned())));
             }
@@ -519,6 +651,9 @@ impl IncomingAction {
             ActionReply::Done(reply) => {
                 let _ = reply.send(result.map(|_| ()));
             }
+            ActionReply::Told(reply) => {
+                let _ = reply.send(result.map(|_| ActionAnswer::default()));
+            }
             ActionReply::Picture(reply) => {
                 let _ = reply.send(result.and_then(|_| Err("it sent history".to_owned())));
             }
@@ -536,6 +671,13 @@ impl IncomingAction {
     /// Whether it's the core saying the extension is about to be removed. For the host.
     pub fn removing(&self) -> bool {
         self.removing
+    }
+
+    /// The webhook message's token and body, if that's what this is. For the host.
+    pub fn webhook(&self) -> Option<(&str, &str)> {
+        self.webhook
+            .as_ref()
+            .map(|hook| (hook.token.as_str(), hook.body.as_str()))
     }
 
     /// The device to unpair and whether to force it, if that's what this is. For the host,
@@ -581,6 +723,16 @@ impl IncomingAction {
         let reply = match (self.removing, self.reply) {
             (true, ActionReply::Done(reply)) => {
                 return Incoming::Removing(IncomingRemoving { reply });
+            }
+            (_, reply) => reply,
+        };
+        let reply = match (self.webhook, reply) {
+            (Some(hook), ActionReply::Done(reply)) => {
+                return Incoming::Webhook(IncomingWebhook {
+                    token: hook.token,
+                    body: hook.body,
+                    reply,
+                });
             }
             (_, reply) => reply,
         };
@@ -634,6 +786,7 @@ impl IncomingAction {
             (unpair, picture, page, reply) => Incoming::Action(Self {
                 action_id: self.action_id,
                 stop: self.stop,
+                wait: self.wait,
                 way: self.way,
                 fields: self.fields,
                 unpair,
@@ -644,6 +797,7 @@ impl IncomingAction {
                 history: None,
                 ask: None,
                 removing: false,
+                webhook: None,
                 reply,
             }),
         }
@@ -660,6 +814,33 @@ pub struct IncomingRemoving {
 }
 
 impl IncomingRemoving {
+    pub fn reply(self, result: Result<(), String>) {
+        let _ = self.reply.send(result);
+    }
+}
+
+/// A message a vendor's cloud sent to this extension's webhook address
+/// (`docs/specs/protocols.md` §5.8): only sent to a protocol whose manifest says `webhook`.
+///
+/// Anyone who can reach Irori can send one, so nothing in it is to be believed until `token` has
+/// been compared, in constant time, with the secret this extension put in the address it gave
+/// the vendor. Reply exactly once, at once: an error, or dropping it, answers the sender as if
+/// there was nothing at the address, and neither the error nor the token is logged.
+pub struct IncomingWebhook {
+    /// The last part of the address.
+    pub token: String,
+    /// The body as text, as it came.
+    pub body: String,
+    reply: oneshot::Sender<Result<(), String>>,
+}
+
+impl fmt::Debug for IncomingWebhook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IncomingWebhook").finish_non_exhaustive()
+    }
+}
+
+impl IncomingWebhook {
     pub fn reply(self, result: Result<(), String>) {
         let _ = self.reply.send(result);
     }
@@ -754,6 +935,7 @@ pub enum Incoming {
     History(IncomingHistory),
     Ask(IncomingAsk),
     Removing(IncomingRemoving),
+    Webhook(IncomingWebhook),
 }
 
 /// The protocol's handle to the core. Offers exactly the operations of the contract.
@@ -1032,6 +1214,9 @@ impl ProtocolContext {
                         }
                         // Nothing outside Irori to undo.
                         Incoming::Removing(removing) => removing.reply(Ok(())),
+                        Incoming::Webhook(hook) => {
+                            hook.reply(Err("this protocol takes no webhooks".into()));
+                        }
                         Incoming::Call(_) => {}
                     }
                 }
@@ -1469,6 +1654,7 @@ pub mod host {
         let incoming = IncomingAction {
             action_id,
             stop: false,
+            wait: false,
             way: None,
             fields: BTreeMap::new(),
             unpair: None,
@@ -1479,6 +1665,7 @@ pub mod host {
             history: None,
             ask: None,
             removing: false,
+            webhook: None,
             reply: ActionReply::Done(reply),
         };
         (incoming, result)
@@ -1492,6 +1679,23 @@ pub mod host {
         let (mut incoming, result) = incoming_action(action_id);
         incoming.way = filled.way;
         incoming.fields = filled.fields;
+        (incoming, result)
+    }
+
+    /// The same, for the core: what comes back is what the page shows. `wait` is the page asking
+    /// what came of the code it was given ([`IncomingAction::wait`]).
+    pub fn incoming_action_told(
+        action_id: String,
+        filled: Filled,
+        wait: bool,
+    ) -> (
+        IncomingAction,
+        oneshot::Receiver<Result<crate::ActionAnswer, String>>,
+    ) {
+        let (mut incoming, _) = incoming_action_with(action_id, filled);
+        let (reply, result) = oneshot::channel();
+        incoming.wait = wait;
+        incoming.reply = ActionReply::Told(reply);
         (incoming, result)
     }
 
@@ -1509,6 +1713,17 @@ pub mod host {
     pub fn incoming_removing() -> (IncomingAction, oneshot::Receiver<Result<(), String>>) {
         let (mut incoming, result) = incoming_action(String::new());
         incoming.removing = true;
+        (incoming, result)
+    }
+
+    /// Builds a webhook message, as it travels: on the actions channel.
+    /// [`ProtocolContext::next`] hands it out as [`Incoming::Webhook`].
+    pub fn incoming_webhook(
+        token: String,
+        body: String,
+    ) -> (IncomingAction, oneshot::Receiver<Result<(), String>>) {
+        let (mut incoming, result) = incoming_action(String::new());
+        incoming.webhook = Some(Box::new(Hook { token, body }));
         (incoming, result)
     }
 
@@ -1532,6 +1747,7 @@ pub mod host {
         let incoming = IncomingAction {
             action_id: String::new(),
             stop: false,
+            wait: false,
             way: None,
             fields: BTreeMap::new(),
             unpair: None,
@@ -1542,6 +1758,7 @@ pub mod host {
             history: None,
             ask: None,
             removing: false,
+            webhook: None,
             reply: ActionReply::Picture(reply),
         };
         (incoming, result)
@@ -1561,6 +1778,7 @@ pub mod host {
         let incoming = IncomingAction {
             action_id: String::new(),
             stop: false,
+            wait: false,
             way: None,
             fields: BTreeMap::new(),
             unpair: None,
@@ -1575,6 +1793,7 @@ pub mod host {
             history: None,
             ask: None,
             removing: false,
+            webhook: None,
             reply: ActionReply::Answer(reply),
         };
         (incoming, result)
@@ -1592,6 +1811,7 @@ pub mod host {
         let incoming = IncomingAction {
             action_id: String::new(),
             stop: false,
+            wait: false,
             way: None,
             fields: BTreeMap::new(),
             unpair: None,
@@ -1602,6 +1822,7 @@ pub mod host {
             history: Some(Box::new(ask)),
             ask: None,
             removing: false,
+            webhook: None,
             reply: ActionReply::History(reply),
         };
         (incoming, result)
@@ -1621,6 +1842,7 @@ pub mod host {
         let incoming = IncomingAction {
             action_id: String::new(),
             stop: false,
+            wait: false,
             way: None,
             fields: BTreeMap::new(),
             unpair: None,
@@ -1636,6 +1858,7 @@ pub mod host {
             history: None,
             ask: None,
             removing: false,
+            webhook: None,
             reply: ActionReply::Done(reply),
         };
         (incoming, chunks)
@@ -1658,6 +1881,7 @@ pub mod host {
         let incoming = IncomingAction {
             action_id: String::new(),
             stop: false,
+            wait: false,
             way: None,
             fields: BTreeMap::new(),
             unpair: None,
@@ -1672,6 +1896,7 @@ pub mod host {
             history: None,
             ask: None,
             removing: false,
+            webhook: None,
             reply: ActionReply::Done(reply),
         };
         (incoming, audio_tx, words)
@@ -1692,6 +1917,7 @@ pub mod host {
         let incoming = IncomingAction {
             action_id: String::new(),
             stop: false,
+            wait: false,
             way: None,
             fields: BTreeMap::new(),
             unpair: None,
@@ -1706,6 +1932,7 @@ pub mod host {
                 params,
             }),
             removing: false,
+            webhook: None,
             reply: ActionReply::Answer(reply),
         };
         (incoming, result)
@@ -1718,22 +1945,18 @@ mod tests {
     use irori_types::{State, SwitchState};
 
     fn report(unique_id: &str, on: bool) -> StateReport {
-        StateReport {
-            unique_id: UniqueId::try_from(unique_id).expect("valid"),
-            state: Some(State::Switch(SwitchState { on })),
-            attributes: BTreeMap::new(),
-            caused_by: None,
-            replayed: false,
-        }
+        StateReport::new(
+            UniqueId::try_from(unique_id).expect("valid"),
+            Some(State::Switch(SwitchState { on })),
+        )
     }
 
     fn press(unique_id: &str, event_type: &str) -> StateReport {
-        StateReport {
-            state: Some(State::Event(crate::types::EventState {
-                event_type: event_type.into(),
-            })),
-            ..report(unique_id, true)
-        }
+        let mut report = report(unique_id, true);
+        report.state = Some(State::Event(crate::types::EventState {
+            event_type: event_type.into(),
+        }));
+        report
     }
 
     /// A value can stand in for an older one; a press can't, so every one reaches the core in

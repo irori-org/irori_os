@@ -127,7 +127,7 @@ pub fn Welcome() -> impl IntoView {
                 Ok(kept) => {
                     saved.set(Some(kept.clone()));
                     placed.set(Some(kept));
-                    go(if connecting.get_untracked() {
+                    go(if connecting.try_get_untracked() == Some(true) {
                         HOME_ASSISTANT
                     } else {
                         3

@@ -347,16 +347,16 @@ impl Channel {
             .is_some_and(|pinned| *pinned != info.public_key)
         {
             return Err(refused(
-                "the car answered with a different key from before, so Irori won't trust it until \
+                "the car answered with a different key from before, so Irori will not trust it until \
                  it restarts",
             ));
         }
         let keys = Keys::agree(local, &info.public_key)
-            .ok_or_else(|| refused("the car's key isn't a P-256 key"))?;
+            .ok_or_else(|| refused("the car's key is not a P-256 key"))?;
         let metadata = session_info_metadata(vin, challenge);
-        let tag = tag.ok_or_else(|| refused("the car's answer isn't tagged"))?;
+        let tag = tag.ok_or_else(|| refused("the car's answer is not tagged"))?;
         if !tag_matches(&keys.session_info, &[&metadata, bytes], tag) {
-            return Err(refused("the car's answer didn't check out"));
+            return Err(refused("the car's answer did not check out"));
         }
         if info.status == KEY_NOT_ON_WHITELIST {
             return Err(Reply::NotPaired);
@@ -415,8 +415,10 @@ fn command_tag(
 /// `MessageFault_E`, for a person.
 fn fault_words(fault: i32) -> String {
     match fault {
-        7 => "the key on the car isn't allowed to do this".into(),
-        8 | 9 | 10 | 13 => "the car doesn't know this command (its software may be too old)".into(),
+        7 => "the key on the car is not allowed to do this".into(),
+        8 | 9 | 10 | 13 => {
+            "the car does not know this command (its software may be too old)".into()
+        }
         12 => "the command was for another car".into(),
         21 => "Mobile Access is turned off in the car (Controls → Safety)".into(),
         fault => format!("the car refused it (fault {fault})"),
@@ -457,8 +459,8 @@ pub fn outcome(domain: Domain, answer: &[u8], done_anyway: &[&str]) -> Outcome {
                 Some(from_vcsec::Sub::NominalError(error)) => match error.generic_error {
                     0 | 3 => Outcome::Done,
                     2 => Outcome::Refused("a door, the trunk or the frunk is open".into()),
-                    5 => Outcome::Refused("the car isn't in park".into()),
-                    4 | 6 => Outcome::Refused("the car doesn't allow this from an app".into()),
+                    5 => Outcome::Refused("the car is not in park".into()),
+                    4 | 6 => Outcome::Refused("the car does not allow this from an app".into()),
                     7 => Outcome::Refused("the car only allows this from a phone key".into()),
                     _ => Outcome::Refused("the car refused it".into()),
                 },

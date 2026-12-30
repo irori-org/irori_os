@@ -237,7 +237,7 @@ impl Session {
         let sent = self.inner.keep.send(Keep { tokens, done });
         if sent.is_err() || saved.await != Ok(true) {
             // Still used: dropping them would sign the person out at the next refresh.
-            tracing::warn!("couldn't save Tesla's new sign-in; it's kept until Irori restarts");
+            tracing::warn!("could not save Tesla's new sign-in; it is kept until Irori restarts");
         }
     }
 
@@ -335,12 +335,12 @@ impl Session {
         let answer = api::send(request, &ask, meter, self.inner.now).await?;
         match answer.status {
             200..=299 => serde_json::from_value(answer.body).map_err(|_| {
-                ApiError::Unreachable("Tesla's sign-in answer wasn't readable".into())
+                ApiError::Unreachable("Tesla's sign-in answer was not readable".into())
             }),
             400 | 401 | 403 => Err(ApiError::SignedOut(api::words(&answer.body))),
             _ => api::classify(answer).and_then(|_: Value| {
                 Err(ApiError::Unreachable(
-                    "Tesla's sign-in answer wasn't readable".into(),
+                    "Tesla's sign-in answer was not readable".into(),
                 ))
             }),
         }
@@ -361,7 +361,7 @@ pub fn parse_landed(address: &str, state: &str) -> Result<String, String> {
     };
     if let Some(error) = param("error") {
         let why = param("error_description").unwrap_or(error);
-        return Err(format!("Tesla didn't sign you in: {why}"));
+        return Err(format!("Tesla did not sign you in: {why}"));
     }
     if param("state").as_deref() != Some(state) {
         return Err(

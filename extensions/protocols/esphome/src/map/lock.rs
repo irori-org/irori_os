@@ -14,21 +14,17 @@ pub fn describe(
     device: &UniqueId,
     entity: &ListEntitiesLockResponse,
 ) -> Result<EntityDescription, ProtocolError> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::Lock, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Lock(LockCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::Lock, entity.key)?,
+        Capabilities::Lock(LockCapabilities {
             open: entity.supports_open,
             requires_code: entity.requires_code,
             code_format: optional(&entity.code_format),
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// ESPHome's `LockState` (api.proto); 0 is "none", which says nothing.

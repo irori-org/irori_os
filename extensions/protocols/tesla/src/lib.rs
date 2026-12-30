@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use irori_cloud::Backoff;
-use irori_protocol::IncomingCall;
+use irori_protocol::{ActionAnswer, IncomingCall};
 use irori_protocol::{
     Health, Incoming, IncomingAction, IncomingPage, Protocol, ProtocolContext, ProtocolError,
     ServiceError,
@@ -335,6 +335,8 @@ impl World {
             Incoming::History(history) => {
                 history.reply(Err("Tesla lends no history".into()));
             }
+            // Never sent: its manifest does not ask for `webhook`.
+            Incoming::Webhook(hook) => hook.reply(Err("Tesla takes no messages here".into())),
             Incoming::Removing(removing) => removing.reply(Ok(())),
         }
     }
@@ -370,12 +372,12 @@ impl World {
             (key, service) if is_car => match CarCommand::from_call(key, service) {
                 Some(Ok(command)) => self.command_car(device, command, call),
                 Some(Err(why)) => call.reply(Err(ServiceError::failed(why))),
-                None => call.reply(Err(ServiceError::failed("a Tesla can't do that"))),
+                None => call.reply(Err(ServiceError::failed("a Tesla cannot do that"))),
             },
             (key, service) if is_site => match SiteCommand::from_call(key, service) {
                 Some(Ok(command)) => self.command_site(device, command, call),
                 Some(Err(why)) => call.reply(Err(ServiceError::failed(why))),
-                None => call.reply(Err(ServiceError::failed("an energy site can't do that"))),
+                None => call.reply(Err(ServiceError::failed("an energy site cannot do that"))),
             },
             _ => call.reply(Err(ServiceError::failed("no such entity"))),
         }
@@ -520,18 +522,12 @@ impl World {
                 .collect();
             (usage.currency.clone(), states)
         };
-        let device = DeviceDescription {
-            unique_id: UniqueId::try_from(account::ACCOUNT_DEVICE).expect("a valid id"),
-            name: Name::try_from("Tesla account").expect("a valid name"),
-            manufacturer: Some("Tesla".into()),
-            model: Some("Fleet API".into()),
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        };
+        let device = DeviceDescription::new(
+            UniqueId::try_from(account::ACCOUNT_DEVICE).expect("a valid id"),
+            Name::try_from("Tesla account").expect("a valid name"),
+        )
+        .with_manufacturer(Some("Tesla".into()))
+        .with_model(Some("Fleet API".into()));
         if !reading::describe(
             &self.ctx,
             device,
@@ -584,7 +580,7 @@ impl World {
     fn register(&mut self, asked: Option<IncomingAction>) {
         let Ok(key) = self.key.clone() else {
             if let Some(action) = asked {
-                action.reply(Err("the private key in the settings can't be used".into()));
+                action.reply(Err("the private key in the settings cannot be used".into()));
             }
             return;
         };
@@ -640,7 +636,7 @@ impl World {
         match done {
             Done::Registered(result, asked) => {
                 let answer = match &result {
-                    Ok(Registered::Yes) => Ok(()),
+                    Ok(Registered::Yes) => Ok(ActionAnswer::said("Tesla has Irori's key.")),
                     Ok(Registered::KeyDiffers) => {
                         Err("Tesla has a different public key for the domain".to_owned())
                     }
@@ -665,7 +661,7 @@ impl World {
                     }
                 }
                 if let Some(action) = asked {
-                    action.reply(answer);
+                    action.answer(answer);
                 }
             }
             Done::SignedIn(result, action) => match result {
@@ -679,7 +675,9 @@ impl World {
                         .store(stored::SIGN_IN_STATE, serde_json::Value::Null)
                         .await;
                     self.next_list = Some(Instant::now());
-                    action.reply(Ok(()));
+                    action.answer(Ok(ActionAnswer::said(
+                        "Signed in to Tesla. Irori gets your cars and energy sites now.",
+                    )));
                 }
                 Err(error) => action.reply(Err(error.describe())),
             },
@@ -842,7 +840,7 @@ impl World {
     fn health(&self) -> Health {
         if let Err(why) = &self.key {
             return Health::Degraded(format!(
-                "The private key in the settings can't be used: {why}. Paste the whole \
+                "The private key in the settings cannot be used: {why}. Paste the whole \
                  key, or clear it and Irori makes its own."
             ));
         }
@@ -872,7 +870,7 @@ impl World {
                 let refused = self.refused();
                 if !refused.is_empty() {
                     notes.push(format!(
-                        "Tesla won't let Irori read {}.",
+                        "Tesla will not let Irori read {}.",
                         refused.join("; ")
                     ));
                 }
@@ -995,7 +993,7 @@ async fn load_key(settings: &Settings, ctx: &ProtocolContext) -> Result<Key, Str
     let value = serde_json::Value::from(key.to_stored()?);
     ctx.store(keys::STORED, value)
         .await
-        .map_err(|_| "couldn't keep the key Irori made".to_owned())?;
+        .map_err(|_| "could not keep the key Irori made".to_owned())?;
     Ok(key)
 }
 

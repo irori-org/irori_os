@@ -216,7 +216,7 @@ async fn two_calls_with_an_old_token_refresh_it_once_and_save_it_first() {
             .as_object()
             .expect("a form")
             .contains_key("client_secret"),
-        "a refresh doesn't send the client secret"
+        "a refresh does not send the client secret"
     );
 }
 
@@ -235,7 +235,7 @@ async fn a_token_tesla_refuses_is_refreshed_and_the_call_tried_again() {
     assert_eq!(account.kept.lock().expect("kept").len(), 1);
     let total = account.meter.lock().expect("meter").month.total();
     assert_eq!(total.data, 2, "the refused call is billed too");
-    assert_eq!(total.free, 1, "the refresh isn't");
+    assert_eq!(total.free, 1, "the refresh is not");
 }
 
 #[tokio::test]
@@ -633,7 +633,7 @@ mod protocol {
                 .expect("log")
                 .stored
                 .contains_key("private_key"),
-            "a pasted key isn't copied into the store"
+            "a pasted key is not copied into the store"
         );
     }
 
@@ -988,7 +988,7 @@ mod reading {
         settle().await;
         assert!(
             home.fake.sent("/vehicle_data").is_empty(),
-            "a sleeping car isn't read"
+            "a sleeping car is not read"
         );
         assert_eq!(home.fake.sent("/vehicle_data_cached").len(), 1);
         assert!(
@@ -1111,7 +1111,7 @@ mod reading {
             })
             .await;
         assert!(
-            why.starts_with("Tesla won't let Irori read Red car"),
+            why.starts_with("Tesla will not let Irori read Red car"),
             "{why}"
         );
         assert!(!why.contains("Blue car"));
@@ -1149,7 +1149,7 @@ mod reading {
                 home.log.lock().expect("log").health.last(),
                 Some(Health::Running) | None
             ),
-            "asleep isn't trouble"
+            "asleep is not trouble"
         );
     }
 }
@@ -1694,12 +1694,12 @@ mod commands {
         assert_eq!(
             home.fake.sent(&format!("{VIN}/vehicle_data")).len(),
             reads_before + 2,
-            "asleep once, then one read once it's up"
+            "asleep once, then one read once it is up"
         );
         assert_eq!(
             home.fake.sent("/api/1/vehicles").len(),
             lists_before + 3,
-            "the cheap check until it's up"
+            "the cheap check until it is up"
         );
         assert!(
             the_car(&home)
@@ -1756,7 +1756,7 @@ mod commands {
         assert_eq!(the_car(&home).counters[&2], 2);
         assert!(
             home.fake.sent("/wake_up").is_empty(),
-            "an awake car isn't woken"
+            "an awake car is not woken"
         );
     }
 
@@ -1915,7 +1915,7 @@ mod commands {
             .await
             .expect_err("not honked twice");
         assert!(busy.message.contains("busy"), "{}", busy.message);
-        assert_eq!(the_car(&home).done.len(), 2, "the busy car didn't honk");
+        assert_eq!(the_car(&home).done.len(), 2, "the busy car did not honk");
         home.call(&format!("{VIN}:honk"), Service::ButtonPress)
             .await
             .expect("honked");

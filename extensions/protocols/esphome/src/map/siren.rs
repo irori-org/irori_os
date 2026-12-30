@@ -14,21 +14,17 @@ pub fn describe(
     device: &UniqueId,
     entity: &ListEntitiesSirenResponse,
 ) -> Result<EntityDescription, ProtocolError> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::Siren, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Siren(SirenCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::Siren, entity.key)?,
+        Capabilities::Siren(SirenCapabilities {
             tones: entity.tones.clone(),
             volume: entity.supports_volume,
             duration: entity.supports_duration,
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 pub fn command(key: u32, service: &Service) -> SirenCommandRequest {

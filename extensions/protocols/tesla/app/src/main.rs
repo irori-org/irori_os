@@ -136,7 +136,7 @@ fn App() -> impl IntoView {
             </header>
             {move || usage.trouble.get().map(|why| view! {
                 <p class="note error" role="alert">
-                    "The Tesla extension didn't answer: " {why}
+                    "The Tesla extension did not answer: " {why}
                 </p>
             })}
             {move || {

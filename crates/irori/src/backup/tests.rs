@@ -458,6 +458,7 @@ fn forged(
         irori_version: manifest_version.to_owned(),
         created_at: "2026-01-01T00:00:00Z".into(),
         extensions: vec![],
+        extension_versions: Default::default(),
         encrypted: false,
         history: true,
         activity: true,
@@ -891,5 +892,39 @@ fn a_restore_takes_nothing_a_backup_never_writes() -> anyhow::Result<()> {
         fs::read_to_string(data.join("extension-data/zigbee/key"))?,
         "restored"
     );
+    Ok(())
+}
+
+#[test]
+fn an_extension_that_comes_back_older_is_reported() -> anyhow::Result<()> {
+    let packages = tempfile::tempdir()?;
+    let demo = packages.path().join("demo");
+    fs::create_dir(&demo)?;
+    let manifest = include_str!("../../../../extensions/demo/irori-extension.toml");
+    fs::write(demo.join("irori-extension.toml"), manifest)?;
+    let now = crate::packages::installed_version(packages.path(), "demo").expect("its version");
+    assert_eq!(
+        crate::packages::installed_version(packages.path(), "mqtt"),
+        None
+    );
+
+    let mut backup: Manifest = serde_json::from_value(serde_json::json!({
+        "format": FORMAT, "irori_version": "1.9.0", "created_at": "2026-01-01T00:00:00Z",
+        "extensions": ["demo"], "encrypted": false, "history": true,
+    }))?;
+    let said = |backup: &Manifest| older_than_before(backup, "demo", Some(now.clone()));
+    assert_eq!(
+        said(&backup),
+        None,
+        "a backup from before versions were recorded"
+    );
+    let mut had = |version: &str| {
+        let version = Version::try_from(version).expect("a version");
+        backup.extension_versions.insert("demo".into(), version);
+        said(&backup)
+    };
+    assert_eq!(had(now.as_str()), None);
+    assert_eq!(had("0.0.1"), None);
+    assert!(had("999.0.0").is_some_and(|said| said.contains("999.0.0")));
     Ok(())
 }

@@ -267,6 +267,10 @@ async fn run(settings: Settings, mut ctx: ProtocolContext) -> Result<(), Protoco
                     }
                     // Never sent: its manifest doesn't say `tidies_up`.
                     Some(irori_protocol::Incoming::Removing(removing)) => removing.reply(Ok(())),
+                    // Never sent: its manifest doesn't say `webhook`.
+                    Some(irori_protocol::Incoming::Webhook(hook)) => {
+                        hook.reply(Err("Zigbee takes no webhooks".into()));
+                    }
                     None => break Ok(()),
                 }
             }
@@ -641,13 +645,11 @@ async fn apply(
                     if state::is_on(&new_state) {
                         entity.last_on = Some(new_state.clone());
                     }
-                    ctx.report_state(StateReport {
-                        unique_id,
-                        state: Some(new_state),
-                        attributes: state::attributes(&entity.topics),
-                        caused_by: None,
-                        replayed: message.retained,
-                    });
+                    ctx.report_state(
+                        StateReport::new(unique_id, Some(new_state))
+                            .with_attributes(state::attributes(&entity.topics))
+                            .with_replayed(message.retained),
+                    );
                 }
                 Some(Err(why)) => {
                     tracing::debug!(%unique_id, %why, "could not read a state report");

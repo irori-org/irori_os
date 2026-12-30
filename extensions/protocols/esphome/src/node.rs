@@ -877,14 +877,12 @@ fn report(
         _ => return None,
     };
     let unique_id = by_key.get(&key)?.clone();
-    Some(StateReport {
-        unique_id,
-        state,
-        // A temperature that isn't in °C on the device says which unit it is there.
-        attributes: Conversion::attributes(converted),
-        caused_by: caused_by(key, commanded),
-        replayed: false,
-    })
+    Some(
+        StateReport::new(unique_id, state)
+            // A temperature that isn't in °C on the device says which unit it is there.
+            .with_attributes(Conversion::attributes(converted))
+            .with_caused_by(caused_by(key, commanded)),
+    )
 }
 
 /// The context of the command this report answers, if it's recent enough to be its result.

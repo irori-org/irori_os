@@ -449,8 +449,11 @@ pub enum ExtensionsCmd {
         #[arg(long)]
         approve_full_access: bool,
     },
-    /// Install a package from an http(s) URL.
+    /// Install a package from an http(s) URL, after showing its author, licence, source and what
+    /// it may access.
     InstallUrl {
+        /// The package's address. Its own id: `url` is the server's, `--url`, everywhere.
+        #[arg(id = "package_url", value_name = "URL")]
         url: String,
         /// Say yes to full access to this machine, and to making Irori reachable from the
         /// internet, if the package asks for them. The warnings are still printed.
@@ -990,6 +993,30 @@ mod tests {
             Command::Users(users) => Ok(users.cmd),
             other => panic!("not the users command: {other:?}"),
         }
+    }
+
+    /// The package's address and the server's are two addresses: naming one never sets the other.
+    #[test]
+    fn a_packages_address_is_not_the_servers() -> Result<(), clap::Error> {
+        let package = "http://127.0.0.1:2/p.tar.gz";
+        for server in [None, Some("http://127.0.0.1:1")] {
+            let mut line = vec!["irori", "extensions"];
+            line.extend(server.iter().flat_map(|server| ["--url", server]));
+            line.extend(["install-url", package]);
+            let Command::Extensions(args) = Cli::try_parse_from(line)?.command else {
+                panic!("not the extensions command");
+            };
+            let ExtensionsCmd::InstallUrl { url, .. } = args.cmd else {
+                panic!("not install-url");
+            };
+            assert_eq!(url, package);
+            // `IRORI_URL` can be set where the tests run, so only a given server is compared.
+            assert_ne!(args.remote.url.as_deref(), Some(package));
+            if server.is_some() {
+                assert_eq!(args.remote.url.as_deref(), server);
+            }
+        }
+        Ok(())
     }
 
     /// A person's rooms are a comma-separated list, no rooms is its own flag, the whole home

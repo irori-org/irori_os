@@ -30,7 +30,7 @@ fn pace_lines(summary: &Summary) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(gap) = car_every {
         lines.push(format!(
-            "A car that's charging, driving or warming up is read {}.",
+            "A car that is charging, driving or warming up is read {}.",
             time::every(gap)
         ));
     }
@@ -162,7 +162,7 @@ pub fn Dashboard() -> impl IntoView {
                     time::ago(at, summary.now),
                     summary.account.text
                 ),
-                None => "Not checked this month: other apps' spend isn't known, so it isn't left room for.".to_owned(),
+                None => "Not checked this month: other apps' spend is not known, so it is not left room for.".to_owned(),
             })
         })
     };
@@ -175,7 +175,7 @@ pub fn Dashboard() -> impl IntoView {
     view! {
         <section class="card" aria-labelledby="dashboard-title">
             <h2 id="dashboard-title">"Other apps on the account"</h2>
-            <p>"Tesla doesn't tell an app what the account has spent, and every app on it spends from the same credit. Now and then, read "
+            <p>"Tesla does not tell an app what the account has spent, and every app on it spends from the same credit. Now and then, read "
                <b>"Spent so far this month"</b>
                " off Tesla's developer dashboard and enter it here: Irori works out what the other apps spend a day and leaves room for them."</p>
             <p class="muted small">{checked}</p>

@@ -21,38 +21,20 @@ fn uid(s: &str) -> UniqueId {
 
 /// One switch that answers every call after [`WAKING`].
 async fn sleepy(mut ctx: ProtocolContext, device: &str) -> Result<(), ProtocolError> {
-    ctx.describe_device(DeviceDescription {
-        unique_id: uid(device),
-        name: Name::try_from(device)?,
-        manufacturer: None,
-        model: None,
-        sw_version: None,
-        hw_version: None,
-        serial_number: None,
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    })
+    ctx.describe_device(DeviceDescription::new(uid(device), Name::try_from(device)?))
+        .await?;
+    ctx.describe_entity(
+        EntityDescription::new(
+            uid(device),
+            Capabilities::Switch(SwitchCapabilities { device_class: None }),
+        )
+        .with_device_unique_id(Some(uid(device))),
+    )
     .await?;
-    ctx.describe_entity(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: uid(device),
-        name: None,
-        device_unique_id: Some(uid(device)),
-        suggested_object_id: None,
-        capabilities: Capabilities::Switch(SwitchCapabilities { device_class: None }),
-        entity_category: None,
-    })
-    .await?;
-    ctx.report_state(StateReport {
-        unique_id: uid(device),
-        state: Some(State::Switch(SwitchState { on: false })),
-        attributes: Default::default(),
-        caused_by: None,
-        replayed: false,
-    });
+    ctx.report_state(StateReport::new(
+        uid(device),
+        Some(State::Switch(SwitchState { on: false })),
+    ));
     while let Some(incoming) = ctx.next_call().await {
         tokio::time::sleep(WAKING).await;
         incoming.reply(Ok(()));

@@ -37,14 +37,14 @@ impl Key {
         let der = base64::engine::general_purpose::STANDARD
             .decode(body.as_bytes())
             .map_err(|_| {
-                "the private key isn't a PEM key: paste all of tesla_fleet.key, from \
+                "the private key is not a PEM key: paste all of tesla_fleet.key, from \
                  -----BEGIN to -----END"
                     .to_owned()
             })?;
         SecretKey::from_sec1_der(&der)
             .or_else(|_| SecretKey::from_pkcs8_der(&der))
             .map(|secret| Self { secret })
-            .map_err(|_| "the private key isn't a P-256 key, which is what Tesla uses".to_owned())
+            .map_err(|_| "the private key is not a P-256 key, which is what Tesla uses".to_owned())
     }
 
     /// A new key, from the system's randomness.
@@ -56,7 +56,7 @@ impl Key {
                 return Ok(Self { secret });
             }
         }
-        Err("couldn't make a key".to_owned())
+        Err("could not make a key".to_owned())
     }
 
     /// As kept in the store: PKCS#8, base64.
@@ -64,7 +64,7 @@ impl Key {
         let der = self
             .secret
             .to_pkcs8_der()
-            .map_err(|error| format!("couldn't keep the key: {error}"))?;
+            .map_err(|error| format!("could not keep the key: {error}"))?;
         Ok(base64::engine::general_purpose::STANDARD.encode(der.as_bytes()))
     }
 
@@ -157,7 +157,7 @@ mod tests {
         let public = Key::generate().expect("a key").public_pem();
         assert!(
             Key::from_pasted(&public).is_err(),
-            "a public key isn't the private one"
+            "a public key is not the private one"
         );
     }
 

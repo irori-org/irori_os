@@ -22,19 +22,16 @@ const PARKED: (f64, f64) = (51.0005, 4.0);
 const AWAY: (f64, f64) = (51.05, 4.0);
 
 fn position((latitude, longitude): (f64, f64)) -> StateReport {
-    StateReport {
-        unique_id: uid("car-location"),
-        state: Some(State::DeviceTracker(TrackerState {
+    StateReport::new(
+        uid("car-location"),
+        Some(State::DeviceTracker(TrackerState {
             // The protocol doesn't know where the home is.
             home: false,
             latitude: Some(latitude),
             longitude: Some(longitude),
             accuracy: Some(10.0),
         })),
-        attributes: Default::default(),
-        caused_by: None,
-        replayed: false,
-    }
+    )
 }
 
 /// A car that reports where it's parked, then drives off when asked anything.
@@ -53,32 +50,17 @@ impl Protocol for Car {
         entity_kinds = ["device_tracker"]
     "#;
     async fn run(_: NoSettings, mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
-        ctx.describe_device(DeviceDescription {
-            unique_id: uid("car"),
-            name: Name::try_from("Car")?,
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        })
-        .await?;
-        ctx.describe_entity(EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: uid("car-location"),
-            name: None,
-            device_unique_id: Some(uid("car")),
-            suggested_object_id: None,
-            capabilities: Capabilities::DeviceTracker(TrackerCapabilities {
-                source_type: Some(TrackerSource::Gps),
-            }),
-            entity_category: None,
-        })
+        ctx.describe_device(DeviceDescription::new(uid("car"), Name::try_from("Car")?))
+            .await?;
+        ctx.describe_entity(
+            EntityDescription::new(
+                uid("car-location"),
+                Capabilities::DeviceTracker(TrackerCapabilities {
+                    source_type: Some(TrackerSource::Gps),
+                }),
+            )
+            .with_device_unique_id(Some(uid("car"))),
+        )
         .await?;
         ctx.report_state(position(PARKED));
         ctx.stopped().await;

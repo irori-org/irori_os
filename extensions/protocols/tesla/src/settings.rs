@@ -22,7 +22,7 @@ Irori paces itself to stay inside an allowance you set.
 details.
 
 2. In the app, set Allowed Origin to your website, such as https://tesla.example.com, and \
-Allowed Redirect URI to the same address followed by /irori/tesla. That page doesn't have to \
+Allowed Redirect URI to the same address followed by /irori/tesla. That page does not have to \
 exist.
 
 3. Give the app all of its access: vehicle information, location, commands and charging, and \
@@ -31,7 +31,7 @@ energy information and commands.
 4. Copy the app's Client ID and Client Secret below, enter your website's domain, and save. \
 Leave Private key blank: Irori makes one.
 
-What happens next: open Devices, then + Add device, then Tesla. Irori lists what's left there, \
+What happens next: open Devices, then + Add device, then Tesla. Irori lists what is left there, \
 one step at a time: put a key on your website, sign in to Tesla, and approve the key on your car.";
 
 #[derive(Debug, Clone, PartialEq, JsonSchema)]
@@ -53,7 +53,7 @@ pub struct Settings {
     #[schemars(title = "Private key")]
     pub private_key: Option<Secret>,
     /// Where Tesla sends you after signing in. It has to be one of the app's Allowed Redirect
-    /// URIs; the page there doesn't have to exist. Blank: https://{domain}/irori/tesla.
+    /// URIs; the page there does not have to exist. Blank: https://{domain}/irori/tesla.
     #[schemars(title = "Redirect address", extend("x-irori-group" = "Advanced"))]
     pub redirect_uri: Option<String>,
     /// What Tesla takes off each month's bill. Tesla gives every account the same, in its
@@ -213,7 +213,7 @@ impl<'de> Deserialize<'de> for Settings {
             ("wakes", raw.wakes_per_unit),
         ] {
             if per == 0 {
-                return Err(fail(format!("{what} per 1 can't be 0")));
+                return Err(fail(format!("{what} per 1 cannot be 0")));
             }
         }
         Ok(Settings {
@@ -309,7 +309,7 @@ mod tests {
         assert!(with("domain", "a b.com".into()).contains("website's name"));
         assert!(with("redirect_uri", "http://x.y/back".into()).contains("https://"));
         assert!(with("monthly_credit", (-1.0).into()).contains("between 0"));
-        assert!(with("wakes_per_unit", 0.into()).contains("can't be 0"));
+        assert!(with("wakes_per_unit", 0.into()).contains("cannot be 0"));
         assert!(with("client_id", " ".into()).contains("Client ID"));
     }
 }

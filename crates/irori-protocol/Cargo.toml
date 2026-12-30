@@ -1,10 +1,15 @@
 [package]
 name = "irori-protocol"
-description = "The protocol SDK: Protocol trait, manifest, config schema, external-process protocol."
-version.workspace = true
+description = "The Irori extension SDK: the Protocol trait, and the messages an extension exchanges with Irori."
+# Its own version, not Irori's: see `crates/CHANGELOG.md`.
+version = "0.1.0"
 edition.workspace = true
-publish.workspace = true
-repository.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/irori-org/irori_os"
+readme = "README.md"
+keywords = ["smart-home", "home-automation", "irori", "extension"]
+# The tests read fixtures from the repository, so they stay out of the package.
+include = ["/src", "/README.md", "/LICENSE"]
 license.workspace = true
 
 [dependencies]

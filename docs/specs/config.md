@@ -296,7 +296,7 @@ retain_days = 90          # the activity log, in days; at least 1
 max_rows = 100000         # oldest rows go first; at least 1000
 
 [updates]
-check = true              # look for a newer Irori without being asked
+check = true              # look for newer releases without being asked
 
 ```
 
@@ -321,11 +321,12 @@ internet and over plain HTTP, where anyone on the network can read the keys that
 your password. `"off"` removes it. A reverse proxy on the Irori machine, other than `cloudflared`,
 makes every visitor look local. If you use one, set `"off"`. The terminal works on macOS and Linux only.
 
-`[updates] check` is whether Irori looks for a newer release of itself on its own: once after
-it starts and twice a day, one request to GitHub that says nothing about the home. It is the
-only thing Irori asks the internet without being told to. Left out, it is `true`. With `false`,
-the update on Irori's own device still looks when it is asked to (`update.check`). Read at
-startup.
+`[updates] check` is whether Irori looks for newer releases of itself and of its official
+extensions on its own: once after it starts and twice a day, one request to GitHub for each,
+neither of which says anything about the home. It is the only thing Irori asks the internet
+without being told to. Left out, it is `true`. With `false`, the update on Irori's own device
+still looks for both when it is asked to (`update.check`), and installing or updating an official
+extension still finds its newest release. Read at startup.
 
 `[recorder]` is how long entity history is kept. It applies while Irori runs: the History row
 in Settings writes it, and an edit of the file is picked up within a couple of seconds.

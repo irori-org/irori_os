@@ -186,7 +186,7 @@ pub fn parse_money(text: &str) -> Result<Micros, String> {
     };
     let amount: f64 = digits
         .parse()
-        .map_err(|_| format!("`{}` isn't an amount like 3.42", text.trim()))?;
+        .map_err(|_| format!("`{}` is not an amount like 3.42", text.trim()))?;
     if !amount.is_finite() || !(0.0..=100_000.0).contains(&amount) {
         return Err("that amount is out of range".to_owned());
     }

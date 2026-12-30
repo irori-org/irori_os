@@ -4,7 +4,7 @@ description = "The Tesla usage page: what the Fleet API cost this month, where i
 version = "0.0.0"
 edition = "2024"
 publish = false
-repository = "https://github.com/nicosandller/irori_os"
+repository = "https://github.com/irori-org/irori_os"
 license = "Apache-2.0"
 
 # Not a workspace member: like the Automations page, it builds for wasm32 with `trunk`

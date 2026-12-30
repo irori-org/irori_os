@@ -280,8 +280,8 @@ impl Usage {
             && account < last.account
         {
             return Err(format!(
-                "That's less than the {} it said before. Tesla's figure only goes up during a \
-                 month; check it's this month's.",
+                "That is less than the {} it said before. Tesla's figure only goes up during a \
+                 month; check it is this month's.",
                 price::money(last.account, &self.currency)
             ));
         }
@@ -514,7 +514,7 @@ pub(crate) mod tests {
         assert_eq!(
             usage.calls.len(),
             4,
-            "signing in and a server error aren't listed"
+            "signing in and a server error are not listed"
         );
         assert_eq!(usage.calls[1].status, 408);
         assert_eq!(usage.month.by_day()[&11].data, 1);

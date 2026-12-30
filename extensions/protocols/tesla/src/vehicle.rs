@@ -763,23 +763,18 @@ mod tests {
         let mut keys = std::collections::BTreeSet::new();
         for entity in &list {
             assert!(keys.insert(entity.key), "{} twice", entity.key);
-            let description = irori_types::EntityDescription {
-                room_of: None,
-                table: None,
-                description: None,
-                unique_id: entity::id("5YJ3E1EA7KF000001", entity.key).expect("an id"),
-                name: irori_types::Name::try_from(entity.name.as_str()).ok(),
-                device_unique_id: None,
-                suggested_object_id: None,
-                capabilities: entity.capabilities.clone(),
-                entity_category: entity.category,
-            };
+            let description = irori_types::EntityDescription::new(
+                entity::id("5YJ3E1EA7KF000001", entity.key).expect("an id"),
+                entity.capabilities.clone(),
+            )
+            .with_name(irori_types::Name::try_from(entity.name.as_str()).ok())
+            .with_entity_category(entity.category);
             let wire = serde_json::to_value(&description).expect("serialises");
             let back: irori_types::EntityDescription =
                 serde_json::from_value(wire).expect("the core takes it");
             assert!(
                 kinds.contains(&back.capabilities.kind()),
-                "{:?} isn't in the manifest",
+                "{:?} is not in the manifest",
                 back.capabilities.kind()
             );
             if let Some(state) = state(entity.key, &reading) {

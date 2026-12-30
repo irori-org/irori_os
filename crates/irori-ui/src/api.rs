@@ -1144,9 +1144,23 @@ struct SecretGiven<'a> {
     username: Option<&'a str>,
 }
 
-/// Hands an extension a secret it asked for. Irori writes it to `secrets.toml`, restarts the
-/// extension with it, and never sends it back.
-/// An official extension, as the Extensions page lists it.
+/// The official extension that Update puts in the place of an installed package that isn't it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Replacement {
+    pub name: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub full_access: bool,
+    #[serde(default)]
+    pub expose: bool,
+}
+
+/// An extension, as the Extensions page lists it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CatalogEntry {
     pub id: String,
@@ -1154,14 +1168,34 @@ pub struct CatalogEntry {
     pub category: String,
     pub description: String,
     pub version: String,
+    /// Whether this is the catalog's extension, rather than a package installed by its address
+    /// or by an Irori from before 1.5.0.
     pub official: bool,
+    /// Who wrote it, its licence (an SPDX expression) and the https address of its source: its
+    /// author's own words. The core checks their form and leaves out what isn't given.
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
     /// The extension can do anything on the machine. The card says so, and Install asks
     /// before it proceeds.
     #[serde(default)]
     pub full_access: bool,
+    /// It makes Irori reachable from the internet. The card says so, and Install asks.
+    #[serde(default)]
+    pub expose: bool,
     /// The internet hosts it connects to; empty when it stays on the local network.
     #[serde(default)]
     pub network: Vec<String>,
+    /// The installed one takes messages from outside with nobody signed in.
+    #[serde(default)]
+    pub webhook: bool,
+    /// What Update would install, for a package that has an official extension's id without
+    /// being it.
+    #[serde(default)]
+    pub replacement: Option<Replacement>,
     pub installed: bool,
     /// `installing`, `updating` or `uninstalling` while the server is doing that, whoever asked:
     /// another tab, this page before a reload, or Irori's own update entity.
@@ -1170,6 +1204,10 @@ pub struct CatalogEntry {
     /// The version that's running, when it's installed. `version` is the one Install fetches.
     #[serde(default)]
     pub installed_version: Option<String>,
+    /// Whether to offer `version` in its place: a newer one, another when the installed one
+    /// can't start, or the official one (`replacement`).
+    #[serde(default)]
+    pub update_available: bool,
     /// Whether it has an icon at `/api/extensions/<id>/icon.svg`. Every official extension has,
     /// installed or not.
     pub icon: bool,
@@ -1362,11 +1400,13 @@ pub async fn install_extension(
     id: &str,
     approve_full_access: bool,
     update: bool,
+    version: Option<&str>,
 ) -> Result<(), PackageRefused> {
     let response = post(&format!("/api/extensions/{id}/install"))
         .json(&serde_json::json!({
             "approve_full_access": approve_full_access,
             "update": update,
+            "version": version,
         }))
         .map_err(|e| e.to_string())?
         .send()
@@ -1472,6 +1512,8 @@ pub async fn import_history(
     read(response).await
 }
 
+/// Hands an extension a secret it asked for. Irori writes it to `secrets.toml`, restarts the
+/// extension with it, and never sends it back.
 pub async fn give_secret(
     extension: &ExtensionId,
     path: &[String],
@@ -1517,14 +1559,49 @@ pub async fn trigger_action_with(
     extension: &ExtensionId,
     action_id: &str,
     request: &ActionRequest,
-) -> Result<(), String> {
+) -> Result<ActionAnswer, String> {
     let response = post(&format!("/api/extensions/{extension}/actions/{action_id}"))
         .json(request)
         .map_err(|e| e.to_string())?
         .send()
         .await
         .map_err(unreachable)?;
-    checked(response).await
+    answered(response).await
+}
+
+/// Asks what came of the code an action answered with. Answered within half a minute or so: with a
+/// code to go on showing, or with how it ended.
+pub async fn wait_for_action(
+    extension: &ExtensionId,
+    action_id: &str,
+    way: &str,
+) -> Result<ActionAnswer, String> {
+    let response = post(&format!(
+        "/api/extensions/{extension}/actions/{action_id}/wait"
+    ))
+    .json(&serde_json::json!({ "way": way }))
+    .map_err(|e| e.to_string())?
+    .send()
+    .await
+    .map_err(unreachable)?;
+    answered(response).await
+}
+
+async fn answered(response: gloo_net::http::Response) -> Result<ActionAnswer, String> {
+    if response.status() == 204 || !response.ok() {
+        return checked(response).await.map(|()| ActionAnswer::default());
+    }
+    response.json().await.map_err(|e| e.to_string())
+}
+
+/// What the page shows once an action answered (`docs/specs/protocols.md` §5.1): how it went, or
+/// a code to scan, which means it isn't done yet.
+#[derive(Clone, Default, PartialEq, Deserialize)]
+pub struct ActionAnswer {
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub qr: Option<String>,
 }
 
 /// Ends an action that's open before its time is up: closes Zigbee's network to new devices.

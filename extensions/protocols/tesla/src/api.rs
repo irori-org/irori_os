@@ -151,7 +151,7 @@ impl ApiError {
             ApiError::SignedOut(why) if why.is_empty() => "Tesla signed Irori out".into(),
             ApiError::SignedOut(why) => format!("Tesla signed Irori out: {why}"),
             ApiError::Billing(why) => format!("Tesla suspended the API for this account: {why}"),
-            ApiError::Forbidden(why) => format!("Tesla doesn't allow it: {why}"),
+            ApiError::Forbidden(why) => format!("Tesla does not allow it: {why}"),
             ApiError::NotFound => "Tesla has no such car or site".into(),
             ApiError::Precondition(why) => format!("Tesla refused it: {why}"),
             ApiError::WrongRegion => "the account lives on Tesla's other server".into(),
@@ -162,7 +162,7 @@ impl ApiError {
                 format!("Tesla refused it: {message} (HTTP {status})")
             }
             ApiError::Server(status) => format!("Tesla's servers failed (HTTP {status})"),
-            ApiError::Unreachable(why) => format!("couldn't reach Tesla: {why}"),
+            ApiError::Unreachable(why) => format!("could not reach Tesla: {why}"),
         }
     }
 }
@@ -234,6 +234,10 @@ pub struct Answer {
     pub retry_after: Option<Duration>,
 }
 
+/// The longest answer read. A car's full data is about 10 kB and a busy account's list far less
+/// than this.
+const MOST_ANSWER: usize = 4 * 1024 * 1024;
+
 /// Sends one request and meters it. Every request to Tesla, sign-in included, comes through
 /// here.
 pub async fn send(
@@ -258,7 +262,7 @@ pub async fn send(
             // A connection that never opened reached nobody; a timeout may have been answered.
             metered.sent = error.is_timeout();
             return Err(ApiError::Unreachable(if error.is_timeout() {
-                "it didn't answer in time".into()
+                "it did not answer in time".into()
             } else {
                 "no connection".into()
             }));
@@ -269,8 +273,10 @@ pub async fn send(
     // Billed or not, it's on the meter before anything can go wrong reading it.
     drop(metered);
     let retry_after = irori_cloud::retry_after(response.headers());
-    let text = response.text().await.unwrap_or_default();
-    let body = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let body = irori_cloud::read_up_to(response, MOST_ANSWER)
+        .await
+        .and_then(|body| serde_json::from_slice(&body).ok())
+        .unwrap_or(Value::Null);
     Ok(Answer {
         status,
         body,
@@ -719,7 +725,7 @@ impl Api {
         let status = answer.status;
         let garbled = || ApiError::Refused {
             status,
-            message: "Tesla's answer couldn't be read".into(),
+            message: "Tesla's answer could not be read".into(),
         };
         let response = classify(answer)?;
         let bytes = response
@@ -728,7 +734,7 @@ impl Api {
             .ok_or_else(garbled)?;
         RoutableMessage::decode(bytes.as_slice()).map_err(|_| ApiError::Refused {
             status,
-            message: "the car's answer couldn't be read".into(),
+            message: "the car's answer could not be read".into(),
         })
     }
 
@@ -966,7 +972,7 @@ mod tests {
         assert_eq!(
             limits.take("VIN1", Category::Wake, start + Duration::from_secs(60)),
             None,
-            "a minute later there's room"
+            "a minute later there is room"
         );
         for _ in 0..1000 {
             assert_eq!(limits.take("VIN1", Category::Free, start), None);
