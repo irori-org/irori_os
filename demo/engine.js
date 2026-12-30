@@ -11,6 +11,9 @@ const demoEngine = (load, irori) => {
 
   /** How often the engine looks at its clock, in milliseconds. */
   const TICK = 200;
+  /** How often the engine and the home answer each other before the page gets a turn. A flow that
+      triggers itself never comes to an end, and would stop the page. */
+  const ROUNDS = 50;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
 
@@ -249,12 +252,12 @@ const demoEngine = (load, irori) => {
   }
 
   /** Lets the engine do what there is to do, and does what it asks, until neither has anything
-      left. What it asks can change the home, which comes back in here: that waits its turn. */
+      left, or it is the page's turn: the next tick goes on from there. What it asks can change the home, which comes back in here: that waits its turn. */
   function work() {
     if (!engine || working) return;
     working = true;
     try {
-      for (let idle = 0; idle < 2; ) {
+      for (let idle = 0, round = 0; idle < 2 && round < ROUNDS; round += 1) {
         for (const message of waiting.splice(0)) {
           const line = encoder.encode(`${JSON.stringify(message)}\n`);
           const at = engine.room(line.length);

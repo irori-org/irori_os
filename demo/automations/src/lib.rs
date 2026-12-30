@@ -51,9 +51,12 @@ pub extern "C" fn start() -> bool {
     let (read, write) = tokio::io::split(engine);
     let tasks = LocalSet::new();
     tasks.spawn_local(async move {
-        if let Err(error) = irori_engine_automations::run_over(read, write).await {
+        let ended = irori_engine_automations::run_over(read, write).await;
+        if let Err(error) = &ended {
             eprintln!("{error}");
         }
+        // As its process does. The page then says that the extension is not running.
+        std::process::exit(i32::from(ended.is_err()));
     });
     let (read, write) = tokio::io::split(page);
     PAGE.set(Some(Page {

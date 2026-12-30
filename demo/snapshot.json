@@ -2268,14 +2268,14 @@
    "name": "Automations",
    "category": "automation",
    "description": "Build automations as flows on a canvas, test them before use, and see why a flow did not run.",
-   "version": "0.14.1",
+   "version": "0.14.2",
    "official": true,
    "author": "Irori contributors",
    "license": "Apache-2.0",
    "source": "https://github.com/irori-org/irori_os",
    "full_access": false,
    "installed": true,
-   "installed_version": "0.14.1",
+   "installed_version": "0.14.2",
    "update_available": false,
    "icon": true,
    "state": "running",
@@ -11302,8 +11302,8 @@
     "state": {
      "kind": "update",
      "available": false,
-     "installed_version": "0.14.1",
-     "latest_version": "0.14.1",
+     "installed_version": "0.14.2",
+     "latest_version": "0.14.2",
      "in_progress": false,
      "title": "Automations extension"
     },
@@ -11877,7 +11877,7 @@
    "automations": {
     "name": "Automations",
     "description": "Build automations as flows on a canvas, follow their runs, and see why a flow did not run.",
-    "version": "0.14.1",
+    "version": "0.14.2",
     "entity_kinds": [],
     "has_icon": true,
     "app": {

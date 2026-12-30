@@ -59,10 +59,15 @@ pub fn show_run(ed: Editing, record: RunRecord, flow: Option<Flow>) {
 /// How often a run that is still going is read again while it is open.
 const FOLLOW: Duration = Duration::from_millis(500);
 
+/// How often in a row that may fail, about a minute. A run that Irori lost, or no longer keeps, is
+/// not asked for without end.
+const MISSED: u32 = 120;
+
 /// Keeps an open run up to date until it ends, or until something else is shown.
 async fn follow(ed: Editing, id: &str, run_id: &str) {
     let open = |view: &View| matches!(view, View::Trace { record, .. } if record.run_id.as_str() == run_id);
-    loop {
+    let mut missed = 0;
+    while missed < MISSED {
         gloo_timers::future::sleep(FOLLOW).await;
         // `None` once the editor is closed.
         if ed.view.try_with_untracked(open) != Some(true) {
@@ -70,8 +75,10 @@ async fn follow(ed: Editing, id: &str, run_id: &str) {
         }
         // Without an answer, what is shown stays, and the next round asks again.
         let Ok(fresh) = api::run(id, run_id).await else {
+            missed += 1;
             continue;
         };
+        missed = 0;
         let ended = fresh.finished_at.is_some();
         let news = |view: &View| matches!(view, View::Trace { record, .. } if record.run_id == fresh.run_id && **record != fresh);
         // It may have been closed while this was asked. Without news nothing is drawn again.

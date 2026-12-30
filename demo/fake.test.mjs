@@ -188,6 +188,23 @@ test("an automation is made, changed, tried, turned off and deleted, and the log
     ["flow_deleted", "lamp_at_sunset"], ["flow_turned_off", "lamp_at_sunset"], ["flow_saved", "lamp_at_sunset"]]);
 });
 
+test("an automation that triggers itself does not stop the page", { timeout: 60_000 }, async () => {
+  const { window, tell, pass } = await page();
+  await flowsOf(window);
+  const when = (to) => ({ type: "trigger", trigger: { type: "state", entity: LAMP, to } });
+  const call = (service) => ({ type: "call", service, entity: LAMP });
+  await app(window, "flows.save", { flow: {
+    id: "around", name: "Around", mode: "restart",
+    nodes: { is_on: when(true), is_off: when(false), off: call("light.turn_off"), on: call("light.turn_on") },
+    wires: [["is_on", "off"], ["is_off", "on"]],
+  } });
+  await tell(LAMP, "toggle");
+  // It goes on with each tick, and the page can still turn it off.
+  pass(1_000);
+  await app(window, "flows.enable", { id: "around", enabled: false });
+  assert.equal((await flowsOf(window)).find(({ id }) => id === "around").state, "disabled");
+});
+
 test("an automation is brought over from Home Assistant, and switched off there", async () => {
   const { window } = await page();
   const there = async () => (await app(window, "home_assistant.automations")).automations.find(({ name }) => name === "Dinner light");
