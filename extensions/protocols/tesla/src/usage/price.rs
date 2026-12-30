@@ -171,18 +171,24 @@ pub fn money(micros: Micros, currency: &str) -> String {
     }
 }
 
-/// An amount a person typed, like Tesla's dashboard shows it: `3.42`, `$3.42`, `3,42`.
+/// An amount a person typed, like Tesla's dashboard shows it: `3.42`, `$3.42`, `3,42`, `¥1,234`.
 pub fn parse_money(text: &str) -> Result<Micros, String> {
     let digits: String = text
         .trim()
         .chars()
         .filter(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
         .collect();
-    // One comma and no point is a decimal comma; otherwise commas group thousands.
-    let digits = if digits.matches(',').count() == 1 && !digits.contains('.') {
-        digits.replace(',', ".")
-    } else {
-        digits.replace(',', "")
+    // One comma and no point is a decimal comma, unless three digits follow it, as in 1,234;
+    // otherwise commas group thousands.
+    let digits = match digits.split_once(',') {
+        Some((whole, rest)) if !rest.contains([',', '.']) && !whole.contains('.') => {
+            if rest.len() == 3 && !matches!(whole, "" | "0") {
+                format!("{whole}{rest}")
+            } else {
+                format!("{whole}.{rest}")
+            }
+        }
+        _ => digits.replace(',', ""),
     };
     let amount: f64 = digits
         .parse()
@@ -242,6 +248,10 @@ mod tests {
         assert_eq!(parse_money(" $3.42 "), Ok(3_420_000));
         assert_eq!(parse_money("3,42 €"), Ok(3_420_000));
         assert_eq!(parse_money("1,234.50"), Ok(1_234_500_000));
+        assert_eq!(parse_money("¥1,234"), Ok(1_234_000_000));
+        assert_eq!(parse_money("1,234,567").map_err(drop), Err(()));
+        assert_eq!(parse_money("12,345"), Ok(12_345_000_000));
+        assert_eq!(parse_money("0,125"), Ok(125_000));
         assert_eq!(parse_money("0"), Ok(0));
         assert!(parse_money("lots").is_err());
     }

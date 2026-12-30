@@ -275,8 +275,13 @@ pub async fn send(
     let retry_after = irori_cloud::retry_after(response.headers());
     let body = irori_cloud::read_up_to(response, MOST_ANSWER)
         .await
-        .and_then(|body| serde_json::from_slice(&body).ok())
-        .unwrap_or(Value::Null);
+        .and_then(|body| serde_json::from_slice(&body).ok());
+    // Every answer that worked says something: one that cannot be read is no answer, or it would
+    // clear what is known, and a command that may have reached the car would read as refused.
+    if body.is_none() && (200..300).contains(&status) {
+        return Err(ApiError::Unreachable("its answer could not be read".into()));
+    }
+    let body = body.unwrap_or(Value::Null);
     Ok(Answer {
         status,
         body,
@@ -875,6 +880,37 @@ pub fn text(entry: &Value, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An answer that worked but cannot be read is no answer: it must not clear what is known,
+    /// nor say a command was refused. It is on the meter all the same.
+    #[tokio::test]
+    async fn a_garbled_answer_that_worked_is_a_failure_to_try_again() {
+        use crate::usage::tests::{NOV_10, usage};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let meter: Meter = Arc::new(Mutex::new(usage()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let address = listener.local_addr().expect("an address");
+        let _server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("a connection");
+            let mut asked = [0u8; 1024];
+            let _ = socket.read(&mut asked).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\nconnection: close\r\n\r\n{\"respons",
+                )
+                .await;
+        });
+        let ask = Ask::new("2252000000000001", Endpoint::EnergyHistory, Why::Schedule);
+        let request = reqwest::Client::new().get(format!("http://{address}/history"));
+        let answer = send(request, &ask, &meter, || NOV_10).await;
+        assert!(
+            matches!(&answer, Err(ApiError::Unreachable(why)) if why.contains("could not be read")),
+            "{answer:?}"
+        );
+        assert_eq!(meter.lock().expect("meter").calls.len(), 1);
+    }
 
     /// A call Irori stopped waiting for (a command's deadline cut it off) may have reached Tesla
     /// and been billed: it's on the meter, flagged as having had no answer.

@@ -1008,6 +1008,25 @@ mod protocol {
         assert!(home.fake.sent("/api/1/products").len() > 1);
     }
 
+    /// The website and the cars have the key: one that cannot be read is never replaced.
+    #[tokio::test]
+    async fn a_kept_key_that_cannot_be_read_is_not_replaced() {
+        let fake = Fake::start().await;
+        let home = home(
+            fake,
+            crate::settings::for_tests(),
+            BTreeMap::from([("private_key".to_owned(), json!("damaged!"))]),
+        )
+        .await;
+        home.until("the trouble", |log| match log.health.last() {
+            Some(Health::Degraded(why)) if why.contains("does not make a new key") => Some(()),
+            _ => None,
+        })
+        .await;
+        let log = home.log.lock().expect("log");
+        assert_eq!(log.stored["private_key"], json!("damaged!"));
+    }
+
     /// An answer without a list in it isn't an empty account: the cars stay.
     #[tokio::test]
     async fn a_listing_that_cannot_be_read_removes_nothing() {

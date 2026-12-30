@@ -114,6 +114,7 @@ pub fn what(entry: &AuditEntry) -> String {
         "flow_deleted" => named("deleted the automation"),
         "flow_restored" => named("restored an earlier version of the automation"),
         "flow_test_run" => named("ran a test of the automation"),
+        "usage_changed" => "changed the Tesla usage limits or figures".to_owned(),
         "flow_handed_over" => format!("{}: {detail}", named("handed over the automation")),
         "restore_cancelled" => "cancelled a restore".to_owned(),
         "restore_asked" => named("asked for a restore from"),

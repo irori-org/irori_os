@@ -27,6 +27,7 @@ answer_within_seconds = 90
 [[contributes.protocol.actions]]
 id = "sign_in"
 label = "Finish signing in"
+answer_within_seconds = 30
 
 [[contributes.protocol.actions.ways]]
 id = "landed"

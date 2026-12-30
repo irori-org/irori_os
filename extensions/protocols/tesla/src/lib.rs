@@ -867,6 +867,13 @@ impl World {
 
     fn health(&self) -> Health {
         if let Err(why) = &self.key {
+            if self.settings.private_key.is_none() {
+                return Health::Degraded(format!(
+                    "{}. Restart Irori. Irori does not make a new key by itself, because the \
+                     website and the cars have the earlier one.",
+                    capitalise(why)
+                ));
+            }
             return Health::Degraded(format!(
                 "The private key in the settings cannot be used: {why}. Paste the whole \
                  key, or clear it and Irori makes its own."
@@ -1023,9 +1030,14 @@ async fn load_key(settings: &Settings, ctx: &ProtocolContext) -> Result<Key, Str
     if let Some(pasted) = &settings.private_key {
         return Key::from_pasted(pasted.expose());
     }
-    let kept: Option<String> = load(ctx, keys::STORED).await;
-    if let Some(key) = kept.as_deref().and_then(|kept| Key::from_stored(kept).ok()) {
-        return Ok(key);
+    // A key that cannot be read is not a missing one: a new key would replace the one on the
+    // website and in every car.
+    let kept = ctx
+        .load(keys::STORED)
+        .await
+        .map_err(|_| "Irori could not read the key it made earlier".to_owned())?;
+    if let Some(kept) = kept {
+        return Key::from_stored(kept.as_str().unwrap_or_default());
     }
     let key = Key::generate()?;
     let value = serde_json::Value::from(key.to_stored()?);

@@ -132,6 +132,8 @@ pub(super) fn change_of(
         )),
         // How a flow is tested is kept with it, and is the test's own record of what was tried.
         "tests.save" => Some(("flow_test_saved", named(params.get("id")))),
+        // The Tesla usage page: how often Tesla is read, what it may cost, what was spent.
+        "usage.set" | "usage.calibrate" => Some(("usage_changed", None)),
         // A live test makes real calls. A dry run only imagines them.
         "test" if params.get("dry").and_then(serde_json::Value::as_bool) != Some(true) => {
             Some(("flow_test_run", named(params.get("id"))))
@@ -467,6 +469,13 @@ mod tests {
             .map(|(action, _)| action),
             Some("flow_run_cancelled")
         );
+        for method in ["usage.set", "usage.calibrate"] {
+            assert_eq!(
+                named(method, serde_json::json!({})),
+                Some(("usage_changed", None))
+            );
+        }
+        assert_eq!(named("usage.summary", serde_json::json!({})), None);
         // A test that makes real calls is a change; one that imagines them is not.
         assert_eq!(
             named(
