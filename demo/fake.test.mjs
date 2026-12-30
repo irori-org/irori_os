@@ -183,7 +183,7 @@ test("an automation is made, changed, tried, turned off and deleted, and the log
   assert.equal((await flowsOf(window)).find(({ id }) => id === "lamp_at_sunset").state, "disabled");
   await app(window, "flows.delete", { id: "lamp_at_sunset" });
   assert.equal((await flowsOf(window)).length, 6);
-  const { rows } = (await api(window, "GET", "/api/activity")).body;
+  const { entries: rows } = (await api(window, "GET", "/api/audit")).body;
   assert.deepEqual(rows.slice(0, 3).map(({ action, target }) => [action, target]), [
     ["flow_deleted", "lamp_at_sunset"], ["flow_turned_off", "lamp_at_sunset"], ["flow_saved", "lamp_at_sunset"]]);
 });
