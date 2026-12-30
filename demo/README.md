@@ -3,7 +3,8 @@
 Irori's real web UI with its server faked inside the browser, so somebody can click through a
 home without installing anything. It is a folder of static files: there is no server behind it.
 
-It is published at <https://try.irori-org.workers.dev>. The pages are Irori's own, unchanged: whatever is different comes from
+It is published at <https://try.irori-os.com>, and the older <https://try.irori-org.workers.dev> still
+works. The pages are Irori's own, unchanged: whatever is different comes from
 the server not being there. The floorplan, every official extension that has devices, the network
 map, automations, dashboards, helpers, a shopping list, rooms, the activity log and the import of Home
 Assistant's statistics are there, and the devices do as they're told. The weather, the solar
