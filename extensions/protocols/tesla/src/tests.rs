@@ -409,6 +409,16 @@ mod protocol {
     }
 
     pub async fn home(fake: Fake, settings: Settings, stored: BTreeMap<String, Value>) -> Home {
+        home_retrying(fake, settings, stored, Duration::from_millis(50)).await
+    }
+
+    /// The same, with how long registering that failed waits.
+    async fn home_retrying(
+        fake: Fake,
+        settings: Settings,
+        stored: BTreeMap<String, Value>,
+        register_retry: Duration,
+    ) -> Home {
         let (ctx, host) = host::connect();
         let log = Arc::new(Mutex::new(Log {
             stored: stored.clone(),
@@ -486,7 +496,7 @@ mod protocol {
                 retry: Duration::from_millis(30),
                 busy: Duration::from_millis(10),
             },
-            register_retry: Duration::from_millis(50),
+            register_retry,
         };
         let drive = tokio::spawn(drive(settings, ctx, timing));
         Home {
@@ -599,7 +609,7 @@ mod protocol {
         home.until("the key registered", |log| {
             log.stored
                 .get("registered")
-                .filter(|value| **value == json!(hex))
+                .filter(|value| value["key"] == json!(hex))
                 .map(drop)
         })
         .await;
@@ -749,7 +759,7 @@ mod protocol {
         home.until("the key registered on the third try", |log| {
             log.stored
                 .get("registered")
-                .filter(|value| **value == json!(hex))
+                .filter(|value| value["key"] == json!(hex))
                 .map(drop)
         })
         .await;
@@ -852,6 +862,182 @@ mod protocol {
         assert!(why.contains("December 1"), "{why}");
         assert!(!why.contains("sign in"));
         assert!(home.step("Sign in to Tesla").is_none(), "still signed in");
+    }
+
+    /// The key registered for each region at the fake.
+    fn takes(fake: &Fake, key: &Key) {
+        let hex = key.public_hex();
+        fake.with(|state| {
+            state.registered.insert("na".into(), hex.clone());
+            state.registered.insert("eu".into(), hex);
+        });
+    }
+
+    /// Tesla's "not registered" (412) to a listing registers the app at once, not at the next try.
+    #[tokio::test]
+    async fn a_listing_tesla_refuses_for_want_of_registering_registers_at_once() {
+        let key = Key::generate().expect("a key");
+        let fake = Fake::start().await;
+        takes(&fake, &key);
+        fake.answer(
+            "POST /na/api/1/partner_accounts",
+            vec![Answer::status(503), Answer::ok(json!({}))],
+        );
+        fake.answer(
+            "GET /na/api/1/products",
+            vec![Answer::status(412), Answer::ok(json!([]))],
+        );
+        let tokens = serde_json::to_value(fake.signed_in()).expect("json");
+        let home = home_retrying(
+            fake,
+            pasted(&key),
+            BTreeMap::from([("tokens".to_owned(), tokens)]),
+            Duration::from_secs(3600),
+        )
+        .await;
+        home.until("registered long before the hour", |log| {
+            log.stored.get("registered").map(drop)
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn another_app_or_domain_is_registered_again_and_the_same_is_not() {
+        let key = Key::generate().expect("a key");
+        let settings = pasted(&key);
+        let kept = |client: &str| {
+            let value = json!({
+                "key": key.public_hex(),
+                "client_id": client,
+                "domain": settings.domain,
+            });
+            BTreeMap::from([("registered".to_owned(), value)])
+        };
+        for (client, tries) in [("the-client", 0), ("an-older-app", 1)] {
+            let fake = Fake::start().await;
+            takes(&fake, &key);
+            let home = home(fake, settings.clone(), kept(client)).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(
+                home.fake.sent("/na/api/1/partner_accounts").len(),
+                tries,
+                "{client}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wrong_client_secret_is_said_not_blamed_on_the_website() {
+        let fake = Fake::start().await;
+        fake.answer(
+            "POST /auth/oauth2/v3/token",
+            vec![Answer::with(401, json!({ "error": "invalid_client" }))],
+        );
+        let home = home(fake, crate::settings::for_tests(), BTreeMap::new()).await;
+        home.until("the step", |log| {
+            log.waiting
+                .iter()
+                .any(|step| {
+                    step.reason.starts_with("Correct the Client ID")
+                        && step.reason.contains("invalid_client")
+                })
+                .then_some(())
+        })
+        .await;
+        assert!(home.step("Put Irori's public key").is_none());
+        assert!(home.step("Sign in to Tesla").is_none());
+    }
+
+    /// Each call a suspended account makes is billed, so nothing is tried again until the month
+    /// turns or a day passed; a Refresh that works brings everything back.
+    #[tokio::test]
+    async fn a_suspended_account_is_left_alone_until_a_refresh_works() {
+        let key = Key::generate().expect("a key");
+        let fake = Fake::start().await;
+        takes(&fake, &key);
+        let suspended = || Answer::with(402, json!({ "error": "Payment required" }));
+        for region in ["na", "eu"] {
+            fake.answer(
+                &format!("POST /{region}/api/1/partner_accounts"),
+                vec![suspended()],
+            );
+        }
+        fake.answer("GET /na/api/1/products", vec![suspended()]);
+        fake.answer(
+            &format!("GET /na/api/1/vehicles/{VIN}/vehicle_data"),
+            vec![Answer::ok(json!({ "vin": VIN, "state": "online" }))],
+        );
+        let tokens = serde_json::to_value(fake.signed_in()).expect("json");
+        let known = json!({
+            "cars": [{ "vin": VIN, "name": "Red car", "state": "online" }],
+            "sites": [],
+        });
+        let home = home(
+            fake,
+            pasted(&key),
+            BTreeMap::from([
+                ("tokens".to_owned(), tokens),
+                ("products".to_owned(), known),
+            ]),
+        )
+        .await;
+        // Longer than the first two tries of a plain backoff, and many of registering's.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(home.fake.sent("/api/1/products").len(), 1);
+        assert_eq!(home.fake.sent("/api/1/partner_accounts").len(), 1);
+
+        for region in ["na", "eu"] {
+            home.fake.answer(
+                &format!("POST /{region}/api/1/partner_accounts"),
+                vec![Answer::ok(json!({}))],
+            );
+        }
+        home.fake.answer(
+            "GET /na/api/1/products",
+            vec![Answer::ok(json!([
+                { "vin": VIN, "display_name": "Red car", "state": "online" },
+            ]))],
+        );
+        home.call(&format!("{VIN}:refresh"), irori_types::Service::ButtonPress)
+            .await
+            .expect("refreshed");
+        home.until("registered again", |log| {
+            log.stored.get("registered").map(drop)
+        })
+        .await;
+        assert!(home.fake.sent("/api/1/products").len() > 1);
+    }
+
+    /// An answer without a list in it isn't an empty account: the cars stay.
+    #[tokio::test]
+    async fn a_listing_that_cannot_be_read_removes_nothing() {
+        let key = Key::generate().expect("a key");
+        let fake = Fake::start().await;
+        takes(&fake, &key);
+        fake.answer(
+            "GET /na/api/1/products",
+            vec![Answer::with(200, Value::Null)],
+        );
+        let tokens = serde_json::to_value(fake.signed_in()).expect("json");
+        let known = json!({
+            "cars": [{ "vin": VIN, "name": "Red car", "state": "asleep" }],
+            "sites": [],
+        });
+        let home = home(
+            fake,
+            pasted(&key),
+            BTreeMap::from([
+                ("tokens".to_owned(), tokens),
+                ("products".to_owned(), known),
+            ]),
+        )
+        .await;
+        home.until("the trouble", |log| match log.health.last() {
+            Some(Health::Degraded(why)) if why.contains("could not be read") => Some(()),
+            _ => None,
+        })
+        .await;
+        assert!(home.log.lock().expect("log").removed.is_empty());
     }
 
     #[tokio::test]

@@ -21,6 +21,8 @@ pub enum Registered {
     KeyDiffers,
     /// Tesla refused to register the app, in its words per region.
     Refused(String),
+    /// Tesla does not accept the Client ID and secret, in its words.
+    BadSecret(String),
 }
 
 /// Registers the app with Tesla in both regions (it's harmless to do again) and checks the key
@@ -28,6 +30,7 @@ pub enum Registered {
 pub async fn register(api: Api, domain: String, key: Key) -> Result<Registered, ApiError> {
     let mut registered = Vec::new();
     let mut refusals = Vec::new();
+    let mut bad_secret = None;
     for region in Region::ALL {
         match api.register(region, &domain).await {
             Ok(()) => registered.push(region),
@@ -37,10 +40,18 @@ pub async fn register(api: Api, domain: String, key: Key) -> Result<Registered, 
                 | ApiError::Unreachable(_)
                 | ApiError::RateLimited(_)),
             ) => return Err(error),
+            // Only the app's own sign-in answers so: the website and its key are not the problem.
+            Err(ApiError::Refused {
+                status: 401,
+                message,
+            }) => bad_secret = Some(message),
             Err(error) => refusals.push(format!("{}: {}", region.label(), error.describe())),
         }
     }
     if registered.is_empty() {
+        if let Some(words) = bad_secret {
+            return Ok(Registered::BadSecret(words));
+        }
         return Ok(Registered::Refused(refusals.join("; ")));
     }
     for region in registered {
@@ -88,12 +99,23 @@ fn account_step(reason: String) -> Waiting {
     }
 }
 
+/// The step that corrects the Client ID and secret, when Tesla does not accept them.
+pub fn secret_step(words: &str) -> Waiting {
+    account_step(format!(
+        "Correct the Client ID and Client Secret.\n\
+         Where: Tesla's settings, on the Extensions page.\n\
+         What to do: copy both again from your app on developer.tesla.com, and save.\n\
+         What to expect: Irori tries again at once, and this step goes away.\n\
+         Tesla's last answer: {words}."
+    ))
+}
+
 /// The step that puts the public key on the website, when Tesla refused the app or has another
 /// key for it.
 pub fn key_step(domain: &str, key: &Key, why: &Registered) -> Waiting {
     let address = key_address(domain);
     let trouble = match why {
-        Registered::Yes => String::new(),
+        Registered::Yes | Registered::BadSecret(_) => String::new(),
         Registered::KeyDiffers => format!(
             "\nTesla has a different key for {domain} right now. If another program already uses \
              this developer app, paste its private key into Tesla's settings instead: then \
@@ -108,7 +130,7 @@ pub fn key_step(domain: &str, key: &Key, why: &Registered) -> Waiting {
     // that differs stops only commands, so signing in is there beside it.
     let next = match why {
         Registered::Refused(_) => "signing in comes next",
-        Registered::Yes | Registered::KeyDiffers => {
+        Registered::Yes | Registered::KeyDiffers | Registered::BadSecret(_) => {
             "until then you can sign in, but the cars cannot be sent commands"
         }
     };

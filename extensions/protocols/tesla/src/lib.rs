@@ -85,6 +85,9 @@ pub(crate) struct Timing {
     pub register_retry: Duration,
 }
 
+/// The longest wait (seconds) between tries once Tesla suspended the account over billing.
+const BILLING_WAIT_MOST: u64 = 24 * 3600;
+
 /// The longest wait between tries at registering with Tesla.
 const REGISTER_RETRY_MOST: Duration = Duration::from_secs(3600);
 
@@ -105,7 +108,8 @@ impl Timing {
 
 /// Store keys, beside the meter's own (`usage::keys`).
 mod stored {
-    /// The key that was registered with Tesla last, as hex: no need to register it again.
+    /// The key, app and domain that were registered with Tesla last: no need to register them again.
+    /// Another app or domain is another registration, with the same key too.
     pub const REGISTERED: &str = "registered";
     /// The `state` of the sign-in link the person was last given, so a restart between
     /// opening it and pasting the address doesn't turn the paste away.
@@ -252,19 +256,22 @@ pub(crate) async fn drive(
         Arc::clone(&meter),
         timing.now,
     );
-    let registered: Option<String> = load(&ctx, stored::REGISTERED).await;
+    let registered: Option<serde_json::Value> = load(&ctx, stored::REGISTERED).await;
     let sign_in_state: Option<String> = load(&ctx, stored::SIGN_IN_STATE).await;
     let known: Known = load(&ctx, stored::PRODUCTS).await.unwrap_or_default();
+    let registration = match (&key, registered) {
+        (Ok(key), Some(kept)) if kept == registration_of(key, &settings) => {
+            Registration::Done(Registered::Yes)
+        }
+        _ => Registration::Later,
+    };
     let (done, mut finished) = mpsc::channel(64);
     let mut world = World {
         ctx,
         settings,
         api,
         meter,
-        registration: match (&key, registered) {
-            (Ok(key), Some(hex)) if hex == key.public_hex() => Registration::Done(Registered::Yes),
-            _ => Registration::Later,
-        },
+        registration,
         key,
         signed_in,
         signed_out: false,
@@ -640,6 +647,7 @@ impl World {
                     Ok(Registered::KeyDiffers) => {
                         Err("Tesla has a different public key for the domain".to_owned())
                     }
+                    Ok(Registered::BadSecret(words)) => Err(words.clone()),
                     Ok(Registered::Refused(words)) => Err(format!("Tesla refused: {words}")),
                     Err(error) => Err(error.describe()),
                 };
@@ -648,8 +656,8 @@ impl World {
                         if registered == Registered::Yes
                             && let Ok(key) = &self.key
                         {
-                            let hex = serde_json::Value::from(key.public_hex());
-                            let _ = self.ctx.store(stored::REGISTERED, hex).await;
+                            let kept = registration_of(key, &self.settings);
+                            let _ = self.ctx.store(stored::REGISTERED, kept).await;
                         }
                         self.registration = Registration::Done(registered);
                         self.register_fails = 0;
@@ -679,6 +687,11 @@ impl World {
                         "Signed in to Tesla. Irori gets your cars and energy sites now.",
                     )));
                 }
+                // A code works once, so the same address cannot be pasted again.
+                Err(ApiError::SignedOut(why)) => action.reply(Err(format!(
+                    "Tesla did not accept that sign-in ({why}). Open the sign-in link again and \
+                     paste the new address"
+                ))),
                 Err(error) => action.reply(Err(error.describe())),
             },
             Done::Listed(result) => {
@@ -686,7 +699,7 @@ impl World {
                 match result {
                     Ok((products, keys)) => {
                         self.list_backoff.succeeded();
-                        self.trouble = None;
+                        self.account_worked();
                         self.known.cars = products.cars;
                         self.known.sites = products.sites;
                         if let Some(keys) = keys {
@@ -703,6 +716,7 @@ impl World {
                     Err(error) => {
                         let wait = match &error {
                             ApiError::RateLimited(Some(wait)) => *wait,
+                            ApiError::Billing(_) => self.billing_wait(),
                             _ => self.list_backoff.failed(),
                         };
                         let signed_out = matches!(error, ApiError::SignedOut(_));
@@ -750,11 +764,22 @@ impl World {
         if let ApiError::RateLimited(Some(wait)) = error {
             return *wait;
         }
+        if let ApiError::Billing(_) = error {
+            return self.billing_wait();
+        }
         let doublings = self.register_fails.saturating_sub(1).min(16);
         self.timing
             .register_retry
             .saturating_mul(1 << doublings)
             .min(REGISTER_RETRY_MOST)
+    }
+
+    /// How long to leave Tesla alone once it suspended the account: every call it turns away is
+    /// billed. Until the month turns, or a day, for a limit that was raised meanwhile.
+    fn billing_wait(&self) -> Duration {
+        let now = self.now();
+        let (_, next_month) = usage::month_bounds(now);
+        Duration::from_secs(next_month.saturating_sub(now).clamp(60, BILLING_WAIT_MOST))
     }
 
     /// Notes an account-wide failure.
@@ -794,6 +819,9 @@ impl World {
     /// The setup steps still to do.
     async fn waiting(&mut self) -> Vec<Waiting> {
         let mut steps = Vec::new();
+        if let Registration::Done(Registered::BadSecret(words)) = &self.registration {
+            steps.push(setup::secret_step(words));
+        }
         if let Ok(key) = &self.key
             && let Registration::Done(why @ (Registered::KeyDiffers | Registered::Refused(_))) =
                 &self.registration
@@ -805,7 +833,7 @@ impl World {
         // and read, so signing in goes ahead beside it.
         let refused = matches!(
             self.registration,
-            Registration::Done(Registered::Refused(_))
+            Registration::Done(Registered::Refused(_) | Registered::BadSecret(_))
         );
         if !self.signed_in && !refused {
             let state = match &self.sign_in_state {
@@ -847,7 +875,8 @@ impl World {
         match &self.trouble {
             Some(ApiError::Billing(_)) => Health::Degraded(format!(
                 "Tesla suspended the API: the account's billing limit is reached. Raise it on \
-                 developer.tesla.com (Billing and usage), or readings resume on {}.",
+                 developer.tesla.com (Billing and usage), then press Refresh on a car or site. \
+                 Without that, Irori tries once a day, and readings resume on {}.",
                 usage::next_month_label(self.now())
             )),
             Some(ApiError::SignedOut(_)) if self.signed_out => {
@@ -977,6 +1006,15 @@ impl World {
             }
         }
     }
+}
+
+/// What was registered with Tesla, as kept: the key, for this app and this domain.
+fn registration_of(key: &Key, settings: &Settings) -> serde_json::Value {
+    serde_json::json!({
+        "key": key.public_hex(),
+        "client_id": settings.client_id,
+        "domain": settings.domain,
+    })
 }
 
 /// The private key: the one pasted in the settings, else the one Irori made earlier, else a

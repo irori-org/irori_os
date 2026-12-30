@@ -378,6 +378,15 @@ pub fn classify(answer: Answer) -> Result<Value, ApiError> {
     }
 }
 
+/// The entries of a listing. An answer with no list in it (cut short, or not Tesla's) is a failure
+/// to try again, never "nothing there": that would remove every car and site from the home.
+fn listed(answer: Value) -> Result<Vec<Value>, ApiError> {
+    match answer {
+        Value::Array(entries) => Ok(entries),
+        _ => Err(ApiError::Unreachable("its answer could not be read".into())),
+    }
+}
+
 /// A car as `/products` and `/vehicles` list it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Car {
@@ -544,9 +553,9 @@ impl Api {
         let answer = self
             .call(Method::GET, "/api/1/products", &[], None, &ask)
             .await?;
-        let list = classify(answer)?;
+        let list = listed(classify(answer)?)?;
         let mut products = Products::default();
-        for entry in list.as_array().into_iter().flatten() {
+        for entry in &list {
             if let Some(vin) = text(entry, "vin") {
                 products.cars.push(Car {
                     name: text(entry, "display_name").unwrap_or_else(|| vin.clone()),
@@ -582,11 +591,9 @@ impl Api {
         let answer = self
             .call(Method::GET, "/api/1/vehicles", &[], None, &ask)
             .await?;
-        let list = classify(answer)?;
+        let list = listed(classify(answer)?)?;
         Ok(list
-            .as_array()
-            .into_iter()
-            .flatten()
+            .iter()
             .filter_map(|entry| {
                 let vin = text(entry, "vin")?;
                 Some(Car {

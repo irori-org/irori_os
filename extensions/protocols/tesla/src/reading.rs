@@ -30,7 +30,7 @@ use crate::usage::Why;
 use crate::usage::pace::{self, Doing, HISTORY_EVERY, LONGEST_GAP, Mode, Plan};
 use crate::usage::price::{self, Endpoint};
 use crate::vehicle::{self, CarReading};
-use crate::{Done, World, load};
+use crate::{Done, Registration, World, load};
 
 /// The shortest a site's day so far waits between reads, however much money is left.
 const HISTORY_FLOOR: Duration = Duration::from_secs(30 * 60);
@@ -466,6 +466,7 @@ impl World {
         match error {
             ApiError::SignedOut(_) => None,
             ApiError::RateLimited(Some(wait)) => Some(Instant::now() + *wait),
+            ApiError::Billing(_) => Some(Instant::now() + self.billing_wait()),
             _ => Some(Instant::now() + self.read_backoff.failed()),
         }
     }
@@ -473,7 +474,14 @@ impl World {
     /// A call to Tesla worked: whatever was wrong with the account isn't any more.
     pub(crate) fn account_worked(&mut self) {
         self.read_backoff.succeeded();
-        self.trouble = None;
+        // The suspension is over: what was put off by it is due on the plan again.
+        if let Some(ApiError::Billing(_)) = self.trouble.take() {
+            if self.registration == Registration::Later {
+                self.next_register = Some(Instant::now());
+            }
+            self.next_list = Some(Instant::now());
+            self.replan();
+        }
     }
 
     pub(crate) async fn states_checked(&mut self, result: Result<Vec<Car>, ApiError>) {
