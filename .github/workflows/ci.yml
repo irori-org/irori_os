@@ -93,7 +93,8 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
-          targets: wasm32-unknown-unknown
+          # The demo runs the Automations engine in the browser, as WASI.
+          targets: wasm32-unknown-unknown, wasm32-wasip1
           # This job runs its own fmt and clippy; don't rely on the runner image carrying them.
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -114,12 +115,15 @@ jobs:
           cargo fmt --manifest-path crates/irori-ui/Cargo.toml --all --check
           cargo fmt --manifest-path crates/irori-ui-kit/Cargo.toml --all --check
           cargo fmt --manifest-path extensions/automations/app/Cargo.toml --all --check
+          cargo fmt --manifest-path demo/automations/Cargo.toml --check
       - name: Check the web page code for common mistakes
         run: |
           cargo clippy --locked --manifest-path crates/irori-ui/Cargo.toml \
             --target wasm32-unknown-unknown --all-targets -- -D warnings
           cargo clippy --locked --manifest-path extensions/automations/app/Cargo.toml \
             --target wasm32-unknown-unknown --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path demo/automations/Cargo.toml \
+            --target wasm32-wasip1 -- -D warnings
       # The page's own logic (what to show, and which of two states is newer) is plain Rust and
       # runs on the host; the browser is not needed to check it.
       - name: Run the web page tests

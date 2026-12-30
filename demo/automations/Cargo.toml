@@ -1,0 +1,25 @@
+[package]
+name = "demo-automations"
+description = "The Automations extension's engine, compiled for the browser demo."
+version = "0.0.0"
+edition = "2024"
+publish = false
+repository = "https://github.com/irori-org/irori_os"
+license = "Apache-2.0"
+
+# Not a workspace member: it builds for wasm32-wasip1 only, by `cargo xtask demo`.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+irori-engine-automations = { path = "../../extensions/automations" }
+tokio = { version = "1.53.1", features = ["io-util", "macros", "rt", "time"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
