@@ -958,6 +958,27 @@ test("the assistant knows an automation, and changes it on the canvas", async ()
   assert.match(asked[1].input.messages[0].content, /The home's automations:\n(- .*\n?){6}/);
 });
 
+test("what the assistant leaves out of an automation stays, and what it takes away goes", async () => {
+  const saved = {
+    id: "wink", name: "Wink", description: "Turns the lamp off.", mode: { type: "queued", max: 3 }, callable: {},
+    nodes: { asked: { type: "trigger", trigger: { type: "called" } }, off: { type: "call", service: "light.turn_off", entity: LAMP } },
+    wires: [["asked", "off"]],
+  };
+  const { nodes, wires } = saved;
+  const at = { type: "trigger", trigger: { type: "time", at: "07:00" } };
+  const { window } = await saying(...[
+    { id: "wink", name: "Wink", nodes, wires },
+    { id: "wink", name: "Wink", description: null, mode: "single", nodes: { ...nodes, asked: at }, wires },
+  ].map((flow) => `Done.\n${block("flow", JSON.stringify(flow))}`));
+  await app(window, "flows.save", { flow: saved });
+  const change = async () =>
+    (await converse(window, "automation:wink", "Change it")).events.find(({ flow }) => flow)?.flow;
+  const kept = await change();
+  assert.deepEqual([kept?.description, kept?.mode, kept?.callable], [saved.description, saved.mode, {}]);
+  const gone = await change();
+  assert.deepEqual([gone?.description, gone?.mode, gone?.callable], [undefined, undefined, undefined]);
+});
+
 test("the assistant draws on the plan being edited, and makes the room first", async () => {
   const rooms = block("rooms", '[{"op":"add_area","name":"Study"},{"op":"remove_area","area":"kitchen"}]');
   const plan = block("plan", '[{"op":"add_wall","from":[2000,0],"to":[2400,0]},{"op":"trace_area","area":"study","points":[[2000,0],[2400,0],[2400,300]]}]');

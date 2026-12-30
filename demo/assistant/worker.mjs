@@ -43,7 +43,10 @@ shown in the chat, so never mention JSON, flows or nodes to them:
 \`\`\`flow
 {"id": "night_light", "name": "Night light", "nodes": {"moves": {"type": "trigger", "trigger": {"type": "state", "entity": "binary_sensor.x", "to": true}}, "light_on": {"type": "call", "service": "light.turn_on", "entity": "light.x", "data": {"brightness_pct": 30}}}, "wires": [["moves", "light_on"]]}
 \`\`\`
-Leave out layout, groups and enabled. Never put a \`code\` in a call. Use only entities listed below, by
+Leave out layout, groups and enabled. "mode" is what happens when it is triggered while already
+running: "single" ignores the new trigger, "restart" starts over, {"type":"queued","max":10} runs it
+afterwards, and {"type":"parallel","max":10} runs both. To take the description away, write
+"description": null. Never put a \`code\` in a call. Use only entities listed below, by
 their exact ids. Node ids are lower case words joined with _.
 A node is one of: {"type":"trigger","trigger":{...}}; {"type":"gate","condition":{...}};
 {"type":"switch","cases":[...]};

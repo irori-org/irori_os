@@ -4,13 +4,13 @@ Irori's real web UI with its server faked inside the browser, so somebody can cl
 home without installing anything. It is a folder of static files: there is no server behind it.
 
 It is published at <https://try.irori-os.com>. The first address, <https://try.irori-org.workers.dev>,
-still works. The pages are Irori's own, unchanged: whatever is different comes from
-the server not being there. The floorplan, every official extension that has devices, the network
-map, automations, dashboards, helpers, a shopping list, rooms, the activity log and the import of Home
-Assistant's statistics are there, and the devices do as they're told. The weather, the solar
-forecast and the calendars follow the visitor's own clock, and nothing is asked of a weather or
-calendar service. The terminal and the Claude account are refused, and stay so. Cameras have a picture on the dashboard only, and firmware
-doesn't update. What else a page asks for answers "This is not
+still works. The pages are Irori's own, unchanged: whatever is different comes from the server not
+being there. The floorplan, every official extension that has devices, the network map, automations,
+dashboards, helpers, a shopping list, rooms, the activity log and the import of Home Assistant's
+statistics are there, and the devices do as they're told. The weather, the solar forecast and the
+calendars follow the visitor's own clock, and nothing is asked of a weather or calendar service.
+The terminal and the Claude account are refused, and stay so. Cameras have a picture on the
+dashboard only, and firmware doesn't update. What else a page asks for answers "This is not
 available in the demo."
 
 ## Build and open it
@@ -21,9 +21,11 @@ cargo xtask demo    # demo/dist: that UI with the fake in front of it
 node demo/serve.mjs
 ```
 
-Then open <http://127.0.0.1:8570/>. The build needs two targets of the
-compiler: `rustup target add wasm32-unknown-unknown wasm32-wasip1`. The UI's addresses start at `/`, so the folder has to be
-served from the root of its address, not from a path under it. A host has to do two things more,
+The build needs two targets of the compiler:
+`rustup target add wasm32-unknown-unknown wasm32-wasip1`.
+
+Then open <http://127.0.0.1:8570/>. The UI's addresses start at `/`, so the folder has to be served
+from the root of its address, not from a path under it. A host has to do two things more,
 as `serve.mjs` does: answer the page (`index.html`, or its copy `404.html`) for an address with no
 file, so a page such as `/devices` can be reloaded, and send `Access-Control-Allow-Origin: *`,
 without which the dashboard and the Automations page stay empty.
@@ -74,7 +76,8 @@ DEMO_ASSISTANT_URL=http://127.0.0.1:8571/ cargo xtask demo
 
 Without one it says what Irori says when nobody has set it up. With one it does in each chat what
 Irori's does: answers questions about the home and its devices, writes and changes dashboards and
-automations, fills in the helper builder, and draws on the floorplan.
+automations, fills in the helper builder, and draws on the floorplan. When the model leaves out an
+automation's description, its mode or that other flows can run it, `chat.js` keeps the saved one.
 
 A static page can't keep a key, so `assistant/worker.mjs` stands between it and the model: a
 Cloudflare Worker that asks a model on Workers AI. Irori gives
@@ -107,7 +110,8 @@ When there is no answer, the chat shows why.
 ## Publishing it
 
 One Cloudflare Worker, named `try`, has the demo's files and the relay, which is at `/demo/ask` on
-the same address. Nothing publishes it on its own: after a change, somebody with the Cloudflare
+the same address. `assistant/wrangler.jsonc` names the addresses: publishing makes the DNS record and
+the certificate for `try.irori-os.com`, whose domain is in the same account. Nothing publishes it on its own: after a change, somebody with the Cloudflare
 account runs
 
 ```sh

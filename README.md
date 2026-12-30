@@ -11,7 +11,8 @@
 </p>
 
 <p align="center">
-  Explore a simulated home: switch its devices, open its dashboard, ask its assistant.
+  Explore a simulated home: switch its devices, change and run its automations, open its
+  dashboard, ask its assistant.
   <br>
   Nothing to install and no account.
 </p>
