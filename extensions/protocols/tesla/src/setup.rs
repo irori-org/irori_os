@@ -164,11 +164,12 @@ pub fn sign_in_step(url: String, again: bool) -> Waiting {
     };
     let reason = format!(
         "{first}\n\
-         What to do: open the link below, sign in, and allow everything Irori asks for.\n\
-         What to expect: Tesla sends you to an address on your website, which may show a \
-         \"not found\" page. That is fine. Copy the whole address from the browser's address bar \
-         and paste it into Finish signing in on this page. Your cars and energy sites then \
-         appear here, ready to add."
+         What to do: open the link below, sign in, and allow everything Irori asks for. Tesla \
+         then sends you to your website, which shows an empty page or a 404 error. That means \
+         the sign-in worked. Copy the whole address of that page from the browser's address bar, \
+         paste it into The address you landed on, above, and press Finish signing in. Do it \
+         soon: the address works for some minutes only.\n\
+         What to expect: your cars and energy sites appear here, ready to add."
     );
     Waiting {
         link: Some(WaitingLink {

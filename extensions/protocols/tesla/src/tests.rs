@@ -1425,6 +1425,11 @@ mod controls {
             refresh.name.as_ref().map(|name| name.as_str()),
             Some("Refresh (≈$0.002)")
         );
+        assert_eq!(
+            refresh.suggested_object_id.as_ref().map(|id| id.as_str()),
+            Some(format!("tesla_{}_refresh", VIN.to_lowercase()).as_str()),
+            "the price is not in its id"
+        );
         assert!(
             !log.states.contains_key("tesla_account:spent_account"),
             "unknown until a dashboard figure"

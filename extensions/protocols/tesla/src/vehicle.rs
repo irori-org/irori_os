@@ -637,6 +637,18 @@ fn climate_state(reading: &CarReading) -> Option<State> {
     }))
 }
 
+/// The model a VIN says, for a car that has not reported it yet: one that is offline or asleep.
+pub fn model_of_vin(vin: &str) -> Option<&'static str> {
+    Some(match vin.chars().nth(3)? {
+        '3' => "Model 3",
+        'Y' => "Model Y",
+        'S' => "Model S",
+        'X' => "Model X",
+        'C' => "Cybertruck",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -680,6 +692,9 @@ mod tests {
             Some(json!({"kind": "binary_sensor", "on": false}))
         );
         assert_eq!(reading.model(), Some("Model 3"));
+        assert_eq!(model_of_vin("5YJ3E1EA7KF000001"), Some("Model 3"));
+        assert_eq!(model_of_vin("7SAYGDEE0PF000001"), Some("Model Y"));
+        assert_eq!(model_of_vin("5YJ"), None);
         assert_eq!(reading.version().as_deref(), Some("2026.32.6"));
         let Some(State::DeviceTracker(tracker)) = state("location", &reading) else {
             panic!("a position");

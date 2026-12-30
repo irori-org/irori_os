@@ -7,9 +7,9 @@
 
 use irori_types::{
     BinarySensorCapabilities, BinarySensorClass, BinarySensorState, ButtonCapabilities,
-    Capabilities, EntityCategory, NumberCapabilities, NumberMode, NumberState, SelectCapabilities,
-    SelectState, SensorCapabilities, SensorClass, SensorState, SensorValue, SensorValueType, State,
-    StateClass, SwitchCapabilities, SwitchState, UniqueId,
+    Capabilities, EntityCategory, NumberCapabilities, NumberMode, NumberState, ObjectId,
+    SelectCapabilities, SelectState, SensorCapabilities, SensorClass, SensorState, SensorValue,
+    SensorValueType, State, StateClass, SwitchCapabilities, SwitchState, UniqueId,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +48,14 @@ impl Entity {
 /// The unique id of a car's or site's entity.
 pub fn id(device: &str, key: &str) -> Option<UniqueId> {
     UniqueId::try_from(format!("{device}:{key}")).ok()
+}
+
+/// What a button with its price in its name is called in its entity id: the price can change, so
+/// it stays out. The core names the others from their names.
+pub fn object_id(device: &str, key: &str) -> Option<ObjectId> {
+    matches!(key, "refresh" | "wake")
+        .then(|| ObjectId::try_from(format!("tesla_{}_{key}", device.to_lowercase())).ok())
+        .flatten()
 }
 
 /// A sensor that measures something.

@@ -728,7 +728,12 @@ impl World {
                 .expect("a VIN is a name"),
         )
         .with_manufacturer(Some("Tesla".into()))
-        .with_model(slot.reading.model().map(str::to_owned))
+        .with_model(
+            slot.reading
+                .model()
+                .or_else(|| vehicle::model_of_vin(vin))
+                .map(str::to_owned),
+        )
         .with_sw_version(slot.reading.version())
         .with_serial_number(Some(vin.to_owned()))
         .with_via_device_unique_id(UniqueId::try_from(ACCOUNT_DEVICE).ok());
@@ -1024,7 +1029,8 @@ pub(crate) async fn describe(
         let description = EntityDescription::new(unique_id, entity.capabilities.clone())
             .with_name(Name::try_from(entity.name.as_str()).ok())
             .with_device_unique_id(Some(device_id.clone()))
-            .with_entity_category(entity.category);
+            .with_entity_category(entity.category)
+            .with_suggested_object_id(entity::object_id(device_id.as_str(), entity.key));
         if ctx.describe_entity(description).await.is_ok() {
             described.insert(entity.key, entity);
         } else {

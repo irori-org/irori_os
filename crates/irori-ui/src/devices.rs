@@ -1488,7 +1488,10 @@ fn ProtocolActions(
         .filter(|action| action.place != irori_types::ActionPlace::Account)
         .collect();
 
-    let not_yet = (!waiting_on.is_empty()).then(|| {
+    // One that runs and offers another action has started: what it holds back is not needed now,
+    // like checking a key that is already right.
+    let started = extension.state == "running" && !usable.is_empty();
+    let not_yet = (!waiting_on.is_empty() && !started).then(|| {
         let names = waiting_on
             .iter()
             .map(|action| action.label.clone())
