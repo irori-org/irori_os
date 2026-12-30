@@ -34,13 +34,14 @@ async function page(path = "/floorplan", cloudflare = null, failing = []) {
   const replaced = [];
   const window = {
     WebSocket: RealWebSocket,
+    addEventListener() {},
     fetch: async (input, init) => {
       passed.push(input);
       if (input === RELAY) {
         const headers = { ...init.headers, origin: "https://try.example", "cf-connecting-ip": "192.0.2.1" };
         return relay.fetch(new Request(input, { ...init, headers }), cloudflare);
       }
-      const files = { "/demo/rules.wasm": "dist/demo/rules.wasm", "/demo/guide.md": "../crates/irori/dashboards/guide.md" };
+      const files = { "/demo/rules.wasm": "dist/demo/rules.wasm", "/demo/guide.md": "../crates/irori/dashboards/guide.md", "/demo/automations.wasm": "dist/demo/automations.wasm" };
       if (files[input]) return new Response(await readFile(join(import.meta.dirname, files[input])));
       if (failing.length) throw failing.shift();
       return new Response(snapshot);
@@ -94,9 +95,9 @@ async function page(path = "/floorplan", cloudflare = null, failing = []) {
       }
     },
     URL, Response, Event, EventTarget, MessageEvent, crypto,
-    AbortController, Blob, ReadableStream, structuredClone, TextDecoder, TextEncoder,
+    AbortController, Blob, ReadableStream, structuredClone, TextDecoder, TextEncoder, WebAssembly, console,
   };
-  const scripts = await Promise.all(["history.js", "boards.js", "helpers.js", "chat.js", "fake.js"].map(read));
+  const scripts = await Promise.all(["history.js", "boards.js", "helpers.js", "home_assistant.js", "engine.js", "chat.js", "fake.js"].map(read));
   const address = `const demoRelay = ${JSON.stringify(cloudflare && RELAY)};\n`;
   vm.runInNewContext(address + scripts.join(""), context);
   const command = (body) =>
@@ -126,6 +127,77 @@ function follow(window, path = "/api/ws") {
     heard.length ? Promise.resolve(heard.shift()) : new Promise((done) => waiting.push(done));
   return { socket, next };
 }
+
+/** What the Automations page asks its extension. */
+async function app(window, method, params = {}) {
+  const response = await window.fetch("/api/apps/automations/rpc", {
+    method: "POST",
+    body: JSON.stringify({ method, params }),
+  });
+  const body = await response.json();
+  assert.equal(response.status, 200, `${method}: ${body.error}`);
+  return body.value;
+}
+const flowsOf = async (window) => (await app(window, "flows.list")).flows;
+
+test("every sample automation is ready to run", async () => {
+  const { window } = await page();
+  const flows = await flowsOf(window);
+  assert.equal(flows.length, 6);
+  for (const { id, state, problems } of flows) assert.deepEqual([state, problems], ["armed", 0], id);
+});
+
+test("an automation runs when a visitor does what it waits for", async () => {
+  const { window, tell, valueOf, pass } = await page();
+  await flowsOf(window);
+  await tell("media_player.tv", "media_pause");
+  pass(6_000);
+  assert.equal((await valueOf(LAMP)).brightness, Math.round(0.7 * 255));
+  await tell("media_player.tv", "media_play");
+  assert.equal((await valueOf(LAMP)).brightness, 51);
+  const [last] = await app(window, "runs.list", { id: "tv_time" });
+  assert.deepEqual([last.outcome, last.trigger], ["completed", "playing"]);
+  // What it did says so, and what made it.
+  const home = await (await window.fetch("/api/home")).json();
+  const { origin, parent_id: parent } = home.states.find(({ entity_id }) => entity_id === LAMP).context;
+  assert.deepEqual(origin, { type: "automation", extension: "automations", run_id: last.run_id });
+  assert.ok(parent);
+});
+
+test("an automation waits as long as it says", async () => {
+  const { window, tell, valueOf, pass } = await page();
+  await flowsOf(window);
+  await tell("cover.garage_door", "open");
+  pass(9 * 60_000);
+  assert.equal((await valueOf("cover.garage_door")).state, "open");
+  pass(3 * 60_000);
+  assert.equal((await valueOf("cover.garage_door")).state, "closed");
+});
+
+test("an automation is made, changed, tried, turned off and deleted, and the log says so", async () => {
+  const { window } = await page();
+  await app(window, "flows.save", { flow: { ...SUNSET, id: "lamp_at_sunset" } });
+  assert.equal((await flowsOf(window)).length, 7);
+  await app(window, "test", { id: "lamp_at_sunset", trigger: "sunset", dry: true });
+  await app(window, "flows.enable", { id: "lamp_at_sunset", enabled: false });
+  assert.equal((await flowsOf(window)).find(({ id }) => id === "lamp_at_sunset").state, "disabled");
+  await app(window, "flows.delete", { id: "lamp_at_sunset" });
+  assert.equal((await flowsOf(window)).length, 6);
+  const { rows } = (await api(window, "GET", "/api/activity")).body;
+  assert.deepEqual(rows.slice(0, 3).map(({ action, target }) => [action, target]), [
+    ["flow_deleted", "lamp_at_sunset"], ["flow_turned_off", "lamp_at_sunset"], ["flow_saved", "lamp_at_sunset"]]);
+});
+
+test("an automation is brought over from Home Assistant, and switched off there", async () => {
+  const { window } = await page();
+  const there = async () => (await app(window, "home_assistant.automations")).automations.find(({ name }) => name === "Dinner light");
+  assert.equal((await there()).on, true);
+  const { flow: id } = await app(window, "home_assistant.bring_over", { entity_id: "automation.dinner_light" });
+  const { problems } = await app(window, "flows.get", { id });
+  assert.deepEqual(problems, []);
+  await app(window, "flows.enable", { id, enabled: true, hand_over: true });
+  assert.equal((await there())?.on ?? false, false);
+});
 
 test("the page starts signed in, with a home recorded just now", async () => {
   const { window } = await page();
@@ -579,7 +651,8 @@ test("a demo built with an assistant asks the relay, and only when somebody asks
   assert.match(first.answer, /Living room lamp: off/);
   assert.deepEqual(first.events.at(-1), { done: true });
   assert.equal(first.turns.length, 2);
-  assert.equal(passed.length, 2);
+  // The question, and the engine that says what the automations are.
+  assert.deepEqual(passed, ["/demo/snapshot.json", "/demo/automations.wasm", RELAY]);
   const [{ content }] = asked[0].input.messages;
   assert.match(content, /Outside temperature|Garden/);
   assert.match(content, /Foyer door lock: (un)?locked \(since \d\d:\d\d\)/);
@@ -819,6 +892,41 @@ test("the assistant fills in the helper builder", async () => {
   assert.equal((await api(window, "GET", "/api/helpers")).body.length, 1);
 });
 
+const SUNSET = {
+  id: "any", name: "Lamp at sunset",
+  nodes: {
+    sunset: { type: "trigger", trigger: { type: "sun", event: "sunset" } },
+    lamp: { type: "call", service: "light.turn_on", entity: LAMP },
+  },
+  wires: [["sunset", "lamp"]],
+};
+
+test("the assistant puts a new automation on the canvas, checked and not saved", async () => {
+  const wrong = structuredClone(SUNSET);
+  wrong.nodes.lamp.entity = "light.nowhere";
+  const { window, asked } = await saying(
+    `A lamp.\n${block("flow", JSON.stringify(wrong))}`, `At sunset.\n${block("flow", JSON.stringify(SUNSET))}`);
+  const { events, answer } = await converse(window, "new-automation", "Turn the lamp on at sunset");
+  assert.match(asked[1].input.messages.at(-1).content, /light\.nowhere/);
+  assert.equal(events.filter(({ flow }) => flow).length, 1);
+  assert.deepEqual(events.find(({ flow }) => flow).flow.wires, SUNSET.wires);
+  assert.doesNotMatch(answer, /```|wires/);
+  assert.equal((await flowsOf(window)).length, 6);
+});
+
+test("the assistant knows an automation, and changes it on the canvas", async () => {
+  const flow = JSON.parse(await read("snapshot.json")).flows.tv_time;
+  flow.nodes.dim.data.brightness_pct = 5;
+  const { window, asked } = await saying(`Darker.\n${block("flow", JSON.stringify(flow))}`, "It has six.");
+  const { events } = await converse(window, "automation:tv_time", "Make it darker");
+  const told = asked[0].input.messages[0].content;
+  assert.ok(told.includes("Dim the lights for TV") && told.includes('"brightness_pct":20'));
+  assert.equal(events.find((event) => event.flow).flow.nodes.dim.data.brightness_pct, 5);
+  assert.equal((await app(window, "flow.source", { id: "tv_time" })).flow.nodes.dim.data.brightness_pct, 20);
+  await converse(window, "general", "Which automations are there?");
+  assert.match(asked[1].input.messages[0].content, /The home's automations:\n(- .*\n?){6}/);
+});
+
 test("the assistant draws on the plan being edited, and makes the room first", async () => {
   const rooms = block("rooms", '[{"op":"add_area","name":"Study"},{"op":"remove_area","area":"kitchen"}]');
   const plan = block("plan", '[{"op":"add_wall","from":[2000,0],"to":[2400,0]},{"op":"trace_area","area":"study","points":[[2000,0],[2400,0],[2400,300]]}]');
@@ -870,7 +978,7 @@ test("the assistant can't be set up, installed or used elsewhere", async () => {
   ]) {
     assert.equal((await window.fetch(path, { method })).status, 403, `${method} ${path}`);
   }
-  const { events } = await converse(window, "new-automation", "Turn it on at sunset");
+  const { events } = await converse(window, "automation:nowhere", "Turn it on at sunset");
   assert.match(events[0].error, /does not exist/);
   assert.equal(asked.length, 0);
 });
@@ -944,18 +1052,15 @@ test("every extension with devices is installed and running, and has some", asyn
   const { devices } = await (await window.fetch("/api/home")).json();
   assert.ok(catalog.length > 10);
   assert.ok(catalog.every((entry) => entry.official && entry.icon && !entry.busy));
-  // Automations is an engine: it has no devices.
-  assert.deepEqual(
-    catalog.filter((entry) => !entry.installed).map((entry) => entry.id),
-    ["automations"],
-  );
-  for (const { id, state } of catalog.filter((entry) => entry.installed)) {
+  for (const { id, state, installed } of catalog) {
+    assert.ok(installed, id);
     assert.equal(state, "running", id);
-    assert.ok(devices.some((device) => device.protocol === id), id);
+    // Automations is an engine: it has no devices.
+    assert.ok(id === "automations" || devices.some((device) => device.protocol === id), id);
     const log = await window.fetch(`/api/extensions/${id}/log`);
     assert.deepEqual(await log.json(), { lines: [] });
   }
-  assert.equal((await window.fetch("/api/extensions/automations/log")).status, 403);
+  assert.equal((await window.fetch("/api/extensions/nowhere/log")).status, 403);
 });
 
 test("everything else is refused, and nothing under /api reaches the network", async () => {

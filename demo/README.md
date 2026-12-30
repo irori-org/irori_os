@@ -5,11 +5,11 @@ home without installing anything. It is a folder of static files: there is no se
 
 It is published at <https://try.irori-org.workers.dev>. The pages are Irori's own, unchanged: whatever is different comes from
 the server not being there. The floorplan, every official extension that has devices, the network
-map, dashboards, helpers, a shopping list, rooms, the activity log and the import of Home
+map, automations, dashboards, helpers, a shopping list, rooms, the activity log and the import of Home
 Assistant's statistics are there, and the devices do as they're told. The weather, the solar
 forecast and the calendars follow the visitor's own clock, and nothing is asked of a weather or
-calendar service. The terminal and the Claude account are refused, and stay so. Cameras have a picture on the dashboard only, firmware
-doesn't update, and Automations isn't installed. What else a page asks for answers "This is not
+calendar service. The terminal and the Claude account are refused, and stay so. Cameras have a picture on the dashboard only, and firmware
+doesn't update. What else a page asks for answers "This is not
 available in the demo."
 
 ## Build and open it
@@ -20,11 +20,12 @@ cargo xtask demo    # demo/dist: that UI with the fake in front of it
 node demo/serve.mjs
 ```
 
-Then open <http://127.0.0.1:8570/>. The UI's addresses start at `/`, so the folder has to be
+Then open <http://127.0.0.1:8570/>. The build needs two targets of the
+compiler: `rustup target add wasm32-unknown-unknown wasm32-wasip1`. The UI's addresses start at `/`, so the folder has to be
 served from the root of its address, not from a path under it. A host has to do two things more,
 as `serve.mjs` does: answer the page (`index.html`, or its copy `404.html`) for an address with no
 file, so a page such as `/devices` can be reloaded, and send `Access-Control-Allow-Origin: *`,
-without which the dashboard stays empty.
+without which the dashboard and the Automations page stay empty.
 
 ## What is here
 
@@ -35,6 +36,9 @@ without which the dashboard stays empty.
 | `boards.js` | Dashboards: made, changed, saved, and put together into a page the browser frames |
 | `helpers.js` | Helpers: made, worked out again when what they read changes, and commanded |
 | `rules/` | Irori's own Rust code for helpers, the floorplan and the assistant's guide, compiled for the browser. Loaded when first needed |
+| `automations/` | The Automations extension's own engine, compiled for the browser |
+| `engine.js` | Runs that engine: gives it files, a clock and chance, and answers it as Irori's core does |
+| `home_assistant.js` | The automations of a pretend Home Assistant, to bring over |
 | `chat.js` | The assistant: what it is told, and what it does with the answer |
 | `assistant/` | The relay to a model that `chat.js` asks, with its limits |
 | `snapshot.json` | What it answers from, recorded from a real Irori |
@@ -43,10 +47,20 @@ without which the dashboard stays empty.
 | `devices/` | What each of the other extensions says about its pretend devices |
 | `capture.rs` | Writes `devices/`, from a test in each extension (`src/demo.rs`) |
 | `replay.mjs` | Says `devices/` to Irori in the extension's place while recording |
-| `seed/` | The rooms, the floorplan and the location of the home it is recorded from |
+| `seed/` | The rooms, the floorplan, the location and the automations of the home it is recorded from |
 | `fake.test.mjs` | `node --test demo/fake.test.mjs demo/assistant/worker.test.mjs`, after `cargo xtask demo` |
 
 A command changes a copy of the home in the page's memory. Reloading starts over.
+
+## Automations
+
+The page is the extension's own, and so is the engine behind it: the same Rust code that runs in an
+installed Irori, compiled as WASI. `engine.js` starts it a second after the page, or when it is first
+asked, and exchanges with it the lines of JSON that the core does. Flows really run: they wait, act on
+the home's devices, and keep runs, versions and tests. All of that is in the page's memory, and a
+reload starts over. A flow runs only while the page is open.
+
+The sample automations are in `seed/flows`. Recording stops when one of them has a problem.
 
 ## The assistant
 
@@ -58,8 +72,8 @@ DEMO_ASSISTANT_URL=http://127.0.0.1:8571/ cargo xtask demo
 ```
 
 Without one it says what Irori says when nobody has set it up. With one it does in each chat what
-Irori's does: answers questions about the home and its devices, writes and changes dashboards, fills
-in the helper builder, and draws on the floorplan.
+Irori's does: answers questions about the home and its devices, writes and changes dashboards and
+automations, fills in the helper builder, and draws on the floorplan.
 
 A static page can't keep a key, so `assistant/worker.mjs` stands between it and the model: a
 Cloudflare Worker that asks a model on Workers AI. Irori gives
@@ -115,16 +129,17 @@ the free plan's 100,000 requests a day.
 ## Recording the snapshot
 
 ```sh
+cargo xtask ui
 cargo build -p irori
 node demo/record.mjs target/debug/irori
 ```
 
 This starts a scratch home on `127.0.0.1:8569` (`DEMO_PORT` picks another port), installs the
-Demo extension, adds its devices and those in `devices/`, saves what the server answers, and
+Demo and Automations extensions, adds the Demo's devices and those in `devices/`, saves what the server answers, and
 deletes the home. Record it again when a test in `xtask/src/demo.rs` says the types no longer
 read it.
 
-The other extensions don't run: they would look for real devices on the network, or download
+The extensions of `devices/` don't run: they would look for real devices on the network, or download
 software. `replay.mjs` stands in for each, so Irori checks their devices and gives them ids as it
 does for the real ones.
 

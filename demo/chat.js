@@ -6,15 +6,15 @@
 // browser.
 //
 // In Irori the model calls tools. Here it writes what it would have called them with into its
-// answer, in blocks the visitor doesn't see: a dashboard's files, a helper's settings, a change
-// to the floorplan. This takes them out, does what Irori does with them, and tells the page in
+// answer, in blocks the visitor doesn't see: a dashboard's files, a helper's settings, a flow, a
+// change to the floorplan. This takes them out, does what Irori does with them, and tells the page in
 // the words Irori uses. What is refused goes back to the model to put right, as in Irori.
 //
 // `fake.js` uses this. In a demo built without a relay's address the assistant is not set up.
 const demoChat = (relay, send, irori) => {
   "use strict";
 
-  const { dayOf, boards, helpers, rooms, guide } = irori;
+  const { dayOf, boards, helpers, rooms, automations, guide } = irori;
 
   /** What the relay takes, in characters (`MOST` in `assistant/worker.mjs`). */
   const MOST = { message: 4_000, home: 90_000, about: 100, turn: 1_200, turns: 6, again: 60_000 };
@@ -224,6 +224,30 @@ Extensions that can be added: ${catalog.filter((entry) => !entry.installed).map(
 Irori is free and open source, and keeps the home's data on the computer it runs on.`;
   }
 
+  /** Every automation in a line (`automations_brief` in the server). */
+  async function flows() {
+    const listed = await automations.ask("flows.list", {}).catch((error) => error);
+    if (listed instanceof Error) return `The home's automations could not be read: ${listed.message}.`;
+    const state = { armed: "on", disabled: "turned off" };
+    const lines = listed.flows.map(({ name, state: is, reason, problems, last_run: last }) => {
+      const ran = last ? `last run at ${clock(last.started_at)}, ${last.outcome} (${last.summary})` : "has not run yet";
+      return `- ${name}: ${state[is] ?? `cannot run: ${reason}`}; ${ran}${problems ? `; problems: ${problems}` : ""}`;
+    });
+    return `The home's automations:\n${lines.join("\n") || "none"}`;
+  }
+
+  /** One automation: what the extension says about it, and the flow to change. Null when there is
+      no such one. */
+  async function oneFlow(id) {
+    try {
+      const { text } = await automations.ask("flow.brief", { id, budget: MOST.home / 4 });
+      const { flow } = await automations.ask("flow.source", { id });
+      return `${text}\n\nThe whole flow as it is saved:\n${JSON.stringify(flow)}`;
+    } catch {
+      return null;
+    }
+  }
+
   /** What a conversation is about, or null when there is no such one. `kind` picks the relay's
       instructions. */
   async function subject(snapshot, scope, plan) {
@@ -234,15 +258,22 @@ Irori is free and open source, and keeps the home's data on the computer it runs
       const device = home.devices.find((one) => one.id === id);
       return device ? { kind: "home", about: device.name, home: now + oneDevice(home, device) } : null;
     }
-    if (kind === "general") return { kind: "home", about: "the whole home", home: now + everything(home) };
+    if (kind === "general") {
+      return { kind: "home", about: "the whole home", home: `${now}${everything(home)}\n\n${await flows()}` };
+    }
     if (kind === "settings") return { kind: "home", about: "Irori's settings", home: now + settings(snapshot) };
     if (kind === "floorplan" && home.floors.some((floor) => floor.id === id)) {
-      const text = `${drawn(home, plan ?? home.floorplan, id)}\n\n${now}${everything(home)}`;
+      const text = `${drawn(home, plan ?? home.floorplan, id)}\n\n${now}${everything(home)}\n\n${await flows()}`;
       return { kind: plan ? "plan" : "home", about: "the floorplan", home: text };
     }
     if (kind === "helpers") {
       const kinds = await helpers.ask({ ask: "guide" });
       return { kind, about: "a new helper", home: `${kinds}\n\n${now}${entries(home)}` };
+    }
+    if (scope === "new-automation") return { kind: "new_automation", about: "a new automation", home: now + entries(home) };
+    if (kind === "automation") {
+      const flow = await oneFlow(id);
+      return flow && { kind, about: "one automation", home: `${now}${flow}\n\n${entries(home)}` };
     }
     const board = kind === "dashboard" ? boards.now(id) : null;
     if (!board) return null;
@@ -308,7 +339,7 @@ Irori is free and open source, and keeps the home's data on the computer it runs
   /** Splits an answer, as it comes, into words and blocks. A block starts with a line such as
       ```` ```file:index.html ```` and ends with ```` ``` ````. Any other code stays with the words. */
   function splitter(said, wrote) {
-    const OPENS = /^\s*```(file:|edit:|helper\b|plan\b|rooms\b)\s*(\S*)\s*$/;
+    const OPENS = /^\s*```(file:|edit:|helper\b|flow\b|plan\b|rooms\b)\s*(\S*)\s*$/;
     let line = "";
     let block = null;
     let midLine = false;
@@ -454,6 +485,17 @@ Irori is free and open source, and keeps the home's data on the computer it runs
       say({ helper: { kind, name, settings, entities } });
     },
 
+    /** The canvas, with a flow on it (`propose_flow` and `suggested_flow` in the server). */
+    async flow({ scope, blocks: [{ text }], say }) {
+      const id = scope === "new-automation" ? null : scope.slice("automation:".length);
+      const { ok, flow, problems = [] } = await automations.ask("flows.propose", { id, flow: read("the flow", text) });
+      const errors = problems.filter(({ severity }) => severity !== "warning")
+        .map(({ node, message }) => (node ? `\`${node}\`: ${message}` : message));
+      if (!ok || errors.length) throw new Error(errors.length ? `that would not be saved: ${errors.join(" ")}` : "that is not a flow");
+      say({ step: "propose_flow" });
+      say({ flow });
+    },
+
     /** New rooms and floors, which are kept at once, and rooms to ask about removing
         (`arrange` in the server). */
     rooms({ scope, blocks: [{ text }], say }) {
@@ -478,7 +520,7 @@ Irori is free and open source, and keeps the home's data on the computer it runs
   async function carryOut(kind, blocks, about) {
     const files = blocks.filter((block) => block.kind === "file" || block.kind === "edit");
     if (kind.endsWith("dashboard") && files.length) await DOES.dashboard({ ...about, blocks: files });
-    for (const what of { helpers: ["helper"], plan: ["rooms", "plan"] }[kind] ?? []) {
+    for (const what of { helpers: ["helper"], automation: ["flow"], new_automation: ["flow"], plan: ["rooms", "plan"] }[kind] ?? []) {
       const found = blocks.filter((block) => block.kind === what);
       if (found.length && !about.done.has(what)) await DOES[what]({ ...about, blocks: found.slice(-1) });
       if (found.length) about.done.add(what);
