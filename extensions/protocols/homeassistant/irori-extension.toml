@@ -1,7 +1,7 @@
 [extension]
 id = "homeassistant"
 name = "Home Assistant"
-version = "0.10.0"
+version = "0.10.1"
 irori = ">=1.10.0"
 # 1.9.0 is the first core that reads `answers`, `tidies_up` and `history` below, passes on other
 # extensions' questions (bringing an automation over) and asks a bridge for history from before it

@@ -866,8 +866,18 @@ fn codes(settings: &serde_json::Value) -> BTreeMap<String, String> {
 }
 
 /// Runs the extension until the core says stop.
+#[cfg(not(target_family = "wasm"))]
 pub async fn run() -> Result<(), String> {
-    let (settings, client, incoming) = irori_protocol::engine::connect_stdio()
+    run_over(tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+/// [`run`] with the core at the other end of any pair of streams.
+pub async fn run_over<R, W>(reader: R, writer: W) -> Result<(), String>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (settings, client, incoming) = irori_protocol::engine::connect(reader, writer)
         .await
         .map_err(|e| e.to_string())?;
     let codes = codes(&settings);

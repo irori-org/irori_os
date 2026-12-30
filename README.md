@@ -7,11 +7,12 @@
 </h1>
 
 <p align="center">
-  <a href="https://try.irori-org.workers.dev"><img src="assets/try-irori.svg" alt="Try Irori in your browser" width="300"></a>
+  <a href="https://try.irori-os.com"><img src="assets/try-irori.svg" alt="Try Irori in your browser" width="300"></a>
 </p>
 
 <p align="center">
-  Explore a simulated home: switch its devices, open its dashboard, ask its assistant.
+  Explore a simulated home: switch its devices, change and run its automations, open its
+  dashboard, ask its assistant.
   <br>
   Nothing to install and no account.
 </p>
