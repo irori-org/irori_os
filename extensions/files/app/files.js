@@ -1,0 +1,631 @@
+// The Files page. It runs in Irori's sandboxed frame, so everything it knows comes over the bridge
+// (`docs/specs/automations.md` §B4): the extension answers `rpc`, and Irori saves downloads.
+// Names and contents of files are only ever set as text, never as HTML.
+
+import * as logic from "./logic.js";
+
+// ---- The bridge ------------------------------------------------------------------------
+
+const waiting = new Map();
+let asked = 0;
+
+function call(op, args = null) {
+  return new Promise((resolve, reject) => {
+    const id = ++asked;
+    waiting.set(id, { resolve, reject });
+    parent.postMessage(JSON.stringify({ irori: 1, id, op, args }), "*");
+  });
+}
+
+const ask = (method, params = {}) => call("rpc", { method: `files.${method}`, params });
+
+addEventListener("message", (event) => {
+  if (event.source !== parent || typeof event.data !== "string") return;
+  const said = JSON.parse(event.data);
+  if (said.irori !== 1) return;
+  if (said.event === "theme") return look(said.value);
+  if (said.event === "path") return void go(logic.fromAddress(said.value), false);
+  const one = waiting.get(said.id);
+  waiting.delete(said.id);
+  if (said.error != null) one?.reject(new Error(said.error));
+  else one?.resolve(said.value ?? null);
+});
+
+function look(theme) {
+  const root = document.documentElement;
+  for (const [name, value] of Object.entries(theme.tokens)) root.style.setProperty(name, value);
+  root.dataset.theme = theme.dark ? "dark" : "light";
+  root.dataset.motion = theme.reduced_motion ? "off" : "on";
+}
+
+// ---- Pieces ----------------------------------------------------------------------------
+
+const $ = (id) => document.getElementById(id);
+
+/** An element with properties and children; text children are text. */
+function el(tag, props = {}, ...children) {
+  const made = Object.assign(document.createElement(tag), props);
+  made.append(...children.filter((child) => child != null));
+  return made;
+}
+
+const button = (label, onclick, kind = "") =>
+  el("button", { className: `btn small ${kind}`, onclick }, label);
+
+const SHAPES = {
+  folder: "M3 18.5v-13A1.5 1.5 0 0 1 4.5 4h4.6l2.2 2.5h8.2A1.5 1.5 0 0 1 21 8v10.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5Z",
+  file: "M6 3h8l5 5v13H6ZM14 3v5h5",
+  lock: "M6 11h12v9H6ZM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
+  bin: "M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13",
+};
+
+function icon(shape) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  const path = document.createElementNS(NS, "path");
+  for (const [name, value] of Object.entries({
+    viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.7",
+    "stroke-linejoin": "round", "stroke-linecap": "round", "aria-hidden": "true",
+  })) svg.setAttribute(name, value);
+  path.setAttribute("d", SHAPES[shape]);
+  svg.append(path);
+  return svg;
+}
+
+const when = (seconds) =>
+  new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+
+let quiet;
+function say(text) {
+  $("said").textContent = text;
+  clearTimeout(quiet);
+  quiet = setTimeout(() => ($("said").textContent = ""), 5000);
+}
+
+/** Runs what a button does, and says why when it doesn't work. */
+const doing = (work) => async (event) => {
+  // Not `disabled` while it works: that would take the keyboard's place on the page away.
+  const pressed = event?.currentTarget;
+  if (pressed?.ariaBusy === "true") return;
+  if (pressed) pressed.ariaBusy = "true";
+  try {
+    await work();
+  } catch (error) {
+    say(logic.plain(error.message));
+  } finally {
+    if (pressed) pressed.ariaBusy = null;
+  }
+};
+
+/** Asks in a window of the page's own: the frame may not open the browser's. Answers the text
+ *  typed (or true) when agreed, else null. */
+function question({ title, text, value, yes, danger }) {
+  const dialog = $("dialog");
+  return new Promise((resolve) => {
+    const field = value == null ? null : el("input", { type: "text", value, ariaLabel: title });
+    const done = (answer) => {
+      dialog.onclose = null;
+      dialog.close();
+      resolve(answer);
+    };
+    const agree = () => {
+      if (!field) done(true);
+      else if (field.value) done(field.value);
+      else field.focus();
+    };
+    if (field) field.onkeydown = (event) => event.key === "Enter" && agree();
+    dialog.replaceChildren(
+      el("h2", { id: "asks" }, title),
+      el("p", { className: "muted" }, text),
+      ...(field ? [field] : []),
+      el("div", { className: "buttons" },
+        el("button", { className: "btn", onclick: () => done(null) }, "Cancel"),
+        el("button", { className: `btn ${danger ? "danger" : "primary"}`, onclick: agree }, yes)),
+    );
+    dialog.setAttribute("aria-labelledby", "asks");
+    // Escape closes it as well.
+    dialog.onclose = () => resolve(null);
+    dialog.showModal();
+    field?.focus();
+    if (field) field.setSelectionRange(0, (value.lastIndexOf(".") + 1 || value.length + 1) - 1);
+  });
+}
+
+// ---- The list --------------------------------------------------------------------------
+
+/** What each folder that was opened holds. */
+const folders = new Map();
+const unfolded = new Set([""]);
+/** What is on the right: `{ path, folder }`, or `{ bin: true }`. */
+let shown = { path: "", folder: true };
+/** The text being edited, or null: `{ path, was, field, hash, windows }`. */
+let editing = null;
+
+const isChanged = () => editing != null && editing.field.value !== editing.was;
+
+/** The folder new files go in. */
+const here = () => (shown.bin ? "" : shown.folder ? shown.path : logic.parentOf(shown.path));
+
+async function load(path) {
+  try {
+    folders.set(path, await ask("list", { path }));
+  } catch (error) {
+    folders.delete(path);
+    unfolded.delete(path);
+    if (path === "") throw error;
+  }
+}
+
+async function refresh() {
+  await Promise.all([...unfolded].map(load));
+  draw();
+}
+
+function draw() {
+  const rows = [];
+  const add = (folder, depth) => {
+    const listing = folders.get(folder);
+    for (const entry of listing?.entries ?? []) {
+      const path = logic.join(folder, entry.name);
+      const note = entry.access === "locked" ? "locked"
+        : entry.access === "view" && !entry.folder ? "view only"
+        : editing?.path === path && isChanged() ? "not saved" : "";
+      const row = el("button", { className: "row", title: entry.name },
+        icon(entry.access === "locked" ? "lock" : entry.folder ? "folder" : "file"),
+        el("span", { className: "name" }, entry.name),
+        el("span", { className: "note" }, note));
+      row.style.setProperty("--depth", depth);
+      row.setAttribute("aria-current", String(shown.path === path));
+      if (entry.folder && entry.access !== "locked") {
+        row.setAttribute("aria-expanded", String(unfolded.has(path)));
+      }
+      row.onclick = doing(() => press(path, entry));
+      rows.push(row);
+      if (entry.folder && unfolded.has(path)) add(path, depth + 1);
+    }
+    if (listing?.more) {
+      rows.push(el("p", { className: "muted" }, "This folder has more files than are shown."));
+    }
+  };
+  add("", 0);
+  const focused = document.activeElement?.closest?.("#tree .row")?.title;
+  $("tree").replaceChildren(...rows);
+  if (focused) rows.find((row) => row.title === focused)?.focus();
+  $("bin").setAttribute("aria-current", String(shown.bin === true));
+}
+
+async function press(path, entry) {
+  if (entry.access === "locked") return void (await go(path, true, entry));
+  if (!entry.folder) return void (await go(path));
+  // A folder folds when it is pressed while it is shown, and is shown otherwise.
+  if (unfolded.has(path) && shown.path === path) {
+    unfolded.delete(path);
+    return draw();
+  }
+  await go(path);
+}
+
+/** The entry of `path`, from the list of its folder. */
+function find(path) {
+  if (path === "") return { name: "", folder: true, access: "edit" };
+  return folders.get(logic.parentOf(path))?.entries
+    .find((entry) => entry.name === logic.nameOf(path));
+}
+
+/** Shows the file or folder at `path`. False when the person chose to stay with their changes. */
+async function go(path, said = true) {
+  if (path === shown.path && editing) return true;
+  if (!(await mayLeave())) {
+    if (!said) void call("navigate", { path: logic.toAddress(shown.path ?? "") });
+    return false;
+  }
+  for (const folder of logic.foldersTo(path)) {
+    unfolded.add(folder);
+    if (!folders.has(folder)) await load(folder);
+  }
+  const entry = find(path);
+  if (!entry) {
+    shown = { path: "", folder: true };
+    draw();
+    showFolder("");
+    if (path) say("There is no such file or folder.");
+    return true;
+  }
+  shown = { path, folder: entry.folder };
+  if (said) void call("navigate", { path: logic.toAddress(path) });
+  if (entry.access === "locked") showLocked(path);
+  else if (entry.folder) {
+    unfolded.add(path);
+    await load(path);
+    showFolder(path);
+  } else await showFile(path);
+  draw();
+  return true;
+}
+
+async function mayLeave() {
+  if (!isChanged()) {
+    editing = null;
+    return true;
+  }
+  const leave = await question({
+    title: "Discard your changes?",
+    text: `The changes to ${logic.nameOf(editing.path)} are not saved.`,
+    yes: "Discard",
+    danger: true,
+  });
+  if (leave) editing = null;
+  return leave != null;
+}
+
+// ---- What is on the right --------------------------------------------------------------
+
+function show(title, actions, ...body) {
+  // What was said was about what was shown before.
+  $("said").textContent = "";
+  document.body.classList.toggle("reading", shown.bin === true || shown.path !== "");
+  const back = el("button", { className: "btn small", id: "back" }, "Back");
+  back.onclick = doing(async () => {
+    if (!(await mayLeave())) return;
+    document.body.classList.remove("reading");
+    shown = { path: here(), folder: true };
+    void call("navigate", { path: logic.toAddress(shown.path) });
+    draw();
+  });
+  $("main").replaceChildren(
+    el("header", {}, back, el("h2", {}, title), ...actions.filter(Boolean)), ...body);
+}
+
+function showLocked(path) {
+  show(path, [], el("div", { className: "page" },
+    el("p", {}, "This holds passwords or keys, so it can't be opened, downloaded or changed here."),
+    el("p", { className: "muted" },
+      "Enter passwords and keys in the settings of the extension or device they belong to.")));
+}
+
+function showFolder(path) {
+  const listing = folders.get(path);
+  const full = find(path)?.access === "full";
+  show(path || "Config folder", [
+    listing?.writable && button("New file", newFile),
+    listing?.writable && button("New folder", newFolder),
+    listing?.writable && button("Upload", () => $("chosen").click()),
+    full && button("Rename", doing(() => rename(path))),
+    full && button("Delete", doing(() => remove(path, true)), "danger"),
+  ], el("div", { className: "page" },
+    el("p", {}, listing?.entries.length ? "Choose a file to open it." : "This folder is empty."),
+    path === "" ? el("p", { className: "muted" },
+      "These files hold what you told Irori about your home. Irori reads a changed file within a few seconds.") : null,
+    /^dashboards(\/|$)/i.test(path) ? el("p", { className: "muted" },
+      logic.whyViewOnly("dashboards/", "view")) : null));
+}
+
+async function showFile(path) {
+  const file = await ask("read", { path });
+  const full = file.access === "full";
+  const actions = [
+    file.access !== "view" && button("Versions", doing(() => showVersions(path))),
+    button("Download", doing(() => download(path))),
+    full && button("Rename", doing(() => rename(path))),
+    full && button("Delete", doing(() => remove(path, false)), "danger"),
+  ];
+  const view = logic.whyViewOnly(path, file.access);
+  const note = view && el("div", { className: "bar" }, el("span", {}, view));
+  if (file.text == null) {
+    return show(path, actions, note ?? "", el("div", { className: "page" },
+      file.picture ? el("img", { src: file.picture, alt: logic.nameOf(path) })
+        : el("p", {}, "This file can't be shown here. You can download it."),
+      el("p", { className: "muted" }, `${logic.sizeInWords(file.size)}, changed ${when(file.modified)}`)));
+  }
+  edit(path, file.text, file.hash, actions, note, file.access !== "view");
+}
+
+/** The editor. Lines don't wrap, so the numbers beside them stay true. */
+function edit(path, text, hash, actions, note, writable) {
+  const field = el("textarea", { value: text, readOnly: !writable, spellcheck: false, wrap: "off" });
+  field.setAttribute("aria-label", `Text of ${logic.nameOf(path)}`);
+  field.autocapitalize = "off";
+  const numbers = el("pre", { ariaHidden: "true" });
+  const bar = el("div", { className: "bar wrong", role: "alert", hidden: true });
+  const save = button("Save", null, "primary");
+  editing = { path, field, was: field.value, hash, windows: logic.endsLikeWindows(text) };
+  const mine = editing;
+  let changed = false;
+  const count = () => {
+    const lines = field.value.split("\n").length;
+    if (numbers.dataset.lines !== String(lines)) {
+      numbers.dataset.lines = lines;
+      numbers.textContent = Array.from({ length: lines }, (_, at) => at + 1).join("\n");
+    }
+    if (changed !== isChanged()) {
+      changed = isChanged();
+      draw();
+    }
+    save.disabled = !changed && hash != null;
+  };
+  field.oninput = count;
+  field.onscroll = () => (numbers.scrollTop = field.scrollTop);
+
+  const keep = async (over = false) => {
+    if (save.disabled) return;
+    const typed = field.value;
+    save.disabled = true;
+    bar.hidden = true;
+    try {
+      // "Save mine": in place of what is there now, which becomes a version.
+      if (over) mine.hash = (await ask("read", { path })).hash;
+      const saved = await ask("save", {
+        path,
+        text: mine.windows ? typed.replaceAll("\n", "\r\n") : typed,
+        hash: mine.hash,
+      });
+      Object.assign(mine, saved, { was: typed });
+      hash = mine.hash;
+      say("Saved. The version before it is under Versions.");
+      await load(logic.parentOf(path));
+      draw();
+    } catch (error) {
+      wrong(error.message);
+    } finally {
+      count();
+    }
+  };
+  const wrong = (error) => {
+    $("said").textContent = "";
+    const line = logic.lineIn(error);
+    const actions = error.startsWith("changed:")
+      ? [
+          button("Open the current file", doing(async () => {
+            editing = null;
+            await showFile(path);
+          })),
+          button("Save mine", () => keep(true)),
+        ]
+      : line ? [button(`Go to line ${line}`, () => select(line))] : [];
+    bar.replaceChildren(el("span", {}, `Not saved. ${logic.plain(error)}`), ...actions);
+    bar.hidden = false;
+  };
+  const select = (line) => {
+    field.focus();
+    field.setSelectionRange(...logic.rangeOfLine(field.value, line));
+    const height = parseFloat(getComputedStyle(field).lineHeight);
+    field.scrollTop = Math.max(0, (line - 4) * height);
+  };
+  save.onclick = () => keep();
+  field.onkeydown = (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "s") {
+      event.preventDefault();
+      if (writable) void keep();
+    }
+  };
+  show(path, [...actions, writable && save], note ?? "", bar,
+    el("div", { className: "editor" }, numbers, field));
+  count();
+}
+
+// ---- Versions and the bin --------------------------------------------------------------
+
+async function showVersions(path) {
+  if (!(await mayLeave())) return;
+  const { versions } = await ask("versions", { path });
+  show(`Versions of ${path}`, [button("Back to the file", doing(() => showFile(path)))],
+    keptList(versions, "There are no earlier versions yet. One is kept each time the file is changed here.",
+      (kept) => when(kept.at), async () => {
+        await showFile(path);
+        say("Restored. What the file held before is now a version too.");
+      }, () => showVersions(path)));
+}
+
+async function showBin() {
+  if (!(await mayLeave())) return;
+  shown = { bin: true };
+  void call("navigate", { path: "" });
+  const { deleted, days } = await ask("bin");
+  show("Deleted files", [], el("div", { className: "page" }, el("p", { className: "muted" },
+    `Files deleted here are kept for ${days} days, or until the bin holds more than 100 MB.`)),
+    keptList(deleted, "There are no deleted files.", (kept) => `${kept.path}, deleted ${when(kept.at)}`,
+      async (path) => {
+        await go(path);
+        say("Restored.");
+      }, showBin));
+  draw();
+}
+
+function keptList(list, none, label, restored, again) {
+  const preview = el("pre", { className: "preview", hidden: true });
+  const items = list.map((kept) => el("li", {},
+    el("span", { className: "what" }, label(kept),
+      el("span", { className: "muted" }, ` (${logic.sizeInWords(kept.size)})`)),
+    button("Show", doing(async () => {
+      const { text } = await ask("kept", { id: kept.id });
+      preview.textContent = text ?? "This can't be shown as text.";
+      preview.hidden = false;
+      preview.scrollIntoView({ block: "nearest" });
+    })),
+    button("Restore", doing(async () => {
+      const { path } = await ask("restore", { id: kept.id, path: kept.path });
+      await refresh();
+      await restored(path);
+    })),
+    button("Delete permanently", doing(async () => {
+      const sure = await question({
+        title: "Delete permanently?",
+        text: `${label(kept)}. This can't be undone.`,
+        yes: "Delete permanently",
+        danger: true,
+      });
+      if (!sure) return;
+      await ask("forget", { id: kept.id, path: kept.path });
+      await again();
+    }), "danger")));
+  return el("div", { className: "page" },
+    items.length ? el("ul", { className: "kept" }, ...items) : el("p", {}, none), preview);
+}
+
+// ---- Changes to files ------------------------------------------------------------------
+
+const inWords = (folder) => (folder ? `In ${folder}` : "In the config folder");
+
+const newFile = doing(async () => {
+  if (!(await mayLeave())) return;
+  const folder = here();
+  const name = await question({
+    title: "New file", text: inWords(folder), value: "", yes: "Create",
+  });
+  if (!name) return;
+  const path = logic.join(folder, name.trim());
+  // An empty JSON file is not valid JSON.
+  await ask("save", { path, text: /\.json$/i.test(path) ? "{}\n" : "" });
+  await load(folder);
+  await go(path);
+});
+
+const newFolder = doing(async () => {
+  const folder = here();
+  const name = await question({
+    title: "New folder", text: inWords(folder), value: "", yes: "Create",
+  });
+  if (!name) return;
+  const path = logic.join(folder, name.trim());
+  await ask("make_folder", { path });
+  await load(folder);
+  await go(path);
+});
+
+async function rename(path) {
+  if (!(await mayLeave())) return;
+  const to = await question({
+    title: "Rename", text: path, value: logic.nameOf(path), yes: "Rename",
+  });
+  if (!to || to === logic.nameOf(path)) return void (find(path)?.folder || (await showFile(path)));
+  const renamed = await ask("rename", { path, to });
+  for (const known of [...unfolded]) {
+    if (known === path || known.startsWith(`${path}/`)) {
+      unfolded.delete(known);
+      folders.delete(known);
+    }
+  }
+  await load(logic.parentOf(path));
+  await go(renamed.path);
+}
+
+async function remove(path, folder) {
+  const sure = await question({
+    title: `Delete ${logic.nameOf(path)}?`,
+    text: folder ? "Only an empty folder can be deleted." : "You can restore it from Deleted files.",
+    yes: "Delete",
+    danger: true,
+  });
+  if (!sure) return;
+  await ask("delete", { path });
+  editing = null;
+  unfolded.delete(path);
+  await load(logic.parentOf(path));
+  await go(logic.parentOf(path));
+  say(folder ? "Deleted the folder." : "Deleted. You can restore it from Deleted files.");
+}
+
+/** A file's bytes as base64. */
+const base64 = (blob) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(",") + 1));
+  reader.onerror = () => reject(new Error("this file could not be read"));
+  reader.readAsDataURL(blob);
+});
+
+async function download(path) {
+  const parts = [];
+  let mark = null;
+  let size = 0;
+  let got = 0;
+  do {
+    const part = await ask("download", { path, offset: got, mark });
+    ({ mark, size } = part);
+    const bytes = Uint8Array.from(atob(part.data), (c) => c.charCodeAt(0));
+    if (!bytes.length && got < size) throw new Error("the file could not be read whole");
+    parts.push(bytes);
+    got += bytes.length;
+    if (size > got) say(`Downloading: ${Math.floor((got / size) * 100)}%`);
+  } while (got < size);
+  await call("download", { name: logic.nameOf(path), data: await base64(new Blob(parts)) });
+}
+
+async function upload(files, folder) {
+  let last = null;
+  const failed = [];
+  for (const file of files) {
+    const path = logic.join(folder, file.name);
+    let id = null;
+    try {
+      const begun = await ask("upload_begin", { path, size: file.size });
+      id = begun.id;
+      const replace = begun.exists && await question({
+        title: `Replace ${file.name}?`,
+        text: "A file already has this name. What it holds now is kept as a version.",
+        yes: "Replace",
+      });
+      if (begun.exists && !replace) {
+        await ask("upload_cancel", { id });
+        continue;
+      }
+      for (let at = 0; at < file.size; at += begun.part) {
+        say(`Uploading ${file.name}: ${Math.floor((at / file.size) * 100)}%`);
+        await ask("upload_part", { id, offset: at, data: await base64(file.slice(at, at + begun.part)) });
+      }
+      await ask("upload", { id, path, replace: replace === true });
+      last = path;
+    } catch (error) {
+      failed.push(`${file.name}: ${logic.plain(error.message)}`);
+      if (id) await ask("upload_cancel", { id }).catch(() => {});
+    }
+  }
+  await load(folder);
+  if (last) {
+    editing = null;
+    await go(last);
+    say("Uploaded.");
+  }
+  draw();
+  if (failed.length) say(`Not uploaded. ${failed.join(" ")}`);
+}
+
+const send = (files, folder) => doing(async () => {
+  if (files.length && (await mayLeave())) await upload(files, folder);
+})();
+
+// ---- Starting --------------------------------------------------------------------------
+
+$("bin").append(icon("bin"), el("span", { className: "name" }, "Deleted files"));
+$("bin").onclick = doing(showBin);
+$("new-file").onclick = newFile;
+$("upload").onclick = () => $("chosen").click();
+$("chosen").onchange = (event) => {
+  const files = [...event.target.files];
+  // The same file can be chosen again.
+  event.target.value = "";
+  void send(files, here());
+};
+// Anywhere on the page: a file dropped beside the list would otherwise replace the page.
+addEventListener("dragover", (event) => {
+  event.preventDefault();
+  $("tree").classList.add("dropping");
+});
+addEventListener("dragleave", () => $("tree").classList.remove("dropping"));
+addEventListener("drop", (event) => {
+  event.preventDefault();
+  $("tree").classList.remove("dropping");
+  void send([...event.dataTransfer.files], here());
+});
+// Irori or another window may have changed the files meanwhile.
+addEventListener("focus", () => void refresh().catch(() => {}));
+
+try {
+  const hello = await call("hello");
+  look(hello.theme);
+  await load("");
+  await go(logic.fromAddress(hello.path), false);
+} catch (error) {
+  $("main").replaceChildren(el("div", { className: "page" },
+    el("p", {}, `The files can't be shown. ${logic.plain(error.message)}`)));
+  call("log", String(error.stack));
+}

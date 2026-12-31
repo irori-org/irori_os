@@ -78,6 +78,9 @@ web-sys = { version = "0.3", features = [
     "FileList",
     "File",
     "Blob",
+    # A file that an extension's page hands over to be saved (app_frame.rs).
+    "HtmlAnchorElement",
+    "Url",
 ] }
 # Already in the bundle transitively (leptos uses it); this is only so the copy button can await
 # the promise the clipboard API returns — no size cost of its own.

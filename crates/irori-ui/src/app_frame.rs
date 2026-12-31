@@ -418,6 +418,21 @@ fn Frame(id: String) -> impl IntoView {
                         }
                     });
                 }
+                // A file for the person to keep. The page's own frame may not save files, and stays
+                // that way: the owner's shell does it, under a plain name.
+                "download" => {
+                    let owner = session.with_untracked(|s| s.as_ref().is_none_or(|s| s.owner));
+                    let result = if owner {
+                        save_file(
+                            request.args["name"].as_str().unwrap_or_default(),
+                            request.args["data"].as_str().unwrap_or_default(),
+                        )
+                        .map(|()| serde_json::Value::Null)
+                    } else {
+                        Err("only the home's owner can download files".to_owned())
+                    };
+                    post(&Reply::answer(request.id, result));
+                }
                 // What went wrong inside the page, where its own console is out of sight.
                 "log" => leptos::logging::error!("{id}'s page: {}", request.args),
                 other => post(&Reply::answer(
@@ -480,6 +495,73 @@ fn Frame(id: String) -> impl IntoView {
             allow="clipboard-write"
         ></iframe>
     }
+}
+
+/// The longest base64 text of a file to save: 50 MB of it.
+const LARGEST_SAVED: usize = 50 * 1024 * 1024 / 3 * 4;
+
+/// A file's name as an extension's page gave it, made safe to offer: no folders, and nothing that
+/// can't be seen or that turns the text around, which could make a program look like a picture.
+fn plain_name(name: &str) -> String {
+    let unseen = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    let name: String = name
+        .chars()
+        .filter(|c| !unseen(*c))
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(200)
+        .collect();
+    let name = name.trim().trim_start_matches('.');
+    if name.is_empty() {
+        "file".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Has the browser save `data`, a file in base64, as `name`. It is only ever saved, never opened
+/// here: the browser gives it no type to open it as.
+fn save_file(name: &str, data: &str) -> Result<(), String> {
+    const FAILED: &str = "the browser could not save the file";
+    if data.len() > LARGEST_SAVED {
+        return Err("the file is too large to save from here".to_owned());
+    }
+    let failed = |_| FAILED.to_owned();
+    // `atob` answers one character for each byte.
+    let bytes: Vec<u8> = window()
+        .atob(data)
+        .map_err(|_| "the file did not arrive whole".to_owned())?
+        .chars()
+        .map(|c| c as u8)
+        .collect();
+    let bytes = web_sys::js_sys::Uint8Array::from(bytes.as_slice());
+    let blob = web_sys::Blob::new_with_u8_array_sequence(&web_sys::js_sys::Array::of1(&bytes))
+        .map_err(failed)?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(failed)?;
+    let link: web_sys::HtmlAnchorElement = document()
+        .create_element("a")
+        .map_err(failed)?
+        .dyn_into()
+        .map_err(|_| FAILED.to_owned())?;
+    link.set_href(&url);
+    link.set_download(&plain_name(name));
+    link.click();
+    // The browser reads it after this turn; a minute is ample.
+    set_timeout(
+        move || {
+            let _ = web_sys::Url::revoke_object_url(&url);
+        },
+        std::time::Duration::from_secs(60),
+    );
+    Ok(())
 }
 
 fn js_sys_is(a: &web_sys::js_sys::Object, b: &web_sys::Window) -> bool {
@@ -600,5 +682,27 @@ fn AddDevices(asked: Adding, answered: Callback<(u64, Result<usize, String>)>) -
                 </div>
             </div>
         </crate::modal::Modal>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_file_gets_a_plain_name() {
+        for (given, plain) in [
+            ("areas.toml", "areas.toml"),
+            ("Floor plan (2).png", "Floor plan (2).png"),
+            ("../../.zshrc", "_.._.zshrc"),
+            ("a/b\\c:d", "a_b_c_d"),
+            ("photo\u{202e}gnp.exe", "photognp.exe"),
+            ("a\nb\0", "ab"),
+            (" . ", "file"),
+            ("", "file"),
+        ] {
+            assert_eq!(plain_name(given), plain, "{given:?}");
+        }
+        assert_eq!(plain_name(&"x".repeat(5_000)).len(), 200);
     }
 }

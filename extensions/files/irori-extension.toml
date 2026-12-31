@@ -1,0 +1,25 @@
+[extension]
+id = "files"
+name = "Files"
+version = "0.1.0"
+# 1.10.0 is the first whose page can save a file for an extension (`download`), and that writes
+# changes to files in the activity log.
+irori = ">=1.10.0"
+description = "Browse, edit, upload and download the files in Irori's config folder, with earlier versions and a bin for deleted files."
+author = "Irori contributors"
+license = "Apache-2.0"
+source = "https://github.com/irori-org/irori_os"
+icon = "icon.svg"
+
+# An app page needs an engine to answer it. This one runs no automations.
+[[contributes.automation]]
+run = { command = "bin/irori-ext-files" }
+
+# No `users = true`: Irori refuses regular users and access tokens before this extension is asked.
+[[contributes.app]]
+label = "Files"
+entry = "app/index.html"
+
+# The whole config folder. What the extension refuses in it is in `src/rules.rs`.
+[permissions]
+host_fs = ["$CONFIG"]

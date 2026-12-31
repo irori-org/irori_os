@@ -73,6 +73,7 @@ COPY crates/irori-protocol crates/irori-protocol
 COPY crates/irori-cloud crates/irori-cloud
 COPY crates/irori-ha-discovery crates/irori-ha-discovery
 COPY crates/irori-node-runtime crates/irori-node-runtime
+COPY extensions/files extensions/files
 COPY extensions/protocols/cast extensions/protocols/cast
 COPY extensions/protocols/matter extensions/protocols/matter
 COPY extensions/protocols/switchbot extensions/protocols/switchbot

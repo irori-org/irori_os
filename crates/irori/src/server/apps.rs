@@ -139,6 +139,30 @@ pub(super) fn change_of(
     }
 }
 
+/// The extension that shows the config folder. Its page's changes are written down like a flow's.
+const FILES: &str = "files";
+
+/// As [`change_of`], for the Files extension's page: which file, and what was done to it. Never
+/// what is in it.
+fn file_change(method: &str, params: &serde_json::Value) -> Option<(&'static str, Option<String>)> {
+    let action = match method {
+        "files.save" => "file_saved",
+        "files.upload" => "file_uploaded",
+        "files.rename" => "file_renamed",
+        "files.delete" => "file_deleted",
+        "files.make_folder" => "folder_added",
+        "files.restore" => "file_restored",
+        "files.forget" => "kept_file_removed",
+        _ => return None,
+    };
+    let path = params
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .filter(|path| (1..=255).contains(&path.len()) && !path.chars().any(char::is_control))
+        .map(str::to_owned);
+    Some((action, path))
+}
+
 /// A page's question for its engine.
 pub(super) async fn rpc(
     State(state): State<AppState>,
@@ -160,7 +184,11 @@ pub(super) async fn rpc(
             owner: false,
         }
     };
-    let change = change_of(&request.method, &request.params);
+    let change = if id.as_str() == FILES {
+        file_change(&request.method, &request.params)
+    } else {
+        change_of(&request.method, &request.params)
+    };
     let result = state
         .0
         .core
@@ -412,6 +440,44 @@ mod tests {
                 change_of("flows.delete", &serde_json::json!({ "id": not_an_id })),
                 Some(("flow_deleted", None)),
                 "{not_an_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_to_a_file_is_written_down_by_its_path() {
+        let of = |method: &str, params: serde_json::Value| file_change(method, &params);
+        assert_eq!(
+            of(
+                "files.save",
+                serde_json::json!({ "path": "areas.toml", "text": "not for the log" })
+            ),
+            Some(("file_saved", Some("areas.toml".to_owned())))
+        );
+        assert_eq!(
+            of(
+                "files.restore",
+                serde_json::json!({ "id": "ab", "path": "a/b.txt" })
+            ),
+            Some(("file_restored", Some("a/b.txt".to_owned())))
+        );
+        let long = "x".repeat(5_000);
+        for not_a_path in [serde_json::json!(long), "a\nb".into(), "".into(), 7.into()] {
+            assert_eq!(
+                of("files.delete", serde_json::json!({ "path": not_a_path })),
+                Some(("file_deleted", None))
+            );
+        }
+        for looks in [
+            "files.list",
+            "files.read",
+            "files.download",
+            "files.upload_part",
+        ] {
+            assert_eq!(
+                of(looks, serde_json::json!({ "path": "a" })),
+                None,
+                "{looks}"
             );
         }
     }
