@@ -951,7 +951,10 @@ mod tests {
             plug_at("10:00:00", true),
             away("10:00:03", true),
         ];
-        assert_eq!(what(Some(&on), restarts.clone()), [offline.clone()]);
+        assert_eq!(
+            what(Some(&on), restarts.clone()),
+            std::slice::from_ref(&offline)
+        );
         let mut back = restarts;
         back.push(plug_at("12:00:00", true));
         assert_eq!(
