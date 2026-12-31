@@ -77,7 +77,7 @@ main > header h2 { flex: 1 1 10rem; }
 .kept .what { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
 .preview { width: 100%; overflow: auto; margin: 0; padding: .8rem; font: .85rem/1.6 var(--mono);
            background: var(--card); border: 1px solid var(--line); border-radius: .5rem; }
-#back { display: none; }
+#back, #new-folder { display: none; }
 
 dialog { border: 1px solid var(--line); border-radius: .7rem; background: var(--card); color: var(--fg);
          padding: 1.2rem; width: min(26rem, calc(100vw - 2rem)); }
@@ -95,8 +95,9 @@ dialog .buttons { display: flex; justify-content: flex-end; gap: .5rem; flex-wra
 @media (max-width: 700px) {
   body { grid-template-columns: minmax(0, 1fr); }
   #side { border-right: 0; }
+  #side header { flex-wrap: wrap; }
   body.reading #side, body:not(.reading) main { display: none; }
-  #back { display: inline-block; }
+  #back, #new-folder { display: inline-block; }
   .row { min-height: 2.75rem; }
   .editor textarea { font-size: 16px; }
   .editor pre { font-size: 16px; }

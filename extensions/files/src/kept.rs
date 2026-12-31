@@ -128,12 +128,16 @@ impl Store {
         self.save()
     }
 
-    /// The file or folder at `from` is now at `to`, and its versions with it.
+    /// The file or folder at `from` is now at `to`, and its versions with it. A deleted file that
+    /// was at `from` was another one, and stays as it was; one deleted from inside a folder goes
+    /// back to where the folder is now.
     pub fn renamed(&mut self, from: &str, to: &str) -> Result<(), String> {
         let inside = format!("{from}/");
         for kept in &mut self.list {
             if kept.path == from {
-                kept.path = to.to_owned();
+                if kept.kind == Kind::Version {
+                    kept.path = to.to_owned();
+                }
             } else if let Some(rest) = kept.path.strip_prefix(&inside) {
                 kept.path = format!("{to}/{rest}");
             }

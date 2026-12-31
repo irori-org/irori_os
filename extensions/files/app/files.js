@@ -97,14 +97,18 @@ const doing = (work) => async (event) => {
   }
 };
 
+/** Answers the question on screen with "cancelled". */
+let cancel = () => {};
+
 /** Asks in a window of the page's own: the frame may not open the browser's. Answers the text
- *  typed (or true) when agreed, else null. */
+ *  typed (or true) when agreed, else null. A question still open is cancelled by the next one. */
 function question({ title, text, value, yes, danger }) {
   const dialog = $("dialog");
+  cancel();
   return new Promise((resolve) => {
     const field = value == null ? null : el("input", { type: "text", value, ariaLabel: title });
     const done = (answer) => {
-      dialog.onclose = null;
+      cancel = () => {};
       dialog.close();
       resolve(answer);
     };
@@ -113,7 +117,11 @@ function question({ title, text, value, yes, danger }) {
       else if (field.value) done(field.value);
       else field.focus();
     };
-    if (field) field.onkeydown = (event) => event.key === "Enter" && agree();
+    // The Enter that accepts a word while writing Japanese, say, is not an answer. Safari says so
+    // only by the number.
+    if (field) field.onkeydown = (event) => {
+      if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) agree();
+    };
     dialog.replaceChildren(
       el("h2", { id: "asks" }, title),
       el("p", { className: "muted" }, text),
@@ -123,8 +131,10 @@ function question({ title, text, value, yes, danger }) {
         el("button", { className: `btn ${danger ? "danger" : "primary"}`, onclick: agree }, yes)),
     );
     dialog.setAttribute("aria-labelledby", "asks");
-    // Escape closes it as well.
-    dialog.onclose = () => resolve(null);
+    cancel = () => done(null);
+    // Escape closes it as well. The browser says so a little later, when the next question may
+    // already be open: that one isn't answered by it.
+    dialog.onclose = () => dialog.open || cancel();
     dialog.showModal();
     field?.focus();
     if (field) field.setSelectionRange(0, (value.lastIndexOf(".") + 1 || value.length + 1) - 1);
@@ -143,6 +153,14 @@ let editing = null;
 
 const isChanged = () => editing != null && editing.field.value !== editing.was;
 
+/** Tells Irori when there is text to lose, so it asks before it leaves this page. */
+let told = false;
+function tell() {
+  if (isChanged() === told) return;
+  told = !told;
+  call("unsaved", { unsaved: told }).catch(() => {});
+}
+
 /** The folder new files go in. */
 const here = () => (shown.bin ? "" : shown.folder ? shown.path : logic.parentOf(shown.path));
 
@@ -152,18 +170,28 @@ async function load(path) {
   } catch (error) {
     folders.delete(path);
     unfolded.delete(path);
-    if (path === "") throw error;
+    throw error;
   }
 }
 
 async function refresh() {
   const before = JSON.stringify([...folders]);
-  await Promise.all([...unfolded].map(load));
+  // A folder that is gone is folded up; without the config folder itself there is no list.
+  await Promise.all([...unfolded].map((path) =>
+    load(path).catch((error) => {
+      if (path === "") throw error;
+    })));
   // Left as it is when nothing changed: the press that brought the page into focus is on a row
   // of the list, and would be lost with it.
   if (JSON.stringify([...folders]) === before) return;
   draw();
-  if (shown.folder && folders.has(shown.path)) showFolder(shown.path);
+  if (shown.folder && folders.has(shown.path)) {
+    // A phone shows the list or the folder, and stays with the one it shows.
+    const { classList } = document.body;
+    const reading = classList.contains("reading");
+    showFolder(shown.path);
+    classList.toggle("reading", reading);
+  }
 }
 
 /** One file or folder of a list, which opens when it is pressed. */
@@ -171,7 +199,7 @@ function rowOf(path, entry, ...more) {
   const note = entry.access === "locked" ? "locked"
     : entry.access === "view" && !entry.folder ? "view only"
     : editing?.path === path && isChanged() ? "not saved" : "";
-  const row = el("button", { className: "row", title: entry.name },
+  const row = el("button", { className: "row", title: entry.name, value: path },
     icon(entry.access === "locked" ? "lock" : entry.folder ? "folder" : "file"),
     el("span", { className: "name" }, entry.name),
     el("span", { className: "note" }, note), ...more);
@@ -199,17 +227,18 @@ function draw() {
     }
   };
   add("", 0);
-  const focused = document.activeElement?.closest?.("#tree .row")?.title;
+  const focused = document.activeElement?.closest?.("#tree .row")?.value;
   $("tree").replaceChildren(...rows);
-  if (focused) rows.find((row) => row.title === focused)?.focus();
+  if (focused) rows.find((row) => row.value === focused)?.focus();
   $("bin").setAttribute("aria-current", String(shown.bin === true));
 }
 
 async function press(path, entry) {
   if (entry.access === "locked") return void (await go(path, true, entry));
   if (!entry.folder) return void (await go(path));
-  // A folder folds when it is pressed while it is shown, and is shown otherwise.
-  if (unfolded.has(path) && shown.path === path) {
+  // A folder folds when it is pressed while it is shown, and is shown otherwise. A phone with the
+  // list on screen shows none.
+  if (unfolded.has(path) && shown.path === path && document.body.classList.contains("reading")) {
     unfolded.delete(path);
     return draw();
   }
@@ -232,7 +261,8 @@ async function go(path, said = true) {
   }
   for (const folder of logic.foldersTo(path)) {
     unfolded.add(folder);
-    if (!folders.has(folder)) await load(folder);
+    // One that can't be read has nothing at `path`, which is said below.
+    if (!folders.has(folder)) await load(folder).catch(() => {});
   }
   const entry = find(path);
   if (!entry) {
@@ -244,34 +274,44 @@ async function go(path, said = true) {
   }
   shown = { path, folder: entry.folder };
   if (said) void call("navigate", { path: logic.toAddress(path) });
-  if (entry.access === "locked") showLocked(path);
-  else if (entry.folder) {
-    unfolded.add(path);
-    await load(path);
-    showFolder(path);
-  } else await showFile(path);
+  try {
+    if (entry.access === "locked") showLocked(path);
+    else if (entry.folder) {
+      unfolded.add(path);
+      await load(path);
+      showFolder(path);
+    } else await showFile(path);
+  } catch (error) {
+    // In place of what was shown before, which is no longer what the list and the address say.
+    show(path, [], el("div", { className: "page" },
+      el("p", {}, `This can't be shown. ${logic.plain(error.message)}`)));
+  }
   draw();
   return true;
 }
 
+/** Whether what is typed may be let go. The editor stays the one being edited until something else
+ *  is shown: what was going to replace it may still be cancelled, or fail. */
 async function mayLeave() {
-  if (!isChanged()) {
-    editing = null;
-    return true;
-  }
+  if (!isChanged()) return true;
   const leave = await question({
     title: "Discard your changes?",
     text: `The changes to ${logic.nameOf(editing.path)} are not saved.`,
     yes: "Discard",
     danger: true,
   });
-  if (leave) editing = null;
+  // The text goes back to what is saved, so it isn't asked about again.
+  if (leave && editing) {
+    editing.field.value = editing.was;
+    editing.field.oninput();
+  }
   return leave != null;
 }
 
 // ---- What is on the right --------------------------------------------------------------
 
 function show(title, actions, ...body) {
+  editing = null;
   // What was said was about what was shown before.
   $("said").textContent = "";
   document.body.classList.toggle("reading", shown.bin === true || shown.path !== "");
@@ -285,6 +325,7 @@ function show(title, actions, ...body) {
   });
   $("main").replaceChildren(
     el("header", {}, back, el("h2", {}, title), ...actions.filter(Boolean)), ...body);
+  tell();
 }
 
 function showLocked(path) {
@@ -344,8 +385,7 @@ function edit(path, text, hash, actions, note, writable) {
   const numbers = el("pre", { ariaHidden: "true" });
   const bar = el("div", { className: "bar wrong", role: "alert", hidden: true });
   const save = button("Save", null, "primary");
-  editing = { path, field, was: field.value, hash, windows: logic.endsLikeWindows(text) };
-  const mine = editing;
+  const mine = { path, field, was: field.value, hash, windows: logic.endsLikeWindows(text) };
   let changed = false;
   const count = () => {
     const lines = field.value.split("\n").length;
@@ -358,6 +398,7 @@ function edit(path, text, hash, actions, note, writable) {
       draw();
     }
     save.disabled = !changed && hash != null;
+    tell();
   };
   field.oninput = count;
   field.onscroll = () => (numbers.scrollTop = field.scrollTop);
@@ -393,9 +434,7 @@ function edit(path, text, hash, actions, note, writable) {
     const actions = error.startsWith("changed:")
       ? [
           button("Open the current file", doing(async () => {
-            // What was typed is let go only when there is a file to show instead.
-            await ask("read", { path });
-            editing = null;
+            // What was typed stays on screen when there is no file to show instead.
             await showFile(path);
           })),
           button("Save mine", () => keep(true)),
@@ -419,6 +458,7 @@ function edit(path, text, hash, actions, note, writable) {
   };
   show(path, [...actions, writable && save], note ?? "", bar,
     el("div", { className: "editor" }, numbers, field));
+  editing = mine;
   count();
 }
 
@@ -617,6 +657,7 @@ const send = (files, folder) => doing(async () => {
 $("bin").append(icon("bin"), el("span", { className: "name" }, "Deleted files"));
 $("bin").onclick = doing(showBin);
 $("new-file").onclick = newFile;
+$("new-folder").onclick = newFolder;
 $("upload").onclick = () => $("chosen").click();
 $("chosen").onchange = (event) => {
   const files = [...event.target.files];

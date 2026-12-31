@@ -48,8 +48,11 @@ any step. `..`, empty parts and control characters are refused.
   rejects changes nothing, and the reason is in the log ([config.md](config.md) §6).
 - If the file changed since it was opened, the save is refused. The page offers to open the current
   file, or to save over it.
+- Leaving with changes that aren't saved asks first, also when another page of Irori is opened or
+  the tab is closed. Going Back out of the Files page doesn't ask.
 - A file is replaced as a whole, so nothing reads half of one. It keeps its permissions.
 - Text files up to 512 KB can be edited. Files up to 25 MB can be uploaded, downloaded and deleted.
+  In the Android app, downloads can be up to 1.5 MB.
 
 ## 4. Undoing
 
@@ -66,8 +69,8 @@ and deleting something permanently here doesn't remove it from backups already m
 
 ## 5. In Irori itself
 
-- Changes made on this page are in the activity log with the person and the file's path, never its
-  contents ([access.md](access.md) §3.1). Opening and downloading are not.
+- Changes made on this page are in the activity log with the person and the file's path (the end of a
+  very long one), never its contents ([access.md](access.md) §3.1). Opening and downloading are not.
 - A page in Irori's frame can't save a file to the person's computer, so it asks Irori to, with the
   `download` op ([automations.md](automations.md) §B4).
 

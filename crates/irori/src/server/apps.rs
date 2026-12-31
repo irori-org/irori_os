@@ -142,6 +142,9 @@ pub(super) fn change_of(
 /// The extension that shows the config folder. Its page's changes are written down like a flow's.
 const FILES: &str = "files";
 
+/// How many characters of a file's path are written down.
+const LONGEST_PATH: usize = 255;
+
 /// As [`change_of`], for the Files extension's page: which file, and what was done to it. Never
 /// what is in it.
 fn file_change(method: &str, params: &serde_json::Value) -> Option<(&'static str, Option<String>)> {
@@ -158,8 +161,14 @@ fn file_change(method: &str, params: &serde_json::Value) -> Option<(&'static str
     let path = params
         .get("path")
         .and_then(serde_json::Value::as_str)
-        .filter(|path| (1..=255).contains(&path.len()) && !path.chars().any(char::is_control))
-        .map(str::to_owned);
+        .filter(|path| !path.is_empty() && !path.chars().any(char::is_control))
+        .map(
+            |path| match path.char_indices().rev().nth(LONGEST_PATH - 1) {
+                // Its end says which file it is.
+                Some((at, _)) if at > 0 => format!("…{}", &path[at..]),
+                _ => path.to_owned(),
+            },
+        );
     Some((action, path))
 }
 
@@ -461,8 +470,16 @@ mod tests {
             ),
             Some(("file_restored", Some("a/b.txt".to_owned())))
         );
-        let long = "x".repeat(5_000);
-        for not_a_path in [serde_json::json!(long), "a\nb".into(), "".into(), 7.into()] {
+        let long = |folders: usize| "日本語/".repeat(folders) + "a.txt";
+        assert_eq!(
+            of("files.save", serde_json::json!({ "path": long(60) })),
+            Some(("file_saved", Some(long(60))))
+        );
+        let (_, cut) = of("files.save", serde_json::json!({ "path": long(500) })).expect("a line");
+        let cut = cut.expect("the end of the path");
+        assert!(cut.starts_with('…') && cut.ends_with("/日本語/a.txt"));
+        assert_eq!(cut.chars().count(), 256);
+        for not_a_path in [serde_json::json!("a\nb"), "".into(), 7.into()] {
             assert_eq!(
                 of("files.delete", serde_json::json!({ "path": not_a_path })),
                 Some(("file_deleted", None))

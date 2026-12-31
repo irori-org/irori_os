@@ -478,6 +478,33 @@ fn a_rename_never_replaces_and_takes_the_versions_along() {
 }
 
 #[test]
+fn a_rename_leaves_a_deleted_file_of_the_same_name_in_the_bin() {
+    let mut home = Home::new();
+    home.ask("files.delete", json!({ "path": "notes/a.txt" }))
+        .expect("deleted");
+    home.save("notes/a.txt", "another file", None)
+        .expect("saved");
+    home.ask(
+        "files.rename",
+        json!({ "path": "notes/a.txt", "to": "b.txt" }),
+    )
+    .expect("renamed");
+    let bin = home.ask("files.bin", json!({})).expect("the bin");
+    assert_eq!(bin["deleted"][0]["path"], "notes/a.txt");
+    let id = &bin["deleted"][0]["id"];
+    home.ask("files.restore", json!({ "id": id, "path": "notes/a.txt" }))
+        .expect("restored");
+    assert_eq!(text(&home.at("notes/a.txt")), "one");
+    // One deleted from a folder goes back into it, whatever the folder is called by then.
+    home.ask("files.delete", json!({ "path": "notes/a.txt" }))
+        .expect("deleted");
+    home.ask("files.rename", json!({ "path": "notes", "to": "papers" }))
+        .expect("renamed");
+    let bin = home.ask("files.bin", json!({})).expect("the bin");
+    assert_eq!(bin["deleted"][0]["path"], "papers/a.txt");
+}
+
+#[test]
 fn a_file_goes_up_and_down_in_parts() {
     let mut home = Home::new();
     let bytes: Vec<u8> = (0..PART * 2 + 7).map(|n| (n % 251) as u8).collect();

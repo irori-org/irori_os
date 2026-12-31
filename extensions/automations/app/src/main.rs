@@ -74,7 +74,11 @@ pub fn bridge() -> Bridge {
         cell.get_or_init(|| {
             Bridge::connect(|event| match event {
                 Event::Theme(theme) => apply_theme(&theme),
-                Event::Path(path) => set_hash(&path),
+                // Back and forward are steps the browser already has: another one here would lead
+                // Back to the page that was just left.
+                Event::Path(path) => {
+                    let _ = window().location().replace(&format!("#/{path}"));
+                }
                 Event::Flow(flow) => {
                     if let Some(incoming) = INCOMING.with(|cell| cell.get().copied()) {
                         incoming.set(Some(flow));

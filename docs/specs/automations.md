@@ -252,7 +252,8 @@ Page → shell: `{ irori: 1, id, op, args }`. Shell → page: `{ irori: 1, id, v
 | `history` `{ entity_id }` | `history:read` | The last day of one entity's changes |
 | `add_devices` `{ protocol, entities }` | the owner | Devices the page needs that `protocol` found and is holding, by the entities of theirs it uses. The shell names them in its own window, which the page can't draw over or answer for, and adds them only if the owner says yes (`POST /api/devices/add` with `entities`, [api.md](api.md) §3). Answers `{ added }`, or an error when the owner said no. Nothing is asked when none of them is held |
 | `navigate` `{ path }` | — | Updates the address bar's `/apps/<id>/<path>`, so back/forward and deep links work |
-| `download` `{ name, data }` | the owner | Has the browser save a file. `data` is its bytes in base64, up to 50 MB. The frame itself isn't allowed to save files. The shell takes folders and invisible characters out of the name and gives the file no type, so the browser saves it and doesn't open it |
+| `download` `{ name, data }` | the owner | Has the browser save a file. `data` is its bytes in base64, up to 50 MB. The frame itself isn't allowed to save files. The shell takes folders and invisible characters out of the name and gives the file no type, so the browser saves it and doesn't open it. In the Android app a file can be up to 1.5 MB |
+| `unsaved` `{ unsaved }` | — | Says whether the page has changes that aren't saved. While it has, the shell asks before a link in Irori leads away from the page, and the browser before the tab is closed or reloaded. The browser's Back button isn't held up |
 | `log` `"…"` | — | Writes a line to the shell's console, unanswered: how a page reports its own crash |
 
 | `event` | When |
