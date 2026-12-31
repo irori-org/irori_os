@@ -211,7 +211,7 @@ pub fn SetupFlow(
                     let several = items.len() > 1;
                     return items
                         .into_iter()
-                        .map(|item| step_view(&id, item, several, extension, &forms))
+                        .map(|item| step_view(&id, item, several, extension, &forms, None))
                         .collect_view()
                         .into_any();
                 }
@@ -250,9 +250,14 @@ pub fn SetupFlow(
                     let ways = ways_view(&id, ways, picked, extension, &forms);
                     return view! { <div class="setup-step-do">{why}</div>{ways}{later} }.into_any();
                 }
+                // Beside the buttons of the one thing to do, or below them all.
+                let mut later = later.map(IntoAny::into_any);
                 let steps = items
                     .into_iter()
-                    .map(|item| step_view(&id, item, several, extension, &forms))
+                    .map(|item| {
+                        let later = if several { None } else { later.take() };
+                        step_view(&id, item, several, extension, &forms, later)
+                    })
                     .collect_view();
                 view! { {steps}{later} }.into_any()
             };
@@ -401,7 +406,7 @@ fn ways_view(
     let shown = move || {
         picked
             .with(|picked| way_shown(&ways, picked.as_deref()).cloned())
-            .map(|way| step_view(&id, way, false, extension, &forms))
+            .map(|way| step_view(&id, way, false, extension, &forms, None))
     };
     view! { {picker}{shown} }
 }
@@ -414,6 +419,7 @@ fn step_view(
     several: bool,
     extension: Memo<Option<Extension>>,
     forms: &ActionForms,
+    later: Option<AnyView>,
 ) -> impl IntoView + use<> {
     let action = item
         .action
@@ -421,14 +427,32 @@ fn step_view(
         .and_then(|wanted| action_of(extension, wanted));
     // With nothing to do here, the extension is busy with it itself.
     let waits = action.is_none() && item.link.is_none() && item.copy.is_none();
-    let finish = action.map(|action| {
-        if action.ways.is_empty() {
-            view! { <PlainAction id=id.clone() action=action /> }.into_any()
-        } else {
+    let code = item
+        .link
+        .as_ref()
+        .filter(|link| link.scan)
+        .map(|link| crate::qr::view(&link.url));
+    let link = item.link.map(crate::waiting::link_view);
+    let row = |buttons: AnyView| view! { <div class="setup-buttons">{buttons}</div> }.into_any();
+    // The buttons are on one line. A form keeps its own below what is to be filled in.
+    let buttons = match action {
+        Some(action) if !action.ways.is_empty() => {
             let state = forms.of(id, &action);
-            view! { <ActionForm id=id.clone() action=action state=state offered=true /> }.into_any()
+            view! {
+                {link.map(|link| row(link.into_any()))}
+                <ActionForm id=id.clone() action=action state=state offered=true />
+                {later.map(row)}
+            }
+            .into_any()
         }
-    });
+        None if link.is_none() && later.is_none() => ().into_any(),
+        action => row(view! {
+            {link}
+            {action.map(|action| view! { <PlainAction id=id.clone() action=action /> })}
+            {later}
+        }
+        .into_any()),
+    };
     view! {
         <div class="setup-step-do">
             {several.then(|| view! { <h4>{item.name.to_string()}</h4> })}
@@ -444,8 +468,8 @@ fn step_view(
                 crate::waiting::reason_view(&item.reason).into_any()
             }}
             {item.copy.map(crate::waiting::copy_view)}
-            {item.link.map(crate::waiting::link_view)}
-            {finish}
+            {code}
+            {buttons}
         </div>
     }
 }

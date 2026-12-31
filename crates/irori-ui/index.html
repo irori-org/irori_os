@@ -1880,6 +1880,8 @@
     .waiting-copy { margin-top: .25rem; }
     .waiting-copy code { white-space: pre-wrap; max-height: 12rem; overflow: auto; }
     .waiting-list .waiting-link { margin-top: .5rem; }
+    .link-out { display: inline-flex; align-items: center; gap: .4rem; text-decoration: none; }
+    .link-out .icon { flex: none; width: 1em; height: 1em; }
     /* Setting an extension up, as steps one under the other: the one to do is open, those before
        it are ticked, those after it are only named. */
     .setup-steps { margin: 0; padding: 0; list-style: none; }
@@ -1893,7 +1895,7 @@
       color: var(--muted); }
     .setup-found h3 { flex: none; color: var(--fg); }
     .setup-flow :is(.why-waiting, .setup-wait, .settings-intro, .settings-help, .setup-found > p,
-      .action-form > p:not(.why), .waiting-link .small, .settings-form p:not(.banner)) {
+      .action-form > p:not(.why), .settings-form p:not(.banner)) {
       font: .9rem/1.5 var(--sans); color: var(--muted); }
     .setup-flow :is(.settings-field, .settings-toggle-label, .setup-step-do > p.small, h4) {
       font: 500 .9rem/1.5 var(--sans); color: var(--fg); }
@@ -1934,7 +1936,9 @@
     .setup-step-do .waiting-copy, .setup-step-do .action-form { width: 100%; }
     .setup-step-do .action-form { display: flex; flex-direction: column; gap: .7rem; }
     .setup-step-do form.action-form > button.add { align-self: flex-start; margin-left: 0; }
-    .setup-step-do .waiting-link .press { padding: .45rem .9rem; font-size: .9rem; }
+    .setup-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+    .setup-buttons > :is(.press, .quiet-button) { margin: 0; padding: .45rem .75rem; font-size: .9rem;
+      line-height: 1.4; }
     .setup-step-body .settings-form { margin-top: .5rem; }
     .setup-step-body > .why { margin: .4rem 0 .6rem; }
     .setup-wait { display: flex; align-items: center; gap: .6rem; margin: .5rem 0 0; }

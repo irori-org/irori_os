@@ -38,6 +38,8 @@ pub enum Icon {
     Check,
     Close,
     Gear,
+    /// A link that opens in a new tab.
+    NewTab,
     // A player's buttons.
     Play,
     Pause,
@@ -382,6 +384,9 @@ fn drawing(icon: Icon) -> &'static str {
         }
         Icon::Check => r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#,
         Icon::Close => r#"<path d="M6 6l12 12M18 6 6 18"/>"#,
+        Icon::NewTab => {
+            r#"<path d="M14 4h6v6M20 4l-9 9M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>"#
+        }
         Icon::Gear => concat!(
             r#"<circle cx="12" cy="12" r="3"/>"#,
             r#"<path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1"#,

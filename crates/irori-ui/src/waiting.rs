@@ -163,16 +163,14 @@ pub fn copy_view(copy: WaitingCopy) -> impl IntoView {
     }
 }
 
-/// The page a step sends the person to. One for a phone is a code to scan as well.
+/// The page a step sends the person to, as a button that says it opens in a new tab.
 pub fn link_view(link: WaitingLink) -> impl IntoView {
     view! {
-        {link.scan.then(|| crate::qr::view(&link.url))}
-        <p class="waiting-link">
-            <a class="press" href=link.url target="_blank" rel="noopener noreferrer">
-                {link.label}
-            </a>
-            <span class="muted small">" Opens in a new tab."</span>
-        </p>
+        <a class="press link-out" href=link.url target="_blank" rel="noopener noreferrer">
+            {link.label}
+            {crate::icons::icon(crate::icons::Icon::NewTab)}
+            <span class="visually-hidden">" (opens in a new tab)"</span>
+        </a>
     }
 }
 
@@ -233,7 +231,10 @@ fn Item(extension: ExtensionId, through: String, item: Waiting) -> impl IntoView
             </div>
             {reason_view(&item.reason)}
             {item.copy.clone().map(copy_view)}
-            {item.link.clone().map(link_view)}
+            {item.link.clone().map(|link| view! {
+                {link.scan.then(|| crate::qr::view(&link.url))}
+                <p class="waiting-link">{link_view(link)}</p>
+            })}
             {secret.map(|secret| {
                 let send = send.clone();
                 let asks_username = secret.username.is_some();
