@@ -75,6 +75,9 @@ const CAUSE_FOLLOWS_MS: f64 = 12_000.0;
 const ASK_FOR_CAUSE: Duration = Duration::from_secs(4);
 const ASKS_FOR_CAUSE: u32 = 3;
 
+/// The extension whose flows need no more said of them.
+const AUTOMATIONS: &str = "automations";
+
 /// Entities of one device that go offline within this long of each other are one line.
 const TOGETHER_MS: f64 = 5_000.0;
 
@@ -139,7 +142,14 @@ fn said_by(cause: &Cause) -> String {
         (CauseKind::Person, None) => "by another user".to_owned(),
         (CauseKind::Program, Some(name)) => format!("by the program {name}"),
         (CauseKind::Program, None) => "by a program".to_owned(),
-        (CauseKind::Flow, Some(name)) => format!("by the flow {name}"),
+        // Flows are the Automations extension's. Another one that sends commands may give a name
+        // too, and then it is said whose word that is.
+        (CauseKind::Flow, Some(name)) => match &cause.extension {
+            Some(engine) if engine.id.as_str() != AUTOMATIONS => {
+                format!("by the flow {name}, from the extension {}", engine.name)
+            }
+            _ => format!("by the flow {name}"),
+        },
         (CauseKind::Flow, None) => "by a flow".to_owned(),
         (CauseKind::Extension, Some(name)) => format!("by the extension {name}"),
         (CauseKind::Extension, None) => "by an extension".to_owned(),
@@ -180,20 +190,28 @@ fn watched(
         .collect()
 }
 
-/// Whether a change in the list answers a call that nothing is known about, and is so new that
-/// the call may still be running.
+/// Whether a change in the list answers a call that nothing is known about, or only which
+/// extension passed it on, and is so new that the call may still be running: a group's members
+/// change before the command to the whole group has ended, and only then is it known who sent it.
 fn cause_may_follow(changes: &[ActivityChange], now_ms: f64) -> bool {
     changes.iter().any(|change| {
         let at_ms = change.state.last_updated.as_jiff().as_millisecond() as f64;
-        change.by.is_none()
+        change
+            .by
+            .as_ref()
+            .is_none_or(|by| by.kind == CauseKind::Extension)
             && (change.what == What::Pressed || change.state.context.parent_id.is_some())
             && (now_ms - at_ms).abs() < CAUSE_FOLLOWS_MS
     })
 }
 
-/// What an empty list says. `hidden` is whether the device has measurements that aren't shown.
-fn nothing(hidden: bool) -> &'static str {
-    if hidden {
+/// What an empty list says. `hidden` is whether the device has measurements that aren't shown,
+/// `truncated` whether the day had more than Irori read.
+fn nothing(hidden: bool, truncated: bool) -> &'static str {
+    if truncated {
+        "This device reports too often to show the full 24 hours here. The newest reports have no \
+         activity. The history of each entity can show more."
+    } else if hidden {
         "No activity in the last 24 hours. Measurements are hidden."
     } else {
         "No activity in the last 24 hours."
@@ -365,7 +383,7 @@ pub fn ActivityCard(
         });
         if lines.is_empty() {
             return view! {
-                <p class="muted small">{nothing(has_readings && !readings.get())}</p>
+                <p class="muted small">{nothing(has_readings && !readings.get(), said.truncated)}</p>
             }
             .into_any();
         }
@@ -397,8 +415,8 @@ pub fn ActivityCard(
             })}
             {move || (said.truncated && shown.get() >= count).then(|| view! {
                 <p class="muted small">
-                    "This list shows only the newest changes. The history of each entity has all \
-                     changes of the last 24 hours."
+                    "This list shows only the newest changes. The history of each entity can \
+                     show more."
                 </p>
             })}
         }
@@ -549,6 +567,7 @@ mod tests {
             said_by(&Cause {
                 kind,
                 name: name.map(str::to_owned),
+                extension: None,
             })
         };
         assert_eq!(cause(CauseKind::Person, Some("Leo")), "by Leo");
@@ -558,6 +577,24 @@ mod tests {
             "by the flow Hall lights"
         );
         assert_eq!(cause(CauseKind::Flow, None), "by a flow");
+        let flow_of = |id: &str, name: &str| {
+            said_by(&Cause {
+                kind: CauseKind::Flow,
+                name: Some("Hall lights".to_owned()),
+                extension: Some(api::Engine {
+                    id: id.parse().expect("id"),
+                    name: name.to_owned(),
+                }),
+            })
+        };
+        assert_eq!(
+            flow_of("automations", "Automations"),
+            "by the flow Hall lights"
+        );
+        assert_eq!(
+            flow_of("other_engine", "Other Engine"),
+            "by the flow Hall lights, from the extension Other Engine"
+        );
     }
 
     fn of_kind(id: &str, more: serde_json::Value) -> (EntityId, Entity) {
@@ -592,8 +629,12 @@ mod tests {
         let (signal, plug) = (diagnostic(), entity("switch.a", "Left"));
         assert!(starts_with_readings([&warmth.1, &signal.1].into_iter()));
         assert!(!starts_with_readings([&warmth.1, &plug.1].into_iter()));
-        assert!(nothing(true).contains("hidden"));
-        assert!(!nothing(false).contains("hidden"));
+        assert!(nothing(true, false).contains("hidden"));
+        assert!(!nothing(false, false).contains("hidden"));
+        // A day that was not read to its end is not said to be empty.
+        for hidden in [true, false] {
+            assert!(!nothing(hidden, true).contains("No activity in the last 24 hours"));
+        }
     }
 
     /// Any change of an entity in the list is seen, whoever made it; a reading only while they are
@@ -633,7 +674,15 @@ mod tests {
         named.by = Some(Cause {
             kind: CauseKind::Person,
             name: None,
+            extension: None,
         });
+        let mut passed_on = called.clone();
+        passed_on.by = Some(Cause {
+            kind: CauseKind::Extension,
+            name: Some("Helpers".to_owned()),
+            extension: None,
+        });
+        assert!(cause_may_follow(&[passed_on], at + 2_000.0));
         assert!(cause_may_follow(
             std::slice::from_ref(&called),
             at + 2_000.0

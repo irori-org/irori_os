@@ -250,9 +250,10 @@ enum Job {
         contexts: Vec<ContextId>,
         reply: std::sync::mpsc::Sender<HashMap<ContextId, AutomationCall>>,
     },
-    /// The newest changes of each of these entities, at most `each` of one.
+    /// The newest changes of each of these entities, at most `each` of one, older than the
+    /// time beside it.
     Newest {
-        entities: Vec<EntityId>,
+        entities: Vec<(EntityId, Option<Timestamp>)>,
         since: Timestamp,
         each: usize,
         reply: std::sync::mpsc::Sender<Vec<Newest>>,
@@ -584,8 +585,14 @@ impl Recorder {
     /// The newest changes of each of `entities` since `since`, oldest first, in the order the
     /// entities were given. At most `each` of one entity, and never more than
     /// [`MAX_RETURNED`]: a device with many entities is read without a whole day of each. Each
-    /// comes with what it was before.
-    pub fn newest(&self, entities: Vec<EntityId>, since: Timestamp, each: usize) -> Vec<Newest> {
+    /// comes with what it was before. With a time beside an entity only its changes older than
+    /// that are read, to go on from where an answer was cut.
+    pub fn newest(
+        &self,
+        entities: Vec<(EntityId, Option<Timestamp>)>,
+        since: Timestamp,
+        each: usize,
+    ) -> Vec<Newest> {
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         if !self.enqueue_waiting(Job::Newest {
             entities,
@@ -1012,13 +1019,12 @@ fn apply(
             write_batch(connection, batch, last_write_ok);
             let found = entities
                 .iter()
-                .map(|entity| {
-                    read_newest(connection, entity, since, each.min(MAX_RETURNED)).unwrap_or_else(
-                        |error| {
+                .map(|(entity, until)| {
+                    read_newest(connection, entity, since, *until, each.min(MAX_RETURNED))
+                        .unwrap_or_else(|error| {
                             tracing::warn!(%error, "history could not be read");
                             Newest::default()
-                        },
-                    )
+                        })
                 })
                 .collect();
             let _ = reply.send(found);
@@ -1084,7 +1090,7 @@ fn apply(
             reply,
         } => {
             write_batch(connection, batch, last_write_ok);
-            let rows = match read(connection, &entity_id, since, MAX_RETURNED) {
+            let rows = match read(connection, &entity_id, since, None, MAX_RETURNED) {
                 Ok(rows) => rows,
                 Err(error) => {
                     tracing::warn!(%error, "history could not be read");
@@ -1521,11 +1527,12 @@ fn read_calls(
     Ok(found)
 }
 
-/// The newest `most` changes since `since`, oldest first.
+/// The newest `most` changes since `since`, and before `until` when it is given, oldest first.
 fn read(
     connection: &Connection,
     entity_id: &EntityId,
     since: Timestamp,
+    until: Option<Timestamp>,
     most: usize,
 ) -> Result<Changes, String> {
     let Some(since_ns) = nanos(since) else {
@@ -1534,7 +1541,7 @@ fn read(
     let mut statement = connection
         .prepare(
             "SELECT state FROM state_history
-             WHERE entity_id = ?1 AND updated_ns >= ?2
+             WHERE entity_id = ?1 AND updated_ns >= ?2 AND updated_ns < ?4
              ORDER BY updated_ns DESC, id DESC
              LIMIT ?3",
         )
@@ -1545,7 +1552,8 @@ fn read(
                 entity_id.as_str(),
                 since_ns,
                 // One past the cap, to tell a full answer from a cut one.
-                i64::try_from(most + 1).map_err(|error| error.to_string())?
+                i64::try_from(most + 1).map_err(|error| error.to_string())?,
+                until.and_then(nanos).unwrap_or(i64::MAX),
             ],
             |row| row.get::<_, String>(0),
         )
@@ -1571,10 +1579,11 @@ fn read_newest(
     connection: &Connection,
     entity_id: &EntityId,
     since: Timestamp,
+    until: Option<Timestamp>,
     most: usize,
 ) -> Result<Newest, String> {
     use rusqlite::OptionalExtension as _;
-    let changes = read(connection, entity_id, since, most)?;
+    let changes = read(connection, entity_id, since, until, most)?;
     let oldest = changes
         .states
         .first()
@@ -2257,7 +2266,7 @@ mod tests {
         let since = Timestamp::from_jiff(start - jiff::Span::new().hours(1));
         let found = recorder.newest(
             ["sensor.calm", "sensor.busy", "sensor.none"]
-                .map(|id| id.parse().expect("id"))
+                .map(|id| (id.parse().expect("id"), None))
                 .to_vec(),
             since,
             3,
@@ -2276,9 +2285,19 @@ mod tests {
             Timestamp::from_jiff(start + jiff::Span::new().milliseconds(1))
         );
         assert_eq!(found[0].before, None);
+        // Going on from where the answer was cut gives the rest, once each.
+        let cut = busy.changes.states[0].last_updated;
+        let rest = recorder.newest(
+            vec![("sensor.busy".parse().expect("id"), Some(cut))],
+            since,
+            3,
+        );
+        assert_eq!(rest[0].changes.states.len(), 2);
+        assert!(!rest[0].changes.truncated);
+        assert_eq!(rest[0].before, None);
         // Nothing in the window: what it was before the window is still known.
         let later = Timestamp::from_jiff(start + jiff::Span::new().hours(1));
-        let quiet = recorder.newest(vec!["sensor.calm".parse().expect("id")], later, 3);
+        let quiet = recorder.newest(vec![("sensor.calm".parse().expect("id"), None)], later, 3);
         assert!(quiet[0].changes.states.is_empty());
         assert!(quiet[0].before.is_some());
     }

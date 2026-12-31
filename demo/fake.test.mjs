@@ -164,7 +164,7 @@ test("an automation runs when a visitor does what it waits for", async () => {
   assert.ok(parent);
   const lamp = home.entities.find(({ id }) => id === LAMP).device_id;
   const { changes } = await (await window.fetch(`/api/devices/${lamp}/activity`)).json();
-  assert.deepEqual(changes[0].by, { kind: "flow", name: "Dim the lights for TV" }, "its device's activity names the flow");
+  assert.deepEqual(changes[0].by, { kind: "flow", name: "Dim the lights for TV", extension: { id: "automations", name: "Automations" } }, "its device's activity names the flow");
 });
 
 test("an automation waits as long as it says", async () => {

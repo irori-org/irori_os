@@ -18988,6 +18988,12 @@ mod tests {
                     assert_eq!(status, StatusCode::OK, "{said}");
                     let changes = said["changes"].as_array().expect("a list").clone();
                     assert_eq!(changes.len(), 6, "{said}");
+                    // Whose word a flow's name is, for whoever is told the name.
+                    assert_eq!(
+                        changes[2]["by"]["extension"]["id"].as_str(),
+                        changes[2]["by"]["name"].as_str().map(|_| "automations"),
+                        "{said}"
+                    );
                     if changes[5]["by"].is_object() {
                         return anyhow::Ok(
                             changes
@@ -19040,6 +19046,99 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _, _) = ask(&app, "GET", &path, None, Some(&owner), false).await?;
         assert_eq!(status, StatusCode::OK);
+        Ok(())
+    }
+
+    /// A change is found behind any number of rows that say nothing new, and an answer to a
+    /// person with some rooms has nobody else's id in it, though a press is kept with its sender.
+    #[tokio::test]
+    async fn a_devices_activity_reads_past_noise_and_hides_who_pressed() -> anyhow::Result<()> {
+        let House {
+            server,
+            _host,
+            app,
+            owner,
+            leo,
+            mia,
+            lamp_entities,
+            ..
+        } = house_with_a_vault().await?;
+        let light = lamp_entities
+            .iter()
+            .find(|id| id.starts_with("light."))
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("the lamp has a light"))?;
+        let entity: EntityId = light.parse()?;
+        let toggle = serde_json::json!({ "entity_id": light, "command": "toggle" });
+        let (status, changed, _) =
+            ask(&app, "POST", "/api/command", Some(toggle), Some(&mia), true).await?;
+        assert_eq!(status, StatusCode::OK, "{changed}");
+        let first: EntityState = serde_json::from_value(changed)?;
+        assert!(server.history.record(entity.clone(), first.clone()));
+        let later = |n: i64| -> anyhow::Result<Timestamp> {
+            Ok(Timestamp::from_jiff(
+                first
+                    .last_updated
+                    .as_jiff()
+                    .checked_add(jiff::Span::new().milliseconds(n))?,
+            ))
+        };
+        for n in 1..=3_000 {
+            let mut same = first.clone();
+            same.last_updated = later(n)?;
+            same.context.parent_id = None;
+            assert!(server.history.record(entity.clone(), same));
+            if n % 500 == 0 {
+                // Asking waits for what is recorded, which has a queue.
+                server.history.last_day(&entity);
+            }
+        }
+        let path = format!("/api/devices/{LAMP}/activity");
+        let (_, said, _) = ask(&app, "GET", &path, None, Some(&owner), false).await?;
+        let changes = said["changes"].as_array().expect("a list");
+        assert_eq!(changes.len(), 1, "{said}");
+        assert_eq!(changes[0]["what"], "changed");
+        assert!(said["truncated"].is_null(), "{said}");
+
+        for (n, who) in ["mia", "leo"].into_iter().enumerate() {
+            let mut press = first.clone();
+            press.state = None;
+            press.last_updated = later(4_000 + i64::try_from(n)?)?;
+            press.last_changed = press.last_updated;
+            press.attributes.insert(
+                crate::history::PRESSED
+                    .to_owned()
+                    .try_into()
+                    .map_err(anyhow::Error::msg)?,
+                serde_json::Value::Bool(true),
+            );
+            press.context = irori_types::Context {
+                id: format!("01K5B2Q9A1B2C3D4E5F6G7H80{n}").parse()?,
+                parent_id: None,
+                origin: irori_types::Origin::User {
+                    user_id: who.parse()?,
+                },
+            };
+            assert!(server.history.record(entity.clone(), press));
+        }
+        let origins = |said: &serde_json::Value| -> Vec<String> {
+            said["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|change| change["what"] == "pressed")
+                .map(|change| {
+                    let origin = &change["state"]["context"]["origin"];
+                    let id = origin["user_id"].as_str().or(origin["type"].as_str());
+                    id.unwrap_or("-").to_owned()
+                })
+                .collect()
+        };
+        let (_, said, _) = ask(&app, "GET", &path, None, Some(&leo), false).await?;
+        assert_eq!(origins(&said), ["leo", "system"]);
+        assert!(!said.to_string().contains("mia"), "{said}");
+        let (_, said, _) = ask(&app, "GET", &path, None, Some(&owner), false).await?;
+        assert_eq!(origins(&said), ["leo", "mia"]);
         Ok(())
     }
 }

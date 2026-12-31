@@ -759,7 +759,7 @@
   /** Who or what gave an entity a value, for its device's activity. */
   function causeOf({ context: { origin } }, session) {
     if (origin.type === "user") return { kind: "person", name: session.user.name };
-    return flowOf.has(origin.run_id) ? { kind: "flow", name: flowOf.get(origin.run_id) } : undefined;
+    return flowOf.has(origin.run_id) ? { kind: "flow", name: flowOf.get(origin.run_id), extension: { id: "automations", name: "Automations" } } : undefined;
   }
 
   /** What happened on a device in the last day, newest first. What the visitor did is theirs, what

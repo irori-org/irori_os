@@ -265,8 +265,12 @@ impl History {
     }
 
     /// The last day of several entities, each cut to its newest `each`
-    /// ([`irori_recorder::Recorder::newest`]).
-    pub fn newest(&self, entities: Vec<EntityId>, each: usize) -> Vec<irori_recorder::Newest> {
+    /// ([`irori_recorder::Recorder::newest`]), or to those older than the time beside it.
+    pub fn newest(
+        &self,
+        entities: Vec<(EntityId, Option<irori_types::Timestamp>)>,
+        each: usize,
+    ) -> Vec<irori_recorder::Newest> {
         let recorder = self.recorder.clone();
         off_the_runtime(move || recorder.newest(entities, day_ago(), each))
     }

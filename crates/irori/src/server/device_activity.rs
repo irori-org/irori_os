@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use irori_core::Reach;
 use irori_types::{
     AuditActor, Availability, Capabilities, ContextId, DeviceId, Entity, EntityCategory, EntityId,
-    EntityKind, EntityState, Origin, SensorValueType,
+    EntityKind, EntityState, ExtensionId, Origin, SensorValueType, Timestamp, UserId,
 };
 use serde::Serialize;
 
@@ -24,9 +24,14 @@ use super::{AppState, auth, query_value, refused};
 /// The most changes one answer holds.
 const MOST: usize = 200;
 
-/// The most changes read of one entity. More than an answer holds, because the ones that say
-/// nothing new are left out after they are read.
-const MOST_OF_ONE: usize = 400;
+/// How many rows of an entity are read at first, and how many more each time when too few of
+/// them say something new.
+const FIRST_PAGE: usize = 400;
+const NEXT_PAGE: usize = irori_recorder::MAX_RETURNED;
+
+/// Where reading back stops, over all the entities of a device: one that says something every
+/// second would otherwise have its whole day read for every question.
+const ROWS_READ: usize = 40_000;
 
 /// How far a call is followed back to what started it: a person's command to a group, whose
 /// member is a group.
@@ -35,6 +40,10 @@ const HOPS: usize = 4;
 /// An entity Irori itself marked out of reach, by stopping or by starting its extension again,
 /// and that is back this soon was never away: that is no line. One that takes longer is.
 const RESTART: jiff::SignedDuration = jiff::SignedDuration::from_mins(10);
+
+/// An entity that is back and gone again this soon, with nothing new to say in between, never was
+/// back: an extension that starts again first describes a device and then finds it is still away.
+const GLIMPSE: jiff::SignedDuration = jiff::SignedDuration::from_secs(10);
 
 #[derive(Debug, Serialize)]
 struct ActivityView {
@@ -77,6 +86,16 @@ struct Cause {
     /// and nobody else's, nor the names of the home's flows.
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    /// The extension that says it ran the flow: any that sends commands may give a name. Left
+    /// out like the name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extension: Option<Engine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Engine {
+    id: ExtensionId,
+    name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -135,14 +154,20 @@ pub async fn list(
                         other => other.to_string(),
                     },
                 ),
+                extension: None,
             },
-            Found::Flow(name) => Cause {
+            Found::Flow { name, by } => Cause {
                 kind: CauseKind::Flow,
                 name: whole.then(|| name.clone()),
+                extension: whole.then(|| Engine {
+                    id: by.clone(),
+                    name: extension_name(&state, by),
+                }),
             },
             Found::Extension(id) => Cause {
                 kind: CauseKind::Extension,
                 name: whole.then(|| extension_name(&state, id)),
+                extension: None,
             },
         }
     };
@@ -151,7 +176,11 @@ pub async fn list(
         .map(|(what, state)| ChangeView {
             what,
             by: call_of(&state).and_then(|call| causes.get(call)).map(told),
-            state,
+            state: if reach.is_whole() {
+                state
+            } else {
+                without_who(state, me.as_ref())
+            },
         })
         .collect();
     Json(ActivityView {
@@ -162,8 +191,22 @@ pub async fn list(
     .into_response()
 }
 
+/// A state for a person with some rooms: a press is kept with the context of the command itself,
+/// which has the id of whoever sent it. Their own stays.
+fn without_who(mut state: EntityState, me: Option<&UserId>) -> EntityState {
+    let tells = match &state.context.origin {
+        Origin::User { user_id } => Some(user_id) != me,
+        Origin::Automation { .. } | Origin::Api { .. } => true,
+        Origin::Device { .. } | Origin::System => false,
+    };
+    if tells {
+        state.context.origin = Origin::System;
+    }
+    state
+}
+
 /// What an extension calls itself, or its id when it isn't in the home any more.
-fn extension_name(state: &AppState, id: &irori_types::ExtensionId) -> String {
+fn extension_name(state: &AppState, id: &ExtensionId) -> String {
     state
         .0
         .core
@@ -185,70 +228,148 @@ fn is_reading(entity: &Entity) -> bool {
         }
 }
 
-/// Each entity's changes worth a line, and whether there were more than were read.
+/// One entity's recorded day, read from its newest change back, a page at a time.
+struct Day {
+    entity: EntityId,
+    /// Which of its rows count, by when they were: all of them, unless a device stood for another.
+    counts: Box<dyn Fn(Timestamp) -> bool>,
+    /// Oldest first, without the rows that say nothing the one before them didn't.
+    states: Vec<EntityState>,
+    /// What it was before the oldest row that was read.
+    before: Option<EntityState>,
+    /// Where the next page begins, going back.
+    until: Option<Timestamp>,
+    /// There is more of the day to read.
+    more: bool,
+}
+
+impl Day {
+    fn new(entity: EntityId, counts: impl Fn(Timestamp) -> bool + 'static) -> Self {
+        Self {
+            entity,
+            counts: Box::new(counts),
+            states: Vec::new(),
+            before: None,
+            until: None,
+            more: true,
+        }
+    }
+
+    /// Puts an older page in front of what was read. Returns how many rows it had.
+    fn add(&mut self, kind: EntityKind, page: irori_recorder::Newest) -> usize {
+        let rows = page.changes.states.len();
+        // A page of which nothing could be read has no place to go on from.
+        self.more = page.changes.truncated && rows > 0;
+        if let Some(oldest) = page.changes.states.first() {
+            self.until = Some(oldest.last_updated);
+        }
+        self.before = page
+            .before
+            .filter(|state| (self.counts)(state.last_updated));
+        let mut states: Vec<EntityState> = Vec::new();
+        for state in page.changes.states {
+            if (self.counts)(state.last_updated)
+                && !states
+                    .last()
+                    .is_some_and(|before| only_repeats(kind, before, &state))
+            {
+                states.push(state);
+            }
+        }
+        states.append(&mut self.states);
+        self.states = states;
+        rows
+    }
+}
+
+/// Whether a row can be forgotten beside the one before it, because [`worth_a_line`] would learn
+/// nothing from it: an attribute or a part that drifts moved, on an entity in reach.
+fn only_repeats(kind: EntityKind, before: &EntityState, state: &EntityState) -> bool {
+    let in_reach = |state: &EntityState| state.availability != Availability::Unavailable;
+    in_reach(before)
+        && in_reach(state)
+        && (!kind.counts_every_report() || state.last_changed < state.last_updated)
+        && gist(kind, state).is_some_and(|now| gist(kind, before).as_ref() == Some(&now))
+}
+
+/// Each entity's changes worth a line, and whether the day had more than were read.
 fn changes(
     state: &AppState,
     entities: &[Entity],
     readings: bool,
 ) -> (Vec<(What, EntityState)>, bool) {
-    // While another device stood for this one, what it recorded is this one's history, and what
-    // this one recorded meanwhile isn't: as `entity_history` has it.
-    let mut asked: Vec<EntityId> = entities.iter().map(|entity| entity.id.clone()).collect();
-    let mut stood_for = BTreeMap::new();
-    for entity in entities {
-        let earlier = state.0.core.took_over_from(&entity.id);
-        asked.extend(earlier.iter().map(|(id, _)| id.clone()));
-        if !earlier.is_empty() {
-            stood_for.insert(entity.id.clone(), earlier);
-        }
-    }
-    let mut read: HashMap<EntityId, irori_recorder::Newest> = asked
-        .iter()
-        .cloned()
-        .zip(state.0.history.newest(asked.clone(), MOST_OF_ONE))
-        .collect();
     let mut worth = Vec::new();
     let mut truncated = false;
-    for entity in entities {
-        let own = read.remove(&entity.id).unwrap_or_default();
-        truncated |= own.changes.truncated;
-        let mut states = own.changes.states;
-        let mut before = own.before;
-        for (earlier, handover) in stood_for.remove(&entity.id).unwrap_or_default() {
-            states.retain(|change| !handover.spans(change.last_updated));
-            let theirs = read.remove(&earlier).unwrap_or_default();
-            truncated |= theirs.changes.truncated;
-            // What it was before is told by the same rule: by whichever stood for it then.
-            before = before
-                .filter(|state| !handover.spans(state.last_updated))
-                .into_iter()
+    let mut days: Vec<(&Entity, Vec<Day>)> = entities
+        .iter()
+        .map(|entity| {
+            // While another device stood for this one, what it recorded is this one's history,
+            // and what this one recorded meanwhile isn't: as `entity_history` has it.
+            let earlier = state.0.core.took_over_from(&entity.id);
+            let spans: Vec<_> = earlier.iter().map(|(_, span)| span.clone()).collect();
+            let own = Day::new(entity.id.clone(), move |at| {
+                !spans.iter().any(|span| span.spans(at))
+            });
+            let days = std::iter::once(own)
                 .chain(
-                    theirs
-                        .before
-                        .filter(|state| handover.spans(state.last_updated)),
+                    earlier
+                        .into_iter()
+                        .map(|(id, span)| Day::new(id, move |at| span.spans(at))),
                 )
-                .max_by_key(|state| state.last_updated);
-            states.extend(
-                theirs
-                    .changes
-                    .states
-                    .into_iter()
-                    .filter(|change| handover.spans(change.last_updated))
-                    .map(|mut change| {
-                        change.entity_id = entity.id.clone();
-                        change
-                    }),
-            );
-            states.sort_by_key(|change| change.last_updated);
+                .collect();
+            (entity, days)
+        })
+        .collect();
+    let mut left = ROWS_READ;
+    let mut page = FIRST_PAGE;
+    // Most rows of an entity may say nothing new, so each is read back until it has enough
+    // that do.
+    while !days.is_empty() {
+        let asked = days
+            .iter()
+            .flat_map(|(_, days)| days)
+            .filter(|day| day.more)
+            .map(|day| (day.entity.clone(), day.until))
+            .collect();
+        let mut pages = state.0.history.newest(asked, page).into_iter();
+        for (entity, days) in &mut days {
+            for day in days.iter_mut().filter(|day| day.more) {
+                let read = day.add(entity.id.kind(), pages.next().unwrap_or_default());
+                left = left.saturating_sub(read);
+            }
         }
-        worth.extend(worth_a_line(
-            entity.id.kind(),
-            before.as_ref(),
-            states,
-            readings,
-        ));
+        days.retain(|(entity, days)| {
+            let lines = lines_of(entity, days, readings);
+            let more = days.iter().any(|day| day.more);
+            if more && lines.len() < MOST && left > 0 {
+                return true;
+            }
+            truncated |= more;
+            worth.extend(lines);
+            false
+        });
+        page = NEXT_PAGE;
     }
     (worth, truncated)
+}
+
+/// The lines of one entity, from its own day and those of the devices that stood for it.
+fn lines_of(entity: &Entity, days: &[Day], readings: bool) -> Vec<(What, EntityState)> {
+    let mut states: Vec<EntityState> = days
+        .iter()
+        .flat_map(|day| &day.states)
+        .cloned()
+        .map(|mut state| {
+            state.entity_id = entity.id.clone();
+            state
+        })
+        .collect();
+    states.sort_by_key(|state| state.last_updated);
+    let before = days
+        .iter()
+        .filter_map(|day| day.before.as_ref())
+        .max_by_key(|state| state.last_updated);
+    worth_a_line(entity.id.kind(), before, states, readings)
 }
 
 /// Of one entity's changes, oldest first, those that say something the one before didn't.
@@ -275,7 +396,21 @@ fn worth_a_line(
         if state.availability == Availability::Unavailable {
             // It keeps the last value it had, which is what a new one is told from.
             said = said.or_else(|| gist(kind, &state));
-            if reachable {
+            let glimpsed = reachable
+                && kept
+                    .last()
+                    .is_some_and(|(what, back): &(What, EntityState)| {
+                        *what == What::Online
+                            && state
+                                .last_updated
+                                .as_jiff()
+                                .duration_since(back.last_updated.as_jiff())
+                                <= GLIMPSE
+                    });
+            if glimpsed {
+                // Still away since the line before.
+                kept.pop();
+            } else if reachable {
                 restarting = by_irori(&state).then_some((state.last_updated, Some(kept.len())));
                 kept.push((What::Offline, state));
             } else if let Some((since, _)) = &mut restarting {
@@ -404,9 +539,12 @@ fn call_of(state: &EntityState) -> Option<&ContextId> {
 #[derive(Debug, Clone)]
 enum Found {
     Actor(AuditActor),
-    /// A flow, by the name it had.
-    Flow(String),
-    Extension(irori_types::ExtensionId),
+    /// A flow, by the name it had, and the extension that said so.
+    Flow {
+        name: String,
+        by: ExtensionId,
+    },
+    Extension(ExtensionId),
 }
 
 /// Who or what sent each call. A person's or a program's is in the activity log, a flow's is
@@ -446,7 +584,11 @@ async fn causes<'a>(
                 }
                 let sent = automations.get(&at)?;
                 if let Some(name) = &sent.run_name {
-                    found.insert(call, Found::Flow(name.clone()));
+                    let flow = Found::Flow {
+                        name: name.clone(),
+                        by: sent.extension.clone(),
+                    };
+                    found.insert(call, flow);
                     return None;
                 }
                 // Said if nothing further back is found.
@@ -460,9 +602,7 @@ async fn causes<'a>(
 
 #[cfg(test)]
 mod tests {
-    use irori_types::{
-        BinarySensorState, ClimateState, Context, HvacMode, State, SwitchState, Timestamp,
-    };
+    use irori_types::{BinarySensorState, ClimateState, Context, HvacMode, State, SwitchState};
 
     use super::*;
 
@@ -535,16 +675,16 @@ mod tests {
                     away(2),
                     away(3),
                     plug(4, true),
-                    away(5),
-                    plug(6, false)
+                    away(20),
+                    plug(21, false)
                 ],
             ),
             [
                 line(What::Changed, "01"),
                 line(What::Offline, "02"),
                 line(What::Online, "04"),
-                line(What::Offline, "05"),
-                line(What::Changed, "06"),
+                line(What::Offline, "20"),
+                line(What::Changed, "21"),
             ]
         );
     }
@@ -720,13 +860,13 @@ mod tests {
         assert_eq!(
             lines(
                 "button.test",
-                vec![button(1), away(2), button(3), away(4), button(5)],
+                vec![button(1), away(2), button(3), away(20), button(21)],
             ),
             [
                 line(What::Offline, "02"),
                 line(What::Online, "03"),
-                line(What::Offline, "04"),
-                line(What::Online, "05"),
+                line(What::Offline, "20"),
+                line(What::Online, "21"),
             ]
         );
     }
@@ -792,6 +932,51 @@ mod tests {
             let states = vec![marked_away(row(name, 1, None)), row(name, 2, None)];
             assert_eq!(what(None, states), [], "{name}");
         }
+    }
+
+    /// An extension that starts again describes a device that is still away as in reach, and then
+    /// says it isn't: that is no line. A new value in between, or a longer time back, is.
+    #[test]
+    fn a_device_that_stays_away_through_a_restart_is_one_line() {
+        let on = plug_at("08:00:00", true);
+        let away = |when, value| EntityState {
+            availability: Availability::Unavailable,
+            ..plug_at(when, value)
+        };
+        let offline = (What::Offline, "08:30:00".to_owned());
+        let restarts = vec![
+            away("08:30:00", true),
+            plug_at("09:00:00", true),
+            away("09:00:03", true),
+            plug_at("10:00:00", true),
+            away("10:00:03", true),
+        ];
+        assert_eq!(what(Some(&on), restarts.clone()), [offline.clone()]);
+        let mut back = restarts;
+        back.push(plug_at("12:00:00", true));
+        assert_eq!(
+            what(Some(&on), back),
+            [offline.clone(), (What::Online, "12:00:00".to_owned())]
+        );
+        assert_eq!(
+            what(
+                Some(&on),
+                vec![
+                    away("08:30:00", true),
+                    plug_at("09:00:00", false),
+                    away("09:00:03", false),
+                    plug_at("10:00:00", false),
+                    away("10:01:00", false),
+                ]
+            ),
+            [
+                offline,
+                (What::Changed, "09:00:00".to_owned()),
+                (What::Offline, "09:00:03".to_owned()),
+                (What::Online, "10:00:00".to_owned()),
+                (What::Offline, "10:01:00".to_owned()),
+            ]
+        );
     }
 
     /// An extension that stays stopped does leave its devices out of reach, and so does a device

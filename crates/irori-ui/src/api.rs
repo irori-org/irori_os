@@ -1672,6 +1672,15 @@ pub struct Cause {
     /// Absent when this person isn't told who or which.
     #[serde(default)]
     pub name: Option<String>,
+    /// The extension that ran the flow, for somebody who is told its name.
+    #[serde(default)]
+    pub extension: Option<Engine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Engine {
+    pub id: irori_types::ExtensionId,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
