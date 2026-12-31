@@ -26,7 +26,10 @@ data class Connection(
                     else -> return null
                 }
             }
-            if (inside == null && outside == null || inside == outside) return null
+            if (inside == null && outside == null) return null
+            // Sign-ins belong to a host, whatever the port. With one host at both addresses, the
+            // code's certificate would vouch for a machine that is sent the outside sign-in too.
+            if (inside != null && outside != null && inside.sameHost(outside)) return null
             val fingerprint = lines[3].ifEmpty { null }
             if (fingerprint != null && !FINGERPRINT.matches(fingerprint)) return null
             if (!CODE.matches(lines[4])) return null
@@ -35,36 +38,37 @@ data class Connection(
     }
 }
 
-/** What came of using a [Connection]. */
+/** What came of using a [Connection]. Only [Yes] is worth saving anything of. */
 sealed interface Connected {
-    /** [cookies] sign in at both addresses. Null if the code was not taken: it is typed then. */
-    data class Yes(val home: Home, val cookies: List<String>?) : Connected
+    /** [cookies] sign in at both addresses. */
+    data class Yes(val home: Home, val cookies: List<String>) : Connected
+    /** Irori answered, and did not take the code. */
+    data object Refused : Connected
     /** The home address shows another certificate than the code says. It was sent nothing. */
     data object Stranger : Connected
     data object Unreachable : Connected
 }
 
 /**
- * Signs in at whichever address answers. The certificate comes from the code, so nobody has to
- * compare it, and a machine that shows another one is never offered to the person. Blocks.
+ * Signs in at whichever address Irori answers at. The certificate comes from the code, so nobody
+ * has to compare it. Anyone can print a code, so it counts only once Irori has taken the sign-in
+ * in it: until then neither its certificate nor its addresses are to be believed. Blocks.
  */
 fun connect(
     to: Connection,
     probe: (Address, String?) -> Answer,
-    answersOutside: (Address) -> Boolean,
     signIn: (Address, String?, String) -> List<String>?,
 ): Connected {
     val home = Home(to.inside, to.fingerprint.takeIf { to.inside != null }, to.outside)
+    fun signedIn(at: Address, pin: String?) =
+        signIn(at, pin, to.code)?.let { Connected.Yes(home, it) } ?: Connected.Refused
+
     val inside = to.inside?.let { probe(it, home.pin) }
-    if (to.inside != null && inside == Answer.Irori) {
-        return Connected.Yes(home, signIn(to.inside, home.pin, to.code))
-    }
-    // Away from home another machine can have the same address. The outside one still works.
-    if (to.outside != null && answersOutside(to.outside)) {
-        // Any answer will do to save the address, but only Irori is given the code: the address may
-        // be mistyped, and a lock in front of the home has no use for it.
-        val irori = probe(to.outside, null) == Answer.Irori
-        return Connected.Yes(home, if (irori) signIn(to.outside, null, to.code) else null)
+    if (to.inside != null && inside == Answer.Irori) return signedIn(to.inside, home.pin)
+    // Away from home another machine can have the same address. The outside one still works. Only
+    // Irori is given the code there: the address may be mistyped.
+    if (to.outside != null && probe(to.outside, null) == Answer.Irori) {
+        return signedIn(to.outside, null)
     }
     return if (inside is Answer.Stranger) Connected.Stranger else Connected.Unreachable
 }

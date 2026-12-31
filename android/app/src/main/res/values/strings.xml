@@ -23,10 +23,10 @@
     <string name="connect_body">The code leads to:\n\n%1$s\n\nContinue only if this is your own Irori.</string>
     <string name="connect">Connect</string>
     <string name="connecting">Connecting…</string>
-    <string name="code_not_taken">The code did not sign you in. Use your password.</string>
+    <string name="error_code_refused">Irori did not accept this code. It expired or was already used. Nothing was saved. Create a new code and scan it.</string>
     <string name="error_not_irori_code">This is not the QR code from Irori\'s settings.</string>
     <string name="error_code_certificate">The device at the home address does not show the certificate from the code, so the app sent it nothing. Make sure that the phone is on your home network, then create a new code.</string>
-    <string name="error_code_no_answer">Irori does not answer at the addresses in the code. Make sure that the phone is on your home network and that Irori runs.</string>
+    <string name="error_code_no_answer">Irori does not answer at the addresses in the code. Nothing was saved. Make sure that the phone is on your home network and that Irori runs, then scan again. You can also enter the addresses.</string>
 
     <string name="error_no_address">Enter at least one address.</string>
     <string name="error_not_an_address">This is not a valid address. Enter a name or an IP address, with a port if necessary.</string>
@@ -40,6 +40,7 @@
     <string name="certificate_body">Irori made its own certificate, so the phone cannot check it for you. The app remembers this certificate and connects to the home address only when it sees the same one.\n\nContinue only on your own home network. To be certain, compare this SHA-256 fingerprint with the one of tls/cert.pem in Irori\'s data directory:\n\n%1$s</string>
     <string name="certificate_changed_title">The certificate changed</string>
     <string name="certificate_changed_body">The home address shows a different certificate from before. This is normal if you installed Irori again or replaced its certificate. If you did not, or if you are away from home, select Keep the old one: another device may be using this address.\n\nThe new SHA-256 fingerprint:\n\n%1$s</string>
+    <string name="code_certificate_changed">The code has a different certificate for your home address from the one the app uses now. This is normal if you installed Irori again or replaced its certificate. If you did not, select Cancel: the code may lead to another device.\n\nThe new SHA-256 fingerprint:\n\n%1$s</string>
     <string name="certificate_keep">Keep the old one</string>
     <string name="certificate_accept">This is my Irori</string>
 

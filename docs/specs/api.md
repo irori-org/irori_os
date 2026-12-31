@@ -172,6 +172,10 @@ Irori phone 1
 <code>
 ```
 
+The two addresses never have the same host: cookies ignore ports, so the certificate in the code would
+vouch for a machine that also gets the outside sign-in. The app saves nothing from a code until Irori
+has accepted its sign-in code.
+
 ### 3.2 Everything else
 
 `GET /api/health` is open: anyone who can reach the port may ask it. Besides the version, the

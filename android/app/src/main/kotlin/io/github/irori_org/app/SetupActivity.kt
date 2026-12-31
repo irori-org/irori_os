@@ -9,7 +9,6 @@ import android.webkit.CookieManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.core.view.isVisible
@@ -72,7 +71,20 @@ class SetupActivity : ComponentActivity() {
             .setTitle(R.string.connect_title)
             .setMessage(getString(R.string.connect_body, where))
             .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.connect) { _, _ -> use(to) }
+            .setPositiveButton(R.string.connect) { _, _ -> if (replaces(to)) warn(to) else use(to) }
+            .show()
+    }
+
+    /** Whether [to] has another certificate for the home address that is already saved. */
+    private fun replaces(to: Connection) =
+        to.inside != null && before.inside == to.inside && before.pin != to.fingerprint
+
+    private fun warn(to: Connection) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.certificate_changed_title)
+            .setMessage(getString(R.string.code_certificate_changed, to.fingerprint.orEmpty()))
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.certificate_accept) { _, _ -> use(to) }
             .show()
     }
 
@@ -82,21 +94,14 @@ class SetupActivity : ComponentActivity() {
             val result = connect(
                 to,
                 { address, pin -> probe(address, pin, CHECK_TIMEOUT_MS) },
-                { address -> answersOutside(address, CHECK_TIMEOUT_MS) },
                 { address, pin, code -> signInWith(address, pin, code, CHECK_TIMEOUT_MS) },
             )
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 ready()
                 when (result) {
-                    is Connected.Yes -> {
-                        if (result.cookies == null) {
-                            Toast.makeText(
-                                applicationContext, R.string.code_not_taken, Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                        keep(result.home, result.cookies.orEmpty())
-                    }
+                    is Connected.Yes -> keep(result.home, result.cookies)
+                    Connected.Refused -> status.setText(R.string.error_code_refused)
                     Connected.Stranger -> status.setText(R.string.error_code_certificate)
                     Connected.Unreachable -> status.setText(R.string.error_code_no_answer)
                 }
@@ -201,9 +206,6 @@ class SetupActivity : ComponentActivity() {
 
     /** Saves [home], and the sign-in [cookies] of a scanned code at each of its addresses. */
     private fun keep(home: Home, cookies: List<String> = emptyList()) {
-        val moved = (before.inside != null &&
-            (before.inside != home.inside || before.pin != home.pin)) ||
-            (before.outside != null && before.outside != home.outside)
         val jar = CookieManager.getInstance()
         busy(R.string.connecting)
         // Each step waits for the one before: removing is not done when the call returns, and
@@ -223,8 +225,7 @@ class SetupActivity : ComponentActivity() {
             if (left == 0) done()
             for ((origin, cookie) in all) jar.setCookie(origin, cookie) { if (--left == 0) done() }
         }
-        // A sign-in must not reach whoever has an old address, or is behind a new certificate.
-        if (moved) jar.removeAllCookies { signIn() } else signIn()
+        if (before.mustForgetSignIns(home)) jar.removeAllCookies { signIn() } else signIn()
     }
 
     private fun Address.shown() = origin.removePrefix("https://")

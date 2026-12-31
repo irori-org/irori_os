@@ -74,6 +74,15 @@ fn is_host(host: &str) -> bool {
     labels && (!numeric || host.parse::<std::net::Ipv4Addr>().is_ok())
 }
 
+/// The host of an address from [`address`].
+fn host(address: &str) -> &str {
+    let host = match address.rsplit_once(':') {
+        Some((host, port)) if !port.ends_with(']') => host,
+        _ => address,
+    };
+    host.strip_suffix('.').unwrap_or(host)
+}
+
 /// The text of the QR code: one thing a line, an absent one an empty line.
 fn text(made: &PhoneCode, home: &str, outside: &str) -> Result<String, &'static str> {
     let (home, outside) = (address(home)?, address(outside)?);
@@ -82,6 +91,10 @@ fn text(made: &PhoneCode, home: &str, outside: &str) -> Result<String, &'static 
     }
     if home == outside {
         return Err("The two addresses are the same. Enter it once.");
+    }
+    // A browser's sign-in belongs to a host, whatever the port, so the app takes no such code.
+    if host(&home) == host(&outside) {
+        return Err("Both addresses have the same name. Enter one here, and the other in the app.");
     }
     let fingerprint = made.fingerprint.as_deref().unwrap_or_default();
     Ok([MARK, &home, &outside, fingerprint, &made.code].join("\n"))
@@ -308,6 +321,9 @@ mod tests {
             ("https://", ""),
             ("same.example", "https://same.example/"),
             ("same.example", "HTTPS://Same.Example:443"),
+            ("same.example:8480", "same.example"),
+            ("same.example.:8480", "same.example"),
+            ("[fd00::1]:8480", "[fd00::1]"),
             ("ftp://a.example", ""),
             ("a.example:0", ""),
             ("a.example:99999", ""),

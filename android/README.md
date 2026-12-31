@@ -41,8 +41,13 @@ The code holds both addresses, the fingerprint of the home certificate and a sig
 is nothing to type or compare. You are signed in at both addresses, as the person who made the code.
 **Do not share it:** until it is used, or for five minutes, anyone who scans it is signed in as you.
 
-If the code has expired or was already used, the app saves the addresses and you sign in with your
-password. The app reads the code on the phone itself and keeps no picture.
+The app saves nothing from a code until Irori accepts it. If the code has expired or was already
+used, create a new one. If it would replace the certificate of a home address that is already saved,
+the app warns you first. The app reads the code on the phone itself and keeps no picture.
+
+If the outside address has a sign-in page of its own in front of it, such as Cloudflare Access, scan
+the code at home. If both addresses have the same name with different ports, enter one of them
+yourself.
 
 You can also enter the addresses yourself:
 
@@ -57,7 +62,8 @@ You can also enter the addresses yourself:
 - **Outside address:** Irori from the internet, for example through a Cloudflare Tunnel. Its
   certificate must be one that phones trust.
 
-One address is enough. If you enter them, you sign in once at each. To change them later, hold the
+One address is enough. If you enter them, you sign in once at each, and again when you change the home
+address or its certificate. To change them later, hold the
 app's icon and select **Change addresses**. You can do that away from home too: a home address that
 is already saved does not have to answer.
 

@@ -3,7 +3,9 @@ package io.github.irori_org.app
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectionTest {
@@ -34,6 +36,9 @@ class ConnectionTest {
             text.removeSuffix("\n$code"),
             text.replace("home.example.com", "http://home.example.com"),
             text.replace("home.example.com", "192.168.1.20:8480"),
+            // One host at both addresses, where a sign-in at one is sent to the other.
+            text.replace("home.example.com", "192.168.1.20"),
+            text.replace("192.168.1.20:8480", "HOME.example.com.:8480"),
             text.replace(print, "AB:CD"),
             text.replace(code, """x","y":"z"""),
             "Irori phone 1\n\n\n$print\n$code",
@@ -42,20 +47,17 @@ class ConnectionTest {
 
     /** What [connect] does when these answer, and where it sent the code. */
     private fun use(
-        to: Connection,
         atHome: Answer,
-        away: Boolean,
+        away: Answer,
         taken: Boolean = true,
-        outsideIs: Answer = Answer.Irori,
     ): Pair<Connected, List<Address>> {
         val sent = mutableListOf<Address>()
         val result = connect(
-            to,
+            both,
             { address, pin ->
                 assertEquals(print.takeIf { address == inside }, pin)
-                if (address == inside) atHome else outsideIs
+                if (address == inside) atHome else away
             },
-            { address -> assertEquals(outside, address); away },
             { address, pin, given ->
                 assertEquals(code, given)
                 assertEquals(print.takeIf { address == inside }, pin)
@@ -67,30 +69,40 @@ class ConnectionTest {
     }
 
     @Test
-    fun `it signs in once, at the address that answers`() {
+    fun `it signs in once, at the address where Irori answers`() {
         val home = Home(inside, print, outside)
-        assertEquals(Connected.Yes(home, cookies) to listOf(inside), use(both, Answer.Irori, true))
-        assertEquals(Connected.Yes(home, cookies) to listOf(outside), use(both, Answer.Nobody, true))
-        assertEquals(Connected.Yes(home, null) to listOf(inside), use(both, Answer.Irori, true, taken = false))
+        assertEquals(Connected.Yes(home, cookies) to listOf(inside), use(Answer.Irori, Answer.Irori))
+        assertEquals(Connected.Yes(home, cookies) to listOf(outside), use(Answer.Nobody, Answer.Irori))
     }
 
     @Test
-    fun `only Irori is given the code outside`() {
-        val home = Home(inside, print, outside)
-        for (other in listOf(Answer.NotIrori, Answer.Nobody, Answer.Stranger("CD"))) {
-            assertEquals(
-                Connected.Yes(home, null) to emptyList<Address>(),
-                use(both, Answer.Nobody, true, outsideIs = other),
-            )
-        }
+    fun `a code that Irori does not take leaves nothing to save`() {
+        assertEquals(Connected.Refused to listOf(inside), use(Answer.Irori, Answer.Irori, taken = false))
+        assertEquals(Connected.Refused to listOf(outside), use(Answer.Nobody, Answer.Irori, taken = false))
     }
 
     @Test
-    fun `a machine with another certificate is sent nothing`() {
+    fun `only Irori is given the code`() {
         val stranger = Answer.Stranger("CD")
-        assertEquals(Connected.Stranger to emptyList<Address>(), use(both, stranger, false))
-        assertEquals(listOf(outside), use(both, stranger, true).second)
-        assertEquals(Connected.Unreachable to emptyList<Address>(), use(both, Answer.Nobody, false))
+        for (other in listOf(Answer.NotIrori, Answer.NotHttps, Answer.Nobody, stranger)) {
+            assertEquals(Connected.Unreachable to emptyList<Address>(), use(Answer.Nobody, other))
+            assertEquals(Connected.Stranger to emptyList<Address>(), use(stranger, other))
+        }
+        assertEquals(listOf(outside), use(stranger, Answer.Irori).second)
+    }
+
+    @Test
+    fun `sign-ins go when a home address or its certificate is new, a first one too`() {
+        val other = "CD"
+        val away = Home(null, null, outside)
+        val whole = Home(inside, print, outside)
+        assertTrue(away.mustForgetSignIns(Home(Address(outside.host, 8480), other, outside)))
+        assertTrue(whole.mustForgetSignIns(whole.copy(pin = other)))
+        assertTrue(whole.mustForgetSignIns(whole.copy(inside = Address("192.168.1.21", 8480))))
+        assertTrue(whole.mustForgetSignIns(whole.copy(outside = null)))
+        assertFalse(whole.mustForgetSignIns(whole))
+        assertFalse(whole.copy(outside = null).mustForgetSignIns(whole))
+        assertFalse(Home(null, null, null).mustForgetSignIns(whole))
     }
 
     @Test
