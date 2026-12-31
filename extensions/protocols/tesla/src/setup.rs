@@ -182,18 +182,19 @@ pub fn key_steps(domain: &str, key: &Key, why: &Registered, asked: bool) -> Vec<
         alternative: true,
         ..account_step(reason)
     };
-    let elsewhere = if differs {
-        format!("{domain} does not open this Irori now. It shows a different key.\n")
-    } else {
-        String::new()
+    // Said first, and as an answer when the person pressed the check: the step looks the same after.
+    let not_ready = |what: &str| match (differs, asked) {
+        (true, true) => format!("Checked. Not ready: {domain} {what}.\n"),
+        (true, false) => format!("Not ready: {domain} {what}.\n"),
+        (false, _) => String::new(),
     };
-    let other_key = if differs {
-        format!(
-            "Tesla has a different key for {domain}. Replace it with the key below. If another \
-             program uses that key, paste its private key in step 1 instead.\n"
-        )
+    let elsewhere = not_ready("opens a different website");
+    let old_key = not_ready("has a different key");
+    let other_program = if differs {
+        "Does another program use the different key? Then do not replace it. Paste its private key \
+         in step 1.\n"
     } else {
-        String::new()
+        ""
     };
     vec![
         Waiting {
@@ -206,10 +207,9 @@ pub fn key_steps(domain: &str, key: &Key, why: &Registered, asked: bool) -> Vec<
                 "tesla_key_by_irori",
                 "Irori publishes the key",
                 format!(
-                    "{refused}{elsewhere}Irori publishes the key if https://{domain} opens this \
-                     Irori. You do not save a file.\n\
-                     Connect {domain} to this Irori, for example with the Cloudflare Tunnel \
-                     extension. Then press Check the key."
+                    "{refused}{elsewhere}1. Connect {domain} to this Irori. The Cloudflare Tunnel \
+                     extension can do this.\n\
+                     2. Press Check the key."
                 ),
             )
         },
@@ -227,9 +227,9 @@ pub fn key_steps(domain: &str, key: &Key, why: &Registered, asked: bool) -> Vec<
                 "tesla_key_on_website",
                 "I use a different website",
                 format!(
-                    "{refused}{other_key}Save the public key as a file on your website, at this \
+                    "{refused}{old_key}{other_program}1. Save the key below on your website, at this \
                      address:\n{address}\n\
-                     Make sure that the address shows the key. Then press Check the key."
+                     2. Press Check the key."
                 ),
             )
         },
@@ -354,6 +354,10 @@ mod tests {
                     known.id == *action && known.place == irori_types::ActionPlace::Setup
                 }));
             }
+        }
+        // Pressing the check says that it checked, although the step is the same as before.
+        for way in key_steps("tesla.example.com", &key, &Registered::KeyDiffers, true) {
+            assert!(way.reason.starts_with("Checked. Not ready"));
         }
         let refused = Registered::Refused("not found".into());
         for first in key_steps("tesla.example.com", &key, &refused, false) {
