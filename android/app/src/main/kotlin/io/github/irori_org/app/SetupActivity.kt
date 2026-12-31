@@ -100,7 +100,7 @@ class SetupActivity : ComponentActivity() {
                 if (isDestroyed) return@runOnUiThread
                 ready()
                 when (result) {
-                    is Connected.Yes -> keep(result.home, result.cookies)
+                    is Connected.Yes -> keep(result.home, result.at, result.cookies)
                     Connected.Refused -> status.setText(R.string.error_code_refused)
                     Connected.Stranger -> status.setText(R.string.error_code_certificate)
                     Connected.Unreachable -> status.setText(R.string.error_code_no_answer)
@@ -204,8 +204,12 @@ class SetupActivity : ComponentActivity() {
         }
     }
 
-    /** Saves [home], and the sign-in [cookies] of a scanned code at each of its addresses. */
-    private fun keep(home: Home, cookies: List<String> = emptyList()) {
+    /** Saves [home], and the sign-in [cookies] of a scanned code for the addresses [at]. */
+    private fun keep(
+        home: Home,
+        at: List<Address> = emptyList(),
+        cookies: List<String> = emptyList(),
+    ) {
         val jar = CookieManager.getInstance()
         busy(R.string.connecting)
         // Each step waits for the one before: removing is not done when the call returns, and
@@ -218,7 +222,7 @@ class SetupActivity : ComponentActivity() {
         }
         val signIn = {
             // One sign-in for both addresses: they are the same Irori.
-            val all = listOfNotNull(home.inside, home.outside).flatMap { address ->
+            val all = at.flatMap { address ->
                 cookies.map { address.origin to it }
             }
             var left = all.size

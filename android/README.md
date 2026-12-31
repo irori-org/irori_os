@@ -39,7 +39,10 @@ The quickest way is the QR code:
 
 The code holds both addresses, the fingerprint of the home certificate and a sign-in code, so there
 is nothing to type or compare. You are signed in at both addresses, as the person who made the code.
+If Irori does not answer at the outside address, the app saves that address and you sign in there
+once yourself.
 **Do not share it:** until it is used, or for five minutes, anyone who scans it is signed in as you.
+If somebody else saw it, select **Cancel code**.
 
 The app saves nothing from a code until Irori accepts it. If the code has expired or was already
 used, create a new one. If it would replace the certificate of a home address that is already saved,

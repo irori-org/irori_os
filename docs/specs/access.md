@@ -210,7 +210,7 @@ on what, **whether it was allowed** (`ok`, `denied`, `failed`), and a few words 
 
 | Recorded | Not recorded |
 |---|---|
-| Sign-in, wrong password, locked out, sign-out, a code made to connect a phone, a phone signed in with one | Reading anything |
+| Sign-in, wrong password, locked out, sign-out, a code made to connect a phone or canceled, a phone signed in with one | Reading anything |
 | A person added, removed, renamed, given another role, other rooms, a new password | The password, key, code or secret itself, ever |
 | An access token made or revoked | Calls made by an automation (the trace has them) |
 | A command sent by a person or a token, and one refused; talking through a camera | State changes (history has them) |

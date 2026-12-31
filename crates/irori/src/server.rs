@@ -225,7 +225,10 @@ pub fn router(state: AppState) -> Router {
         )
         // A phone signing in with the code its person scanned (`server/phones.rs`).
         .route("/api/session/code", post(phones::sign_in))
-        .route("/api/phones/code", post(phones::make))
+        .route(
+            "/api/phones/code",
+            post(phones::make).delete(phones::cancel),
+        )
         .route("/api/setup", post(auth::set_up))
         .route("/api/setup/code", post(setup_code::enter))
         .route("/api/users", get(people::users).post(people::add_user))
@@ -15016,6 +15019,12 @@ mod tests {
         let code = phone_code(&app, &leo).await?;
         ask(&app, "DELETE", "/api/session", None, Some(&leo), true).await?;
         assert!(refused(code).await?);
+        // Put away.
+        let code = phone_code(&app, &owner).await?;
+        let (status, _, _) =
+            ask(&app, "DELETE", "/api/phones/code", None, Some(&owner), true).await?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(refused(code).await?);
         // Their password was changed for them.
         let mia = person(&app, &owner, "Mia", "user").await?;
         let code = phone_code(&app, &mia).await?;
@@ -15059,6 +15068,10 @@ mod tests {
         // Nor can a program, whatever it may do.
         assert_eq!(
             auth::token_access(&axum::http::Method::POST, "/api/phones/code"),
+            auth::TokenAccess::Closed
+        );
+        assert_eq!(
+            auth::token_access(&axum::http::Method::DELETE, "/api/phones/code"),
             auth::TokenAccess::Closed
         );
         Ok(())
@@ -17305,6 +17318,7 @@ echo '{"type":"state_report","report":{"unique_id":"address","state":{"kind":"se
         ("DELETE", "/api/session", Open),
         ("POST", "/api/session/code", Open),
         ("POST", "/api/phones/code", Phone),
+        ("DELETE", "/api/phones/code", Phone),
         ("POST", "/api/setup", Open),
         ("GET", "/api/users", Filtered),
         ("POST", "/api/users", Run),

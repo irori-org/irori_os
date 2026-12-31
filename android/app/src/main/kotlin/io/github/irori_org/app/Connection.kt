@@ -40,8 +40,8 @@ data class Connection(
 
 /** What came of using a [Connection]. Only [Yes] is worth saving anything of. */
 sealed interface Connected {
-    /** [cookies] sign in at both addresses. */
-    data class Yes(val home: Home, val cookies: List<String>) : Connected
+    /** [cookies] sign in, and go to the addresses [at] which Irori is known to be. */
+    data class Yes(val home: Home, val cookies: List<String>, val at: List<Address>) : Connected
     /** Irori answered, and did not take the code. */
     data object Refused : Connected
     /** The home address shows another certificate than the code says. It was sent nothing. */
@@ -60,15 +60,20 @@ fun connect(
     signIn: (Address, String?, String) -> List<String>?,
 ): Connected {
     val home = Home(to.inside, to.fingerprint.takeIf { to.inside != null }, to.outside)
-    fun signedIn(at: Address, pin: String?) =
-        signIn(at, pin, to.code)?.let { Connected.Yes(home, it) } ?: Connected.Refused
-
     val inside = to.inside?.let { probe(it, home.pin) }
-    if (to.inside != null && inside == Answer.Irori) return signedIn(to.inside, home.pin)
+    if (to.inside != null && inside == Answer.Irori) {
+        val cookies = signIn(to.inside, home.pin, to.code) ?: return Connected.Refused
+        // The outside address may be mistyped, and a sign-in lasts longer than a code.
+        val away = to.outside?.takeIf { probe(it, null) == Answer.Irori }
+        return Connected.Yes(home, cookies, listOfNotNull(to.inside, away))
+    }
     // Away from home another machine can have the same address. The outside one still works. Only
     // Irori is given the code there: the address may be mistyped.
     if (to.outside != null && probe(to.outside, null) == Answer.Irori) {
-        return signedIn(to.outside, null)
+        val cookies = signIn(to.outside, null, to.code) ?: return Connected.Refused
+        // At home only the certificate in the code is let in, when it has one.
+        val there = to.inside?.takeIf { home.pin != null }
+        return Connected.Yes(home, cookies, listOfNotNull(there, to.outside))
     }
     return if (inside is Answer.Stranger) Connected.Stranger else Connected.Unreachable
 }

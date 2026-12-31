@@ -34,6 +34,7 @@ pub fn what(entry: &AuditEntry) -> String {
         "sign_in" if target.is_empty() => "tried to sign in with an unknown user name".to_owned(),
         "sign_in" => format!("tried to sign in as {target}"),
         "phone_code_made" => "created a code to connect a phone".to_owned(),
+        "phone_code_ended" => "canceled the code to connect a phone".to_owned(),
         "phone_signed_in" if !ok => "tried to sign in on a phone with a code".to_owned(),
         "phone_signed_in" => "signed in on a phone with a code".to_owned(),
         "sign_out" => "signed out".to_owned(),

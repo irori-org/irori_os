@@ -2801,6 +2801,17 @@ pub async fn make_phone_code() -> Result<PhoneCode, String> {
     read(post("/api/phones/code").send().await.map_err(unreachable)?).await
 }
 
+/// Ends the code [`make_phone_code`] made, if no phone used it yet.
+pub async fn end_phone_code() -> Result<(), String> {
+    checked(
+        delete("/api/phones/code")
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
 pub async fn sign_out() -> Result<(), String> {
     checked(delete(SESSION_URL).send().await.map_err(unreachable)?).await
 }

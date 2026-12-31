@@ -99,6 +99,7 @@ pub const ACTIONS: &[(&str, &str, Log)] = &[
     ("DELETE", "/api/session", Now("sign_out")),
     ("POST", "/api/session/code", Now("phone_signed_in")),
     ("POST", "/api/phones/code", Now("phone_code_made")),
+    ("DELETE", "/api/phones/code", Now("phone_code_ended")),
     ("POST", "/api/setup", Now("owner_set_up")),
     ("POST", "/api/setup/code", Now("setup_code_given")),
     ("POST", "/api/users", Now("person_added")),

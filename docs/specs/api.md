@@ -160,6 +160,9 @@ sees only the container's.
 `POST /api/session/code` with `{ "code": "…" }` answers as `POST /api/session` does, with the
 session's cookie. A code that expired, was used, or whose maker has signed out is `401`.
 
+Each person has one code: making another ends the last one, on whichever screen it was made.
+`DELETE /api/phones/code` ends it too, and answers `204` whether or not there was one.
+
 The page puts the QR code together, so correcting an address makes no new code. It is plain text and
 not a link, so that no other app on the phone offers to open it. One thing a line, an absent one an
 empty line:

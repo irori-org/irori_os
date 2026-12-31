@@ -48,14 +48,14 @@ struct Made {
 pub(super) struct Codes(Mutex<HashMap<String, Made>>);
 
 impl Codes {
-    /// A new code, in place of the last one this sign-in made. `None` when the machine gives no
+    /// A new code, in place of the last one `user` made, on whichever screen. `None` when the machine gives no
     /// random bytes.
     fn make(&self, user: UserId, session: String) -> Option<String> {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).ok()?;
         let code = auth::hex(&bytes);
         let mut codes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        codes.retain(|_, made| made.at.elapsed() < CODE_LIFE && made.session != session);
+        codes.retain(|_, made| made.at.elapsed() < CODE_LIFE && made.user != user);
         codes.insert(
             auth::fingerprint(&code),
             Made {
@@ -77,8 +77,8 @@ impl Codes {
             .map(|made| (made.user, made.session))
     }
 
-    /// Ends every code of `user`. Their password changed: the sign-in it was changed from stays,
-    /// and would keep its code good.
+    /// Ends the code of `user`: they put it away, or their password changed. The sign-in a password
+    /// is changed from stays, and would keep its code good.
     pub(super) fn forget(&self, user: &UserId) {
         self.0
             .lock()
@@ -157,6 +157,15 @@ pub async fn make(
         fingerprint,
     })
     .into_response()
+}
+
+/// `DELETE /api/phones/code`: ends the code of the person asking, before a phone used it.
+pub async fn cancel(State(state): State<AppState>, Extension(who): Extension<Actor>) -> Response {
+    let (Some(user), None) = (who.user.as_ref(), who.token.as_ref()) else {
+        return refused(StatusCode::FORBIDDEN, "Sign in with a password.".to_owned());
+    };
+    state.0.phone_codes.forget(&user.id);
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// Where a phone on the home's network finds Irori: the address this browser uses, unless that
@@ -294,13 +303,14 @@ mod tests {
     }
 
     #[test]
-    fn a_new_code_replaces_the_last_one_of_the_same_browser() {
+    fn a_new_code_replaces_the_last_one_of_the_same_person() {
         let codes = Codes::default();
         let first = codes.make(nico(), "browser".into()).unwrap();
-        let elsewhere = codes.make(nico(), "laptop".into()).unwrap();
-        let second = codes.make(nico(), "browser".into()).unwrap();
+        let leo = UserId::try_from("leo").unwrap();
+        let theirs = codes.make(leo, "tablet".into()).unwrap();
+        let second = codes.make(nico(), "laptop".into()).unwrap();
         assert_eq!(codes.take(&first), None);
-        assert!(codes.take(&second).is_some() && codes.take(&elsewhere).is_some());
+        assert!(codes.take(&second).is_some() && codes.take(&theirs).is_some());
     }
 
     #[test]

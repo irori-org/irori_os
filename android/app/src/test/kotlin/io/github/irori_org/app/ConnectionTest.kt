@@ -71,8 +71,20 @@ class ConnectionTest {
     @Test
     fun `it signs in once, at the address where Irori answers`() {
         val home = Home(inside, print, outside)
-        assertEquals(Connected.Yes(home, cookies) to listOf(inside), use(Answer.Irori, Answer.Irori))
-        assertEquals(Connected.Yes(home, cookies) to listOf(outside), use(Answer.Nobody, Answer.Irori))
+        val signedIn = Connected.Yes(home, cookies, listOf(inside, outside))
+        assertEquals(signedIn to listOf(inside), use(Answer.Irori, Answer.Irori))
+        assertEquals(signedIn to listOf(outside), use(Answer.Nobody, Answer.Irori))
+    }
+
+    @Test
+    fun `an outside address where Irori does not answer is saved without the sign-in`() {
+        val home = Home(inside, print, outside)
+        for (other in listOf(Answer.NotIrori, Answer.Nobody, Answer.Stranger("CD"))) {
+            assertEquals(
+                Connected.Yes(home, cookies, listOf(inside)) to listOf(inside),
+                use(Answer.Irori, other),
+            )
+        }
     }
 
     @Test

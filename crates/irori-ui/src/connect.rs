@@ -160,6 +160,21 @@ pub fn Section() -> impl IntoView {
         });
     };
 
+    // Whoever hides a code because somebody saw it means it to be gone.
+    let hide = move |_| {
+        made.set(None);
+        trouble.set(None);
+        busy.set(true);
+        spawn_local(async move {
+            if let Err(why) = api::end_phone_code().await {
+                trouble.set(Some(format!(
+                    "The code could not be canceled and may work until it expires. {why}"
+                )));
+            }
+            busy.set(false);
+        });
+    };
+
     let field = move |label: &'static str, help: &'static str, value: RwSignal<String>| {
         view! {
             <label class="settings-field">
@@ -247,8 +262,8 @@ pub fn Section() -> impl IntoView {
                              Cloudflare Tunnel. Leave it empty if you have none.",
                             outside,
                         )}
-                        <button type="button" class="press" on:click=move |_| made.set(None)>
-                            "Hide"
+                        <button type="button" class="press" on:click=hide>
+                            "Cancel code"
                         </button>
                     </div>
                 </div>
