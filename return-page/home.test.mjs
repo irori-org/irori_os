@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { homeOf, target } from "./public/home.js";
+import { extensionOf, homeOf, landing, typedHome } from "./public/home.js";
 
 const hex = (text) => Buffer.from(text).toString("hex");
 const state = (home) => `0123abcd.${hex(home)}`;
@@ -37,16 +37,27 @@ test("only a plain web address is a home", () => {
   }
 });
 
-test("the person goes to the landing page of the same extension, with all the service said", () => {
-  const said = `?code=NA_a%2Bb&state=${state("http://localhost:8480")}&issuer=x`;
-  assert.deepEqual(target("/irori/tesla", said), {
-    home: "http://localhost:8480",
-    url: `http://localhost:8480/irori/tesla${said}`,
-  });
-  const denied = `?error=access_denied&state=${state("http://localhost:8480")}`;
-  assert.equal(target("/irori/tesla", denied).url, `http://localhost:8480/irori/tesla${denied}`);
-  for (const path of ["/", "/irori/", "/irori/../x", "/irori/a/b", "//evil.example", "/other/tesla"]) {
-    assert.equal(target(path, said), null, path);
+test("a typed address is read as a person means it", () => {
+  for (const [typed, home] of [
+    [" http://192.168.1.20:8480 ", "http://192.168.1.20:8480"],
+    ["192.168.1.20:8480", "http://192.168.1.20:8480"],
+    ["irori.local:8480", "http://irori.local:8480"],
+    ["localhost:8480/extensions?settings=tesla", "http://localhost:8480"],
+    ["https://Home.Example.com/", "https://home.example.com"],
+  ]) {
+    assert.equal(typedHome(typed), home, typed);
   }
-  assert.equal(target("/irori/tesla", "?code=NA_a&state=0123abcd"), null);
+  for (const wrong of ["", "  ", "my irori", "javascript:alert(1)", "ftp://a.example", "file:///etc", "http://a@b.example"]) {
+    assert.equal(typedHome(wrong), null, wrong);
+  }
+});
+
+test("the person goes to the landing page of the same extension, with all the service said", () => {
+  assert.equal(extensionOf("/irori/tesla"), "tesla");
+  assert.equal(extensionOf("/irori/tesla/"), "tesla");
+  for (const path of ["/", "/irori/", "/irori/../x", "/irori/a/b", "//evil.example", "/other/tesla"]) {
+    assert.equal(extensionOf(path), null, path);
+  }
+  const said = "?code=NA_a%2Bb&state=x.y&issuer=x";
+  assert.equal(landing("http://localhost:8480", "tesla", said), `http://localhost:8480/irori/tesla${said}`);
 });

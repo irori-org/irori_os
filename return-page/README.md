@@ -6,7 +6,7 @@ Irori, which completes the sign-in.
 
 1. Irori adds its own address to the `state` of the sign-in link ([protocols.md](../docs/specs/protocols.md) §5).
 2. The service opens `https://my.irori-os.com/irori/tesla` with that `state` and a sign-in code.
-3. The page shows the address of the Irori. The person presses **Continue**.
+3. The page shows the address of the Irori. The person can change it, then presses **Continue**.
 
 The page is static files. It stores nothing, sends nothing, and loads nothing from other sites. The
 sign-in code is in the address, so the host of the page receives it. The code is of no use without

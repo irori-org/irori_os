@@ -61,7 +61,7 @@ answer_within_seconds = 30
 [[contributes.protocol.actions.ways]]
 id = "landed"
 label = "I signed in"
-hint = "Tesla then opens a page that sends you back to this Irori. If this does not occur, copy the full address of that page and paste it here. The address expires after a few minutes."
+hint = "Copy the full address of the page that Tesla opened and paste it here. The address expires after a few minutes."
 fields = [{ id = "address", label = "Address of the page", placeholder = "https://…?code=…&state=…", landing = true }]
 
 # Step 4: look now whether the car has the key, instead of at the next daily list.

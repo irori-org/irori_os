@@ -18,5 +18,13 @@ p { margin: 0 0 1rem; }
   text-decoration: none; cursor: pointer;
 }
 .button:focus-visible { outline: 2px solid #efe9e3; outline-offset: 2px; }
-#note { margin: 1rem 0 0; color: #b0a69c; min-height: 1.5rem; }
-[hidden] { display: none; }
+.quiet { background: none; border: 1px solid #5a5048; color: inherit; }
+.buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
+label { display: block; margin-bottom: .35rem; font-weight: 600; }
+input {
+  width: 100%; padding: .65rem .75rem; border: 1px solid #5a5048; border-radius: 8px;
+  background: #171412; color: inherit; font: 1rem ui-monospace, monospace;
+}
+input:focus-visible { outline: 2px solid #b2622f; }
+#wrong { margin: .5rem 0 1rem; color: #f0987a; }
+[hidden] { display: none !important; }

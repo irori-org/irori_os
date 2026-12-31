@@ -29,7 +29,8 @@ extension. Irori can then publish its key.
 wait some minutes and try again.
 
 3. Set Allowed Origin to your website, for example https://home.example.com. Set Allowed \
-Redirect URI to https://my.irori-os.com/irori/tesla. This page sends you back to your Irori after you sign in.
+Redirect URI to https://my.irori-os.com/irori/tesla. This page sends you back to your Irori after \
+you sign in.
 
 4. Give the app all vehicle and energy permissions.
 

@@ -479,9 +479,25 @@ fn step_view(
     let buttons = match action {
         Some(action) if !action.ways.is_empty() => {
             let state = forms.of(id, &action);
+            let form = view! {
+                <ActionForm id=id.clone() action=action state=state offered=true />
+            };
+            // The page that the link leads to finishes the step. The form is only for when it
+            // does not come back.
+            let form = if comes_back && link.is_some() {
+                view! {
+                    <details class="setup-by-hand">
+                        <summary>"The page did not open Irori?"</summary>
+                        {form}
+                    </details>
+                }
+                .into_any()
+            } else {
+                form.into_any()
+            };
             view! {
                 {link.map(|link| row(link.into_any()))}
-                <ActionForm id=id.clone() action=action state=state offered=true />
+                {form}
                 {later.map(row)}
             }
             .into_any()

@@ -397,7 +397,8 @@ pub fn parse_landed(address: &str, state: &str) -> Result<String, String> {
 /// A random `state` for a sign-in.
 pub fn new_state() -> String {
     let mut bytes = [0u8; 16];
-    let _ = getrandom::fill(&mut bytes);
+    // A state that others can guess is worse than none: they could finish the sign-in as them.
+    getrandom::fill(&mut bytes).expect("the system has randomness");
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

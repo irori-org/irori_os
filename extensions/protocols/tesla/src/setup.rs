@@ -282,7 +282,8 @@ pub fn sign_in_step(url: String, again: bool) -> Waiting {
         step: Some(step::SIGN_IN),
         action: Some("sign_in".into()),
         ..account_step(format!(
-            "{first}Open the sign-in page, sign in, and allow all access."
+            "{first}Open the sign-in page, sign in, and allow all access. The page that opens then \
+             brings you back here."
         ))
     }
 }
