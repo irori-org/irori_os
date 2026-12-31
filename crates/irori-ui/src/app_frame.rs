@@ -163,16 +163,29 @@ fn Frame(id: String) -> impl IntoView {
         }
     });
 
-    // Back and forward inside the page.
+    // Back and forward inside the page. The router says when a link leads elsewhere in it, but
+    // doesn't know where the page moved to by itself (`navigate` below): going back to the
+    // address it still holds is no change to it. The browser says that one.
+    let moved = move |path: String| {
+        if greeted.get_untracked() && path != said_path.get_untracked() {
+            said_path.set(path.clone());
+            post(&Reply::event("path", serde_json::Value::String(path)));
+        }
+    };
     {
         let id = id.clone();
-        Effect::new(move |_| {
-            let path = rest_of(&location.pathname.get(), &id);
-            if greeted.get_untracked() && path != said_path.get_untracked() {
-                said_path.set(path.clone());
-                post(&Reply::event("path", serde_json::Value::String(path)));
+        Effect::new(move |_| moved(rest_of(&location.pathname.get(), &id)));
+    }
+    {
+        let id = id.clone();
+        let back = window_event_listener(ev::popstate, move |_| {
+            // Going back may also have left the page.
+            let address = window().location().pathname().unwrap_or_default();
+            if address.starts_with(&format!("/apps/{id}/")) || address == format!("/apps/{id}") {
+                moved(rest_of(&address, &id));
             }
         });
+        on_cleanup(move || back.remove());
     }
 
     // The home changed. A page reads the shell's picture through the bridge, and may hear
