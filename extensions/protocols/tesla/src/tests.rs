@@ -675,6 +675,8 @@ mod protocol {
 
         // The person puts it on the website; Tesla now has it.
         let hex = key.public_hex();
+        let why = home.act("check_key", None).await.expect_err("not there");
+        assert!(why.contains("different key"), "{why}");
         home.fake.with(|state| {
             state.registered.insert("na".into(), hex.clone());
             state.registered.insert("eu".into(), hex.clone());

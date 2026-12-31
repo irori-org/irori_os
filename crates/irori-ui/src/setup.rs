@@ -4,6 +4,8 @@
 //! to copy, a field and its button) is inside that step, so nobody looks for the next thing to do
 //! somewhere else. The devices it found are added at the end, in the same window.
 
+use std::collections::BTreeMap;
+
 use irori_types::{ExtensionId, Waiting};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -70,6 +72,11 @@ pub fn unfinished(extension: &Extension) -> Option<String> {
     }
 }
 
+/// Why each step's button failed last, by what it is for and its action. Kept for the whole flow: a
+/// step is drawn again while the extension answers, and its answer must still be there.
+#[derive(Clone, Copy)]
+struct Troubles(RwSignal<BTreeMap<(String, String), String>>);
+
 /// The flow, inside the extension's settings window.
 #[component]
 pub fn SetupFlow(
@@ -79,6 +86,7 @@ pub fn SetupFlow(
     secrets_set: Vec<String>,
     #[prop(into)] on_close: Callback<()>,
 ) -> impl IntoView {
+    provide_context(Troubles(RwSignal::new(BTreeMap::new())));
     let live = expect_context::<crate::Live>();
     let forms = ActionForms::new();
     // Only what the flow is drawn from: a reading elsewhere in the home must not redraw it.
@@ -240,7 +248,7 @@ pub fn SetupFlow(
                     .chain(&items)
                     .find_map(|item| item.later.as_ref())
                     .and_then(|later| action_of(extension, &later.action))
-                    .map(|action| view! { <PlainAction id=id.clone() action=action quiet=true /> });
+                    .map(|action| view! { <PlainAction id=id.clone() of="later".to_owned() action=action quiet=true /> });
                 // With ways to pick from, the other items say what the step is for.
                 if !ways.is_empty() {
                     let why = items
@@ -433,6 +441,7 @@ fn step_view(
         .filter(|link| link.scan)
         .map(|link| crate::qr::view(&link.url));
     let link = item.link.map(crate::waiting::link_view);
+    let of = item.unique_id.to_string();
     let row = |buttons: AnyView| view! { <div class="setup-buttons">{buttons}</div> }.into_any();
     // The buttons are on one line. A form keeps its own below what is to be filled in.
     let buttons = match action {
@@ -448,7 +457,7 @@ fn step_view(
         None if link.is_none() && later.is_none() => ().into_any(),
         action => row(view! {
             {link}
-            {action.map(|action| view! { <PlainAction id=id.clone() action=action /> })}
+            {action.map(|action| view! { <PlainAction id=id.clone() of=of action=action /> })}
             {later}
         }
         .into_any()),
@@ -475,17 +484,23 @@ fn step_view(
 }
 
 /// An action without fields, as the button that finishes a step, or the `quiet` one that puts
-/// it off.
+/// it off. `of` is what it is for: why it failed is kept under that, and shown below the button.
 #[component]
 fn PlainAction(
     id: ExtensionId,
+    of: String,
     action: api::ProtocolActionInfo,
     #[prop(optional)] quiet: bool,
 ) -> impl IntoView {
     let live = expect_context::<crate::Live>();
     let sending = RwSignal::new(false);
-    let trouble = RwSignal::new(None::<String>);
+    let Troubles(troubles) = expect_context();
     let action_id = action.id.clone();
+    let key = (of, action.id.clone());
+    let trouble = {
+        let key = key.clone();
+        Memo::new(move |_| troubles.with(|troubles| troubles.get(&key).cloned()))
+    };
     let label = action.label.clone();
     view! {
         <button
@@ -495,14 +510,17 @@ fn PlainAction(
             on:click=move |_| {
                 let id = id.clone();
                 let action_id = action_id.clone();
+                let key = key.clone();
                 sending.set(true);
-                trouble.set(None);
+                troubles.update(|troubles| {
+                    troubles.remove(&key);
+                });
                 spawn_local(async move {
                     // The step may be gone by the time it is answered: it worked.
                     match api::trigger_action(&id, &action_id).await {
                         Ok(()) => crate::refresh(live),
                         Err(why) => {
-                            let _ = trouble.try_set(Some(why));
+                            let _ = troubles.try_update(|troubles| troubles.insert(key, why));
                         }
                     }
                     let _ = sending.try_set(false);
@@ -511,7 +529,7 @@ fn PlainAction(
         >
             {move || if sending.get() { "Working…".to_owned() } else { label.clone() }}
         </button>
-        {move || trouble.get().map(|why| view! { <p class="why">{why}</p> })}
+        {move || trouble.get().map(|why| view! { <p class="why" role="alert">{why}</p> })}
     }
 }
 

@@ -196,8 +196,6 @@ struct World {
     /// Signed in once, and Tesla signed Irori out since.
     signed_out: bool,
     sign_in_state: Option<String>,
-    /// Whether the last check of the key was one the person asked for.
-    checked_by_person: bool,
     /// What went wrong for the whole account last, until a call works again.
     trouble: Option<ApiError>,
     known: Known,
@@ -309,7 +307,6 @@ pub(crate) async fn drive(
         signed_in,
         signed_out: false,
         sign_in_state,
-        checked_by_person: false,
         trouble: None,
         known,
         put_off,
@@ -629,7 +626,6 @@ impl World {
             return;
         }
         self.registration = Registration::Checking;
-        self.checked_by_person = asked.is_some();
         self.next_register = None;
         let api = self.api.clone();
         let domain = self.settings.domain.clone();
@@ -702,13 +698,11 @@ impl World {
         match done {
             Done::Registered(result, asked) => {
                 let answer = match &result {
-                    Ok(Registered::Yes) => Ok(ActionAnswer::said("Tesla has Irori's key.")),
-                    Ok(Registered::KeyDiffers) => {
-                        Err("Tesla has a different key for the domain".to_owned())
-                    }
-                    Ok(Registered::BadSecret(words)) => Err(words.clone()),
-                    Ok(Registered::Refused(words)) => {
-                        Err(format!("Tesla did not accept the key: {words}"))
+                    Ok(registered) => {
+                        match setup::key_check_failed(&self.settings.domain, registered) {
+                            None => Ok(ActionAnswer::said("Tesla has Irori's key.")),
+                            Some(why) => Err(why),
+                        }
                     }
                     Err(error) => Err(error.describe()),
                 };
@@ -951,8 +945,7 @@ impl World {
             Registration::Done(why @ (Registered::KeyDiffers | Registered::Refused(_))) => {
                 if let Ok(key) = &self.key {
                     let domain = &self.settings.domain;
-                    let asked = self.checked_by_person;
-                    return setup::key_steps(domain, key, why, asked, self.reached);
+                    return setup::key_steps(domain, key, why, self.reached);
                 }
             }
             // Someone signed in has done this before: Irori checks again by itself.

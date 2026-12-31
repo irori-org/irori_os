@@ -63,6 +63,8 @@
       --tone-opening: #e8a58b; /* peach: a door or window standing open */
       /* A warning: amber, quieter than the ember a failure gets. */
       --warn: #a8560a;
+      /* What went wrong, in red: apart from the ember of the buttons beside it. */
+      --bad: #b4342c;
       /* A failure, as text: the ember, deepened until it reads on the page. */
       --error: #a8431f;
       --sans: "IBM Plex Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
@@ -89,7 +91,7 @@
     }
     @media (prefers-color-scheme: dark) {
       :root { --fg: var(--paper); --bg: var(--ink); --muted: #a89e96; --line: #3a322d;
-              --card: #241e1a; --sunk: #17120f; --warn: #e8a05c;
+              --card: #241e1a; --sunk: #17120f; --warn: #e8a05c; --bad: #ff8a7d;
               --error: #e07a4d; }
     }
     * { box-sizing: border-box; }
@@ -1899,7 +1901,7 @@
       font: .9rem/1.5 var(--sans); color: var(--muted); }
     .setup-flow :is(.settings-field, .settings-toggle-label, .setup-step-do > p.small, h4) {
       font: 500 .9rem/1.5 var(--sans); color: var(--fg); }
-    .setup-flow .why { font: .9rem/1.5 var(--sans); }
+    .setup-flow .why { font: 500 .9rem/1.5 var(--sans); color: var(--bad); }
     .setup-flow .settings-field input { font-weight: 400; }
     .setup-flow :is(.settings-intro, .setup-found, .settings-help) a { color: var(--fg); text-decoration: underline; }
     .setup-step.here .setup-step-head h3 { color: var(--fg); }

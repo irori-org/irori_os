@@ -184,30 +184,27 @@ pub fn not_reached(domain: &str) -> String {
     )
 }
 
+/// What a check of the key that the person asked for says when Tesla does not have the key.
+pub fn key_check_failed(domain: &str, why: &Registered) -> Option<String> {
+    match why {
+        Registered::Yes => None,
+        Registered::KeyDiffers => Some(format!(
+            "Not done yet: Tesla found a different key at {domain}."
+        )),
+        Registered::Refused(words) => Some(format!(
+            "Tesla did not accept the key: {words}. Make sure that the Allowed Origin of your \
+             Tesla app is https://{domain}."
+        )),
+        Registered::BadSecret(words) => Some(words.clone()),
+    }
+}
+
 /// The step that proves to Tesla that the domain is the person's, when Tesla refused the app or
-/// has another key for it: why, then the two ways to do it. `asked` is whether the person had the
-/// key checked: the first check, which Irori does on its own, fails for everyone whose domain has
-/// no key yet, and saying so then would only read as a failure. `reached` is whether the domain
-/// opens this Irori.
-pub fn key_steps(
-    domain: &str,
-    key: &Key,
-    why: &Registered,
-    asked: bool,
-    reached: Option<bool>,
-) -> Vec<Waiting> {
+/// has another key for it: what it is for, then the two ways to do it. `reached` is whether the
+/// domain opens this Irori.
+pub fn key_steps(domain: &str, key: &Key, why: &Registered, reached: Option<bool>) -> Vec<Waiting> {
     let address = key_address(domain);
     let differs = *why == Registered::KeyDiffers;
-    let outcome = match why {
-        Registered::Refused(words) if asked => format!(
-            "\nTesla did not accept the key: {words}. Make sure that the Allowed Origin of your \
-             Tesla app is https://{domain}."
-        ),
-        Registered::KeyDiffers if asked => {
-            format!("\nNot done yet: Tesla found a different key at {domain}.")
-        }
-        _ => String::new(),
-    };
     let other_program = if differs {
         "\nA different key is there now. If another program uses it, do not replace it. Paste its \
          private key in step 1."
@@ -227,7 +224,7 @@ pub fn key_steps(
             step: Some(step::KEY),
             ..account_step(format!(
                 "Tesla must read Irori's public key at {domain}. This proves that you own the \
-                 domain.{outcome}"
+                 domain."
             ))
         },
         Waiting {
@@ -349,7 +346,6 @@ mod tests {
             "tesla.example.com",
             &key,
             &Registered::KeyDiffers,
-            false,
             Some(true),
         );
         let [why, publish, step] = <[Waiting; 3]>::try_from(ways).expect("why, and two ways");
@@ -357,13 +353,7 @@ mod tests {
         assert!(!why.reason.contains("different key"), "nobody asked yet");
         assert!(publish.unavailable.is_none());
         for reached in [None, Some(false)] {
-            let ways = key_steps(
-                "tesla.example.com",
-                &key,
-                &Registered::KeyDiffers,
-                false,
-                reached,
-            );
+            let ways = key_steps("tesla.example.com", &key, &Registered::KeyDiffers, reached);
             assert!(ways[1].unavailable.is_some(), "{reached:?}");
             assert!(ways[2].unavailable.is_none(), "always possible");
         }
@@ -409,16 +399,10 @@ mod tests {
             }
         }
         let refused = Registered::Refused("not found".into());
-        let said = |why: &Registered, asked| {
-            let ways = key_steps("tesla.example.com", &key, why, asked, None);
-            ways[0].reason.clone()
-        };
-        assert!(
-            !said(&refused, false).contains("not found"),
-            "expected the first time"
-        );
-        assert!(said(&refused, true).contains("not found"));
-        // The step looks the same after a check, so it says how that went.
-        assert!(said(&Registered::KeyDiffers, true).contains("different key"));
+        // The answer to a check, which the page shows at its button.
+        let said = |why| key_check_failed("tesla.example.com", why);
+        assert!(said(&refused).is_some_and(|words| words.contains("not found")));
+        assert!(said(&Registered::KeyDiffers).is_some_and(|words| words.contains("different key")));
+        assert_eq!(said(&Registered::Yes), None);
     }
 }
