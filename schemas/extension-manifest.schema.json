@@ -45,6 +45,10 @@
           "minLength": 1,
           "pattern": "\\S"
         },
+        "landing": {
+          "description": "It takes the address a vendor's sign-in page sends the person back to. When that address\nis this Irori's own `/irori/{extension id}`, the page there fills the field in and runs the\naction, so nobody copies it. The field must be the only one of its way. In the step's link,\nthe page adds its own address to `state` after a dot, for the page that sends the person\nback (`docs/specs/protocols.md` §5).",
+          "type": "boolean"
+        },
         "placeholder": {
           "description": "Example text shown in the empty field, e.g. \"3497-011-2332\".",
           "type": [
@@ -80,6 +84,11 @@
           "description": "At the top of the extension's settings: signing in to a vendor's account, or out of it.\nOne with `ways` is on \"+ Add device\" as well, since signing in is what finds the devices.",
           "type": "string",
           "const": "account"
+        },
+        {
+          "description": "Inside the setup step that names it (a [`Waiting`](crate::Waiting)'s `action`), and\nnowhere else.",
+          "type": "string",
+          "const": "setup"
         }
       ]
     },
@@ -615,6 +624,27 @@
         }
       ]
     },
+    "Kept": {
+      "description": "One stored value that outlives an uninstall ([`ProtocolContribution::keeps`]).",
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "The key it is stored under.",
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "description": "What it is, for the owner: \"The private key that your cars trust\".",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "label"
+      ]
+    },
     "LicenseExpression": {
       "description": "A licence as an SPDX expression, e.g. `Apache-2.0` or `MIT OR Apache-2.0`. A licence that is not on SPDX's list is `LicenseRef-<name>`. At most 255 characters.",
       "type": "string",
@@ -776,6 +806,16 @@
             "$ref": "#/$defs/ProtocolAction"
           }
         },
+        "answer_within_seconds": {
+          "description": "How long the core waits for its answer to a service call, in seconds: for a protocol\nwhose devices take a while (a car that has to wake first). Leave it out for the usual 10.\nAt most [`MAX_CALL_ANSWER_SECONDS`].",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 120,
+          "minimum": 1
+        },
         "answers": {
           "description": "The extensions that may ask it questions (`docs/specs/protocols.md` §5.5): Automations\nasking a bridge for the other system's own automations, say. The one asked decides who\nmay ask; nobody may unless named here.",
           "type": "array",
@@ -801,6 +841,14 @@
           "description": "Where its devices live and how it hears about changes. Shown as a badge.",
           "$ref": "#/$defs/IotClass"
         },
+        "keeps": {
+          "description": "What it keeps in its store that outlives an uninstall, because losing it means work outside\nIrori: a key that a website and a car trust, say (`docs/specs/protocols.md` §5.10). The\nowner is told, and can delete it with the rest. Only for an official extension.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Kept"
+          },
+          "maxItems": 8
+        },
         "missing_hint": {
           "description": "What to check when a device isn't found, shown on its \"+ Add device\" screen with a\nbutton to its settings: \"A device on Wi-Fi may not answer the search. Add its IP address\nto Known hosts.\", say.",
           "type": [
@@ -809,6 +857,16 @@
           ],
           "maxLength": 300,
           "minLength": 1
+        },
+        "public_file": {
+          "description": "The name of one small text file it publishes at `/.well-known/appspecific/{name}`, for a\nvendor that reads it there (`docs/specs/protocols.md` §5.9): a public key, say. Anyone who\ncan reach Irori can read it. The core serves what the extension keeps in its store under\n`public_file`, and nothing else.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$"
         },
         "run": {
           "description": "How to start it, for external extensions. Built-in extensions leave this out.",
@@ -820,6 +878,16 @@
               "type": "null"
             }
           ]
+        },
+        "setup": {
+          "description": "The steps that set the extension up, by title and in order, for a vendor whose setup takes\nmore than a form: \"Connect your Tesla app\", \"Sign in to Tesla\". The first is always the\nsettings form. The page shows them as one flow in the extension's settings, and a\n[`Waiting`](crate::Waiting) with a `step` says which one is to be done. At most\n[`MAX_SETUP_STEPS`].",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "maxItems": 8
         },
         "tidies_up": {
           "description": "Whether it changed something outside Irori that it has to undo before it's removed\n(`docs/specs/protocols.md` §5.6): a Home Assistant automation it switched off, say. With\nthis set, removing the extension first asks it to tidy up (`removing`), and an error it\nanswers keeps it installed.",

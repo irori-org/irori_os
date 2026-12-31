@@ -25,22 +25,21 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 pub use irori_types as types;
 
-// Extensions and engines are processes, which a page in a browser has none of.
-#[cfg(not(target_family = "wasm"))]
 pub mod engine;
 pub mod history;
 pub mod home;
 pub mod live;
+mod messages;
+// Extensions are processes, which a page in a browser has none of.
 #[cfg(not(target_family = "wasm"))]
 mod process;
 pub mod talk;
 pub use bytes::Bytes;
 pub use history::{IncomingHistory, Past, PastAsk, PastChange, PastHour};
 pub use live::{IncomingLive, LiveChunk, LiveClosed, LiveFeed, Sent};
+pub use messages::{FromExt, MAX_LINE, ToExt, WireCommand, schemas};
 #[cfg(not(target_family = "wasm"))]
-pub use process::{
-    ExtProcess, FromExt, MAX_LINE, ProcessGroup, ToExt, WireCommand, schemas, serve, spawn,
-};
+pub use process::{ExtProcess, ProcessGroup, serve, spawn};
 pub use talk::{IncomingTalk, TalkLine, TalkWord};
 
 /// A built-in protocol.
@@ -81,6 +80,13 @@ pub trait Protocol: Send + 'static {
 /// The most a stored value may take, as JSON (spec §5). Small on purpose: this is for pairing
 /// keys and remembered switches, not history, which the recorder keeps.
 pub const MAX_STORED_VALUE: usize = 64 * 1024;
+
+/// The store key of the file a protocol publishes (the manifest's `public_file`): its text, as a
+/// JSON string. The core serves this key and no other.
+pub const PUBLIC_FILE: &str = "public_file";
+
+/// The largest file a protocol can publish, in bytes. A public key is under 1 KB.
+pub const MAX_PUBLIC_FILE: usize = 16 * 1024;
 
 /// Where each protocol's small private values live (spec §5). The core holds one and checks
 /// the limits; the binary backs it with the database, and tests use [`MemoryStorage`].
@@ -1020,6 +1026,18 @@ impl ProtocolContext {
     pub async fn store(&self, key: &str, value: serde_json::Value) -> Result<(), Rejected> {
         self.request(|reply| host::Op::Store(key.to_owned(), Some(value), reply))
             .await
+    }
+
+    /// Publishes `text` as the file the manifest's `public_file` names (spec §5.9), in place of
+    /// what was there. It is kept, and served whenever this protocol runs. Anyone who can reach
+    /// Irori can read it.
+    pub async fn publish_file(&self, text: &str) -> Result<(), Rejected> {
+        if text.len() > MAX_PUBLIC_FILE {
+            return Err(Rejected(format!(
+                "a public file is at most {MAX_PUBLIC_FILE} bytes"
+            )));
+        }
+        self.store(PUBLIC_FILE, text.into()).await
     }
 
     /// Forgets what was stored under `key`. Forgetting something that isn't there is fine.
