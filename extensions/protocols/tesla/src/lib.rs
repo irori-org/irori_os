@@ -113,6 +113,9 @@ mod stored {
     /// opening it and pasting the address doesn't turn the paste away.
     pub const SIGN_IN_STATE: &str = "sign_in_state";
     pub const PRODUCTS: &str = "products";
+    /// The cars whose key step the person put off. Apart from the listing, which replaces what is
+    /// known of each car.
+    pub const PUT_OFF: &str = "key_put_off";
 }
 
 /// What a task sends back to the loop.
@@ -191,6 +194,8 @@ struct World {
     /// What went wrong for the whole account last, until a call works again.
     trouble: Option<ApiError>,
     known: Known,
+    /// The cars whose key step the person put off.
+    put_off: BTreeSet<String>,
     listing: bool,
     /// Whether the cars and sites were listed since the person signed in, or since the start.
     listed: bool,
@@ -263,6 +268,13 @@ pub(crate) async fn drive(
     let registered: Option<serde_json::Value> = load(&ctx, stored::REGISTERED).await;
     let sign_in_state: Option<String> = load(&ctx, stored::SIGN_IN_STATE).await;
     let known: Known = load(&ctx, stored::PRODUCTS).await.unwrap_or_default();
+    let put_off: BTreeSet<String> = load(&ctx, stored::PUT_OFF).await.unwrap_or_default();
+    // Before the first registration, which makes Tesla read it.
+    if let Ok(key) = &key
+        && let Err(error) = ctx.publish_file(&key.public_pem()).await
+    {
+        tracing::warn!("could not publish the public key: {error}");
+    }
     let registration = match (&key, registered) {
         (Ok(key), Some(kept)) if kept == registration_of(key, &settings) => {
             Registration::Done(Registered::Yes)
@@ -283,6 +295,7 @@ pub(crate) async fn drive(
         checked_by_person: false,
         trouble: None,
         known,
+        put_off,
         listing: false,
         listed: false,
         next_list: signed_in.then(Instant::now),
@@ -518,6 +531,12 @@ impl World {
                     let _ = done.send(Done::CarKeys(result, action)).await;
                 });
             }
+            "car_later" => {
+                // Every car without the key now. One that comes later is asked about again.
+                self.put_off = self.known.unpaired.clone();
+                self.keep_put_off().await;
+                action.reply(Ok(()));
+            }
             "sign_out" => self.sign_out(action).await,
             other => action.reply(Err(format!("there is no action with the name {other}"))),
         }
@@ -669,6 +688,7 @@ impl World {
                             self.known.unpaired.remove(vin);
                         }
                         self.keep_known().await;
+                        self.forget_paired().await;
                         self.account_worked();
                         action.reply(if keys.paired.is_empty() {
                         Err("The car does not have the key yet. Approve it in the Tesla app, then \
@@ -699,6 +719,7 @@ impl World {
                             self.known.unsigned = keys.unsigned.into_iter().collect();
                         }
                         self.keep_known().await;
+                        self.forget_paired().await;
                         self.adopt().await;
                         self.next_list = Some(Instant::now() + self.timing.relist);
                         if self.registration == Registration::Later {
@@ -746,6 +767,21 @@ impl World {
     async fn keep_known(&mut self) {
         if let Ok(value) = serde_json::to_value(&self.known) {
             let _ = self.ctx.store(stored::PRODUCTS, value).await;
+        }
+    }
+
+    async fn keep_put_off(&mut self) {
+        if let Ok(value) = serde_json::to_value(&self.put_off) {
+            let _ = self.ctx.store(stored::PUT_OFF, value).await;
+        }
+    }
+
+    /// Asks about a car again when it loses a key it had since its step was put off.
+    async fn forget_paired(&mut self) {
+        let before = self.put_off.len();
+        self.put_off.retain(|vin| self.known.unpaired.contains(vin));
+        if self.put_off.len() != before {
+            self.keep_put_off().await;
         }
     }
 
@@ -866,8 +902,12 @@ impl World {
         let mut steps = Vec::new();
         for car in &self.known.cars {
             if self.known.unpaired.contains(&car.vin)
-                && let Some(step) =
-                    setup::virtual_key_step(&self.settings.domain, &car.vin, &car.name)
+                && let Some(step) = setup::virtual_key_step(
+                    &self.settings.domain,
+                    &car.vin,
+                    &car.name,
+                    self.put_off.contains(&car.vin),
+                )
             {
                 steps.push(step);
             }
@@ -947,6 +987,9 @@ impl World {
         if self.signed_in {
             if !self.known.unpaired.is_empty() {
                 actions.push("check_car".to_owned());
+            }
+            if !self.known.unpaired.is_subset(&self.put_off) {
+                actions.push("car_later".to_owned());
             }
             actions.push("sign_out".to_owned());
         }

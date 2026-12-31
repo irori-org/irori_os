@@ -16,6 +16,9 @@ use serde::{Deserialize, Deserializer};
 const GUIDE: &str = "You need a Tesla account and a website that you control. The website \
 must use HTTPS.
 
+The website can be the public address of this Irori, for example through the Cloudflare Tunnel \
+extension. Irori then publishes its key and finishes the sign-in itself.
+
 1. Put the website online. An empty page is sufficient. Its address must not contain \"tesla\".
 
 2. Go to <https://developer.tesla.com> and create an app. If Tesla does not accept a new website, \
@@ -39,7 +42,8 @@ pub struct Settings {
     /// The Client Secret of the same app.
     #[schemars(title = "Client secret")]
     pub client_secret: Secret,
-    /// Your website without https://, for example home.example.com.
+    /// Your website, or the public address of this Irori, without https://. For example
+    /// home.example.com.
     #[schemars(title = "Domain")]
     pub domain: String,
     /// Leave this blank, and Irori makes a key. If another program uses the same Tesla app, paste

@@ -382,6 +382,31 @@ pub struct ProtocolContribution {
     /// Irori: it has to check the token itself, and refuse one it did not make.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub webhook: bool,
+    /// The name of one small text file it publishes at `/.well-known/appspecific/{name}`, for a
+    /// vendor that reads it there (`docs/specs/protocols.md` §5.9): a public key, say. Anyone who
+    /// can reach Irori can read it. The core serves what the extension keeps in its store under
+    /// `public_file`, and nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 128),
+        pattern(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")
+    )]
+    pub public_file: Option<String>,
+}
+
+/// The longest name of a [`ProtocolContribution::public_file`].
+pub const MAX_PUBLIC_FILE_NAME: usize = 128;
+
+/// Whether `name` can be a [`ProtocolContribution::public_file`]: one path segment that needs no
+/// encoding, and is not hidden or a way up.
+fn public_file_name(name: &str) -> bool {
+    name.len() <= MAX_PUBLIC_FILE_NAME
+        && name.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
 }
 
 /// The longest a protocol may say its service calls take. A person pressed something and waits
@@ -417,6 +442,14 @@ impl ProtocolContribution {
             return Err(InvariantError(format!(
                 "contributes.protocol.setup is at most {MAX_SETUP_STEPS} titles of 1 to 100 \
                  characters"
+            )));
+        }
+        if let Some(name) = &self.public_file
+            && !public_file_name(name)
+        {
+            return Err(InvariantError(format!(
+                "contributes.protocol.public_file is a file name of letters, digits, `-`, `_` and \
+                 single dots, up to {MAX_PUBLIC_FILE_NAME} characters"
             )));
         }
         no_duplicates("contributes.protocol.answers", &self.answers)?;
@@ -596,6 +629,11 @@ pub struct ActionField {
     /// typed, spaces included.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
+    /// It takes the address a vendor's sign-in page sends the person back to. When that address
+    /// is this Irori's own `/irori/{extension id}`, the page there fills the field in and runs the
+    /// action, so nobody copies it. The field must be the only one of its way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub landing: bool,
 }
 
 /// An action's ways, each way's fields and settings: ids slugs and unique, labels said, within
@@ -638,6 +676,12 @@ fn check_ways(action: &ProtocolAction) -> Result<(), InvariantError> {
             }
         }
         for field in &way.fields {
+            if field.landing && (way.fields.len() > 1 || !way.settings.is_empty()) {
+                return refuse(format!(
+                    "way `{}`: field `{}` is a landing field, so it must be the only one",
+                    way.id, field.id
+                ));
+            }
             if let Err(error) = crate::id::check_slug("field id", &field.id) {
                 return refuse(format!("way `{}`: {error}", way.id));
             }
@@ -1715,6 +1759,42 @@ mod tests {
         assert!(protocol(serde_json::json!([])).is_ok());
         let many = vec!["A step"; MAX_SETUP_STEPS + 1];
         assert!(protocol(serde_json::json!(many)).is_err());
+    }
+
+    #[test]
+    fn a_public_file_is_one_plain_name_and_a_landing_field_is_alone() {
+        let protocol = |extra: serde_json::Value| {
+            let mut protocol = serde_json::json!({
+                "iot_class": "cloud_polling",
+                "entity_kinds": ["switch"],
+            });
+            for (key, value) in extra.as_object().expect("an object") {
+                protocol[key] = value.clone();
+            }
+            serde_json::from_value::<ExtensionManifest>(serde_json::json!({
+                "extension": { "id": "car", "name": "Car", "version": "0.1.0", "irori": ">=0.0.0" },
+                "contributes": { "protocol": [protocol] }
+            }))
+        };
+        let file = |name: &str| protocol(serde_json::json!({ "public_file": name }));
+        assert!(file("com.example.3p.public-key.pem").is_ok());
+        for name in [
+            "", "..", "a/b", "../x", ".hidden", "a..b", "a b", "a%2Fb", "é",
+        ] {
+            assert!(file(name).is_err(), "{name}");
+        }
+        assert!(file(&"a".repeat(MAX_PUBLIC_FILE_NAME + 1)).is_err());
+
+        let fields = |fields: serde_json::Value| {
+            protocol(serde_json::json!({ "actions": [{
+                "id": "sign_in", "label": "Sign in", "place": "setup",
+                "ways": [{ "id": "landed", "label": "I signed in", "fields": fields }],
+            }] }))
+        };
+        let landing = serde_json::json!({ "id": "address", "label": "Address", "landing": true });
+        let other = serde_json::json!({ "id": "name", "label": "Name" });
+        assert!(fields(serde_json::json!([landing])).is_ok());
+        assert!(fields(serde_json::json!([landing, other])).is_err());
     }
 
     /// An action that asks for a line of text (Matter's pairing code) and takes a while to

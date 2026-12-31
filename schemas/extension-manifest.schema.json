@@ -45,6 +45,10 @@
           "minLength": 1,
           "pattern": "\\S"
         },
+        "landing": {
+          "description": "It takes the address a vendor's sign-in page sends the person back to. When that address\nis this Irori's own `/irori/{extension id}`, the page there fills the field in and runs the\naction, so nobody copies it. The field must be the only one of its way.",
+          "type": "boolean"
+        },
         "placeholder": {
           "description": "Example text shown in the empty field, e.g. \"3497-011-2332\".",
           "type": [
@@ -817,6 +821,16 @@
           ],
           "maxLength": 300,
           "minLength": 1
+        },
+        "public_file": {
+          "description": "The name of one small text file it publishes at `/.well-known/appspecific/{name}`, for a\nvendor that reads it there (`docs/specs/protocols.md` §5.9): a public key, say. Anyone who\ncan reach Irori can read it. The core serves what the extension keeps in its store under\n`public_file`, and nothing else.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$"
         },
         "run": {
           "description": "How to start it, for external extensions. Built-in extensions leave this out.",

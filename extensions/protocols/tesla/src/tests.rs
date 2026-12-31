@@ -654,6 +654,9 @@ mod protocol {
             .await;
         let key = Key::from_stored(&kept).expect("a key");
         assert_eq!(step.copy.expect("a copy").text, key.public_pem());
+        // Published too, for a domain that is this Irori: the public half, and only that.
+        let published = home.log.lock().expect("log").stored["public_file"].clone();
+        assert_eq!(published, json!(key.public_pem()));
         assert!(
             home.log
                 .lock()
@@ -822,6 +825,18 @@ mod protocol {
                 .expect_err("not approved yet")
                 .contains("does not have the key yet")
         );
+        // Put off, the step is still there to come back to, and it can still be finished.
+        assert!(!step.later.expect("can wait").chosen);
+        home.act("car_later", None).await.expect("put off");
+        home.until("the step put off", |log| {
+            let later = log.waiting.first()?.later.as_ref()?;
+            (later.chosen && log.actions == ["check_car", "sign_out"]).then_some(())
+        })
+        .await;
+        assert_eq!(
+            home.log.lock().expect("log").stored["key_put_off"],
+            json!([VIN])
+        );
         home.fake.answer(
             "POST /na/api/1/vehicles/fleet_status",
             vec![Answer::ok(
@@ -829,6 +844,11 @@ mod protocol {
             )],
         );
         home.act("check_car", None).await.expect("approved");
+        assert_eq!(
+            home.log.lock().expect("log").stored["key_put_off"],
+            json!([]),
+            "asked about again if the car loses the key"
+        );
         home.until("no step left", |log| log.waiting.is_empty().then_some(()))
             .await;
         home.until("only signing out offered", |log| {
@@ -1203,6 +1223,42 @@ mod reading {
 
     async fn settle() {
         tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    /// Putting the key off is kept over a restart and a new listing, and is about the cars there
+    /// were: a car that came since is asked about.
+    #[tokio::test]
+    async fn a_new_car_asks_for_its_key_after_another_was_put_off() {
+        const NEW: &str = "5YJ3E1EA7KF000002";
+        let fake = Fake::start().await;
+        fake.answer(
+            "POST /na/api/1/vehicles/fleet_status",
+            vec![Answer::ok(
+                json!({ "key_paired_vins": [], "unpaired_vins": [VIN, NEW], "vehicle_info": {} }),
+            )],
+        );
+        let cars = vec![
+            car(VIN, "Red car", "asleep"),
+            car(NEW, "Blue car", "asleep"),
+        ];
+        let home = signed_in(fake, cars, vec![("key_put_off", json!([VIN]))]).await;
+        home.until("one step put off and one to do", |log| {
+            let chosen = |vin: &str| {
+                let step = log.waiting.iter().find(|s| s.unique_id.as_str() == vin)?;
+                Some(step.later.as_ref()?.chosen)
+            };
+            (chosen(VIN)? && !chosen(NEW)?).then_some(())
+        })
+        .await;
+        home.act("car_later", None).await.expect("put off too");
+        home.until("both put off", |log| {
+            (!log.actions.contains(&"car_later".to_owned())).then_some(())
+        })
+        .await;
+        assert_eq!(
+            home.log.lock().expect("log").stored["key_put_off"],
+            json!([VIN, NEW])
+        );
     }
 
     #[tokio::test]

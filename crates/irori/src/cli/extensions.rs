@@ -340,6 +340,12 @@ fn package_lines(package: &InspectedPackage) -> Vec<String> {
                 .to_owned(),
         );
     }
+    if let Some(name) = &package.public_file {
+        lines.push(format!(
+            "It publishes a file at /.well-known/appspecific/{name}. Anyone who can reach Irori can \
+             read it."
+        ));
+    }
     lines
 }
 
@@ -807,8 +813,13 @@ mod tests {
         assert!(!said.contains("full access"), "{said}");
         assert!(!said.contains("without a sign-in"), "{said}");
         package.webhook = true;
+        package.public_file = Some("com.example.key.pem".into());
         let said = package_lines(&package).join("\n");
         assert!(said.contains("without a sign-in"), "{said}");
+        assert!(
+            said.contains("/.well-known/appspecific/com.example.key.pem"),
+            "{said}"
+        );
         package.full_access = true;
         package.permissions.expose = true;
         let said = package_lines(&package).join("\n");

@@ -100,6 +100,21 @@ pub struct Waiting {
     /// The action that finishes a setup step, by id: its form or button is inside the step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// Set when the person may put this setup step off, because the extension is of use without
+    /// it. Keep sending the step after they did, so that they can come back to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<WaitingLater>,
+}
+
+/// A setup step that can be put off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitingLater {
+    /// The action that puts it off, by id. Its label is the button's.
+    pub action: String,
+    /// Whether the person put it off. It then no longer holds setup up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chosen: bool,
 }
 
 /// The most text a waiting item can hand over to copy.
@@ -1887,6 +1902,21 @@ mod waiting_tests {
         );
         let plain = serde_json::to_value(waiting(serde_json::json!({})).expect("valid"));
         assert!(plain.expect("json").get("step").is_none());
+    }
+
+    #[test]
+    fn a_step_can_be_put_off_and_says_when_it_was() {
+        let offered = waiting(serde_json::json!({ "later": { "action": "car_later" } }));
+        let later = offered.expect("valid").later.expect("can wait");
+        assert_eq!((later.action.as_str(), later.chosen), ("car_later", false));
+        let put_off = serde_json::json!({ "later": { "action": "car_later", "chosen": true } });
+        assert!(
+            waiting(put_off)
+                .expect("valid")
+                .later
+                .expect("waits")
+                .chosen
+        );
     }
 
     #[test]

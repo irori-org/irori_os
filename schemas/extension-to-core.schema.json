@@ -4970,6 +4970,17 @@
             }
           ]
         },
+        "later": {
+          "description": "Set when the person may put this setup step off, because the extension is of use without\nit. Keep sending the step after they did, so that they can come back to it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitingLater"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "link": {
           "description": "A page to open for the step, if the person has to do it somewhere else: signing in to a\nvendor's account, adding a key to a car in its app.",
           "anyOf": [
@@ -5039,6 +5050,24 @@
       "required": [
         "label",
         "text"
+      ]
+    },
+    "WaitingLater": {
+      "description": "A setup step that can be put off.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "The action that puts it off, by id. Its label is the button's.",
+          "type": "string"
+        },
+        "chosen": {
+          "description": "Whether the person put it off. It then no longer holds setup up.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
       ]
     },
     "WaitingLink": {

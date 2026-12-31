@@ -139,7 +139,7 @@ pub use network::{
 pub use protocol::{
     Connection, ConnectionKind, DeviceDescription, EntityDescription, MAX_WAITING_COPY,
     SecretRequest, Service, ServiceCall, ServiceName, StateReport, Unmodeled, UsernameRequest,
-    Waiting, WaitingCopy, WaitingLink, normalized_address,
+    Waiting, WaitingCopy, WaitingLater, WaitingLink, normalized_address,
 };
 pub use registry::{Area, Capabilities, Device, Entity, EntityCategory, Floor, TableCell};
 pub use schema::{SchemaDoc, schemas};

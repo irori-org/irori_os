@@ -14,6 +14,11 @@ Reads and controls Tesla cars and energy sites (Powerwall, solar) through Tesla'
 You need a Tesla account and a website that you control. The website must use HTTPS. Its address
 must not contain "tesla". Put the website online first. An empty page is sufficient.
 
+The website can be the public address of your Irori, for example through a
+[Cloudflare Tunnel](../../../docs/remote-access.md). Irori then publishes its key and finishes the
+sign-in itself. If Cloudflare Access protects the address, let `/.well-known/appspecific/` through
+without a sign-in.
+
 Install **Tesla** from Extensions and press **Set it up**. The window shows one step at a time:
 
 1. **Connect your Tesla app.** Create an app at
@@ -28,13 +33,17 @@ Install **Tesla** from Extensions and press **Set it up**. The window shows one 
 2. **Put Irori's key on your website.** Save the key as a file at
    `https://{domain}/.well-known/appspecific/com.tesla.3p.public-key.pem`, then press **Check the
    key**. Irori registers the app with Tesla in North America and Europe, and compares the keys.
-   If the website has the correct key, Irori completes this step.
+   If the website has the correct key, Irori completes this step. If your website is your Irori,
+   there is no file to save, and Irori completes this step without you.
 3. **Sign in to Tesla.** Open the sign-in page and allow all access. Tesla then opens a page of
    your website. The page can be empty or show a 404 error. This is correct. Paste its address in
-   Irori.
+   Irori. If your website is your Irori, the page completes this step. Sign in to Irori there if it
+   asks.
 4. **Approve Irori's key on your car.** Open the link on the phone that has the Tesla app and
    approve the key. Then press **I approved the key**. Before this step, Irori can read the car but
-   cannot send commands. Irori shows this step only if a car does not have the key.
+   cannot send commands. Irori shows this step only if a car does not have the key. To do it at
+   another time, press **Set up later**. To continue, open the extension's settings and press
+   **Set up now**.
 
 The window then shows the cars and energy sites, and a button that adds them to the home. A car
 that is asleep does not stop the setup.

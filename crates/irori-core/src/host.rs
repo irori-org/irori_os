@@ -925,6 +925,7 @@ async fn supervise(
             answers: contribution.answers.clone(),
             tidies_up: contribution.tidies_up,
             webhook: contribution.webhook,
+            public_file: contribution.public_file.clone(),
             exposes: false,
         },
     );
@@ -1531,6 +1532,7 @@ async fn supervise_package(
                 answers: Vec::new(),
                 tidies_up: false,
                 webhook: false,
+                public_file: None,
                 exposes: false,
             },
         );
@@ -1620,6 +1622,7 @@ async fn supervise_package(
                 .unwrap_or_default(),
             tidies_up: contribution.is_some_and(|contribution| contribution.tidies_up),
             webhook: contribution.is_some_and(|contribution| contribution.webhook),
+            public_file: contribution.and_then(|contribution| contribution.public_file.clone()),
             exposes: manifest.permissions.expose,
         },
     );

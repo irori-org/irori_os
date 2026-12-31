@@ -382,6 +382,12 @@ pub fn Extensions() -> impl IntoView {
                                 "If Irori can be reached from the internet, so can this address."
                             </p>
                         })}
+                        {entry.public_file.clone().map(|name| view! {
+                            <p class="muted small">
+                                "Publishes a file that anyone who can reach Irori can read: "
+                                <code>{format!("/.well-known/appspecific/{name}")}</code>
+                            </p>
+                        })}
                         {entry.reason.clone().map(|why| view! {
                             <p class="why">{why}</p>
                             {entry.installed.then(|| view! {

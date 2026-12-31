@@ -1195,6 +1195,9 @@ pub struct CatalogEntry {
     /// The installed one takes messages from outside with nobody signed in.
     #[serde(default)]
     pub webhook: bool,
+    /// The file the installed one publishes at `/.well-known/appspecific/<name>`, by name.
+    #[serde(default)]
+    pub public_file: Option<String>,
     /// What Update would install, for a package that has an official extension's id without
     /// being it.
     #[serde(default)]

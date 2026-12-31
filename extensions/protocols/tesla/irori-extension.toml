@@ -22,6 +22,9 @@ entity_kinds = ["sensor", "binary_sensor", "lock", "switch", "button", "number",
 run = { command = "bin/irori-ext-tesla" }
 # Waking a sleeping car takes up to a minute before it hears the command.
 answer_within_seconds = 90
+# The public key, where Tesla looks for it. When the app's domain is this Irori's own public
+# address, nobody has to put the key on a website.
+public_file = "com.tesla.3p.public-key.pem"
 
 # Setting it up is one flow in the extension's settings. The first step is the settings form; the
 # extension says which of the others is to be done now (`Waiting::step`).
@@ -49,8 +52,8 @@ answer_within_seconds = 30
 [[contributes.protocol.actions.ways]]
 id = "landed"
 label = "I signed in"
-hint = "Tesla then opens a page of your website. The page can be empty or show a 404 error. This is correct. Copy the full address of the page and paste it here. The address expires after a few minutes."
-fields = [{ id = "address", label = "Address of the page", placeholder = "https://…?code=…&state=…" }]
+hint = "Tesla then opens a page of your website. If your website is this Irori, the page completes this step. If not, the page can be empty or show a 404 error. This is correct. Copy the full address of the page and paste it here. The address expires after a few minutes."
+fields = [{ id = "address", label = "Address of the page", placeholder = "https://…?code=…&state=…", landing = true }]
 
 # Step 4: look now whether the car has the key, instead of at the next daily list.
 [[contributes.protocol.actions]]
@@ -58,6 +61,12 @@ id = "check_car"
 label = "I approved the key"
 place = "setup"
 answer_within_seconds = 30
+
+# Or not now: Irori reads the car without the key.
+[[contributes.protocol.actions]]
+id = "car_later"
+label = "Set up later"
+place = "setup"
 
 [[contributes.protocol.actions]]
 id = "sign_out"

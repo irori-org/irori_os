@@ -2,7 +2,7 @@
 //! registered with Tesla, signing in, and Irori's key on each car. None of them waits on a car:
 //! a sleeping car doesn't hold setup up (Home Assistant's #181487).
 
-use irori_types::{Name, UniqueId, Waiting, WaitingCopy, WaitingLink};
+use irori_types::{Name, UniqueId, Waiting, WaitingCopy, WaitingLater, WaitingLink};
 use p256::PublicKey;
 use p256::pkcs8::DecodePublicKey;
 
@@ -98,6 +98,7 @@ fn account_step(reason: String) -> Waiting {
         copy: None,
         step: None,
         action: None,
+        later: None,
     }
 }
 
@@ -175,6 +176,7 @@ pub fn key_step(domain: &str, key: &Key, why: &Registered, asked: bool) -> Waiti
     };
     let reason = format!(
         "{trouble}Save the public key as a file on your website, at this address:\n{address}\n\
+         If your website is this Irori, Irori publishes the key itself. Do not save a file.\n\
          Make sure that the address shows the key. Then press Check the key."
     );
     Waiting {
@@ -212,8 +214,9 @@ pub fn sign_in_step(url: String, again: bool) -> Waiting {
     }
 }
 
-/// The step that adds Irori's key to a car, so it takes commands. Reading works meanwhile.
-pub fn virtual_key_step(domain: &str, vin: &str, name: &str) -> Option<Waiting> {
+/// The step that adds Irori's key to a car, so it takes commands. Reading works meanwhile, so
+/// the person can put it off.
+pub fn virtual_key_step(domain: &str, vin: &str, name: &str, put_off: bool) -> Option<Waiting> {
     Some(Waiting {
         unique_id: UniqueId::try_from(vin).ok()?,
         name: Name::try_from(name.trim())
@@ -231,6 +234,10 @@ pub fn virtual_key_step(domain: &str, vin: &str, name: &str) -> Option<Waiting> 
         copy: None,
         step: Some(step::CAR),
         action: Some("check_car".into()),
+        later: Some(WaitingLater {
+            action: "car_later".into(),
+            chosen: put_off,
+        }),
     })
 }
 
@@ -268,8 +275,8 @@ mod tests {
                 .as_ref()
                 .is_some_and(|copy| copy.text.contains("PUBLIC KEY"))
         );
-        let car =
-            virtual_key_step("tesla.example.com", "5YJ3E1EA7KF000001", "Red car").expect("a step");
+        let car = virtual_key_step("tesla.example.com", "5YJ3E1EA7KF000001", "Red car", false)
+            .expect("a step");
         assert_eq!(
             car.link.as_ref().map(|link| link.url.clone()),
             Some("https://www.tesla.com/_ak/tesla.example.com?vin=5YJ3E1EA7KF000001".into())
@@ -290,7 +297,8 @@ mod tests {
             serde_json::to_value(&step).expect("serialises");
             let place = usize::from(step.step.expect("a setup step"));
             assert!((1..=protocol.setup.len()).contains(&place));
-            if let Some(action) = &step.action {
+            let later = step.later.as_ref().map(|later| &later.action);
+            for action in step.action.iter().chain(later) {
                 assert!(protocol.actions.iter().any(|known| {
                     known.id == *action && known.place == irori_types::ActionPlace::Setup
                 }));

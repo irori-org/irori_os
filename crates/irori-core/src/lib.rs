@@ -257,6 +257,9 @@ pub struct ExtensionInfo {
     /// `webhook`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub webhook: bool,
+    /// The file it publishes for anyone to read (the manifest's `public_file`), by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_file: Option<String>,
     /// Whether it makes Irori reachable from the internet (the manifest's `expose`). Not sent:
     /// what the page needs to know about it is in the extension's status.
     #[serde(skip)]
@@ -1788,6 +1791,31 @@ impl Core {
                 tokio::time::timeout(WEBHOOK_TIMEOUT, result).await,
                 Ok(Ok(Ok(())))
             )
+    }
+
+    /// The text a running extension publishes under `name` (the manifest's `public_file`,
+    /// `docs/specs/protocols.md` §5.9). When two declare the same name, the first by id that has
+    /// published something.
+    pub fn public_file(&self, name: &str) -> Option<String> {
+        let declare: Vec<ExtensionId> = {
+            let links = read(&self.0.action_links);
+            read(&self.0.extensions)
+                .iter()
+                .filter(|(id, overview)| {
+                    links.contains_key(*id)
+                        && overview
+                            .info
+                            .as_ref()
+                            .is_some_and(|info| info.public_file.as_deref() == Some(name))
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        declare.iter().find_map(|extension| {
+            let value = self.load(extension, irori_protocol::PUBLIC_FILE).ok()??;
+            let text = value.as_str()?;
+            (text.len() <= irori_protocol::MAX_PUBLIC_FILE).then(|| text.to_owned())
+        })
     }
 
     /// Whether removing this device has to unpair it: its protocol's manifest says `unpairs`.

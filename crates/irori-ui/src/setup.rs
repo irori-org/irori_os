@@ -35,7 +35,12 @@ pub fn place(extension: &Extension) -> Option<Place> {
     if extension.state == "needs_setup" {
         return Some(Place::Step(1));
     }
-    let step = extension.waiting.iter().filter_map(|item| item.step).min();
+    let step = extension
+        .waiting
+        .iter()
+        .filter(|item| !put_off(item))
+        .filter_map(|item| item.step)
+        .min();
     Some(match step {
         Some(step) => Place::Step(usize::from(step).clamp(1, extension.setup.len())),
         // An extension says what it waits for before what it can be asked to do. With neither,
@@ -43,6 +48,11 @@ pub fn place(extension: &Extension) -> Option<Place> {
         None if extension.available_actions.is_empty() => Place::Connecting,
         None => Place::Done,
     })
+}
+
+/// Whether the person put this step off.
+fn put_off(item: &Waiting) -> bool {
+    item.later.as_ref().is_some_and(|later| later.chosen)
 }
 
 /// The title of the step to do, for an extension whose setup is not finished.
@@ -168,7 +178,6 @@ pub fn SetupFlow(
         .enumerate()
         .map(|(index, title)| {
             let step = index + 1;
-            let done = move || shown.get() > step;
             let here = Memo::new(move |_| shown.get() == step);
             let items = Memo::new(move |_| {
                 extension.with(|e| {
@@ -179,16 +188,31 @@ pub fn SetupFlow(
                         .collect::<Vec<_>>()
                 })
             });
+            // Put off, and not the step to do for something else: named as such, not ticked.
+            let waits =
+                Memo::new(move |_| !here.get() && items.with(|items| items.iter().any(put_off)));
+            let done = move || shown.get() > step && !waits.get();
+            // Come back to after it was put off.
+            let resumed = RwSignal::new(false);
             let id = id.clone();
             let forms = forms.clone();
             let body = move || {
+                if waits.get() && resumed.get() {
+                    let items = items.get();
+                    let several = items.len() > 1;
+                    return items
+                        .into_iter()
+                        .map(|item| step_view(&id, item, several, extension, &forms))
+                        .collect_view()
+                        .into_any();
+                }
                 if !here.get() {
                     return ().into_any();
                 }
                 if at.get() == Place::Connecting {
                     return connecting(extension).into_any();
                 }
-                let items = items.get();
+                let items: Vec<_> = items.get().into_iter().filter(|item| !put_off(item)).collect();
                 let several = items.len() > 1;
                 // The form is the step: what the extension says about it is what was wrong.
                 if step == 1 {
@@ -198,15 +222,21 @@ pub fn SetupFlow(
                         .collect_view()
                         .into_any();
                 }
-                items
+                // One button puts off all that the step still asks for.
+                let later = items
+                    .iter()
+                    .find_map(|item| item.later.as_ref())
+                    .and_then(|later| action_of(extension, &later.action))
+                    .map(|action| view! { <PlainAction id=id.clone() action=action quiet=true /> });
+                let steps = items
                     .into_iter()
                     .map(|item| step_view(&id, item, several, extension, &forms))
-                    .collect_view()
-                    .into_any()
+                    .collect_view();
+                view! { {steps}{later} }.into_any()
             };
             let form = (step == 1).then(|| {
                 let form = form.clone();
-                move || form_open.get().then(|| form())
+                move || form_open.get().then(&form)
             });
             view! {
                 <li
@@ -225,6 +255,17 @@ pub fn SetupFlow(
                         </span>
                         <h3>{title}</h3>
                         {move || done().then(|| view! { <span class="visually-hidden">"Done"</span> })}
+                        {move || waits.get().then(|| view! {
+                            <span class="setup-later">"Later"</span>
+                            <button
+                                type="button"
+                                class="quiet-button"
+                                hidden=move || resumed.get()
+                                on:click=move |_| resumed.set(true)
+                            >
+                                "Set up now"
+                            </button>
+                        })}
                         {(step == 1).then(|| view! {
                             <button
                                 type="button"
@@ -266,6 +307,14 @@ fn connecting(extension: Memo<Option<Extension>>) -> impl IntoView {
     }
 }
 
+/// The action the manifest lists under this id.
+fn action_of(extension: Memo<Option<Extension>>, id: &str) -> Option<api::ProtocolActionInfo> {
+    extension.with_untracked(|e| {
+        let actions = &e.as_ref()?.actions;
+        actions.iter().find(|known| known.id == id).cloned()
+    })
+}
+
 /// What one step asks for: what to do, then the link, the text to copy and the field or button
 /// that finishes it, in that order.
 fn step_view(
@@ -275,13 +324,10 @@ fn step_view(
     extension: Memo<Option<Extension>>,
     forms: &ActionForms,
 ) -> impl IntoView {
-    let action = item.action.as_ref().and_then(|wanted| {
-        extension.with_untracked(|e| {
-            e.as_ref()
-                .and_then(|e| e.actions.iter().find(|known| known.id == *wanted))
-                .cloned()
-        })
-    });
+    let action = item
+        .action
+        .as_ref()
+        .and_then(|wanted| action_of(extension, wanted));
     // With nothing to do here, the extension is busy with it itself.
     let waits = action.is_none() && item.link.is_none() && item.copy.is_none();
     let finish = action.map(|action| {
@@ -313,9 +359,14 @@ fn step_view(
     }
 }
 
-/// An action without fields, as the button that finishes a step.
+/// An action without fields, as the button that finishes a step, or the `quiet` one that puts
+/// it off.
 #[component]
-fn PlainAction(id: ExtensionId, action: api::ProtocolActionInfo) -> impl IntoView {
+fn PlainAction(
+    id: ExtensionId,
+    action: api::ProtocolActionInfo,
+    #[prop(optional)] quiet: bool,
+) -> impl IntoView {
     let live = expect_context::<crate::Live>();
     let sending = RwSignal::new(false);
     let trouble = RwSignal::new(None::<String>);
@@ -324,7 +375,7 @@ fn PlainAction(id: ExtensionId, action: api::ProtocolActionInfo) -> impl IntoVie
     view! {
         <button
             type="button"
-            class="press setup-finish"
+            class=if quiet { "quiet-button setup-put-off" } else { "press setup-finish" }
             disabled=move || sending.get()
             on:click=move |_| {
                 let id = id.clone();
@@ -498,6 +549,27 @@ mod tests {
             place(&extension("running", &[9], &[])),
             Some(Place::Step(3))
         );
+    }
+
+    #[test]
+    fn a_step_that_was_put_off_does_not_hold_the_setup_up() {
+        let mut car = extension("running", &[3], &["check_car"]);
+        let later = |chosen| {
+            Some(irori_types::WaitingLater {
+                action: "car_later".into(),
+                chosen,
+            })
+        };
+        car.waiting[0].later = later(false);
+        assert_eq!(place(&car), Some(Place::Step(3)), "it only can be");
+        car.waiting[0].later = later(true);
+        assert_eq!(place(&car), Some(Place::Done));
+        assert_eq!(unfinished(&car), None);
+        // Another car that nobody has decided about is the step again.
+        let mut other = car.waiting[0].clone();
+        other.later = later(false);
+        car.waiting.push(other);
+        assert_eq!(place(&car), Some(Place::Step(3)));
     }
 
     #[test]

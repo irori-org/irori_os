@@ -1345,6 +1345,7 @@ fn waiting(cams: &BTreeMap<String, Cam>) -> Vec<Waiting> {
                 copy: None,
                 step: None,
                 action: None,
+                later: None,
             })
         })
         .collect()
@@ -1390,5 +1391,6 @@ fn moved_here(cam: &Cam, doubt: &Doubt) -> Waiting {
         copy: None,
         step: None,
         action: None,
+        later: None,
     }
 }

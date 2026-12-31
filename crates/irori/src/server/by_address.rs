@@ -59,6 +59,9 @@ struct Inspected {
     permissions: Permissions,
     /// It takes messages from outside with nobody signed in (`/api/webhooks/<id>/…`).
     webhook: bool,
+    /// The file it publishes at `/.well-known/appspecific/<name>`, by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_file: Option<String>,
     sha256: String,
 }
 
@@ -79,6 +82,11 @@ impl Inspected {
                 .protocol
                 .iter()
                 .any(|protocol| protocol.webhook),
+            public_file: manifest
+                .contributes
+                .protocol
+                .iter()
+                .find_map(|protocol| protocol.public_file.clone()),
             sha256,
         }
     }

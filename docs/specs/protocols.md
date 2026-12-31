@@ -179,7 +179,7 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
   switch opens the same network, and that shows as the same countdown.
 - An open action can be **stopped** early. The protocol receives the same action with `stop` set.
 - An action can have **ways**, each a small form: `[[...actions.ways]]` with `id`, `label`, an
-  optional `hint`, `fields = [{ id, label, hint?, placeholder?, secret? }]` (lines of text) and
+  optional `hint`, `fields = [{ id, label, hint?, placeholder?, secret?, landing? }]` (lines of text) and
   `settings = [...]` (names from the extension's `config_schema`). At most 4 ways, 4 fields and 8
   settings each. Matter's "Add device" has two: *It is set up in another app* (a pairing code) and
   *It is new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
@@ -211,6 +211,11 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
     asked. It is not in the home's state, the activity list or the log.
 - `place = "setup"` is for an action that finishes a setup step (§6.6). It is drawn only inside the
   step that names it.
+- `landing = true` on a field says that it takes the address a vendor's sign-in page sends the person
+  back to. If that address is this Irori's own `/irori/<extension id>`, the page there fills the
+  field in and runs the action. It needs an owner who is signed in to Irori, like any action. At
+  another address, the person pastes it. The field is the only one of its way, and the protocol
+  checks that the address answers the sign-in it asked for (`state`).
 - `place = "account"` is for signing in to a vendor's account and out of it. The action is at the top
   of the extension's settings, and the settings button on its card says "Sign in" while an action
   with ways is offered. One with ways is also on "+ Add device". The protocol offers signing in while
@@ -480,6 +485,24 @@ Some vendors' clouds send a message when something changes, to an address the cu
   registered one also declares `tidies_up` (§5.6). It never replaces an address that isn't its own
   without the owner's decision.
 
+### 5.9 A public file
+
+Some vendors read a small file from the customer's own domain, a public key for example (Tesla). A
+protocol that declares `public_file = "com.vendor.key.pem"` publishes one at
+`GET /.well-known/appspecific/<name>`. When the domain is this Irori's public address, the person
+does not need another website for it.
+
+- **Anyone who can reach Irori can read it**, with nobody signed in. From the internet, the rules for
+  every visitor apply first (§5.8).
+- **The core serves one stored value and nothing else:** the text that the protocol keeps under the
+  store key `public_file`. In the SDK, `ProtocolContext::publish_file` puts it there. It is at most
+  16 KB, and always sent as plain text.
+- **The name is one path segment** of letters, digits, `-`, `_` and single dots. Only
+  `appspecific/` is open to extensions: other names under `/.well-known/` can prove who controls the
+  domain.
+- **It is served while the protocol runs.** An address that no running protocol has answers `404`. If
+  two declare the same name, the first by id that has published something is served.
+
 **What it can't do:** see or change other protocols' devices and entities (without the `api`
 permissions, [extensions.md](extensions.md) §7), touch rules, write history, or set timestamps and
 contexts itself.
@@ -610,6 +633,7 @@ stopped protocol is out of date.
 | `copy` | `{ label, text }` | no | Text the person puts somewhere else, shown with a Copy button and its line breaks kept: a public key for their website. Up to 4 KB |
 | `step` | integer ≥ 1 | no | Which of the manifest's setup steps this is. Shown in the setup flow instead of among the found devices: see "Setup steps" below |
 | `action` | slug | no | The action that finishes the setup step, drawn inside it |
+| `later` | `{ action, chosen? }` | no | The person may put the step off: `action` is the setup action that does it, and its label is the button's. `chosen` once they did |
 
 Waiting items are **not** devices in the registry. Nothing is known about them beyond what they
 announced, and a device with no entities that can't do anything is worse to show than a clear
@@ -622,6 +646,10 @@ says which step is to be done now: a waiting item with its number as `step`, key
 or by the device that the step is for. It sends only that step, and the next one when that is
 done. An item with a `step` is shown in the flow only, not among the found devices; "+ Add device"
 links to the flow until it is finished.
+
+A step that the extension can do without has `later`. After the person puts it off, the protocol
+keeps sending the item, with `chosen`. The step then does not hold setup up. The flow shows it as
+"Later", with a button that opens it again.
 
 What finishes a step is in the step: a `link`, text to `copy`, and `action`, the id of one of its
 actions with `place = "setup"`. A step with none of the three is one the protocol does itself, and

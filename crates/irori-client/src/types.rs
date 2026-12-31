@@ -157,6 +157,9 @@ pub struct InspectedPackage {
     /// It takes messages from outside with nobody signed in.
     #[serde(default)]
     pub webhook: bool,
+    /// The file it publishes at `/.well-known/appspecific/<name>`, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_file: Option<String>,
     /// Given back with the install, so another package isn't installed in its place.
     pub sha256: String,
 }
