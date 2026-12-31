@@ -158,18 +158,33 @@ fn file_change(method: &str, params: &serde_json::Value) -> Option<(&'static str
         "files.forget" => "kept_file_removed",
         _ => return None,
     };
-    let path = params
-        .get("path")
-        .and_then(serde_json::Value::as_str)
-        .filter(|path| !path.is_empty() && !path.chars().any(char::is_control))
-        .map(
-            |path| match path.char_indices().rev().nth(LONGEST_PATH - 1) {
-                // Its end says which file it is.
-                Some((at, _)) if at > 0 => format!("…{}", &path[at..]),
-                _ => path.to_owned(),
-            },
-        );
-    Some((action, path))
+    let path = params.get("path").and_then(serde_json::Value::as_str);
+    Some((action, path.and_then(written_path)))
+}
+
+/// A path as the log has it, if it is one.
+fn written_path(path: &str) -> Option<String> {
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return None;
+    }
+    Some(match path.char_indices().rev().nth(LONGEST_PATH - 1) {
+        // Its end says which file it is.
+        Some((at, _)) if at > 0 => format!("…{}", &path[at..]),
+        _ => path.to_owned(),
+    })
+}
+
+/// Where a file is after a rename, so the rows about it before and after can be put together.
+fn renamed_to(method: &str, params: &serde_json::Value) -> Option<String> {
+    if method != "files.rename" {
+        return None;
+    }
+    let to = params.get("to").and_then(serde_json::Value::as_str)?;
+    let from = params.get("path").and_then(serde_json::Value::as_str)?;
+    written_path(&match from.rsplit_once('/') {
+        Some((folder, _)) => format!("{folder}/{to}"),
+        None => to.to_owned(),
+    })
 }
 
 /// A page's question for its engine.
@@ -198,6 +213,9 @@ pub(super) async fn rpc(
     } else {
         change_of(&request.method, &request.params)
     };
+    let renamed = (id.as_str() == FILES)
+        .then(|| renamed_to(&request.method, &request.params))
+        .flatten();
     let result = state
         .0
         .core
@@ -211,6 +229,8 @@ pub(super) async fn rpc(
         if let Err(error) = &result {
             trail.outcome(Outcome::Failed);
             trail.detail(error.to_string());
+        } else if let Some(to) = renamed {
+            trail.detail(to);
         }
     }
     match result {
@@ -485,6 +505,22 @@ mod tests {
                 Some(("file_deleted", None))
             );
         }
+        let to = |path: &str, to: &str| {
+            renamed_to(
+                "files.rename",
+                &serde_json::json!({ "path": path, "to": to }),
+            )
+        };
+        assert_eq!(to("notes/a.txt", "b.txt").as_deref(), Some("notes/b.txt"));
+        assert_eq!(to("a.txt", "b.txt").as_deref(), Some("b.txt"));
+        assert_eq!(to("a.txt", "b\n"), None);
+        assert_eq!(
+            renamed_to(
+                "files.save",
+                &serde_json::json!({ "path": "a.txt", "to": "b.txt" })
+            ),
+            None
+        );
         for looks in [
             "files.list",
             "files.read",

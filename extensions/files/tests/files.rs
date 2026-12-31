@@ -12,6 +12,10 @@ use irori_engine_files::{Files, PART};
 use irori_protocol::engine::Caller;
 use serde_json::{Value, json};
 
+/// A flow Automations can read, in the file its ID asks for.
+const FLOW: &str = include_str!("../../../fixtures/types/flow/valid/hallway.json");
+const FLOW_FILE: &str = "flows/hallway_motion_light.json";
+
 const SECRET: &str = "[made_up]\npassword = \"not-a-real-one\"\n";
 
 struct Home {
@@ -36,7 +40,7 @@ impl Home {
             ("areas.toml", "[areas.hall]\nname = \"Hall\"\n"),
             ("irori.toml", "[server]\n"),
             ("secrets.toml", SECRET),
-            ("flows/hall.json", "{}"),
+            (FLOW_FILE, FLOW),
             ("dashboards/hall/index.html", "<p>"),
             ("notes/a.txt", "one"),
             (".gitignore", "secrets.toml\n"),
@@ -269,6 +273,123 @@ fn a_data_folder_inside_the_config_folder_is_not_there() {
 }
 
 #[test]
+fn a_folder_on_the_way_to_the_data_folder_keeps_its_name() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let config = dir.path().join("config");
+    // Straight in a folder, in a hidden one, and through a link.
+    for (nth, data) in ["state/irori", "state/.deep/irori", "state/link/irori"]
+        .iter()
+        .enumerate()
+    {
+        let elsewhere = dir.path().join(format!("elsewhere{nth}"));
+        fs::create_dir_all(config.join("state")).expect("a folder");
+        if data.contains("link") {
+            fs::create_dir_all(&elsewhere).expect("a folder");
+            symlink(&elsewhere, config.join("state/link")).expect("a link");
+        }
+        let data = config.join(data);
+        fs::create_dir_all(data.join("own")).expect("a folder");
+        let kept = Store::open(&data.join("own")).expect("the store");
+        let root = Root::open(&config, Some(&data)).expect("the folder");
+        let mut files = Files::new(root, kept);
+        let mut ask = |method: &str, params: Value| files.answer(&Caller::owner(), method, params);
+        let listing = ask("files.list", json!({ "path": "" })).expect("a list");
+        assert_eq!(listing["entries"][0]["access"], "edit", "{data:?}");
+        let renamed = ask("files.rename", json!({ "path": "state", "to": "old" }));
+        assert!(renamed.is_err(), "{data:?}");
+        assert!(ask("files.delete", json!({ "path": "state" })).is_err());
+        assert!(data.join("own").is_dir());
+        // Another folder beside it is as free as ever.
+        ask("files.make_folder", json!({ "path": "other" })).expect("made");
+        ask("files.rename", json!({ "path": "other", "to": "mine" })).expect("renamed");
+        fs::remove_dir_all(&config).expect("removed");
+    }
+}
+
+#[test]
+fn a_folder_cant_take_the_name_of_one_of_iroris_files() {
+    let mut home = Home::new();
+    fs::remove_file(home.at("areas.toml")).expect("removed");
+    for path in ["areas.toml", "Users.toml", "backup.toml", "flows/new.json"] {
+        let answer = home.ask("files.make_folder", json!({ "path": path }));
+        assert!(answer.is_err(), "{path}");
+    }
+    let answer = home.ask(
+        "files.rename",
+        json!({ "path": "notes", "to": "areas.toml" }),
+    );
+    assert!(answer.is_err());
+    // Nor a file the name of one of its folders.
+    assert!(home.save("extensions", "x", None).is_err());
+    home.ask("files.make_folder", json!({ "path": "extensions" }))
+        .expect("made");
+    // One made another way can be put right here.
+    fs::create_dir(home.at("areas.toml")).expect("made");
+    home.ask("files.delete", json!({ "path": "areas.toml" }))
+        .expect("deleted");
+}
+
+#[test]
+fn only_a_flow_file_that_automations_cant_read_can_be_removed() {
+    let mut home = Home::new();
+    assert_eq!(home.read(FLOW_FILE).expect("it opens")["access"], "edit");
+    home.save("flows/My flow.json", "{}\n", None)
+        .expect("saved");
+    // The same flow under a name that isn't its ID can't be read either.
+    fs::write(home.at("flows/copy.json"), FLOW).expect("a file");
+    for path in ["flows/My flow.json", "flows/copy.json"] {
+        assert_eq!(home.read(path).expect("it opens")["access"], "full");
+        home.ask("files.delete", json!({ "path": path }))
+            .expect("deleted");
+    }
+    // Or it is given the right name, after which it stays.
+    fs::rename(home.at(FLOW_FILE), home.at("flows/Hallway.json")).expect("moved");
+    home.ask(
+        "files.rename",
+        json!({ "path": "flows/Hallway.json", "to": "hallway_motion_light.json" }),
+    )
+    .expect("renamed");
+    let answer = home.ask("files.delete", json!({ "path": FLOW_FILE }));
+    assert!(answer.is_err());
+    // Another file doesn't become a flow by a rename.
+    home.save("flows/notes.txt", "x", None).expect("saved");
+    let answer = home.ask(
+        "files.rename",
+        json!({ "path": "flows/notes.txt", "to": "notes.json" }),
+    );
+    assert!(answer.is_err());
+}
+
+#[test]
+fn a_file_comes_back_from_the_bin_with_its_permissions() {
+    let mut home = Home::new();
+    let file = home.at("notes/a.txt");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("permissions");
+    home.ask("files.delete", json!({ "path": "notes/a.txt" }))
+        .expect("deleted");
+    let bin = home.ask("files.bin", json!({})).expect("the bin");
+    let id = &bin["deleted"][0]["id"];
+    home.ask("files.restore", json!({ "id": id, "path": "notes/a.txt" }))
+        .expect("restored");
+    let mode = fs::metadata(&file).expect("the file").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn a_file_that_changes_while_it_is_deleted_stays() {
+    let home = Home::new();
+    let root = Root::open(&home.at(""), None).expect("the folder");
+    let parts = ["notes".to_owned(), "a.txt".to_owned()];
+    let read = root.file(&parts).expect("the file");
+    fs::write(home.at("notes/a.txt"), "by another program").expect("written");
+    assert!(root.delete_file(&parts, &read).is_err());
+    assert_eq!(text(&home.at("notes/a.txt")), "by another program");
+    let read = root.file(&parts).expect("the file");
+    root.delete_file(&parts, &read).expect("deleted");
+    assert!(!home.at("notes/a.txt").exists());
+}
+
+#[test]
 fn a_named_pipe_does_not_hold_the_extension_up() {
     let mut home = Home::new();
     let pipe = home.at("notes/pipe.txt");
@@ -356,28 +477,22 @@ fn a_broken_file_is_not_saved_and_the_line_is_named() {
         error.starts_with("line 2: this is not valid TOML"),
         "{error}"
     );
-    let hash = home.read("flows/hall.json").expect("the file")["hash"].clone();
+    let hash = home.read(FLOW_FILE).expect("the file")["hash"].clone();
     let error = home
-        .save("flows/hall.json", "{\n\"a\": }", Some(&hash))
+        .save(FLOW_FILE, "{\n\"a\": }", Some(&hash))
         .expect_err("refused");
     assert!(
         error.starts_with("line 2: this is not valid JSON"),
         "{error}"
     );
     assert!(home.upload("notes/new.toml", b"= 1", false).is_err());
-    assert_eq!(text(&home.at("flows/hall.json")), "{}");
+    assert_eq!(text(&home.at(FLOW_FILE)), FLOW);
 }
 
 #[test]
 fn iroris_own_files_keep_their_names_and_some_only_open() {
     let mut home = Home::new();
-    for path in [
-        "areas.toml",
-        "flows/hall.json",
-        "flows",
-        "dashboards",
-        "irori.toml",
-    ] {
+    for path in ["areas.toml", FLOW_FILE, "flows", "dashboards", "irori.toml"] {
         assert!(
             home.ask("files.delete", json!({ "path": path })).is_err(),
             "{path}"

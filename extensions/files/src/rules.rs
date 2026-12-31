@@ -91,6 +91,25 @@ pub fn new_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses a new file where Irori looks for a folder, and a new folder where it looks for a file:
+/// with a folder called `areas.toml`, Irori could no longer save the rooms.
+pub fn right_kind(parts: &[String], folder: bool) -> Result<(), String> {
+    if access(parts, folder) == Access::Full && access(parts, !folder) != Access::Full {
+        return Err(if folder {
+            "Irori uses this name for a file, so a folder can't have it".to_owned()
+        } else {
+            "Irori uses this name for a folder, so a file can't have it".to_owned()
+        });
+    }
+    Ok(())
+}
+
+/// Whether `parts` is where Automations looks for a flow.
+pub fn is_flow(parts: &[String]) -> bool {
+    let folded: Vec<String> = parts.iter().map(|part| fold(part)).collect();
+    matches!(folded.as_slice(), [folder, name] if folder == "flows" && name.ends_with(".json"))
+}
+
 /// What the rules allow for `parts`, a path in the config folder.
 pub fn access(parts: &[String], folder: bool) -> Access {
     let folded: Vec<String> = parts.iter().map(|part| fold(part)).collect();
@@ -222,6 +241,17 @@ mod tests {
             assert_eq!(access(&[folder.to_owned()], true), Access::Edit, "{folder}");
         }
         assert_eq!(access(&["notes".to_owned()], true), Access::Full);
+        for (path, for_a_folder) in [
+            ("areas.toml", false),
+            ("Irori.toml", false),
+            ("flows/hall.json", false),
+            ("flows", true),
+        ] {
+            let parts = parts(path).expect("a path");
+            assert!(right_kind(&parts, for_a_folder).is_ok(), "{path}");
+            assert!(right_kind(&parts, !for_a_folder).is_err(), "{path}");
+        }
+        assert!(right_kind(&["notes".to_owned()], true).is_ok());
         assert_eq!(
             access(&["dashboards".into(), "hall".into()], true),
             Access::View

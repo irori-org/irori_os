@@ -252,40 +252,54 @@ function find(path) {
     .find((entry) => entry.name === logic.nameOf(path));
 }
 
-/** Shows the file or folder at `path`. False when the person chose to stay with their changes. */
-async function go(path, said = true) {
-  if (path === shown.path && editing) return true;
-  if (!(await mayLeave())) {
-    if (!said) void call("navigate", { path: logic.toAddress(shown.path ?? "") });
+/** Counts what was asked to be shown: only the last of them is. */
+let latest = 0;
+
+/** Shows the file or folder at `path`. False when the person chose to stay with their changes, or
+ *  opened something else meanwhile. `again` reads the file that is open once more. */
+async function go(path, said = true, again = false) {
+  const turn = ++latest;
+  if (path === shown.path && editing && !again) return true;
+  const stay = () => {
+    if (!said && turn === latest) {
+      void call("navigate", { path: logic.toAddress(shown.path ?? "") });
+    }
     return false;
-  }
+  };
+  if (!(await mayLeave())) return stay();
   for (const folder of logic.foldersTo(path)) {
     unfolded.add(folder);
     // One that can't be read has nothing at `path`, which is said below.
     if (!folders.has(folder)) await load(folder).catch(() => {});
   }
   const entry = find(path);
-  if (!entry) {
-    shown = { path: "", folder: true };
-    draw();
-    showFolder("");
-    if (path) say("There is no such file or folder.");
-    return true;
-  }
-  shown = { path, folder: entry.folder };
-  if (said) void call("navigate", { path: logic.toAddress(path) });
+  let render;
   try {
-    if (entry.access === "locked") showLocked(path);
+    if (!entry) {
+      render = () => {
+        showFolder("");
+        if (path) say("There is no such file or folder.");
+      };
+    } else if (entry.access === "locked") render = () => showLocked(path);
     else if (entry.folder) {
       unfolded.add(path);
       await load(path);
-      showFolder(path);
-    } else await showFile(path);
+      render = () => showFolder(path);
+    } else {
+      const file = await ask("read", { path });
+      render = () => showFile(path, file);
+    }
   } catch (error) {
     // In place of what was shown before, which is no longer what the list and the address say.
-    show(path, [], el("div", { className: "page" },
+    render = () => show(path, [], el("div", { className: "page" },
       el("p", {}, `This can't be shown. ${logic.plain(error.message)}`)));
   }
+  // The editor stayed in use while that loaded, so there may be new text in it.
+  if (turn !== latest || !(await mayLeave())) return stay();
+  if (turn !== latest) return false;
+  shown = entry ? { path, folder: entry.folder } : { path: "", folder: true };
+  if (said && entry) void call("navigate", { path: logic.toAddress(path) });
+  render();
   draw();
   return true;
 }
@@ -318,6 +332,7 @@ function show(title, actions, ...body) {
   const back = el("button", { className: "btn small", id: "back" }, "Back");
   back.onclick = doing(async () => {
     if (!(await mayLeave())) return;
+    latest++;
     document.body.classList.remove("reading");
     shown = { path: here(), folder: true };
     void call("navigate", { path: logic.toAddress(shown.path) });
@@ -357,8 +372,8 @@ function showFolder(path) {
       logic.whyViewOnly("dashboards/", "view")) : null));
 }
 
-async function showFile(path) {
-  const file = await ask("read", { path });
+/** Shows a file, as `files.read` answered it. */
+function showFile(path, file) {
   const full = file.access === "full";
   const actions = [
     file.access !== "view" && button("Versions", doing(() => showVersions(path))),
@@ -435,7 +450,7 @@ function edit(path, text, hash, actions, note, writable) {
       ? [
           button("Open the current file", doing(async () => {
             // What was typed stays on screen when there is no file to show instead.
-            await showFile(path);
+            showFile(path, await ask("read", { path }));
           })),
           button("Save mine", () => keep(true)),
         ]
@@ -465,27 +480,32 @@ function edit(path, text, hash, actions, note, writable) {
 // ---- Versions and the bin --------------------------------------------------------------
 
 async function showVersions(path) {
+  const turn = ++latest;
   if (!(await mayLeave())) return;
   const { versions } = await ask("versions", { path });
-  show(`Versions of ${path}`, [button("Back to the file", doing(() => showFile(path)))],
+  // As in `go`: text may have been typed while they loaded.
+  if (turn !== latest || !(await mayLeave()) || turn !== latest) return;
+  // Something else than the file itself, to an upload that is still underway.
+  shown = { ...shown };
+  show(`Versions of ${path}`, [button("Back to the file", doing(() => go(path)))],
     keptList(versions, "There are no earlier versions yet. One is kept each time the file is changed here.",
       (kept) => when(kept.at), async () => {
-        await showFile(path);
-        say("Restored. What the file held before is now a version too.");
+        if (await go(path)) say("Restored. What the file held before is now a version too.");
       }, () => showVersions(path)));
 }
 
 async function showBin() {
+  const turn = ++latest;
   if (!(await mayLeave())) return;
+  const { deleted, days } = await ask("bin");
+  if (turn !== latest || !(await mayLeave()) || turn !== latest) return;
   shown = { bin: true };
   void call("navigate", { path: "" });
-  const { deleted, days } = await ask("bin");
   show("Deleted files", [], el("div", { className: "page" }, el("p", { className: "muted" },
     `Files deleted here are kept for ${days} days, or until the bin holds more than 100 MB.`)),
     keptList(deleted, "There are no deleted files.", (kept) => `${kept.path}, deleted ${when(kept.at)}`,
       async (path) => {
-        await go(path);
-        say("Restored.");
+        if (await go(path)) say("Restored.");
       }, showBin));
   draw();
 }
@@ -556,7 +576,7 @@ async function rename(path) {
   const to = await question({
     title: "Rename", text: path, value: logic.nameOf(path), yes: "Rename",
   });
-  if (!to || to === logic.nameOf(path)) return void (find(path)?.folder || (await showFile(path)));
+  if (!to || to === logic.nameOf(path)) return;
   const renamed = await ask("rename", { path, to });
   for (const known of [...unfolded]) {
     if (known === path || known.startsWith(`${path}/`)) {
@@ -571,16 +591,18 @@ async function rename(path) {
 async function remove(path, folder) {
   const sure = await question({
     title: `Delete ${logic.nameOf(path)}?`,
-    text: folder ? "Only an empty folder can be deleted." : "You can restore it from Deleted files.",
+    text: logic.beforeDeleting(path, folder),
     yes: "Delete",
     danger: true,
   });
   if (!sure) return;
   await ask("delete", { path });
-  editing = null;
+  if (editing?.path === path) editing = null;
   unfolded.delete(path);
   await load(logic.parentOf(path));
-  await go(logic.parentOf(path));
+  // Another file may have been opened meanwhile.
+  if (shown.path === path) await go(logic.parentOf(path));
+  else draw();
   say(folder ? "Deleted the folder." : "Deleted. You can restore it from Deleted files.");
 }
 
@@ -610,7 +632,8 @@ async function download(path) {
 }
 
 async function upload(files, folder) {
-  let last = null;
+  const before = shown;
+  const done = [];
   const failed = [];
   for (const file of files) {
     const path = logic.join(folder, file.name);
@@ -632,19 +655,19 @@ async function upload(files, folder) {
         await ask("upload_part", { id, offset: at, data: await base64(file.slice(at, at + begun.part)) });
       }
       await ask("upload", { id, path, replace: replace === true });
-      last = path;
+      done.push(path);
     } catch (error) {
       failed.push(`${file.name}: ${logic.plain(error.message)}`);
       if (id) await ask("upload_cancel", { id }).catch(() => {});
     }
   }
-  await load(folder);
-  if (last) {
-    editing = null;
-    await go(last);
-    say("Uploaded.");
+  unfolded.add(folder);
+  await refresh();
+  if (done.length) {
+    // The page stayed in use meanwhile: what the person opened or typed since stays.
+    if (shown === before && !isChanged()) await go(done.at(-1), true, true);
+    say(done.length === 1 ? `Uploaded ${logic.nameOf(done[0])}.` : `Uploaded ${done.length} files.`);
   }
-  draw();
   if (failed.length) say(`Not uploaded. ${failed.join(" ")}`);
 }
 

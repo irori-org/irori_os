@@ -39,6 +39,9 @@ pub struct Kept {
     /// When it was changed or deleted, in seconds since 1970.
     pub at: i64,
     pub size: u64,
+    /// The file's permissions. None for one kept before they were.
+    #[serde(default)]
+    pub mode: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -72,19 +75,29 @@ impl Store {
         })
     }
 
-    /// Keeps `bytes`, which were at `path`, and lets go of what is past the limits.
-    pub fn keep(&mut self, kind: Kind, path: &str, bytes: &[u8], now: i64) -> Result<(), String> {
+    /// Keeps `bytes`, which were at `path` with the permissions `mode`, and lets go of what is past
+    /// the limits. Answers the id it is kept under.
+    pub fn keep(
+        &mut self,
+        kind: Kind,
+        path: &str,
+        bytes: &[u8],
+        mode: u32,
+        now: i64,
+    ) -> Result<String, String> {
         let id = crate::random_id()?;
         write_private(&self.file(&id), bytes)?;
         self.list.push(Kept {
-            id,
+            id: id.clone(),
             path: path.to_owned(),
             kind,
             at: now,
             size: bytes.len() as u64,
+            mode: Some(mode),
         });
         self.trim(now);
-        self.save()
+        self.save()?;
+        Ok(id)
     }
 
     /// The versions of the file at `path`, newest first.
@@ -234,12 +247,18 @@ mod tests {
         let dir = tempfile::tempdir().expect("a folder");
         let mut store = Store::open(dir.path())?;
         for nth in 0..40 {
-            store.keep(Kind::Version, "a.txt", format!("{nth}").as_bytes(), nth)?;
+            store.keep(
+                Kind::Version,
+                "a.txt",
+                format!("{nth}").as_bytes(),
+                0o600,
+                nth,
+            )?;
         }
-        store.keep(Kind::Version, "b.txt", b"b", 40)?;
+        store.keep(Kind::Version, "b.txt", b"b", 0o600, 40)?;
         assert_eq!(store.versions("a.txt").len(), VERSIONS);
         assert_eq!(store.get(&store.versions("a.txt")[0].id)?.1, b"39");
-        store.keep(Kind::Deleted, "c.txt", b"c", 40 + 31 * DAY)?;
+        store.keep(Kind::Deleted, "c.txt", b"c", 0o600, 40 + 31 * DAY)?;
         assert!(store.versions("a.txt").is_empty() && store.versions("b.txt").is_empty());
         // Nothing is left behind on disk, and it is the same when read again.
         let files = fs::read_dir(dir.path().join(FOLDER))
@@ -254,10 +273,10 @@ mod tests {
     fn a_large_bin_does_not_push_out_versions() -> Result<(), String> {
         let dir = tempfile::tempdir().expect("a folder");
         let mut store = Store::open(dir.path())?;
-        store.keep(Kind::Version, "a.txt", b"a", 0)?;
+        store.keep(Kind::Version, "a.txt", b"a", 0o600, 0)?;
         let large = vec![0; 30 * 1024 * 1024];
         for nth in 1..=4 {
-            store.keep(Kind::Deleted, &format!("{nth}.bin"), &large, nth)?;
+            store.keep(Kind::Deleted, &format!("{nth}.bin"), &large, 0o600, nth)?;
         }
         assert_eq!(store.versions("a.txt").len(), 1);
         let bin: Vec<String> = store.deleted().into_iter().map(|kept| kept.path).collect();
@@ -270,8 +289,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().expect("a folder");
         let mut store = Store::open(dir.path())?;
-        store.keep(Kind::Version, "old/a.txt", b"a", 0)?;
-        store.keep(Kind::Version, "older/a.txt", b"b", 0)?;
+        store.keep(Kind::Version, "old/a.txt", b"a", 0o600, 0)?;
+        store.keep(Kind::Version, "older/a.txt", b"b", 0o600, 0)?;
         store.renamed("old", "new")?;
         assert_eq!(store.versions("new/a.txt").len(), 1);
         assert_eq!(store.versions("older/a.txt").len(), 1);

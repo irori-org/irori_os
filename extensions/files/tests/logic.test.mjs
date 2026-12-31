@@ -51,3 +51,9 @@ test("sizes and reasons are in words", () => {
   assert.match(logic.whyViewOnly("dashboards/hall/index.html", "view"), /Dashboards/);
   assert.match(logic.whyViewOnly("users.toml", "view"), /who can reach/);
 });
+
+test("deleting a flow file says what else stops", () => {
+  assert.match(logic.beforeDeleting("flows/My flow.json", false), /it stops\. You can restore/);
+  assert.equal(logic.beforeDeleting("flows/a.md", false), "You can restore it from Deleted files.");
+  assert.match(logic.beforeDeleting("flows", true), /empty folder/);
+});

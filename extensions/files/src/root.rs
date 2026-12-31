@@ -60,7 +60,7 @@ pub struct Opened {
     pub modified: i64,
     /// The part of `modified` below a second.
     nanos: i64,
-    mode: u32,
+    pub mode: u32,
     identity: Identity,
 }
 
@@ -110,6 +110,9 @@ pub struct Root {
     dir: OwnedFd,
     /// Irori's data folder, when it is known: hidden should it be inside the config folder.
     data: Option<Identity>,
+    /// Every folder on the way to the data folder: under another name, Irori would no longer find
+    /// it, and would start with an empty one.
+    above_data: Vec<Identity>,
 }
 
 impl Root {
@@ -120,10 +123,15 @@ impl Root {
             Mode::empty(),
         )
         .map_err(|e| format!("cannot open the config folder {}: {e}", config.display()))?;
+        let above_data = data.map(above).unwrap_or_default();
         let data = data
             .and_then(|data| rustix::fs::stat(data).ok())
             .map(|stat| identity(&stat));
-        let root = Self { dir, data };
+        let root = Self {
+            dir,
+            data,
+            above_data,
+        };
         let own = rustix::fs::fstat(&root.dir).map_err(said)?;
         if root.data == Some(identity(&own)) {
             return Err(
@@ -164,6 +172,15 @@ impl Root {
 
     fn is_data(&self, stat: &rustix::fs::Stat) -> bool {
         self.data == Some(identity(stat))
+    }
+
+    /// What the rules allow for a folder, once it is known which one it is.
+    fn folder_access(&self, parts: &[String], stat: &rustix::fs::Stat) -> Access {
+        let access = rules::access(parts, true);
+        if self.above_data.contains(&identity(stat)) {
+            return access.min(Access::Edit);
+        }
+        access
     }
 
     /// The secrets file itself, through a link if it is one: its other names are locked as well.
@@ -208,7 +225,11 @@ impl Root {
             };
             let mut path = parts.to_vec();
             path.push(name.clone());
-            let mut access = rules::access(&path, folder);
+            let mut access = if folder {
+                self.folder_access(&path, &stat)
+            } else {
+                rules::access(&path, false)
+            };
             if secrets == Some(identity(&stat)) {
                 access = access.min(Access::Locked);
             }
@@ -279,6 +300,14 @@ impl Root {
                 return Err(LOCKED.to_owned());
             }
         }
+        // Automations lists a flow file it can't read, but has no way to remove one.
+        if access == Access::Edit
+            && rules::is_flow(parts)
+            && opened.size <= LARGEST
+            && !is_readable_flow(name, &opened.bytes()?)
+        {
+            opened.access = Access::Full;
+        }
         Ok(opened)
     }
 
@@ -291,6 +320,7 @@ impl Root {
         match rustix::fs::statat(&dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
             Err(Errno::NOENT) => {
                 rules::new_name(name)?;
+                rules::right_kind(parts, false)?;
                 Ok(None)
             }
             Err(e) => Err(said(e)),
@@ -306,12 +336,14 @@ impl Root {
 
     /// Writes the file at `parts`, whole or not at all: beside it first, then in its place.
     /// `before` is what [`Root::replaced`] found; a file that has appeared or changed since is
-    /// left as it is.
+    /// left as it is. A replaced file keeps its permissions, and a new one gets `mode`, or those
+    /// any program would give it.
     pub fn write(
         &self,
         parts: &[String],
         bytes: &[u8],
         before: Option<&Opened>,
+        mode: Option<u32>,
     ) -> Result<(), String> {
         let (name, parents) = parts.split_last().ok_or(NOT_THERE)?;
         writable(rules::access(parts, false))?;
@@ -320,21 +352,21 @@ impl Root {
         }
         let dir = self.folder(parents)?;
         let beside = format!(".{}.irori-files", crate::random_id()?);
-        // A new file as any program would make it; an old one keeps who may read it, and is
-        // closed to others until that is set.
-        let mode = if before.is_some() { 0o600 } else { 0o666 };
+        // Closed to others until its own permissions are set.
+        let set = before.map(|before| before.mode).or(mode);
+        let first = if set.is_some() { 0o600 } else { 0o666 };
         let file = rustix::fs::openat(
             &dir,
             beside.as_str(),
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_bits_truncate(mode),
+            Mode::from_bits_truncate(first),
         )
         .map_err(said)?;
         let mut file = File::from(file);
         let written = (|| {
-            if let Some(before) = before {
+            if let Some(mode) = set {
                 use std::os::unix::fs::PermissionsExt as _;
-                file.set_permissions(std::fs::Permissions::from_mode(before.mode))
+                file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
                     .map_err(said)?;
             }
             file.write_all(bytes).map_err(said)?;
@@ -360,6 +392,7 @@ impl Root {
         let (name, parents) = parts.split_last().ok_or(NOT_THERE)?;
         writable(rules::access(parts, true))?;
         rules::new_name(name)?;
+        rules::right_kind(parts, true)?;
         let dir = self.folder(parents)?;
         rustix::fs::mkdirat(&dir, name.as_str(), Mode::from_bits_truncate(0o777)).map_err(|e| {
             match e {
@@ -384,8 +417,8 @@ impl Root {
         };
         // Opened as well: that applies every rule there is about it.
         let access = if folder {
-            self.folder(parts)?;
-            rules::access(parts, true)
+            let opened = self.folder(parts)?;
+            self.folder_access(parts, &rustix::fs::fstat(&opened).map_err(said)?)
         } else {
             self.file_in(&dir, parts, name)?.access
         };
@@ -401,9 +434,17 @@ impl Root {
         }
     }
 
-    pub fn delete_file(&self, parts: &[String]) -> Result<(), String> {
+    /// Deletes a file, unless it is no longer what `before` read.
+    pub fn delete_file(&self, parts: &[String], before: &Opened) -> Result<(), String> {
         let (name, parents) = parts.split_last().ok_or(NOT_THERE)?;
         let dir = self.folder(parents)?;
+        if self.file_in(&dir, parts, name)?.mark() != before.mark() {
+            return Err(
+                "another program changed this file at the same time, so it was not deleted; try \
+                 again"
+                    .to_owned(),
+            );
+        }
         rustix::fs::unlinkat(&dir, name.as_str(), AtFlags::empty()).map_err(said)
     }
 
@@ -434,6 +475,8 @@ impl Root {
         rules::new_name(to)?;
         match rules::access(&target, folder) {
             Access::Full => {}
+            // A flow file Automations can't read may only need the right name.
+            Access::Edit if !folder && rules::is_flow(parts) && rules::is_flow(&target) => {}
             Access::Locked => {
                 return Err(
                     "this name is for a file with passwords or keys, which can't be opened here"
@@ -442,6 +485,7 @@ impl Root {
             }
             _ => return Err("Irori uses this name itself; choose another one".to_owned()),
         }
+        rules::right_kind(&target, folder)?;
         if folder {
             self.nothing_locked_in(parts, &mut 0)?;
         }
@@ -486,6 +530,24 @@ impl Root {
         }
         Ok(())
     }
+}
+
+/// The folders on the way to `data`: as its path is written, and where links in it lead.
+fn above(data: &Path) -> Vec<Identity> {
+    let real = std::fs::canonicalize(data).ok();
+    [Some(data), real.as_deref()]
+        .into_iter()
+        .flatten()
+        .flat_map(|path| path.ancestors().skip(1))
+        .filter_map(|folder| rustix::fs::stat(folder).ok())
+        .map(|stat| identity(&stat))
+        .collect()
+}
+
+/// Whether Automations can read a flow file: its name is the ID of the flow in it.
+fn is_readable_flow(name: &str, bytes: &[u8]) -> bool {
+    serde_json::from_slice::<irori_flow_types::Flow>(bytes)
+        .is_ok_and(|flow| name.strip_suffix(".json") == Some(flow.id.as_str()))
 }
 
 /// Whether a file or folder with this access may be written.

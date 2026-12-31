@@ -71,3 +71,12 @@ export function whyViewOnly(path, access) {
     ? "View only. Dashboards are changed on their own page, which keeps their versions."
     : "View only. This file controls who can reach your home or its backups.";
 }
+
+/** What to know before deleting the file or folder at `path`. */
+export function beforeDeleting(path, folder) {
+  if (folder) return "Only an empty folder can be deleted.";
+  const restore = "You can restore it from Deleted files.";
+  return /^flows\/[^/]+\.json$/i.test(path)
+    ? `Automations can't read this file. If an earlier version of this automation is still running, it stops. ${restore}`
+    : restore;
+}

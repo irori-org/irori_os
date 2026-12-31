@@ -257,7 +257,7 @@ impl Files {
         let expected = save.hash;
         let bytes = save.text.into_bytes();
         check(&save.path, &bytes)?;
-        self.put(&save.path, &bytes, |old| match (old, &expected) {
+        self.put(&save.path, &bytes, None, |old| match (old, &expected) {
             (None, None) => Ok(()),
             (Some(old), Some(hash_then)) if hash(old) == *hash_then => Ok(()),
             (Some(_), None) => Err("a file already has this name".to_owned()),
@@ -267,23 +267,26 @@ impl Files {
     }
 
     /// Writes a file, after `agreed` has seen what is there now, and keeps that as a version.
+    /// `mode` is for a file that isn't there: the permissions it had.
     fn put(
         &mut self,
         path: &str,
         bytes: &[u8],
+        mode: Option<u32>,
         agreed: impl FnOnce(Option<&[u8]>) -> Result<(), String>,
     ) -> Result<(), String> {
         let parts = rules::parts(path)?;
         let mut before = self.root.replaced(&parts)?;
         let old = before.as_mut().map(root::Opened::bytes).transpose()?;
         agreed(old.as_deref())?;
-        if let Some(old) = &old {
+        if let (Some(old), Some(before)) = (&old, &before) {
             if old == bytes {
                 return Ok(());
             }
-            self.kept.keep(Kind::Version, path, old, now())?;
+            self.kept
+                .keep(Kind::Version, path, old, before.mode, now())?;
         }
-        self.root.write(&parts, bytes, before.as_ref())
+        self.root.write(&parts, bytes, before.as_ref(), mode)
     }
 
     fn rename(&mut self, rename: &Rename) -> Result<Value, String> {
@@ -303,10 +306,19 @@ impl Files {
         if self.root.removable(&parts)? {
             self.root.delete_folder(&parts)?;
         } else {
-            let bytes = self.root.file(&parts)?.bytes()?;
+            let mut file = self.root.file(&parts)?;
+            let bytes = file.bytes()?;
             // In the bin before it is gone from its place, so a failure in between loses nothing.
-            self.kept.keep(Kind::Deleted, path, &bytes, now())?;
-            self.root.delete_file(&parts)?;
+            let id = self
+                .kept
+                .keep(Kind::Deleted, path, &bytes, file.mode, now())?;
+            if let Err(error) = self.root.delete_file(&parts, &file) {
+                // Still in its place, so not in the bin.
+                if let Err(error) = self.kept.forget(&id) {
+                    tracing::warn!("after not deleting: {error}");
+                }
+                return Err(error);
+            }
         }
         Ok(Value::Null)
     }
@@ -377,7 +389,7 @@ impl Files {
             return Err("the file did not arrive whole; upload it again".to_owned());
         }
         check(&upload.path, &upload.bytes)?;
-        self.put(&upload.path, &upload.bytes, |old| {
+        self.put(&upload.path, &upload.bytes, None, |old| {
             if old.is_some() && !finish.replace {
                 return Err("a file already has this name".to_owned());
             }
@@ -412,7 +424,7 @@ impl Files {
         let kept = self.chosen(chosen)?;
         let (_, bytes) = self.kept.get(&kept.id)?;
         match kept.kind {
-            Kind::Version => self.put(&kept.path, &bytes, |_| Ok(()))?,
+            Kind::Version => self.put(&kept.path, &bytes, kept.mode, |_| Ok(()))?,
             Kind::Deleted => {
                 let parts = rules::parts(&kept.path)?;
                 for depth in 1..parts.len() {
@@ -420,7 +432,7 @@ impl Files {
                         self.root.make_folder(&parts[..depth])?;
                     }
                 }
-                self.put(&kept.path, &bytes, |old| match old {
+                self.put(&kept.path, &bytes, kept.mode, |old| match old {
                     None => Ok(()),
                     Some(_) => {
                         Err("another file has this name now; rename that one first".to_owned())
