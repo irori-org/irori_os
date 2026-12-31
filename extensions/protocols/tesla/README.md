@@ -30,16 +30,19 @@ Install **Tesla** from Extensions and press **Set it up**. The window shows one 
 
    Then enter the Client ID, the Client Secret and the domain in Irori, and save. If Tesla does not
    accept a new website, wait some minutes and try again.
-2. **Put Irori's key on your website.** Save the key as a file at
-   `https://{domain}/.well-known/appspecific/com.tesla.3p.public-key.pem`, then press **Check the
-   key**. Irori registers the app with Tesla in North America and Europe, and compares the keys.
-   If the website has the correct key, Irori completes this step. If your website is your Irori,
-   there is no file to save, and Irori completes this step without you.
+2. **Put Irori's key on your website.** Select one of two ways:
+   - **Irori publishes the key.** Use this if your domain opens your Irori. There is no file to
+     save. If the domain opens your Irori before step 1, Irori completes this step without you.
+   - **I use a different website.** Save the key as a file at
+     `https://{domain}/.well-known/appspecific/com.tesla.3p.public-key.pem`.
+
+   Then press **Check the key**. Irori registers the app with Tesla in North America and Europe,
+   and compares the keys.
 3. **Sign in to Tesla.** Open the sign-in page and allow all access. Tesla then opens a page of
    your website. The page can be empty or show a 404 error. This is correct. Paste its address in
    Irori. If your website is your Irori, the page completes this step. Sign in to Irori there if it
    asks.
-4. **Approve Irori's key on your car.** Open the link on the phone that has the Tesla app and
+4. **Approve Irori's key on your car.** Scan the QR code with the phone that has the Tesla app and
    approve the key. Then press **I approved the key**. Before this step, Irori can read the car but
    cannot send commands. Irori shows this step only if a car does not have the key. To do it at
    another time, press **Set up later**. To continue, open the extension's settings and press
@@ -54,8 +57,10 @@ its key and the devices stay.
 **To use the Tesla app of another program,** enter its Client ID, Client Secret and domain, and
 paste its private key. Add the redirect address to the app. Steps 2 and 4 are then not necessary.
 
-**If you uninstall the extension,** Irori deletes its key. After you install it again, put the new
-key on the website and approve it on the car.
+**If you uninstall the extension,** Irori keeps its private key, because your website and your cars
+trust it. After you install the extension again, sign in again. Steps 2 and 4 are not necessary. To
+delete the key too, select that in the uninstall window. After the next install, put the new key on
+the website and approve it on the car.
 
 The settings as a file:
 

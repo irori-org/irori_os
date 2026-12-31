@@ -104,6 +104,10 @@ pub struct Waiting {
     /// it. Keep sending the step after they did, so that they can come back to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub later: Option<WaitingLater>,
+    /// Whether this is one of several ways to do its setup step. The person picks one of the
+    /// step's items that say so, by `name`, and only that one is shown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alternative: bool,
 }
 
 /// A setup step that can be put off.
@@ -127,6 +131,9 @@ pub struct WaitingLink {
     /// What the link says, e.g. "Sign in to Tesla".
     pub label: String,
     pub url: String,
+    /// Whether the page is for a phone: it is then also shown as a QR code to scan.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scan: bool,
 }
 
 /// Text a waiting step asks the person to put somewhere else.
@@ -144,6 +151,8 @@ pub struct WaitingCopy {
 struct RawWaitingLink {
     label: String,
     url: String,
+    #[serde(default)]
+    scan: bool,
 }
 
 impl<'de> Deserialize<'de> for WaitingLink {
@@ -152,6 +161,7 @@ impl<'de> Deserialize<'de> for WaitingLink {
         let link = WaitingLink {
             label: raw.label,
             url: raw.url,
+            scan: raw.scan,
         };
         link.validate().map_err(serde::de::Error::custom)?;
         Ok(link)

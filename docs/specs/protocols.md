@@ -503,6 +503,20 @@ does not need another website for it.
 - **It is served while the protocol runs.** An address that no running protocol has answers `404`. If
   two declare the same name, the first by id that has published something is served.
 
+### 5.10 What stays after an uninstall
+
+Uninstalling deletes everything that a protocol stored. For most values that is correct. A private
+key can be different: when a vendor's website and a car trust it, a new key means that the person has
+to do the work outside Irori again. A protocol lists such values in its manifest:
+`keeps = [{ key = "private_key", label = "The private key that your cars trust" }]`.
+
+- **The owner is told.** The Extensions page and `irori extensions uninstall` show each `label`
+  before the uninstall, and can delete the values too (`DELETE /api/extensions/<id>?forget=true`,
+  `--forget`).
+- **Only the listed values stay.** Sign-in tokens, readings and all other stored values are deleted.
+- **Only an official extension keeps values.** A package from an address can have any id. Before Irori
+  installs such a package, it deletes what an extension with that id kept.
+
 **What it can't do:** see or change other protocols' devices and entities (without the `api`
 permissions, [extensions.md](extensions.md) §7), touch rules, write history, or set timestamps and
 contexts itself.
@@ -629,11 +643,12 @@ stopped protocol is out of date.
 | `name` | `Name` | yes | What it announced itself as |
 | `reason` | string | yes | What's needed: `it wants an encryption key`, `the encryption key doesn't match`. A step done elsewhere may take a few lines (where to go, what to do, what to expect); each line is a paragraph, and a line that is only an `https://` address is shown as an address |
 | `secret` | `{ path, label, hint? }` | no | Where a secret that would unlock it goes |
-| `link` | `{ label, url }` | no | A page to open for the step, when it's done somewhere else: signing in to a vendor, adding a key to a car in its app. `https://` only, up to 2048 characters; opened in a new tab |
+| `link` | `{ label, url, scan? }` | no | A page to open for the step, when it's done somewhere else: signing in to a vendor, adding a key to a car in its app. `https://` only, up to 2048 characters; opened in a new tab. With `scan`, the page is for a phone and is also shown as a QR code |
 | `copy` | `{ label, text }` | no | Text the person puts somewhere else, shown with a Copy button and its line breaks kept: a public key for their website. Up to 4 KB |
 | `step` | integer ≥ 1 | no | Which of the manifest's setup steps this is. Shown in the setup flow instead of among the found devices: see "Setup steps" below |
 | `action` | slug | no | The action that finishes the setup step, drawn inside it |
 | `later` | `{ action, chosen? }` | no | The person may put the step off: `action` is the setup action that does it, and its label is the button's. `chosen` once they did |
+| `alternative` | bool | no | This is one of several ways to do its setup step. The person picks one of the step's items that say so, by `name`, and only that one is shown |
 
 Waiting items are **not** devices in the registry. Nothing is known about them beyond what they
 announced, and a device with no entities that can't do anything is worse to show than a clear
@@ -650,6 +665,9 @@ links to the flow until it is finished.
 A step that the extension can do without has `later`. After the person puts it off, the protocol
 keeps sending the item, with `chosen`. The step then does not hold setup up. The flow shows it as
 "Later", with a button that opens it again.
+
+A step that can be done in more than one way is sent as one item for each way, with `alternative` and
+its own `unique_id`. Put the easiest way first: it is shown until the person picks another.
 
 What finishes a step is in the step: a `link`, text to `copy`, and `action`, the id of one of its
 actions with `place = "setup"`. A step with none of the three is one the protocol does itself, and

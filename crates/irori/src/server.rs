@@ -1582,6 +1582,7 @@ async fn remove_device(
 ) -> Response {
     // For a device that didn't answer a plain unpair: drop it from its network anyway.
     let force = query.as_deref() == Some("force=true");
+
     let core = &state.0.core;
     // whole-home: removing a device is an owner's
     let in_home = core.devices().iter().any(|device| device.id == id);
@@ -3060,6 +3061,12 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
             let icon = state.0.core.has_extension_icon(&item.id)
                 || (item.official && crate::packages::official_icon(&item.id).is_some());
             let busy = work.get(&item.id).map(|work| work.as_str());
+            let keeps = match overview {
+                Some(_) => {
+                    crate::packages::kept_after_uninstall(state.0.host.packages_dir(), &item.id)
+                }
+                None => Vec::new(),
+            };
             // Secrets never come back out (§3.4). They live in `secrets.toml` and so aren't
             // in this file at all, but a hand-written one could still name a `writeOnly`
             // field, and it would be this response that leaked it.
@@ -3105,6 +3112,7 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
                 public_file: overview
                     .and_then(|o| o.info.as_ref())
                     .and_then(|info| info.public_file.clone()),
+                keeps,
                 replacement: item.replacement,
                 installed: overview.is_some(),
                 busy,
@@ -3181,6 +3189,9 @@ struct CatalogEntry {
     /// The file the installed one publishes at `/.well-known/appspecific/<name>`, by name.
     #[serde(skip_serializing_if = "Option::is_none")]
     public_file: Option<String>,
+    /// What the installed one keeps after an uninstall, unless the owner deletes it too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    keeps: Vec<String>,
     /// What Update would install, for an installed package that has an official extension's id
     /// without being it. The fields above are then the installed package's own, except `version`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3518,12 +3529,21 @@ pub(crate) fn unapproved_full_access(
 /// it can't, nothing is removed, and the answer says `undo_failed` with its reason, so the page
 /// can offer `?force=true`: removed anyway, leaving those changes as they are. Uninstalling
 /// never becomes impossible because the other system is gone.
+///
+/// What an official extension's manifest `keeps` stays for the next install, unless the request
+/// says `forget=true`.
 async fn uninstall(
     State(state): State<AppState>,
     Path(id): Path<ExtensionId>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let force = query.as_deref() == Some("force=true");
+    let asks = |what: &str| {
+        let query = query.as_deref().unwrap_or_default();
+        query.split('&').any(|part| part == what)
+    };
+    let force = asks("force=true");
+    let keep = !asks("forget=true")
+        && crate::packages::is_official_install(state.0.host.packages_dir(), &id);
     let claim = match state
         .0
         .host
@@ -3541,7 +3561,7 @@ async fn uninstall(
             Ok(protocol) => lent_before_leaving(&state, &protocol).await,
             Err(_) => Vec::new(),
         };
-        match state.0.host.uninstall(&id, force).await {
+        match state.0.host.uninstall(&id, force, keep).await {
             Ok(()) => {}
             Err(irori_core::NotRemoved::NotUndone(why)) => {
                 #[derive(Debug, Serialize)]
@@ -6127,6 +6147,89 @@ mod tests {
         Ok(())
     }
 
+    /// An official extension's key outlives an uninstall, unless the owner deletes it too. A package
+    /// that only calls itself by that id keeps nothing: the next one might be somebody else's.
+    #[tokio::test]
+    async fn only_an_official_extension_keeps_its_key_through_an_uninstall() -> anyhow::Result<()> {
+        use irori_protocol::Storage as _;
+        for (official, query, kept) in [
+            (true, "", true),
+            (true, "?forget=true", false),
+            (true, "?force=true&forget=true", false),
+            (false, "", false),
+        ] {
+            let home = tempfile::tempdir()?;
+            let dir = home.path().join("tesla");
+            std::fs::create_dir(&dir)?;
+            std::fs::write(
+                dir.join("irori-extension.toml"),
+                r#"
+                    [extension]
+                    id = "tesla"
+                    name = "Tesla"
+                    version = "0.1.0"
+                    irori = ">=0.0.0"
+
+                    [[contributes.protocol]]
+                    iot_class = "cloud_polling"
+                    entity_kinds = ["switch"]
+                    run = { command = "bin/none" }
+                    keeps = [{ key = "private_key", label = "The private key" }]
+                "#,
+            )?;
+            if official {
+                std::fs::write(dir.join(".irori-official"), "tesla")?;
+            }
+            let core = core();
+            let storage = Arc::new(irori_protocol::MemoryStorage::default());
+            core.use_storage(storage.clone());
+            let id = ExtensionId::try_from("tesla")?;
+            storage
+                .store(&id, "private_key", Some(&"x".into()))
+                .map_err(anyhow::Error::msg)?;
+            let server = Server::new(core)?;
+            let host = irori_core::ExtensionHost::start_with_packages(
+                &server.core,
+                Vec::new(),
+                irori_core::Timing::default(),
+                home.path().to_owned(),
+            )
+            .map_err(anyhow::Error::msg)?;
+            let app = server.app_with(host.clone())?;
+            // It is listed as installed once its task runs.
+            let mut entry = serde_json::Value::Null;
+            for _ in 0..200 {
+                let request = Request::get("/api/catalog").body(Body::empty())?;
+                let res = app.clone().oneshot(request).await?;
+                let catalog: Vec<serde_json::Value> =
+                    serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
+                entry = catalog
+                    .into_iter()
+                    .find(|entry| entry["id"] == "tesla")
+                    .expect("listed");
+                if entry["installed"] == true {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(entry["installed"], true);
+            assert_eq!(entry["keeps"].is_array(), official, "{entry}");
+
+            let res = app
+                .oneshot(
+                    Request::delete(format!("/api/extensions/tesla{query}")).body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(res.status(), StatusCode::NO_CONTENT);
+            let left = storage
+                .load(&id, "private_key")
+                .map_err(anyhow::Error::msg)?;
+            assert_eq!(left.is_some(), kept, "official {official}, {query:?}");
+            host.shutdown().await;
+        }
+        Ok(())
+    }
+
     /// One whose manifest this Irori can't read is still on the page, with the reason, so it can
     /// be uninstalled there.
     #[tokio::test]
@@ -6962,6 +7065,7 @@ mod tests {
                     step: None,
                     action: None,
                     later: None,
+                    alternative: false,
                 }])
                 .await;
             }
@@ -8056,6 +8160,7 @@ mod tests {
                     step: None,
                     action: None,
                     later: None,
+                    alternative: false,
                 }]
             };
             ctx.set_waiting(waiting).await;

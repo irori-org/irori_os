@@ -165,6 +165,7 @@ impl Devices {
                     step: None,
                     action: None,
                     later: None,
+                    alternative: false,
                 })
             })
             .collect()

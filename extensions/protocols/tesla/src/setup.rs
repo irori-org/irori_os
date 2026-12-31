@@ -99,6 +99,7 @@ fn account_step(reason: String) -> Waiting {
         step: None,
         action: None,
         later: None,
+        alternative: false,
     }
 }
 
@@ -156,42 +157,83 @@ pub fn secret_step(words: &str) -> Waiting {
     }
 }
 
-/// The step that puts the public key on the website, when Tesla refused the app or has another
-/// key for it. `asked` is whether the person pressed the check themself: the first check, which
-/// Irori does on its own, is refused for everyone whose website has no key yet, and saying so
-/// then would only read as a failure.
-pub fn key_step(domain: &str, key: &Key, why: &Registered, asked: bool) -> Waiting {
+/// How to give Irori a public address, for the way that needs no website.
+const REMOTE_ACCESS: &str = "https://github.com/irori-org/irori_os/blob/main/docs/remote-access.md";
+
+/// The step that puts the public key where Tesla reads it, when Tesla refused the app or has
+/// another key for it: the two ways to do it, of which the person picks one. `asked` is whether
+/// the person pressed the check themself: the first check, which Irori does on its own, is refused
+/// for everyone whose website has no key yet, and saying so then would only read as a failure.
+pub fn key_steps(domain: &str, key: &Key, why: &Registered, asked: bool) -> Vec<Waiting> {
     let address = key_address(domain);
-    let trouble = match why {
-        Registered::Yes | Registered::BadSecret(_) => String::new(),
-        Registered::KeyDiffers => format!(
-            "Tesla has a different key for {domain}. Replace it with the key below. If another \
-             program uses that key, paste its private key in step 1 instead.\n"
+    let differs = *why == Registered::KeyDiffers;
+    let refused = match why {
+        Registered::Refused(words) if asked => format!(
+            "Tesla did not accept the key: {words}. Make sure that the Allowed Origin of your \
+             Tesla app is https://{domain}.\n"
         ),
-        Registered::Refused(_) if !asked => String::new(),
-        Registered::Refused(words) => format!(
-            "Tesla did not accept the key: {words}. Make sure that the website shows the key, and \
-             that the Allowed Origin of your Tesla app is https://{domain}.\n"
-        ),
+        _ => String::new(),
     };
-    let reason = format!(
-        "{trouble}Save the public key as a file on your website, at this address:\n{address}\n\
-         If your website is this Irori, Irori publishes the key itself. Do not save a file.\n\
-         Make sure that the address shows the key. Then press Check the key."
-    );
-    Waiting {
-        link: Some(WaitingLink {
-            label: "Open the address".into(),
-            url: address,
-        }),
-        copy: Some(WaitingCopy {
-            label: "Public key".into(),
-            text: key.public_pem(),
-        }),
+    let way = |id: &str, name: &str, reason: String| Waiting {
+        unique_id: UniqueId::try_from(id).expect("a valid id"),
+        name: Name::try_from(name).expect("a valid name"),
         step: Some(step::KEY),
         action: Some("check_key".into()),
+        alternative: true,
         ..account_step(reason)
-    }
+    };
+    let elsewhere = if differs {
+        format!("{domain} does not open this Irori now. It shows a different key.\n")
+    } else {
+        String::new()
+    };
+    let other_key = if differs {
+        format!(
+            "Tesla has a different key for {domain}. Replace it with the key below. If another \
+             program uses that key, paste its private key in step 1 instead.\n"
+        )
+    } else {
+        String::new()
+    };
+    vec![
+        Waiting {
+            link: Some(WaitingLink {
+                label: "Open the instructions".into(),
+                url: REMOTE_ACCESS.into(),
+                scan: false,
+            }),
+            ..way(
+                "tesla_key_by_irori",
+                "Irori publishes the key",
+                format!(
+                    "{refused}{elsewhere}Irori publishes the key if https://{domain} opens this \
+                     Irori. You do not save a file.\n\
+                     Connect {domain} to this Irori, for example with the Cloudflare Tunnel \
+                     extension. Then press Check the key."
+                ),
+            )
+        },
+        Waiting {
+            link: Some(WaitingLink {
+                label: "Open the address".into(),
+                url: address.clone(),
+                scan: false,
+            }),
+            copy: Some(WaitingCopy {
+                label: "Public key".into(),
+                text: key.public_pem(),
+            }),
+            ..way(
+                "tesla_key_on_website",
+                "I use a different website",
+                format!(
+                    "{refused}{other_key}Save the public key as a file on your website, at this \
+                     address:\n{address}\n\
+                     Make sure that the address shows the key. Then press Check the key."
+                ),
+            )
+        },
+    ]
 }
 
 /// The step that signs in, with the link to Tesla's sign-in page.
@@ -205,6 +247,7 @@ pub fn sign_in_step(url: String, again: bool) -> Waiting {
         link: Some(WaitingLink {
             label: "Open the sign-in page".into(),
             url,
+            scan: false,
         }),
         step: Some(step::SIGN_IN),
         action: Some("sign_in".into()),
@@ -223,13 +266,15 @@ pub fn virtual_key_step(domain: &str, vin: &str, name: &str, put_off: bool) -> O
             .or_else(|_| Name::try_from(vin))
             .ok()?,
         reason: "Irori can read this car. To send commands, Irori needs a key on the car.\n\
-                 Open the link on the phone that has the Tesla app, and approve the key. If the car \
-                 asks for your key card, put the card on the console. Then press I approved the key."
+                 Scan the code with the phone that has the Tesla app, and approve the key. If you \
+                 use that phone now, open the link instead. If the car asks for your key card, put \
+                 the card on the console. Then press I approved the key."
             .into(),
         secret: None,
         link: Some(WaitingLink {
             label: "Add the key to the car".into(),
             url: virtual_key_address(domain, vin),
+            scan: true,
         }),
         copy: None,
         step: Some(step::CAR),
@@ -238,6 +283,7 @@ pub fn virtual_key_step(domain: &str, vin: &str, name: &str, put_off: bool) -> O
             action: "car_later".into(),
             chosen: put_off,
         }),
+        alternative: false,
     })
 }
 
@@ -265,7 +311,10 @@ mod tests {
     #[test]
     fn every_step_is_a_valid_waiting_item() {
         let key = Key::generate().expect("a key");
-        let step = key_step("tesla.example.com", &key, &Registered::KeyDiffers, false);
+        let ways = key_steps("tesla.example.com", &key, &Registered::KeyDiffers, false);
+        let [by_irori, step] = <[Waiting; 2]>::try_from(ways).expect("two ways");
+        assert!(by_irori.alternative && step.alternative);
+        assert!(by_irori.copy.is_none(), "no file to save");
         assert_eq!(
             step.link.as_ref().map(|link| link.url.as_str()),
             Some("https://tesla.example.com/.well-known/appspecific/com.tesla.3p.public-key.pem")
@@ -281,6 +330,7 @@ mod tests {
             car.link.as_ref().map(|link| link.url.clone()),
             Some("https://www.tesla.com/_ak/tesla.example.com?vin=5YJ3E1EA7KF000001".into())
         );
+        assert!(car.link.as_ref().is_some_and(|link| link.scan), "a phone's");
         let signed_out = sign_in_step("https://auth.tesla.com/x".into(), true);
         assert!(signed_out.reason.contains("signed Irori out"));
         // Each says which of the manifest's steps it is, and what finishes it is one of its actions.
@@ -288,6 +338,7 @@ mod tests {
             irori_protocol::parse_manifest(include_str!("../irori-extension.toml")).expect("valid");
         let protocol = &manifest.contributes.protocol[0];
         for step in [
+            by_irori,
             step,
             signed_out,
             car,
@@ -305,12 +356,14 @@ mod tests {
             }
         }
         let refused = Registered::Refused("not found".into());
-        let first = key_step("tesla.example.com", &key, &refused, false);
-        assert!(
-            !first.reason.contains("not found"),
-            "expected the first time"
-        );
-        let asked = key_step("tesla.example.com", &key, &refused, true);
-        assert!(asked.reason.contains("not found"));
+        for first in key_steps("tesla.example.com", &key, &refused, false) {
+            assert!(
+                !first.reason.contains("not found"),
+                "expected the first time"
+            );
+        }
+        for asked in key_steps("tesla.example.com", &key, &refused, true) {
+            assert!(asked.reason.contains("not found"));
+        }
     }
 }

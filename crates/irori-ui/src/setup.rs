@@ -194,6 +194,8 @@ pub fn SetupFlow(
             let done = move || shown.get() > step && !waits.get();
             // Come back to after it was put off.
             let resumed = RwSignal::new(false);
+            // Of several ways to do it, the one the person picked.
+            let picked = RwSignal::new(None::<String>);
             let id = id.clone();
             let forms = forms.clone();
             let body = move || {
@@ -213,18 +215,22 @@ pub fn SetupFlow(
                     return connecting(extension).into_any();
                 }
                 let items: Vec<_> = items.get().into_iter().filter(|item| !put_off(item)).collect();
+                let (ways, items): (Vec<_>, Vec<_>) =
+                    items.into_iter().partition(|item| item.alternative);
                 let several = items.len() > 1;
                 // The form is the step: what the extension says about it is what was wrong.
                 if step == 1 {
-                    return items
+                    return ways
                         .into_iter()
+                        .chain(items)
                         .map(|item| view! { <p class="why" role="alert">{item.reason}</p> })
                         .collect_view()
                         .into_any();
                 }
                 // One button puts off all that the step still asks for.
-                let later = items
+                let later = ways
                     .iter()
+                    .chain(&items)
                     .find_map(|item| item.later.as_ref())
                     .and_then(|later| action_of(extension, &later.action))
                     .map(|action| view! { <PlainAction id=id.clone() action=action quiet=true /> });
@@ -232,7 +238,8 @@ pub fn SetupFlow(
                     .into_iter()
                     .map(|item| step_view(&id, item, several, extension, &forms))
                     .collect_view();
-                view! { {steps}{later} }.into_any()
+                let ways = ways_view(&id, ways, picked, extension, &forms);
+                view! { {ways}{steps}{later} }.into_any()
             };
             let form = (step == 1).then(|| {
                 let form = form.clone();
@@ -315,6 +322,49 @@ fn action_of(extension: Memo<Option<Extension>>, id: &str) -> Option<api::Protoc
     })
 }
 
+/// The way to show of those a step can be done in: the one picked, or the first.
+fn way_shown<'a>(ways: &'a [Waiting], picked: Option<&str>) -> Option<&'a Waiting> {
+    ways.iter()
+        .find(|way| Some(way.unique_id.as_str()) == picked)
+        .or(ways.first())
+}
+
+/// The ways a step can be done in, by name, and what the picked one asks for.
+fn ways_view(
+    id: &ExtensionId,
+    ways: Vec<Waiting>,
+    picked: RwSignal<Option<String>>,
+    extension: Memo<Option<Extension>>,
+    forms: &ActionForms,
+) -> impl IntoView + use<> {
+    let picker = (ways.len() > 1).then(|| {
+        let options = ways
+            .iter()
+            .map(|way| (way.unique_id.to_string(), way.name.to_string()))
+            .collect();
+        let known = ways.clone();
+        crate::choices::choices(
+            "How to do this step",
+            options,
+            move || {
+                picked.with(|picked| {
+                    way_shown(&known, picked.as_deref()).map(|way| way.unique_id.to_string())
+                })
+            },
+            || false,
+            move |way| picked.set(Some(way)),
+        )
+    });
+    let id = id.clone();
+    let forms = forms.clone();
+    let shown = move || {
+        picked
+            .with(|picked| way_shown(&ways, picked.as_deref()).cloned())
+            .map(|way| step_view(&id, way, false, extension, &forms))
+    };
+    view! { {picker.map(|picker| view! { <div class="setup-ways">{picker}</div> })}{shown} }
+}
+
 /// What one step asks for: what to do, then the link, the text to copy and the field or button
 /// that finishes it, in that order.
 fn step_view(
@@ -323,7 +373,7 @@ fn step_view(
     several: bool,
     extension: Memo<Option<Extension>>,
     forms: &ActionForms,
-) -> impl IntoView {
+) -> impl IntoView + use<> {
     let action = item
         .action
         .as_ref()
@@ -570,6 +620,21 @@ mod tests {
         other.later = later(false);
         car.waiting.push(other);
         assert_eq!(place(&car), Some(Place::Step(3)));
+    }
+
+    #[test]
+    fn a_step_with_several_ways_shows_the_first_until_one_is_picked() {
+        let mut car = extension("running", &[2, 2], &["check_key"]);
+        for (way, id) in car.waiting.iter_mut().zip(["here", "elsewhere"]) {
+            way.unique_id = id.parse().expect("an id");
+            way.alternative = true;
+        }
+        assert_eq!(place(&car), Some(Place::Step(2)));
+        let shown = |picked| way_shown(&car.waiting, picked).map(|way| way.unique_id.as_str());
+        assert_eq!(shown(None), Some("here"));
+        assert_eq!(shown(Some("elsewhere")), Some("elsewhere"));
+        assert_eq!(shown(Some("gone")), Some("here"));
+        assert!(way_shown(&[], None).is_none());
     }
 
     #[test]

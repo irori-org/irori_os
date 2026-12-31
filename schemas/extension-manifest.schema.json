@@ -617,6 +617,27 @@
         }
       ]
     },
+    "Kept": {
+      "description": "One stored value that outlives an uninstall ([`ProtocolContribution::keeps`]).",
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "The key it is stored under.",
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "description": "What it is, for the owner: \"The private key that your cars trust\".",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "label"
+      ]
+    },
     "LicenseExpression": {
       "description": "A licence as an SPDX expression, e.g. `Apache-2.0` or `MIT OR Apache-2.0`. A licence that is not on SPDX's list is `LicenseRef-<name>`. At most 255 characters.",
       "type": "string",
@@ -812,6 +833,14 @@
         "iot_class": {
           "description": "Where its devices live and how it hears about changes. Shown as a badge.",
           "$ref": "#/$defs/IotClass"
+        },
+        "keeps": {
+          "description": "What it keeps in its store that outlives an uninstall, because losing it means work outside\nIrori: a key that a website and a car trust, say (`docs/specs/protocols.md` §5.10). The\nowner is told, and can delete it with the rest. Only for an official extension.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Kept"
+          },
+          "maxItems": 8
         },
         "missing_hint": {
           "description": "What to check when a device isn't found, shown on its \"+ Add device\" screen with a\nbutton to its settings: \"A device on Wi-Fi may not answer the search. Add its IP address\nto Known hosts.\", say.",

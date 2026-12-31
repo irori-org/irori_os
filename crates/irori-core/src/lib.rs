@@ -2793,8 +2793,23 @@ impl Core {
     }
 
     /// Drops the protocol's private stored values (pairing keys, helper states, …).
-    pub fn clear_extension_storage(&self, extension: &ExtensionId) {
-        let _ = read(&self.0.storage).clear(extension);
+    pub fn clear_extension_storage(&self, extension: &ExtensionId, kept: &[String]) {
+        let storage = read(&self.0.storage);
+        if kept.is_empty() {
+            let _ = storage.clear(extension);
+            return;
+        }
+        let gone = storage.keys(extension, "").and_then(|keys| {
+            let gone: Vec<_> = keys
+                .into_iter()
+                .filter(|key| !kept.contains(key))
+                .map(|key| (key, None))
+                .collect();
+            storage.store_many(extension, &gone)
+        });
+        if let Err(error) = gone {
+            tracing::warn!(%extension, %error, "could not delete what the extension stored");
+        }
     }
 
     fn link(&self, protocol: &ProtocolId, calls: mpsc::Sender<IncomingCall>) {

@@ -392,7 +392,28 @@ pub struct ProtocolContribution {
         pattern(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")
     )]
     pub public_file: Option<String>,
+    /// What it keeps in its store that outlives an uninstall, because losing it means work outside
+    /// Irori: a key that a website and a car trust, say (`docs/specs/protocols.md` §5.10). The
+    /// owner is told, and can delete it with the rest. Only for an official extension.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 8))]
+    pub keeps: Vec<Kept>,
 }
+
+/// One stored value that outlives an uninstall ([`ProtocolContribution::keeps`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Kept {
+    /// The key it is stored under.
+    #[schemars(length(min = 1))]
+    pub key: String,
+    /// What it is, for the owner: "The private key that your cars trust".
+    #[schemars(length(min = 1))]
+    pub label: String,
+}
+
+/// The most values one extension can keep through an uninstall.
+pub const MAX_KEPT: usize = 8;
 
 /// The longest name of a [`ProtocolContribution::public_file`].
 pub const MAX_PUBLIC_FILE_NAME: usize = 128;
@@ -452,6 +473,19 @@ impl ProtocolContribution {
                  single dots, up to {MAX_PUBLIC_FILE_NAME} characters"
             )));
         }
+        if self.keeps.len() > MAX_KEPT
+            || self
+                .keeps
+                .iter()
+                .any(|kept| kept.key.trim().is_empty() || kept.label.trim().is_empty())
+        {
+            return Err(InvariantError(format!(
+                "contributes.protocol.keeps lists up to {MAX_KEPT} stored values, each with a key \
+                 and a label"
+            )));
+        }
+        let kept: Vec<&str> = self.keeps.iter().map(|kept| kept.key.as_str()).collect();
+        no_duplicates("contributes.protocol.keeps keys", &kept)?;
         no_duplicates("contributes.protocol.answers", &self.answers)?;
         let action_ids: Vec<&str> = self.actions.iter().map(|a| a.id.as_str()).collect();
         no_duplicates("contributes.protocol.actions ids", &action_ids)?;
@@ -1784,6 +1818,13 @@ mod tests {
             assert!(file(name).is_err(), "{name}");
         }
         assert!(file(&"a".repeat(MAX_PUBLIC_FILE_NAME + 1)).is_err());
+
+        let keeps = |keeps: serde_json::Value| protocol(serde_json::json!({ "keeps": keeps }));
+        let key = serde_json::json!({ "key": "private_key", "label": "The key" });
+        assert!(keeps(serde_json::json!([key])).is_ok());
+        assert!(keeps(serde_json::json!([key, key])).is_err(), "twice");
+        assert!(keeps(serde_json::json!([{ "key": "", "label": "The key" }])).is_err());
+        assert!(keeps(serde_json::json!([{ "key": "private_key", "label": " " }])).is_err());
 
         let fields = |fields: serde_json::Value| {
             protocol(serde_json::json!({ "actions": [{

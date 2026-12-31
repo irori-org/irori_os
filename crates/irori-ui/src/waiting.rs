@@ -163,9 +163,10 @@ pub fn copy_view(copy: WaitingCopy) -> impl IntoView {
     }
 }
 
-/// The page a step sends the person to.
+/// The page a step sends the person to. One for a phone is a code to scan as well.
 pub fn link_view(link: WaitingLink) -> impl IntoView {
     view! {
+        {link.scan.then(|| crate::qr::view(&link.url))}
         <p class="waiting-link">
             <a class="press" href=link.url target="_blank" rel="noopener noreferrer">
                 {link.label}

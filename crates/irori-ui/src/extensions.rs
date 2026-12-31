@@ -48,6 +48,7 @@ pub fn Extensions() -> impl IntoView {
     // An extension with full access to the machine doesn't install on the first click. This is
     // the one waiting for that approval.
     let confirm_install = RwSignal::new(None::<String>);
+    let confirm_uninstall = RwSignal::new(None::<String>);
     let updating = Updating(RwSignal::new(None::<String>));
     provide_context(updating);
     // Which extension's whole story is open: a card says what fits, and this is the rest.
@@ -68,6 +69,7 @@ pub fn Extensions() -> impl IntoView {
         trouble,
         lost: StoredValue::new(None),
         anyway: RwSignal::new(None),
+        forget: RwSignal::new(false),
     };
     let reload = move || {
         spawn_local(async move {
@@ -260,6 +262,7 @@ pub fn Extensions() -> impl IntoView {
                                         settings_open,
                                         log_open,
                                         confirm_install,
+                                        confirm_uninstall,
                                         more_open,
                                         log_errors,
                                         cleared,
@@ -549,6 +552,50 @@ pub fn Extensions() -> impl IntoView {
                 </crate::modal::Modal>
             })
         }}
+
+        // One that keeps something for the next install says what, and can delete that too.
+        {move || {
+            let id = confirm_uninstall.get()?;
+            let entry = catalog
+                .with_untracked(|entries| entries.iter().find(|entry| entry.id == id).cloned())?;
+            Some(view! {
+                <crate::modal::Modal
+                    title=format!("Uninstall {}?", entry.name)
+                    on_close=move || confirm_uninstall.set(None)
+                >
+                  <div class="confirm">
+                    <p>"Irori deletes the extension and removes its devices from your home."</p>
+                    <p>"Irori keeps this for the next install:"</p>
+                    <ul>
+                        {entry.keeps.iter().map(|kept| view! { <li>{kept.clone()}</li> }).collect_view()}
+                    </ul>
+                    <label class="pick-all" style="white-space: normal">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || watch.forget.get()
+                            on:change=move |event| watch.forget.set(event_target_checked(&event))
+                        />
+                        " Delete this too. You cannot get it back."
+                    </label>
+                    <div class="confirm-actions">
+                        <button type="button" on:click=move |_| confirm_uninstall.set(None)>
+                            "Cancel"
+                        </button>
+                        <button
+                            type="button"
+                            class="danger-solid"
+                            on:click=move |_| {
+                                confirm_uninstall.set(None);
+                                act(id.clone(), Do::Uninstall, busy, watch, trouble, false, updating);
+                            }
+                        >
+                            "Uninstall"
+                        </button>
+                    </div>
+                  </div>
+                </crate::modal::Modal>
+            })
+        }}
     }
 }
 
@@ -564,6 +611,7 @@ fn card(
     settings_open: RwSignal<Option<String>>,
     log_open: RwSignal<Option<String>>,
     confirm_install: RwSignal<Option<String>>,
+    confirm_uninstall: RwSignal<Option<String>>,
     more_open: RwSignal<Option<String>>,
     log_errors: RwSignal<BTreeMap<String, String>>,
     cleared: RwSignal<BTreeMap<String, String>>,
@@ -638,6 +686,7 @@ fn card(
     let waiting = entry.state.as_deref() == Some("waiting");
     let waiting_for = if waiting { entry.reason.clone() } else { None };
     let schema = entry.config_schema.clone();
+    let keeps = !entry.keeps.is_empty();
     // Irori's own word that something went wrong, or an error in what the extension wrote —
     // unless that very trouble has been read and cleared.
     let reason = if waiting { None } else { entry.reason.clone() };
@@ -714,7 +763,14 @@ fn card(
                             type="button"
                             class="danger ext-btn"
                             disabled=move || is_busy.get()
-                            on:click=move |_| act(id_click.clone(), Do::Uninstall, busy, watch, trouble, false, updating)
+                            on:click=move |_| {
+                                watch.forget.set(false);
+                                if keeps {
+                                    confirm_uninstall.set(Some(id_click.clone()));
+                                } else {
+                                    act(id_click.clone(), Do::Uninstall, busy, watch, trouble, false, updating);
+                                }
+                            }
                         >
                             {move || doing(Do::Uninstall).then(|| view! { <span class="bar" aria-hidden="true"></span> })}
                             <span class="label">
@@ -967,6 +1023,9 @@ struct Watch {
     /// The extension whose Uninstall was refused because it couldn't undo what it changed
     /// outside Irori, and that refusal: the banner offers to uninstall it anyway.
     anyway: RwSignal<Option<(String, String)>>,
+    /// Whether the Uninstall underway also deletes what the extension keeps, also when it is
+    /// asked for again with "Uninstall anyway".
+    forget: RwSignal<bool>,
 }
 
 impl Watch {
@@ -1024,6 +1083,7 @@ fn act(
         let entry = entries.iter().find(|entry| entry.id == id);
         entry.map(|entry| entry.version.clone())
     });
+    let forget = watch.forget.get_untracked();
     spawn_local(async move {
         let result = match what {
             Do::Install => {
@@ -1032,8 +1092,8 @@ fn act(
             Do::Update => {
                 api::install_extension(&id, approve_full_access, true, version.as_deref()).await
             }
-            Do::Uninstall => api::uninstall_extension(&id, false).await,
-            Do::UninstallAnyway => api::uninstall_extension(&id, true).await,
+            Do::Uninstall => api::uninstall_extension(&id, false, forget).await,
+            Do::UninstallAnyway => api::uninstall_extension(&id, true, forget).await,
         };
         let _ = watch.anyway.try_set(match &result {
             Err(refused) if refused.undo_failed => Some((id.clone(), refused.error.clone())),

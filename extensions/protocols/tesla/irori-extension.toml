@@ -25,6 +25,8 @@ answer_within_seconds = 90
 # The public key, where Tesla looks for it. When the app's domain is this Irori's own public
 # address, nobody has to put the key on a website.
 public_file = "com.tesla.3p.public-key.pem"
+# The website and the cars have its public half: with a new key, both have to be done again.
+keeps = [{ key = "private_key", label = "The private key that your website and your cars trust" }]
 
 # Setting it up is one flow in the extension's settings. The first step is the settings form; the
 # extension says which of the others is to be done now (`Waiting::step`).

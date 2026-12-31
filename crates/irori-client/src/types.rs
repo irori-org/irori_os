@@ -184,6 +184,9 @@ pub struct CatalogEntry {
     /// being it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement: Option<Replacement>,
+    /// What it keeps after an uninstall, unless that is deleted too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keeps: Vec<String>,
     pub installed: bool,
     /// `installing`, `updating` or `uninstalling` while the server is doing that.
     #[serde(default, skip_serializing_if = "Option::is_none")]

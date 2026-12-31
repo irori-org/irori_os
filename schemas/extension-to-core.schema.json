@@ -4959,6 +4959,10 @@
             "null"
           ]
         },
+        "alternative": {
+          "description": "Whether this is one of several ways to do its setup step. The person picks one of the\nstep's items that say so, by `name`, and only that one is shown.",
+          "type": "boolean"
+        },
         "copy": {
           "description": "Text to put somewhere else, shown with a Copy button: a public key a vendor wants on the\nperson's own website, say.",
           "anyOf": [
@@ -5077,6 +5081,10 @@
         "label": {
           "description": "What the link says, e.g. \"Sign in to Tesla\".",
           "type": "string"
+        },
+        "scan": {
+          "description": "Whether the page is for a phone: it is then also shown as a QR code to scan.",
+          "type": "boolean"
         },
         "url": {
           "type": "string"

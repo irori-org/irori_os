@@ -546,6 +546,7 @@ pub fn plan_keeping(
             step: None,
             action: None,
             later: None,
+            alternative: false,
         });
     }
 

@@ -121,6 +121,8 @@ full access or makes Irori reachable from the internet (`expose`). It also says 
 of those two. A package that has either needs a yes on the terminal or `--approve-full-access`.
 A pipe and `--json` install a package that has neither without asking, and refuse one that has.
 `extensions uninstall` with no id is a numbered menu on a terminal. There is no `--all`.
+When an extension keeps something for the next install, for example a private key, the question says
+what. `--forget` deletes that too.
 `--json` with no id refuses, and asks for an id.
 
 `automations validate` reads a flow JSON file, or the saved flow when you pass its id and

@@ -201,6 +201,23 @@ pub fn is_official_install(packages: &Path, id: &ExtensionId) -> bool {
         && packages.join(id.as_str()).join(OFFICIAL_MARK).is_file()
 }
 
+/// What the package installed as `id` keeps through an uninstall, in its manifest's words. Only an
+/// official one keeps anything: whatever is installed under that id next is then the same
+/// extension, and not somebody else's that would read it.
+pub fn kept_after_uninstall(packages: &Path, id: &ExtensionId) -> Vec<String> {
+    if !is_official_install(packages, id) {
+        return Vec::new();
+    }
+    let Ok(manifest) = read_manifest(&packages.join(id.as_str())) else {
+        return Vec::new();
+    };
+    let protocols = manifest.contributes.protocol.into_iter();
+    protocols
+        .flat_map(|protocol| protocol.keeps)
+        .map(|kept| kept.label)
+        .collect()
+}
+
 /// The version in the manifest of the package installed as `id` under `packages`.
 pub fn installed_version(packages: &Path, id: &str) -> Option<Version> {
     let manifest = read_manifest(&packages.join(id)).ok()?;

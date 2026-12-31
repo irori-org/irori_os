@@ -863,7 +863,7 @@ impl World {
             Registration::Done(why @ (Registered::KeyDiffers | Registered::Refused(_))) => {
                 if let Ok(key) = &self.key {
                     let domain = &self.settings.domain;
-                    return vec![setup::key_step(domain, key, why, self.checked_by_person)];
+                    return setup::key_steps(domain, key, why, self.checked_by_person);
                 }
             }
             // Someone signed in has done this before: Irori checks again by itself.

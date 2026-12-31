@@ -384,6 +384,7 @@ fn waiting(
         step: None,
         action: None,
         later: None,
+        alternative: false,
         secret: (!typed).then(|| {
             SecretRequest {
             path: vec!["links".to_owned(), name.to_owned()],

@@ -1064,6 +1064,7 @@ impl Protocol for Keyed {
                 step: None,
                 action: None,
                 later: None,
+                alternative: false,
             }])
             .await;
         }
@@ -1787,6 +1788,52 @@ async fn a_package_being_installed_is_claimed_until_the_work_ends() {
     host.shutdown().await;
 }
 
+/// What the manifest `keeps` outlives an uninstall, and nothing else does; without `keep`, that
+/// goes too.
+#[tokio::test]
+async fn uninstalling_keeps_only_what_the_manifest_says() {
+    use irori_protocol::Storage as _;
+    let core = Core::new(Arc::new(SystemClock));
+    let storage = Arc::new(irori_protocol::MemoryStorage::default());
+    core.use_storage(storage.clone());
+    let packages_dir = tempfile::tempdir().expect("temp dir");
+    let dir = packages_dir.path().to_path_buf();
+    let host = ExtensionHost::start_with_packages(&core, vec![], Timing::default(), dir.clone())
+        .expect("starts");
+    let car = ExtensionId::try_from("car").expect("valid");
+    let other = ExtensionId::try_from("other").expect("valid");
+    let value = serde_json::json!("x");
+    let kept_of = |id: &ExtensionId| storage.keys(id, "").expect("listed");
+    for (keep, left) in [(true, vec!["private_key".to_owned()]), (false, vec![])] {
+        write_manifest(
+            &dir.join("car"),
+            r#"
+            [extension]
+            id = "car"
+            name = "Car"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "cloud_polling"
+            entity_kinds = ["switch"]
+            run = { command = "bin/none" }
+            keeps = [{ key = "private_key", label = "The private key" }]
+            "#,
+        );
+        for key in ["private_key", "tokens"] {
+            storage.store(&car, key, Some(&value)).expect("stored");
+            storage.store(&other, key, Some(&value)).expect("stored");
+        }
+        host.uninstall(&car, false, keep)
+            .await
+            .expect("uninstalled");
+        assert_eq!(kept_of(&car), left);
+        assert_eq!(kept_of(&other).len(), 2, "another extension's stay");
+    }
+    host.shutdown().await;
+}
+
 /// An old version an update kept (it couldn't carry everything over) is that extension's too:
 /// uninstalling deletes it, so the next start doesn't put back what was just uninstalled.
 /// Another extension's old version, and one that can't be read, aren't touched.
@@ -1808,7 +1855,7 @@ async fn uninstalling_deletes_the_old_versions_an_update_kept() {
     )
     .expect("written");
 
-    host.uninstall(&ExtensionId::try_from("lamp").expect("valid"), false)
+    host.uninstall(&ExtensionId::try_from("lamp").expect("valid"), false, true)
         .await
         .expect("uninstalled");
 
@@ -3267,7 +3314,7 @@ async fn an_extension_that_tidies_up_is_asked_before_it_goes() {
     .await;
     let id = ExtensionId::try_from("tidy").expect("valid");
 
-    let refused = host.uninstall(&id, false).await;
+    let refused = host.uninstall(&id, false, true).await;
     assert_eq!(
         refused,
         Err(NotRemoved::NotUndone("the other system is away".to_owned()))
@@ -3277,7 +3324,9 @@ async fn an_extension_that_tidies_up_is_asked_before_it_goes() {
 
     // The owner chose to remove it anyway: it's still asked, in case it can now, and then it
     // goes whatever it answers.
-    host.uninstall(&id, true).await.expect("removed anyway");
+    host.uninstall(&id, true, true)
+        .await
+        .expect("removed anyway");
     assert_eq!(TIDIED.load(Ordering::SeqCst), 2);
     assert_eq!(status(&core, "tidy"), None);
 

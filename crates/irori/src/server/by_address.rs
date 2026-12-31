@@ -273,6 +273,11 @@ pub(super) async fn install(State(state): State<AppState>, Json(body): Json<Inst
                 .claim(&id, irori_core::PackageWork::Installing)
                 .map_err(|underway| refused_underway(&underway))?;
             retry = false;
+            // An official extension may have kept a private key under this id. This package is
+            // another one, whatever it calls itself.
+            if !host.packages_dir().join(id.as_str()).exists() {
+                state.0.core.clear_extension_storage(&id, &[]);
+            }
             host.install_package(dest.clone())
                 .map_err(|why| refused(StatusCode::BAD_REQUEST, why))
         }

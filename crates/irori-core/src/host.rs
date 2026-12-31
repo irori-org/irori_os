@@ -486,18 +486,36 @@ impl ExtensionHost {
     /// If it can't, nothing is removed and [`NotRemoved::NotUndone`] says why, unless `anyway`:
     /// then it's removed all the same, and what it couldn't undo stays as it is out there (the
     /// owner was told what, by the refusal they chose to override).
-    pub async fn uninstall(&self, id: &ExtensionId, anyway: bool) -> Result<(), NotRemoved> {
+    ///
+    /// With `keep`, the stored values its manifest lists under `keeps` stay for the next install.
+    pub async fn uninstall(
+        &self,
+        id: &ExtensionId,
+        anyway: bool,
+        keep: bool,
+    ) -> Result<(), NotRemoved> {
         if let Err(why) = self.inner.core.tidy_up(id).await {
             if !anyway {
                 return Err(NotRemoved::NotUndone(why));
             }
             tracing::warn!(extension = %id, %why, "removed anyway, without undoing what it changed outside Irori");
         }
-        self.remove(id).await.map_err(NotRemoved::Failed)
+        self.remove(id, keep).await.map_err(NotRemoved::Failed)
     }
 
     /// The removal itself, once tidying up is done or skipped.
-    async fn remove(&self, id: &ExtensionId) -> Result<(), String> {
+    async fn remove(&self, id: &ExtensionId, keep: bool) -> Result<(), String> {
+        let dir = self.inner.packages_dir.join(id.as_str());
+        let kept: Vec<String> = match read_package_manifest(&dir) {
+            Ok(manifest) if keep => manifest
+                .contributes
+                .protocol
+                .into_iter()
+                .flat_map(|protocol| protocol.keeps)
+                .map(|kept| kept.key)
+                .collect(),
+            _ => Vec::new(),
+        };
         let task = {
             let mut running = self
                 .inner
@@ -514,10 +532,9 @@ impl ExtensionHost {
         }
         let protocol = ProtocolId::try_from(id.as_str()).map_err(|e| e.to_string())?;
         self.inner.core.remove_protocol(&protocol);
-        self.inner.core.clear_extension_storage(id);
+        self.inner.core.clear_extension_storage(id, &kept);
         self.inner.core.forget_log(id);
         self.inner.core.forget_extension(id);
-        let dir = self.inner.packages_dir.join(id.as_str());
         if dir.is_dir() {
             std::fs::remove_dir_all(&dir)
                 .map_err(|e| format!("could not delete {}: {e}", dir.display()))?;

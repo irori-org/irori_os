@@ -639,7 +639,7 @@ mod protocol {
             .until("the key step", |log| {
                 log.waiting
                     .iter()
-                    .find(|step| step.action.as_deref() == Some("check_key"))
+                    .find(|step| step.action.as_deref() == Some("check_key") && step.copy.is_some())
                     .cloned()
             })
             .await;
