@@ -15,8 +15,7 @@ You need a Tesla account and a website that you control. The website must use HT
 must not contain "tesla". Put the website online first. An empty page is sufficient.
 
 The website can be the public address of your Irori, for example through a
-[Cloudflare Tunnel](../../../docs/remote-access.md). Irori can then publish its key, and finishes the
-sign-in itself. If Cloudflare Access protects the address, let `/.well-known/appspecific/` through
+[Cloudflare Tunnel](../../../docs/remote-access.md). Irori can then publish its key. If Cloudflare Access protects the address, let `/.well-known/appspecific/` through
 without a sign-in.
 
 Install **Tesla** from Extensions and press **Set it up**. The window shows one step at a time:
@@ -24,8 +23,8 @@ Install **Tesla** from Extensions and press **Set it up**. The window shows one 
 1. **Connect your Tesla app.** Create an app at
    [developer.tesla.com](https://developer.tesla.com) with these values:
    - **Allowed Origin:** your website, for example `https://home.example.com`.
-   - **Allowed Redirect URI:** `https://home.example.com/irori/tesla`. This page does not have to
-     exist.
+   - **Allowed Redirect URI:** `https://my.irori-os.com/irori/tesla`. This [page](../../../return-page/README.md)
+     sends you back to your Irori after you sign in.
    - **Permissions:** all vehicle and energy permissions.
 
    Then enter the Client ID, the Client Secret and the domain in Irori, and save. If Tesla does not
@@ -38,10 +37,9 @@ Install **Tesla** from Extensions and press **Set it up**. The window shows one 
 
    A public key is safe to share. The private key stays in Irori. Irori then registers the app with
    Tesla in North America and Europe, and makes sure that Tesla has the correct key.
-3. **Sign in to Tesla.** Open the sign-in page and allow all access. Tesla then opens a page of
-   your website. The page can be empty or show a 404 error. This is correct. Paste its address in
-   Irori. If your website is your Irori, the page completes this step. Sign in to Irori there if it
-   asks.
+3. **Sign in to Tesla.** Open the sign-in page and allow all access. Tesla then opens a page that
+   shows the address of your Irori. Press **Continue**, and Irori completes the sign-in. Sign in to
+   Irori there if it asks. If the page does not send you back, paste its full address in Irori.
 4. **Approve Irori's key on your car.** Scan the QR code with the phone that has the Tesla app and
    approve the key. Then press **I approved the key**. Before this step, Irori can read the car but
    cannot send commands. Irori shows this step only if a car does not have the key. To do it at
@@ -55,7 +53,7 @@ that is asleep does not stop the setup.
 its key and the devices stay.
 
 **To use the Tesla app of another program,** enter its Client ID, Client Secret and domain, and
-paste its private key. Add the redirect address to the app. Steps 2 and 4 are then not necessary.
+paste its private key. Add the Allowed Redirect URI above to the app. Steps 2 and 4 are then not necessary.
 
 **If you uninstall the extension,** Irori keeps its private key, because your website and your cars
 trust it. After you install the extension again, sign in again. Steps 2 and 4 are not necessary. To
@@ -70,7 +68,7 @@ client_id = "…"
 client_secret = "…"          # a secret: Irori keeps it in secrets.toml
 domain = "home.example.com"
 # private_key = "…"          # only if another program uses the same Tesla app
-# redirect_uri = "https://home.example.com/irori/tesla"
+# redirect_uri = "https://home.example.com/irori/tesla"  # only to use a page of your own
 ```
 
 ## Reads

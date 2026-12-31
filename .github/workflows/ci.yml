@@ -130,8 +130,8 @@ jobs:
       - name: Build the browser demo from it
         run: cargo xtask demo
       # They ask the rules the build compiled, so they come after it.
-      - name: Run the browser demo's tests
-        run: node --test demo/fake.test.mjs demo/assistant/worker.test.mjs
+      - name: Run the browser demo's and the return page's tests
+        run: node --test demo/fake.test.mjs demo/assistant/worker.test.mjs return-page/home.test.mjs
 
       - name: Check the page download is under 5 MB
         run: |

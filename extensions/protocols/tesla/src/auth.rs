@@ -378,7 +378,11 @@ pub fn parse_landed(address: &str, state: &str) -> Result<String, String> {
                 .to_owned(),
         );
     };
-    if landed != state {
+    // The page adds the address of this Irori after a dot, for the page that sends the person back.
+    let ours = landed
+        .split_once('.')
+        .map_or(landed.as_str(), |(ours, _)| ours);
+    if ours != state {
         return Err(
             "this address is from an older sign-in. Open the sign-in page again and paste the new \
              address"
@@ -411,6 +415,13 @@ mod tests {
                 .expect_err("old")
                 .contains("older sign-in")
         );
+        // Through the page that sends the person back, which reads the home after the dot.
+        let through = "https://my.irori-os.com/irori/tesla?code=NA_abc&state=s1.687474703a2f2f61";
+        assert_eq!(parse_landed(through, "s1"), Ok("NA_abc".into()));
+        for wrong in ["s2.687474703a2f2f61", "s1x.6874", ".s1", "x.s1", ""] {
+            let address = format!("https://my.irori-os.com/irori/tesla?code=NA_abc&state={wrong}");
+            assert!(parse_landed(&address, "s1").is_err(), "{wrong}");
+        }
         // Cut off while it was copied.
         assert!(
             parse_landed("https://tesla.example.com/irori/tesla?code=NA_a", "s1")
@@ -445,10 +456,7 @@ mod tests {
         let pairs: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
         assert_eq!(pairs["state"], "s1");
         assert_eq!(pairs["client_id"], "the-client");
-        assert_eq!(
-            pairs["redirect_uri"],
-            "https://tesla.example.com/irori/tesla"
-        );
+        assert_eq!(pairs["redirect_uri"], crate::settings::RETURN_PAGE);
         assert!(pairs["scope"].contains("offline_access"));
         assert!(pairs["scope"].contains("energy_cmds"));
         assert_eq!(new_state().len(), 32);

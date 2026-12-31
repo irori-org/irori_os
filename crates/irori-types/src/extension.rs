@@ -665,7 +665,9 @@ pub struct ActionField {
     pub secret: bool,
     /// It takes the address a vendor's sign-in page sends the person back to. When that address
     /// is this Irori's own `/irori/{extension id}`, the page there fills the field in and runs the
-    /// action, so nobody copies it. The field must be the only one of its way.
+    /// action, so nobody copies it. The field must be the only one of its way. In the step's link,
+    /// the page adds its own address to `state` after a dot, for the page that sends the person
+    /// back (`docs/specs/protocols.md` §5).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub landing: bool,
 }

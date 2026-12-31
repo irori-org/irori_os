@@ -216,6 +216,12 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
   field in and runs the action. It needs an owner who is signed in to Irori, like any action. At
   another address, the person pastes it. The field is the only one of its way, and the protocol
   checks that the address answers the sign-in it asked for (`state`).
+  - A vendor that takes only public `https` addresses can send the person to
+    `https://my.irori-os.com/irori/<extension id>` ([return-page](../../return-page/README.md)). That
+    page sends the person to the same path at their own Irori.
+  - For that, the page adds its own address to the `state` of the step's link (§6.6), if the link has
+    one: `<state>.<address in lowercase hex>`. The protocol compares only what is before the first
+    dot, so a `state` that it makes has no dot.
 - `place = "account"` is for signing in to a vendor's account and out of it. The action is at the top
   of the extension's settings, and the settings button on its card says "Sign in" while an action
   with ways is offered. One with ways is also on "+ Add device". The protocol offers signing in while

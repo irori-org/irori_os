@@ -12,12 +12,16 @@ use irori_cloud::Secret;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer};
 
+/// The project's page that sends a person back to their own Irori after they sign in
+/// (`return-page/`). It is the same for every home, so nobody needs a page for this.
+pub const RETURN_PAGE: &str = "https://my.irori-os.com/irori/tesla";
+
 /// Shown at the top of the settings form, so someone new knows where to start.
 const GUIDE: &str = "You need a Tesla account and a website that you control. The website \
 must use HTTPS.
 
 The website can be the public address of this Irori, for example through the Cloudflare Tunnel \
-extension. Irori can then publish its key, and finishes the sign-in itself.
+extension. Irori can then publish its key.
 
 1. Put the website online. An empty page is sufficient. Its address must not contain \"tesla\".
 
@@ -25,7 +29,7 @@ extension. Irori can then publish its key, and finishes the sign-in itself.
 wait some minutes and try again.
 
 3. Set Allowed Origin to your website, for example https://home.example.com. Set Allowed \
-Redirect URI to https://home.example.com/irori/tesla. This page does not have to exist.
+Redirect URI to https://my.irori-os.com/irori/tesla. This page sends you back to your Irori after you sign in.
 
 4. Give the app all vehicle and energy permissions.
 
@@ -51,7 +55,7 @@ pub struct Settings {
     #[schemars(title = "Private key")]
     pub private_key: Option<Secret>,
     /// The page that Tesla opens after you sign in. It must be an Allowed Redirect URI of the app.
-    /// If blank: https://{domain}/irori/tesla.
+    /// If blank: https://my.irori-os.com/irori/tesla, which sends you back to this Irori.
     #[schemars(title = "Redirect address", extend("x-irori-group" = "Advanced"))]
     pub redirect_uri: Option<String>,
     /// The credit that Tesla gives each month. In the US, this is $10.
@@ -100,7 +104,7 @@ impl Settings {
     pub fn redirect_uri(&self) -> String {
         self.redirect_uri
             .clone()
-            .unwrap_or_else(|| format!("https://{}/irori/tesla", self.domain))
+            .unwrap_or_else(|| RETURN_PAGE.to_owned())
     }
 }
 
@@ -273,7 +277,7 @@ mod tests {
         assert_eq!(settings.domain, "tesla.example.com");
         assert_eq!(
             settings.redirect_uri(),
-            "https://tesla.example.com/irori/tesla"
+            "https://my.irori-os.com/irori/tesla"
         );
         assert_eq!(settings.monthly_credit, 10.0);
         assert_eq!(settings.currency, "USD");

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Settings",
-  "description": "You need a Tesla account and a website that you control. The website must use HTTPS.\n\nThe website can be the public address of this Irori, for example through the Cloudflare Tunnel extension. Irori can then publish its key, and finishes the sign-in itself.\n\n1. Put the website online. An empty page is sufficient. Its address must not contain \"tesla\".\n\n2. Go to <https://developer.tesla.com> and create an app. If Tesla does not accept a new website, wait some minutes and try again.\n\n3. Set Allowed Origin to your website, for example https://home.example.com. Set Allowed Redirect URI to https://home.example.com/irori/tesla. This page does not have to exist.\n\n4. Give the app all vehicle and energy permissions.\n\n5. Enter the Client ID, the Client Secret and the domain below, then save.\n\nTesla bills API use to your developer account. Each account has a monthly credit ($10 in the US).",
+  "description": "You need a Tesla account and a website that you control. The website must use HTTPS.\n\nThe website can be the public address of this Irori, for example through the Cloudflare Tunnel extension. Irori can then publish its key.\n\n1. Put the website online. An empty page is sufficient. Its address must not contain \"tesla\".\n\n2. Go to <https://developer.tesla.com> and create an app. If Tesla does not accept a new website, wait some minutes and try again.\n\n3. Set Allowed Origin to your website, for example https://home.example.com. Set Allowed Redirect URI to https://my.irori-os.com/irori/tesla. This page sends you back to your Irori after you sign in.\n\n4. Give the app all vehicle and energy permissions.\n\n5. Enter the Client ID, the Client Secret and the domain below, then save.\n\nTesla bills API use to your developer account. Each account has a monthly credit ($10 in the US).",
   "type": "object",
   "properties": {
     "client_id": {
@@ -70,7 +70,7 @@
     },
     "redirect_uri": {
       "title": "Redirect address",
-      "description": "The page that Tesla opens after you sign in. It must be an Allowed Redirect URI of the app.\nIf blank: https://{domain}/irori/tesla.",
+      "description": "The page that Tesla opens after you sign in. It must be an Allowed Redirect URI of the app.\nIf blank: https://my.irori-os.com/irori/tesla, which sends you back to this Irori.",
       "type": [
         "string",
         "null"

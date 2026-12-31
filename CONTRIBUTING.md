@@ -179,6 +179,7 @@ extensions/    first-party extensions: automations, demo, and protocols/{airgrad
                mqtt, onvif, petkit, switchbot, tesla, tplink, tuya, zigbee}
 android/       the Android app: Irori's page full screen, at home and away (Kotlin, its own build)
 demo/          the web UI with its server faked in the browser (`cargo xtask demo`)
+return-page/   the page at my.irori-os.com that sends a person back to their Irori after a vendor's sign-in
 extras/        irori-assist (providers and prompts; the control plane is in the default build, weights are not)
 xtask/         repository automation (`cargo xtask …`)
 ```

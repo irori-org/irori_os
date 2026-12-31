@@ -419,6 +419,27 @@ fn ways_view(
     view! { {picker}{shown} }
 }
 
+/// The sign-in link with this Irori's own address after its `state`, in hex. The vendor sends
+/// `state` back as it is, and the page that it opens reads there where to send the person
+/// (`return-page/`). A link without a `state` stays as it is.
+fn with_home(url: &str, home: &str) -> String {
+    let Some((page, query)) = url.split_once('?') else {
+        return url.to_owned();
+    };
+    let query: Vec<String> = query
+        .split('&')
+        .map(|pair| {
+            if pair.starts_with("state=") {
+                let home: String = home.bytes().map(|byte| format!("{byte:02x}")).collect();
+                format!("{pair}.{home}")
+            } else {
+                pair.to_owned()
+            }
+        })
+        .collect();
+    format!("{page}?{}", query.join("&"))
+}
+
 /// What one step asks for: what to do, then the link, the text to copy and the field or button
 /// that finishes it, in that order.
 fn step_view(
@@ -440,7 +461,18 @@ fn step_view(
         .as_ref()
         .filter(|link| link.scan)
         .map(|link| crate::qr::view(&link.url));
-    let link = item.link.map(crate::waiting::link_view);
+    let comes_back = action.as_ref().is_some_and(|action| {
+        action
+            .ways
+            .iter()
+            .any(|way| way.fields.iter().any(|f| f.landing))
+    });
+    let link = item.link.map(|mut link| {
+        if comes_back && let Ok(home) = window().location().origin() {
+            link.url = with_home(&link.url, &home);
+        }
+        crate::waiting::link_view(link)
+    });
     let of = item.unique_id.to_string();
     let row = |buttons: AnyView| view! { <div class="setup-buttons">{buttons}</div> }.into_any();
     // The buttons are on one line. A form keeps its own below what is to be filled in.
@@ -659,6 +691,19 @@ mod tests {
             "available_actions": actions,
         }))
         .expect("an extension")
+    }
+
+    #[test]
+    fn a_sign_in_link_carries_the_address_of_this_irori_in_its_state() {
+        let link = "https://auth.example.com/authorize?client_id=a&state=0123ab&prompt=x";
+        assert_eq!(
+            with_home(link, "http://a:8480"),
+            "https://auth.example.com/authorize?client_id=a\
+             &state=0123ab.687474703a2f2f613a38343830&prompt=x"
+        );
+        for other in ["https://example.com", "https://example.com/?my_state=1"] {
+            assert_eq!(with_home(other, "http://a:8480"), other);
+        }
     }
 
     #[test]

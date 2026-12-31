@@ -296,10 +296,7 @@ async fn signing_in_reads_the_region_from_the_code_and_saves_the_tokens() {
     assert_eq!(form["grant_type"], "authorization_code");
     assert_eq!(form["code"], "EU_abc");
     assert_eq!(form["audience"], fake.hosts().eu);
-    assert_eq!(
-        form["redirect_uri"],
-        "https://tesla.example.com/irori/tesla"
-    );
+    assert_eq!(form["redirect_uri"], crate::settings::RETURN_PAGE);
     assert_eq!(form["client_secret"], "the-secret");
     assert_eq!(meter.lock().expect("meter").month.total().free, 1);
 }
