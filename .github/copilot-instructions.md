@@ -5,11 +5,12 @@ more than volume: one verified finding beats five guesses.
 
 ## Before reporting
 
-- **CI decides whether code compiles.** Don't report compile errors, type errors, or borrow
-  checker problems (e.g. "this moves out of `&self`") when CI ran and passed for that commit.
-  If CI failed — or is pending or unavailable (for example, a fork PR awaiting workflow
-  approval) — only report compile or type errors you have independently reproduced. CI runs
-  `cargo fmt --check`, `cargo clippy -D warnings`, and `cargo test` on every pull request.
+- **CI decides whether code compiles.** This covers compile errors, type errors and borrow checker
+  problems (e.g. "this moves out of `&self`"). If CI passed for that commit, don't report them. If
+  it failed, report one only when the CI log shows it. If it is pending or unavailable (for
+  example, a fork PR awaiting workflow approval), don't report them, and don't build the branch to
+  look for them: a build runs its `build.rs` files and proc-macros. CI runs `cargo fmt --check`,
+  `cargo clippy -D warnings`, and `cargo test` on every pull request.
 - **Only enabled lints count.** Lints are configured in `[workspace.lints]` in `Cargo.toml`.
   Don't report lints from groups that aren't enabled there, such as `clippy::pedantic`
   (`unused_async`, …).
@@ -160,7 +161,10 @@ more than volume: one verified finding beats five guesses.
   contributors and maintainers):
   - `dev/pi review`, install scripts (`install/`), and anything network-facing.
   - Build-time execution risks in `build.rs`, proc-macro crates, `Cargo.toml`/`Cargo.lock`
-    source or dependency changes, and `xtask/`.
+    source or dependency changes, `.cargo/config.toml`, `Trunk.toml` hooks, `xtask/`, and the
+    Gradle wrapper and build files in `android/`.
+  - The npm files under `extensions/protocols/*/npm/`: they decide which packages, and which of
+    their build scripts, run in every home.
   - Workflow regressions: unpinned third-party Actions, widened `permissions`, unsafe
     `pull_request_target` checkouts or shell interpolation, or test/fixture changes that weaken
     checks.
