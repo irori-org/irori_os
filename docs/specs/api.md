@@ -344,6 +344,10 @@ as the person who asked, and is `404` for any other.
 secret, and the extension checks it. It answers `204` when the extension took the message, `404` for
 anything else, `413` over 64 KB, and `503` when too many arrive at once.
 
+`GET /.well-known/appspecific/<name>` is the file that a running extension publishes for a vendor
+([protocols.md](protocols.md) §5.9), as plain text. It needs no session. It answers `404` when none
+does.
+
 ### The terminal
 
 The page's terminal is a shell on the Irori machine. Only an owner who is signed in with a

@@ -3,9 +3,9 @@
 //     cargo build -p irori
 //     node demo/record.mjs <path to irori>
 //
-// The home has the rooms and the floorplan in `seed/`, the sample dashboard, the Demo extension and all of its
-// devices, and the pretend devices in `devices/`. Irori gives those their ids and checks them as
-// it does any extension's, but no other extension runs here: each is replaced by `replay.mjs`,
+// The home has the rooms and the floorplan in `seed/`, the sample dashboard, the Demo and Automations extensions,
+// the Demo's devices, and the pretend devices in `devices/`. Irori gives those their ids and checks them as
+// it does any extension's, but none of their extensions runs here: each is replaced by `replay.mjs`,
 // so nothing looks for devices on the network. It listens on this machine only, and its owner's
 // password is made up for the run.
 
@@ -30,7 +30,8 @@ const home = await mkdtemp(join(tmpdir(), "irori-demo-"));
 // Also when something goes wrong before Irori runs, or Ctrl-C stops this.
 process.once("exit", () => rmSync(home, { recursive: true, force: true }));
 for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(1));
-await cp(join(here, "seed"), join(home, "config"), { recursive: true });
+const FLOWS = join(here, "seed/flows");
+await cp(join(here, "seed"), join(home, "config"), { recursive: true, filter: (from) => from !== FLOWS });
 
 /** What a person would have typed into an extension that needs it before it starts. All of it is
     made up, and none of it is used. Secrets are not in the recording, only that there is one. */
@@ -149,10 +150,31 @@ async function dashboards() {
   };
 }
 
+/** The home's automations: those in `seed/flows`, as Irori reads them. Each has to be ready to run.
+    They go in last, so they change nothing in the rest of the recording. */
+async function flows() {
+  await cp(FLOWS, join(home, "config/flows"), { recursive: true });
+  const wanted = (await readdir(FLOWS)).length;
+  const asked = async (method, params) =>
+    (await ask("POST", "/api/apps/automations/rpc", { method, params })).value;
+  const listed = await until("the flows", async () => {
+    const { flows: found, file_problems: unread } = await asked("flows.list", {});
+    if (unread.length) console.error(JSON.stringify(unread));
+    return found.length === wanted && found;
+  });
+  const all = {};
+  for (const { id } of listed) {
+    const { flow, problems, armed } = await asked("flows.get", { id });
+    if (problems.length) throw new Error(`${id}: ${JSON.stringify([armed, problems])}`);
+    all[id] = flow;
+  }
+  return all;
+}
+
 const server = spawn(
   resolve(program),
   ["run", "--bind", `127.0.0.1:${port}`, "--data", join(home, "data"), "--config", join(home, "config")],
-  // Install builds the Demo extension from this checkout.
+  // Install builds the two extensions from this checkout.
   { cwd: checkout, stdio: ["ignore", "ignore", "inherit"] },
 );
 let stopped = false;
@@ -229,6 +251,8 @@ try {
     if (area) await ask("PATCH", `/api/devices/${device.id}`, { area });
     else if (area === undefined && others.includes(device.protocol)) throw new Error(`${device.name} has no room`);
   }
+  await ask("POST", "/api/extensions/automations/install", {});
+  await until("the automations", async () => (await ask("GET", "/api/apps")).some(({ built }) => built));
   const { entity_id: list } = await ask("POST", "/api/helpers/lists", { name: LIST.name });
   const tell = (command, data) => ask("POST", "/api/command", { entity_id: list, command, data });
   // A helper takes commands once it has a value, a moment after it is made. A command before that
@@ -246,7 +270,7 @@ try {
   // Irori's own word on whether each is up to date, which comes a moment later.
   await until("the extensions' versions", async () => {
     const { states } = await ask("GET", "/api/home");
-    return ["demo", ...others].every((id) => states.some((state) => state.entity_id === `update.irori_${id}`));
+    return ["demo", "automations", ...others].every((id) => states.some((state) => state.entity_id === `update.irori_${id}`));
   });
 
   // Lights that are on, so the plan has something to show.
@@ -285,6 +309,7 @@ try {
     helpers: await ask("GET", "/api/helpers"),
     home: await ask("GET", "/api/home"),
   };
+  snapshot.flows = await flows();
   // How busy and how full the machine it is recorded on was stays out of it.
   for (const { entity_id, state } of snapshot.home.states) {
     if (entity_id in HUB) state.value = HUB[entity_id];

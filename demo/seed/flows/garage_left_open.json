@@ -1,0 +1,90 @@
+{
+  "id": "garage_left_open",
+  "name": "Garage door left open",
+  "description": "Closes the garage door after ten minutes when nobody is in the garage.",
+  "mode": "restart",
+  "nodes": {
+    "left_open": {
+      "type": "trigger",
+      "trigger": {
+        "type": "state",
+        "entity": "cover.garage_door",
+        "to": "open",
+        "for": "10m"
+      }
+    },
+    "clear": {
+      "type": "gate",
+      "condition": {
+        "type": "all",
+        "conditions": [
+          {
+            "type": "state",
+            "entity": "binary_sensor.garage_camera_motion",
+            "is": false
+          },
+          {
+            "type": "state",
+            "entity": "binary_sensor.garage_door_obstruction",
+            "is": false
+          }
+        ]
+      }
+    },
+    "close": {
+      "type": "call",
+      "service": "cover.close",
+      "entity": "cover.garage_door"
+    },
+    "light_off": {
+      "type": "call",
+      "service": "light.turn_off",
+      "entity": "light.garage_ceiling_light"
+    },
+    "leave_light": {
+      "type": "call",
+      "service": "light.turn_on",
+      "entity": "light.garage_ceiling_light"
+    }
+  },
+  "wires": [
+    [
+      "left_open",
+      "clear"
+    ],
+    [
+      "clear:yes",
+      "close"
+    ],
+    [
+      "close",
+      "light_off"
+    ],
+    [
+      "clear:no",
+      "leave_light"
+    ]
+  ],
+  "layout": {
+    "left_open": [
+      40,
+      120
+    ],
+    "clear": [
+      320,
+      120
+    ],
+    "close": [
+      600,
+      40
+    ],
+    "light_off": [
+      880,
+      40
+    ],
+    "leave_light": [
+      600,
+      240
+    ]
+  }
+}
