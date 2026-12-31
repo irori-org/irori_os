@@ -81,6 +81,13 @@ pub trait Protocol: Send + 'static {
 /// keys and remembered switches, not history, which the recorder keeps.
 pub const MAX_STORED_VALUE: usize = 64 * 1024;
 
+/// The store key of the file a protocol publishes (the manifest's `public_file`): its text, as a
+/// JSON string. The core serves this key and no other.
+pub const PUBLIC_FILE: &str = "public_file";
+
+/// The largest file a protocol can publish, in bytes. A public key is under 1 KB.
+pub const MAX_PUBLIC_FILE: usize = 16 * 1024;
+
 /// Where each protocol's small private values live (spec §5). The core holds one and checks
 /// the limits; the binary backs it with the database, and tests use [`MemoryStorage`].
 pub trait Storage: Send + Sync + fmt::Debug {
@@ -1019,6 +1026,18 @@ impl ProtocolContext {
     pub async fn store(&self, key: &str, value: serde_json::Value) -> Result<(), Rejected> {
         self.request(|reply| host::Op::Store(key.to_owned(), Some(value), reply))
             .await
+    }
+
+    /// Publishes `text` as the file the manifest's `public_file` names (spec §5.9), in place of
+    /// what was there. It is kept, and served whenever this protocol runs. Anyone who can reach
+    /// Irori can read it.
+    pub async fn publish_file(&self, text: &str) -> Result<(), Rejected> {
+        if text.len() > MAX_PUBLIC_FILE {
+            return Err(Rejected(format!(
+                "a public file is at most {MAX_PUBLIC_FILE} bytes"
+            )));
+        }
+        self.store(PUBLIC_FILE, text.into()).await
     }
 
     /// Forgets what was stored under `key`. Forgetting something that isn't there is fine.

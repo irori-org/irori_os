@@ -158,6 +158,18 @@ bin = "irori-ext-switchbot"
 network = ["api.switch-bot.com", "*.api.switchbot.net"]
 
 [[extension]]
+id = "tesla"
+name = "Tesla"
+category = "protocol"
+description = "Reads and controls Tesla cars and energy sites, and shows the monthly cost of Tesla's API."
+version = "0.1.0"
+source = "extensions/protocols/tesla"
+crate = "irori-protocol-tesla"
+bin = "irori-ext-tesla"
+# Its manifest's `permissions.network`: the card says it uses the internet.
+network = ["*.vn.cloud.tesla.com"]
+
+[[extension]]
 id = "petkit"
 name = "PetKit"
 category = "protocol"

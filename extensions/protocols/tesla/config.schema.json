@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "description": "You need a Tesla account and a website that you control. The website must use HTTPS.\n\nThe website can be the public address of this Irori, for example through the Cloudflare Tunnel extension. Irori can then publish its key.\n\n1. Put the website online. An empty page is sufficient. Its address must not contain \"tesla\".\n\n2. Go to <https://developer.tesla.com> and create an app. If Tesla does not accept a new website, wait some minutes and try again.\n\n3. Set Allowed Origin to your website, for example https://home.example.com. Set Allowed Redirect URI to https://my.irori-os.com/irori/tesla. This page sends you back to your Irori after you sign in.\n\n4. Give the app all vehicle and energy permissions.\n\n5. Enter the Client ID, the Client Secret and the domain below, then save.\n\nTesla bills API use to your developer account. Each account has a monthly credit ($10 in the US).",
+  "type": "object",
+  "properties": {
+    "client_id": {
+      "title": "Client ID",
+      "description": "The Client ID of your app on developer.tesla.com.",
+      "type": "string"
+    },
+    "client_secret": {
+      "title": "Client secret",
+      "description": "The Client Secret of the same app.",
+      "$ref": "#/$defs/Secret"
+    },
+    "commands_per_unit": {
+      "title": "Commands per currency unit",
+      "description": "The number of commands for one unit of the currency.",
+      "type": "integer",
+      "format": "uint32",
+      "default": 1000,
+      "maximum": 1000000,
+      "minimum": 1,
+      "x-irori-group": "Billing"
+    },
+    "currency": {
+      "title": "Currency",
+      "description": "The currency of your Tesla bill, for example USD.",
+      "type": "string",
+      "default": "USD",
+      "x-irori-group": "Billing"
+    },
+    "data_per_unit": {
+      "title": "Data requests per currency unit",
+      "description": "The number of data requests for one unit of the currency. See Tesla's price list.",
+      "type": "integer",
+      "format": "uint32",
+      "default": 500,
+      "maximum": 1000000,
+      "minimum": 1,
+      "x-irori-group": "Billing"
+    },
+    "domain": {
+      "title": "Domain",
+      "description": "Your website, or the public address of this Irori, without https://. For example\nhome.example.com.",
+      "type": "string"
+    },
+    "monthly_credit": {
+      "title": "Monthly credit",
+      "description": "The credit that Tesla gives each month. In the US, this is $10.",
+      "type": "number",
+      "format": "double",
+      "default": 10.0,
+      "maximum": 10000.0,
+      "minimum": 0.0,
+      "x-irori-group": "Billing"
+    },
+    "private_key": {
+      "title": "Private key",
+      "description": "Leave this blank, and Irori makes a key. If another program uses the same Tesla app, paste\nthe private key of that program.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Secret"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "redirect_uri": {
+      "title": "Redirect address",
+      "description": "The page that Tesla opens after you sign in. It must be an Allowed Redirect URI of the app.\nIf blank: https://my.irori-os.com/irori/tesla, which sends you back to this Irori.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-irori-group": "Advanced"
+    },
+    "wakes_per_unit": {
+      "title": "Wakes per currency unit",
+      "description": "The number of wakes for one unit of the currency.",
+      "type": "integer",
+      "format": "uint32",
+      "default": 50,
+      "maximum": 1000000,
+      "minimum": 1,
+      "x-irori-group": "Billing"
+    }
+  },
+  "required": [
+    "client_id",
+    "client_secret",
+    "domain"
+  ],
+  "$defs": {
+    "Secret": {
+      "type": "string",
+      "writeOnly": true
+    }
+  }
+}
