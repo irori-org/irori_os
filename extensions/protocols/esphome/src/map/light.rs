@@ -46,15 +46,9 @@ pub fn describe(
 ) -> Result<EntityDescription, ProtocolError> {
     let modes = &entity.supported_color_modes;
     let color_temp = modes.iter().any(|m| color_mode::has_color_temp(*m));
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::Light, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Light(LightCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::Light, entity.key)?,
+        Capabilities::Light(LightCapabilities {
             brightness: modes.iter().any(|m| color_mode::dims(*m)),
             // Mireds are what the wire carries; Irori's model is in kelvin.
             color_temp_kelvin: color_temp
@@ -62,8 +56,10 @@ pub fn describe(
                 .flatten(),
             rgb: modes.iter().any(|m| color_mode::has_rgb(*m)),
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// The light's value. `known` says whether the entity was described as dimmable or coloured:

@@ -8,385 +8,19 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use irori_types::{
-    Availability, ContextId, DeviceDescription, EntityDescription, EntityId, EntityState,
-    RunCommand, ServiceCall, StateReport, Timestamp, UniqueId, Unmodeled, Waiting,
-};
-use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use irori_types::{RunCommand, StateReport};
+use serde::Serialize;
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::host::{Op, Reply, Reports};
-use crate::{
-    AvailabilityTarget, Health, IncomingAction, IncomingCall, Picture, Protocol, ProtocolError,
-    Rejected, ServiceError, ServiceErrorCode, host,
-};
-
-/// A message from the extension process to the host. Its JSON Schema is
-/// `schemas/extension-to-core.schema.json` (`docs/specs/protocols.md` §10).
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum FromExt {
-    DescribeDevice {
-        id: u64,
-        device: DeviceDescription,
-    },
-    DescribeEntity {
-        id: u64,
-        entity: EntityDescription,
-    },
-    RemoveDevice {
-        id: u64,
-        unique_id: UniqueId,
-    },
-    RemoveEntity {
-        id: u64,
-        unique_id: UniqueId,
-    },
-    SetAvailability {
-        id: u64,
-        target: AvailabilityTarget,
-        availability: Availability,
-    },
-    SetHealth {
-        health: Health,
-    },
-    SetWaiting {
-        waiting: Vec<Waiting>,
-    },
-    SetUnmodeled {
-        unmodeled: Vec<Unmodeled>,
-    },
-    /// The floors and rooms it proposes (`docs/specs/protocols.md` §6.9), replacing the last
-    /// proposal. Both lists empty withdraws it.
-    SuggestLayout {
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        floors: Vec<irori_types::SuggestedFloor>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        areas: Vec<irori_types::SuggestedArea>,
-    },
-    SetNetworks {
-        networks: Vec<irori_types::Network>,
-    },
-    SetAvailableActions {
-        actions: Vec<String>,
-    },
-    /// One of its timed actions is open for `closes_in_ms` more, or closed when that's absent.
-    SetActionOpen {
-        action_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        closes_in_ms: Option<u64>,
-    },
-    Load {
-        id: u64,
-        key: String,
-    },
-    Store {
-        id: u64,
-        key: String,
-        #[serde(default)]
-        value: Option<serde_json::Value>,
-    },
-    StateReport {
-        report: StateReport,
-    },
-    ServiceResult {
-        id: u64,
-        #[serde(default)]
-        error: Option<WireServiceError>,
-    },
-    ActionResult {
-        id: u64,
-        #[serde(default)]
-        error: Option<String>,
-    },
-    /// The answer to `camera_picture`: the picture, or why there's none.
-    PictureResult {
-        id: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        picture: Option<WirePicture>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-    /// The answer to `past_history` (`docs/specs/protocols.md` §5.7): the changes, or the hours
-    /// when hours were asked for, oldest first; or why there's none. Empty lists when the
-    /// system kept nothing for that stretch.
-    PastHistoryResult {
-        id: u64,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        changes: Vec<crate::PastChange>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        hours: Vec<crate::PastHour>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-    /// A live stream's init segment (`docs/specs/protocols.md` §5.3), base64.
-    LiveInit {
-        stream: u64,
-        mime: String,
-        data: String,
-    },
-    /// Some of a live stream's video, base64. `key` when it starts at a keyframe.
-    LiveFragment {
-        stream: u64,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        key: bool,
-        data: String,
-    },
-    /// A live stream is over, with why when it failed.
-    LiveEnd {
-        stream: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-    /// The camera is listening on a talk (`docs/specs/protocols.md` §5.4).
-    TalkReady {
-        stream: u64,
-    },
-    /// A talk is over, with why when it failed.
-    TalkEnd {
-        stream: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-    // --- Engine operations (`docs/specs/automations.md` §B2). Each needs an API scope and is
-    // answered with `ToExt::Answer`.
-    /// Every entity, and whether time and sun triggers can be armed. `registry:read`.
-    GetRegistry {
-        id: u64,
-    },
-    /// Every entity's current state. `states:read`.
-    GetStates {
-        id: u64,
-    },
-    /// The recent changes of these entities since `since`, oldest first. `history:read`.
-    GetHistory {
-        id: u64,
-        entities: Vec<EntityId>,
-        since: Timestamp,
-    },
-    /// What a person can see and may do now, for checking a flow of theirs. Only an extension
-    /// whose manifest says `users = true` is answered (`docs/specs/access.md` §4.1).
-    GetReach {
-        id: u64,
-        user: irori_types::UserId,
-    },
-    /// Something the engine did to the home, for the activity log. No answer. The core takes
-    /// only `flow_turned_off` and `flow_handed_over`, and only from an extension that limits
-    /// what people can do.
-    Note {
-        action: String,
-        target: String,
-        detail: String,
-    },
-    /// Start receiving `state_changed` and/or `registry_changed`. `events:read`.
-    Subscribe {
-        id: u64,
-        #[serde(default)]
-        states: bool,
-        #[serde(default)]
-        registry: bool,
-    },
-    /// Ask an entity to do something, as a run of this engine. `services:call`.
-    CallService {
-        id: u64,
-        entity_id: EntityId,
-        /// The action: `turn_on`, `set_value`, … or `toggle`, which the core resolves.
-        command: WireCommand,
-        /// The action's data, as its service takes it (`docs/specs/protocols.md` §7.1).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        data: Option<serde_json::Map<String, serde_json::Value>>,
-        run_id: ContextId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        parent_id: Option<ContextId>,
-    },
-    /// Ask another extension something it answers this one (its manifest names this one in
-    /// `answers`): a protocol bridging another system, say. Answered with `ToExt::Answer`
-    /// (`docs/specs/protocols.md` §5.5). Needs no scope: the one asked decides.
-    AskExtension {
-        id: u64,
-        extension: irori_types::ExtensionId,
-        method: String,
-        #[serde(default)]
-        params: serde_json::Value,
-    },
-    /// The answer to a `ping`, and, sent once after a `hello` that offers pings, word that this
-    /// extension answers them. The core pings only an extension that has said so.
-    Pong {},
-    /// The answer to an `app_request`: from the extension's page, or from another extension.
-    AppAnswer {
-        id: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        value: Option<serde_json::Value>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-}
-
-/// What a `call_service` asks for: an action of the entity's kind, the part of a service name
-/// after the dot (`turn_on`), or `toggle`. The core checks it against the entity, so the wire
-/// doesn't need to know every kind's actions, and an engine built before a kind existed still
-/// talks to a core that has it.
-pub type WireCommand = String;
-
-/// A message from the host to the extension process. Its JSON Schema is
-/// `schemas/core-to-extension.schema.json` (`docs/specs/protocols.md` §10).
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ToExt {
-    Hello {
-        settings: serde_json::Value,
-        /// The core will ping this extension if it answers `pong`. Absent from a core that
-        /// doesn't ping, and ignored by an extension that doesn't answer, so neither side has
-        /// to be the newer one.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        pings: bool,
-    },
-    /// Are you still there? Answered with `pong`. Sent only to an extension that said, after
-    /// `hello`, that it answers.
-    Ping {},
-    Reply {
-        id: u64,
-        #[serde(default)]
-        error: Option<String>,
-    },
-    Loaded {
-        id: u64,
-        #[serde(default)]
-        value: Option<serde_json::Value>,
-        #[serde(default)]
-        error: Option<String>,
-    },
-    ServiceCall {
-        id: u64,
-        call: ServiceCall,
-    },
-    ActionCall {
-        id: u64,
-        action_id: String,
-        /// End the action's open window early instead of starting it.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        stop: bool,
-        /// Which of the action's ways the person picked, and what they typed into its fields.
-        /// Absent for a plain button, so older extensions read the message unchanged.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        way: Option<String>,
-        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-        fields: std::collections::BTreeMap<String, String>,
-    },
-    /// Take a device off the protocol's network. Only sent to a protocol whose manifest says
-    /// `unpairs`. Answered with `action_result`.
-    UnpairDevice {
-        id: u64,
-        unique_id: UniqueId,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        force: bool,
-    },
-    /// Irori is about to remove this extension: undo what only it can undo outside Irori. Only
-    /// sent to an extension whose manifest says `tidies_up`. Answered with `action_result`; an
-    /// error keeps it installed (`docs/specs/protocols.md` §5.6).
-    Removing {
-        id: u64,
-    },
-    /// A page wants a picture from one of its cameras. Answered with `picture_result`.
-    CameraPicture {
-        id: u64,
-        unique_id: UniqueId,
-    },
-    /// A page or an engine wants an entity's history from before Irori recorded it, from
-    /// `since` up to (not including) `until`: its changes, or with `hourly` its hourly
-    /// summaries. Only sent to a protocol whose manifest says `history`
-    /// (`docs/specs/protocols.md` §5.7). Answered with `past_history_result`.
-    PastHistory {
-        id: u64,
-        unique_id: UniqueId,
-        since: Timestamp,
-        until: Timestamp,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        hourly: bool,
-    },
-    /// A page wants to watch one of its cameras live. Answered with `live_init`, then
-    /// `live_fragment`s, until `live_end` or `live_stop`.
-    LiveStart {
-        stream: u64,
-        unique_id: UniqueId,
-        quality: irori_types::LiveQuality,
-        #[serde(default)]
-        accepts: Vec<String>,
-    },
-    /// Nobody watches that stream any more: stop it. Nothing more is read for it.
-    LiveStop {
-        stream: u64,
-    },
-    /// A page wants to talk through one of its cameras (`docs/specs/protocols.md` §5.4).
-    /// Answered with `talk_ready`, then `talk_end` when it's over.
-    TalkStart {
-        stream: u64,
-        unique_id: UniqueId,
-    },
-    /// Some of a talk's sound: 16-bit little-endian PCM at 8 kHz, one channel, base64.
-    TalkAudio {
-        stream: u64,
-        data: String,
-    },
-    /// The page has stopped talking: close the camera's speaker. Nothing more is read for it.
-    TalkStop {
-        stream: u64,
-    },
-    Stop,
-    /// The answer to an engine operation. `error` starts with a code for `call_service`
-    /// (`unavailable: …`).
-    Answer {
-        id: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        value: Option<serde_json::Value>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-    /// A state changed somewhere in the home (after `subscribe { states: true }`).
-    StateChanged {
-        entity_id: EntityId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        old_state: Option<Box<EntityState>>,
-        new_state: Box<EntityState>,
-    },
-    /// An entity or device was added, changed or removed (after `subscribe { registry: true }`).
-    /// Ask again with `get_registry`. Also sent when the engine fell behind the home's events:
-    /// then `missed` says how many it wasn't sent, and it should read the states again too.
-    RegistryChanged {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        missed: Option<u64>,
-    },
-    /// The extension's page asked it something.
-    AppRequest {
-        id: u64,
-        method: String,
-        #[serde(default)]
-        params: serde_json::Value,
-        /// Who asked, put there by the core. Left out for the home's own.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        caller: Option<crate::engine::Caller>,
-        /// Set when it isn't a page asking but another extension, by its id, put there by the
-        /// core: only sent to a protocol whose manifest names that extension in `answers`
-        /// (`docs/specs/protocols.md` §5.5).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        from: Option<String>,
-    },
-}
-
-/// The JSON Schemas of the two directions of the wire, for `cargo xtask schemas`: what someone
-/// writing an extension in another language checks their messages against.
-pub fn schemas() -> Vec<irori_types::SchemaDoc> {
-    vec![
-        irori_types::SchemaDoc::for_type::<FromExt>("extension-to-core"),
-        irori_types::SchemaDoc::for_type::<ToExt>("core-to-extension"),
-    ]
-}
+use crate::messages::{FromExt, ToExt, WirePicture, WireServiceError, read_json};
+use crate::{IncomingAction, IncomingCall, Protocol, ProtocolError, Rejected, host};
 
 fn past_refused(id: u64, error: String) -> FromExt {
     FromExt::PastHistoryResult {
@@ -394,66 +28,6 @@ fn past_refused(id: u64, error: String) -> FromExt {
         changes: Vec::new(),
         hours: Vec::new(),
         error: Some(error),
-    }
-}
-
-/// A picture on the wire: its type, and its bytes as base64.
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct WirePicture {
-    pub content_type: String,
-    pub data: String,
-}
-
-impl From<&Picture> for WirePicture {
-    fn from(picture: &Picture) -> Self {
-        use base64::Engine;
-        Self {
-            content_type: picture.content_type.clone(),
-            data: base64::engine::general_purpose::STANDARD.encode(&picture.bytes),
-        }
-    }
-}
-
-impl TryFrom<WirePicture> for Picture {
-    type Error = String;
-
-    fn try_from(wire: WirePicture) -> Result<Self, String> {
-        use base64::Engine;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(wire.data.as_bytes())
-            .map_err(|e| format!("the picture is not base64: {e}"))?;
-        Ok(Self {
-            content_type: wire.content_type,
-            bytes,
-        })
-    }
-}
-
-/// A failed service call on the wire (`docs/specs/protocols.md` §7.3).
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct WireServiceError {
-    pub code: String,
-    pub message: String,
-}
-
-impl From<ServiceError> for WireServiceError {
-    fn from(error: ServiceError) -> Self {
-        Self {
-            code: match error.code {
-                ServiceErrorCode::Unavailable => "unavailable".into(),
-                ServiceErrorCode::Failed => "failed".into(),
-            },
-            message: error.message,
-        }
-    }
-}
-
-impl From<WireServiceError> for ServiceError {
-    fn from(error: WireServiceError) -> Self {
-        match error.code.as_str() {
-            "unavailable" => ServiceError::unavailable(error.message),
-            _ => ServiceError::failed(error.message),
-        }
     }
 }
 
@@ -658,7 +232,23 @@ fn read_stdin(
     // reply is still on its way.
     #[cfg(unix)]
     make_blocking(std::io::stdin());
-    let mut reader = std::io::BufReader::new(std::io::stdin());
+    let reader = std::io::BufReader::new(std::io::stdin());
+    read_host(reader, hello, &pending, calls, actions, stop, out, runtime);
+}
+
+/// Reads the host's lines until it hangs up. Told to stop, it goes on reading: a protocol that
+/// saves something on its way out waits for the reply, and would otherwise wait until it's killed.
+#[allow(clippy::too_many_arguments)]
+fn read_host(
+    mut reader: impl BufRead,
+    hello: std::sync::mpsc::SyncSender<ToExt>,
+    pending: &Pending,
+    calls: tokio::sync::mpsc::Sender<IncomingCall>,
+    actions: tokio::sync::mpsc::Sender<IncomingAction>,
+    stop: tokio::sync::watch::Sender<bool>,
+    out: mpsc::Sender<String>,
+    runtime: tokio::runtime::Handle,
+) {
     let mut line = String::new();
     if read_one(&mut reader, &mut line).is_err() {
         return;
@@ -671,15 +261,15 @@ fn read_stdin(
         }
         Err(_) => return,
     }
-    loop {
-        if read_one(&mut reader, &mut line).is_err()
-            || handle_host_line(line.trim(), &pending, &calls, &actions, &out, &runtime)
-                == ReadControl::Stop
+    while read_one(&mut reader, &mut line).is_ok() {
+        if handle_host_line(line.trim(), pending, &calls, &actions, &out, &runtime)
+            == ReadControl::Stop
         {
             let _ = stop.send(true);
-            return;
         }
     }
+    let _ = stop.send(true);
+    pending.hang_up();
 }
 
 #[cfg(unix)]
@@ -710,10 +300,10 @@ fn read_one(reader: &mut impl BufRead, line: &mut String) -> Result<(), ()> {
 /// Hands an action or an unpair to the protocol and answers the host when it replies. A full
 /// queue is answered straight away, for the reason `ServiceCall` gives below. `false` once the
 /// protocol has stopped listening.
-fn queue_action(
+fn queue_action<T: Into<crate::ActionAnswer> + Send + 'static>(
     id: u64,
     incoming: IncomingAction,
-    result: oneshot::Receiver<Result<(), String>>,
+    result: oneshot::Receiver<Result<T, String>>,
     actions: &tokio::sync::mpsc::Sender<IncomingAction>,
     out: &mpsc::Sender<String>,
     runtime: &tokio::runtime::Handle,
@@ -722,12 +312,15 @@ fn queue_action(
         Ok(()) => {
             let out = out.clone();
             runtime.spawn(async move {
-                let error = match result.await {
-                    Ok(Ok(())) => None,
-                    Ok(Err(error)) => Some(error),
-                    Err(_) => Some("the protocol dropped the action call".to_owned()),
+                let (answer, error) = match result.await {
+                    Ok(Ok(answer)) => (Some(answer.into()).filter(|a| !a.is_empty()), None),
+                    Ok(Err(error)) => (None, Some(error)),
+                    Err(_) => (
+                        None,
+                        Some("the protocol dropped the action call".to_owned()),
+                    ),
                 };
-                enqueue_json(&out, &FromExt::ActionResult { id, error });
+                enqueue_json(&out, &FromExt::ActionResult { id, error, answer });
             });
             true
         }
@@ -738,6 +331,7 @@ fn queue_action(
                 &FromExt::ActionResult {
                     id,
                     error: Some("the extension is busy and cannot take this action yet".into()),
+                    answer: None,
                 },
             );
             true
@@ -811,13 +405,17 @@ fn handle_host_line(
             stop,
             way,
             fields,
+            wait,
         } => {
-            let (incoming, result) = if stop {
-                host::incoming_stop(action_id)
+            let queued = if stop {
+                let (incoming, result) = host::incoming_stop(action_id);
+                queue_action(id, incoming, result, actions, out, runtime)
             } else {
-                host::incoming_action_with(action_id, crate::Filled { way, fields })
+                let filled = crate::Filled { way, fields };
+                let (incoming, result) = host::incoming_action_told(action_id, filled, wait);
+                queue_action(id, incoming, result, actions, out, runtime)
             };
-            if !queue_action(id, incoming, result, actions, out, runtime) {
+            if !queued {
                 return ReadControl::Stop;
             }
         }
@@ -833,6 +431,12 @@ fn handle_host_line(
         }
         ToExt::Removing { id } => {
             let (incoming, result) = host::incoming_removing();
+            if !queue_action(id, incoming, result, actions, out, runtime) {
+                return ReadControl::Stop;
+            }
+        }
+        ToExt::Webhook { id, token, body } => {
+            let (incoming, result) = host::incoming_webhook(token, body);
             if !queue_action(id, incoming, result, actions, out, runtime) {
                 return ReadControl::Stop;
             }
@@ -1019,6 +623,8 @@ type PlaceReply = oneshot::Sender<Result<irori_types::HomeSettings, Rejected>>;
 #[derive(Default)]
 struct Pending {
     next_id: AtomicU64,
+    /// The host hung up: no reply comes any more.
+    gone: AtomicBool,
     replies: Mutex<HashMap<u64, Reply>>,
     loads: Mutex<HashMap<u64, LoadReply>>,
     /// Questions to other extensions, waiting for the core's `answer`.
@@ -1042,6 +648,39 @@ struct Talk {
 }
 
 impl Pending {
+    /// The host is gone: whoever waits for a reply is told there's none, now and from now on.
+    fn hang_up(&self) {
+        self.gone.store(true, Ordering::SeqCst);
+        self.forget_waiting();
+    }
+
+    /// Lets go of what was just asked if the host is gone. Asked after noting it, so one of this
+    /// and [`hang_up`](Self::hang_up) sees the other.
+    fn noted(&self) {
+        if self.gone.load(Ordering::SeqCst) {
+            self.forget_waiting();
+        }
+    }
+
+    fn forget_waiting(&self) {
+        self.replies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.loads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.asks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.places
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
     /// Passes a talk's words to the host as lines until it ends; its sound goes to the protocol
     /// as `talk_audio` arrives.
     fn start_talk(
@@ -1167,6 +806,12 @@ impl Pending {
     }
 
     fn encode_op(&self, op: Op) -> Option<FromExt> {
+        let message = self.note_op(op);
+        self.noted();
+        message
+    }
+
+    fn note_op(&self, op: Op) -> Option<FromExt> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         match op {
             Op::DescribeDevice(device, reply) => {
@@ -1349,50 +994,6 @@ fn place_in(mut registry: serde_json::Value) -> Result<irori_types::HomeSettings
             .transpose()
             .map_err(|_| unreadable())?,
     })
-}
-
-/// The longest line either side reads off the pipe, in bytes, not counting the newline that ends
-/// it. The biggest message there is a fragment of live video, base64 inside JSON; the room left
-/// over is for anything a fragment's own fields or a future message need. A longer line ends the
-/// link rather than being held in memory whole.
-pub const MAX_LINE: usize = 8 * 1024 * 1024;
-const _: () = assert!(crate::live::MAX_FRAGMENT.div_ceil(3) * 4 + 64 * 1024 <= MAX_LINE);
-const _: () = assert!(crate::MAX_PICTURE.div_ceil(3) * 4 + 64 * 1024 <= MAX_LINE);
-
-pub(crate) async fn read_json<T: for<'de> Deserialize<'de>>(
-    reader: &mut BufReader<impl tokio::io::AsyncRead + Unpin>,
-) -> Result<T, String> {
-    use tokio::io::AsyncReadExt as _;
-    // Bytes, so a line cut at the bound inside a character is too long rather than bad UTF-8;
-    // the JSON reader checks the UTF-8 of a line that fits.
-    let mut line = Vec::new();
-    // One byte past the bound: the newline after a line of exactly the bound, or the first byte
-    // that makes a line too long.
-    let n = (&mut *reader)
-        .take(MAX_LINE as u64 + 1)
-        .read_until(b'\n', &mut line)
-        .await
-        .map_err(|e| e.to_string())?;
-    if n == 0 {
-        return Err("the host closed the connection".into());
-    }
-    if n > MAX_LINE && line.last() != Some(&b'\n') {
-        return Err(format!("a message longer than {MAX_LINE} bytes"));
-    }
-    serde_json::from_slice(line.trim_ascii()).map_err(|e| format!("invalid message: {e}"))
-}
-
-pub(crate) async fn write_json<T: Serialize>(
-    stdout: &tokio::sync::Mutex<impl AsyncWriteExt + Unpin>,
-    value: &T,
-) -> Result<(), String> {
-    let mut line = serde_json::to_string(value).map_err(|e| e.to_string())?;
-    line.push('\n');
-    let mut out = stdout.lock().await;
-    out.write_all(line.as_bytes())
-        .await
-        .map_err(|e| e.to_string())?;
-    out.flush().await.map_err(|e| e.to_string())
 }
 
 /// Creates `dir` if it isn't there and, on Unix, restricts it to its owner.
@@ -1607,7 +1208,8 @@ impl ExtProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use irori_types::PackagePath;
+    use crate::{MAX_LINE, Picture};
+    use irori_types::{PackagePath, UniqueId};
 
     /// A proposal of floors and rooms goes out as one `suggest_layout` line, and the core reads
     /// it back as it was sent. A name that isn't one is refused with the line.
@@ -1970,6 +1572,83 @@ mod tests {
         assert!(busy.contains("cannot take this action yet"));
     }
 
+    /// Told to stop, a protocol can still save something and hear that it was saved. When the
+    /// host is gone, it hears that instead of waiting.
+    #[tokio::test]
+    async fn a_reply_still_comes_after_stop_and_none_after_the_host_is_gone() {
+        use std::io::Write as _;
+        let (reader, mut host) = std::io::pipe().expect("a pipe");
+        let pending = Arc::new(Pending::default());
+        let (hello, _hello) = std::sync::mpsc::sync_channel(1);
+        let (calls, _calls) = tokio::sync::mpsc::channel(1);
+        let (actions, _actions) = tokio::sync::mpsc::channel(1);
+        let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        let (out, _out) = mpsc::channel(STDOUT_QUEUE);
+        let runtime = tokio::runtime::Handle::current();
+        let reading = Arc::clone(&pending);
+        std::thread::spawn(move || {
+            let reader = std::io::BufReader::new(reader);
+            read_host(reader, hello, &reading, calls, actions, stop, out, runtime);
+        });
+        let ask = || {
+            let (reply, answer) = oneshot::channel();
+            pending.encode_op(Op::Store("k".into(), None, reply));
+            answer
+        };
+
+        host.write_all(b"{\"type\":\"hello\",\"settings\":{}}\n{\"type\":\"stop\"}\n")
+            .expect("written");
+        stopped.wait_for(|stop| *stop).await.expect("told to stop");
+        let saved = ask();
+        host.write_all(b"{\"type\":\"reply\",\"id\":0,\"error\":null}\n")
+            .expect("written");
+        let within = std::time::Duration::from_secs(5);
+        let answer = tokio::time::timeout(within, saved).await;
+        assert!(answer.expect("in time").expect("a reply").is_ok());
+
+        let waiting = ask();
+        drop(host);
+        let answer = tokio::time::timeout(within, waiting).await;
+        assert!(answer.expect("in time").is_err());
+        let late = tokio::time::timeout(within, ask()).await;
+        assert!(late.expect("in time").is_err());
+    }
+
+    /// The page's wait for a code to be scanned comes in, and the answer goes out with what the
+    /// page shows. A password in the call isn't printed.
+    #[tokio::test]
+    async fn an_actions_answer_goes_out_with_its_result() {
+        let pending = Pending::default();
+        let (calls, _calls_rx) = tokio::sync::mpsc::channel(1);
+        let (actions, mut actions_rx) = tokio::sync::mpsc::channel(1);
+        let (out_tx, mut out_rx) = mpsc::channel(STDOUT_QUEUE);
+        let runtime = tokio::runtime::Handle::current();
+        let mut answer = async |line: &str, answer: Result<crate::ActionAnswer, String>| {
+            handle_host_line(line, &pending, &calls, &actions, &out_tx, &runtime);
+            let incoming = actions_rx.recv().await.expect("queued");
+            assert!(!format!("{incoming:?}").contains("hunter2"));
+            let wait = incoming.wait;
+            incoming.answer(answer);
+            let sent = out_rx.recv().await.expect("answered");
+            (wait, sent)
+        };
+        let press =
+            r#"{"type":"action_call","id":1,"action_id":"a","way":"w","fields":{"p":"hunter2"}}"#;
+        let (wait, sent) = answer(press, Ok(crate::ActionAnswer::scan("code", "Scan."))).await;
+        assert!(!wait);
+        assert_eq!(
+            sent.trim(),
+            r#"{"type":"action_result","id":1,"error":null,"answer":{"text":"Scan.","qr":"code"}}"#
+        );
+        let on = r#"{"type":"action_call","id":2,"action_id":"a","way":"w","wait":true}"#;
+        let (wait, sent) = answer(on, Ok(crate::ActionAnswer::default())).await;
+        assert!(wait);
+        assert_eq!(
+            sent.trim(),
+            r#"{"type":"action_result","id":2,"error":null}"#
+        );
+    }
+
     /// A protocol asking another extension: the question goes out as `ask_extension`, and the
     /// core's `answer` with the same id comes back to it, value or error.
     #[tokio::test]
@@ -2202,13 +1881,10 @@ mod tests {
         use irori_types::{State, SwitchState};
 
         fn report(on: bool) -> StateReport {
-            StateReport {
-                unique_id: UniqueId::try_from("lamp").expect("valid"),
-                state: Some(State::Switch(SwitchState { on })),
-                attributes: Default::default(),
-                caused_by: None,
-                replayed: false,
-            }
+            StateReport::new(
+                UniqueId::try_from("lamp").expect("valid"),
+                Some(State::Switch(SwitchState { on })),
+            )
         }
 
         let (ctx, host) = host::connect();

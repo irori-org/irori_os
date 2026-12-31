@@ -17,50 +17,33 @@ fn uid(s: &str) -> UniqueId {
 }
 
 fn report(on: bool, caused_by: Option<ContextId>) -> StateReport {
-    StateReport {
-        unique_id: uid("lamp-light"),
-        state: Some(State::Light(LightState {
+    StateReport::new(
+        uid("lamp-light"),
+        Some(State::Light(LightState {
             on,
             brightness: None,
             color_mode: None,
             color_temp_kelvin: None,
             rgb: None,
         })),
-        attributes: Default::default(),
-        caused_by,
-        replayed: false,
-    }
+    )
+    .with_caused_by(caused_by)
 }
 
 async fn describe_lamp(ctx: &ProtocolContext) -> Result<(), ProtocolError> {
-    ctx.describe_device(DeviceDescription {
-        unique_id: uid("lamp"),
-        name: Name::try_from("Lamp")?,
-        manufacturer: None,
-        model: None,
-        sw_version: None,
-        hw_version: None,
-        serial_number: None,
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    })
-    .await?;
-    ctx.describe_entity(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: uid("lamp-light"),
-        name: None,
-        device_unique_id: Some(uid("lamp")),
-        suggested_object_id: None,
-        capabilities: Capabilities::Light(LightCapabilities {
-            brightness: false,
-            color_temp_kelvin: None,
-            rgb: false,
-        }),
-        entity_category: None,
-    })
+    ctx.describe_device(DeviceDescription::new(uid("lamp"), Name::try_from("Lamp")?))
+        .await?;
+    ctx.describe_entity(
+        EntityDescription::new(
+            uid("lamp-light"),
+            Capabilities::Light(LightCapabilities {
+                brightness: false,
+                color_temp_kelvin: None,
+                rgb: false,
+            }),
+        )
+        .with_device_unique_id(Some(uid("lamp"))),
+    )
     .await?;
     Ok(())
 }
@@ -298,34 +281,20 @@ impl Protocol for DiagnosticLamp {
         entity_kinds = ["light"]
     "#;
     async fn run(_: NoSettings, mut ctx: ProtocolContext) -> Result<(), ProtocolError> {
-        ctx.describe_device(DeviceDescription {
-            unique_id: uid("lamp"),
-            name: Name::try_from("Lamp")?,
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: None,
-            connections: Vec::new(),
-        })
-        .await?;
-        ctx.describe_entity(EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: uid("lamp-light"),
-            name: None,
-            device_unique_id: Some(uid("lamp")),
-            suggested_object_id: None,
-            capabilities: Capabilities::Light(LightCapabilities {
-                brightness: false,
-                color_temp_kelvin: None,
-                rgb: false,
-            }),
-            entity_category: Some(irori_protocol::types::EntityCategory::Diagnostic),
-        })
+        ctx.describe_device(DeviceDescription::new(uid("lamp"), Name::try_from("Lamp")?))
+            .await?;
+        ctx.describe_entity(
+            EntityDescription::new(
+                uid("lamp-light"),
+                Capabilities::Light(LightCapabilities {
+                    brightness: false,
+                    color_temp_kelvin: None,
+                    rgb: false,
+                }),
+            )
+            .with_device_unique_id(Some(uid("lamp")))
+            .with_entity_category(Some(irori_protocol::types::EntityCategory::Diagnostic)),
+        )
         .await?;
         ctx.stopped().await;
         Ok(())
@@ -776,40 +745,27 @@ async fn describe_plug(
     device: &str,
     entity: &str,
 ) -> Result<(), ProtocolError> {
-    ctx.describe_device(DeviceDescription {
-        unique_id: uid(device),
-        name: Name::try_from("Plug")?,
-        manufacturer: None,
-        model: None,
-        sw_version: None,
-        hw_version: None,
-        serial_number: None,
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: vec![
+    ctx.describe_device(
+        DeviceDescription::new(uid(device), Name::try_from("Plug")?).with_connections(vec![
             irori_protocol::types::Connection::new(
                 irori_protocol::types::ConnectionKind::Mac,
                 "aabbccddeeff",
             )
             .expect("valid"),
-        ],
-    })
+        ]),
+    )
     .await?;
-    ctx.describe_entity(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: uid(entity),
-        name: None,
-        device_unique_id: Some(uid(device)),
-        suggested_object_id: None,
-        capabilities: Capabilities::Light(LightCapabilities {
-            brightness: false,
-            color_temp_kelvin: None,
-            rgb: false,
-        }),
-        entity_category: None,
-    })
+    ctx.describe_entity(
+        EntityDescription::new(
+            uid(entity),
+            Capabilities::Light(LightCapabilities {
+                brightness: false,
+                color_temp_kelvin: None,
+                rgb: false,
+            }),
+        )
+        .with_device_unique_id(Some(uid(device))),
+    )
     .await?;
     Ok(())
 }

@@ -2,7 +2,11 @@
 //! exact tag on `HEAD`, else the next release as a development build (`0.7.0-dev`, from the
 //! `next-release` file beside this one). It lives in the crate both the binary and
 //! the core depend on, so `irori version` and the extension-compatibility check can't disagree.
+//!
+//! In the published crate it is always `next-release` as a development build: the Irori version
+//! the crate was taken from. The builder's own environment and git repository are not Irori's.
 
+use std::path::Path;
 use std::process::Command;
 
 // A build script can't import its own crate, so the version shape check is shared by `include!`;
@@ -12,11 +16,16 @@ mod release_version {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=next-release");
+    // `cargo package` writes this file, so only the published crate has it.
+    if Path::new(".cargo_vcs_info.json").exists() {
+        println!("cargo:rustc-env=IRORI_VERSION={}", next_release());
+        return;
+    }
     println!("cargo:rerun-if-env-changed=IRORI_VERSION");
     // Run on every build: a new tag on `HEAD` changes the version without changing a file, and a
     // path that never exists always counts as changed (the same trick as `crates/irori/build.rs`).
     println!("cargo:rerun-if-changed=.irori-always-rerun");
-    println!("cargo:rerun-if-changed=next-release");
     println!("cargo:rustc-env=IRORI_VERSION={}", version());
 }
 
@@ -43,12 +52,19 @@ fn version() -> String {
             return version.to_owned();
         }
     }
-    if let Some(tag) = git(&["describe", "--tags", "--exact-match"]) {
+    // Only Irori's own tags: one commit can also carry an extension's (`ext-tplink-v0.3.1`), and
+    // `git describe` names just one of them.
+    if let Some(tag) = git(&["describe", "--tags", "--exact-match", "--match", "v[0-9]*"]) {
         let version = tag.strip_prefix('v').unwrap_or(tag.as_str());
         if release_version::is_release_version(version) {
             return version.to_owned();
         }
     }
+    next_release()
+}
+
+/// The next release as a development build, `<next-release>-dev`.
+fn next_release() -> String {
     let next = std::fs::read_to_string("next-release").expect("crates/irori-types/next-release");
     let next = next.trim();
     assert!(

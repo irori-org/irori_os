@@ -536,7 +536,8 @@ impl Config {
     ///
     /// Irori's own tables stay, whatever id was asked for: they hold everybody's passwords, the
     /// assistant's key and the backups' recovery key. A file with nothing to forget isn't
-    /// rewritten, so what a person wrote in it stays as they wrote it.
+    /// rewritten, so what a person wrote in it stays as they wrote it. One that can't be read is
+    /// an error: what it holds isn't known, and the secrets may still be in it.
     pub async fn forget_secrets(
         &self,
         core: &Core,
@@ -546,7 +547,15 @@ impl Config {
             return Ok(());
         }
         let mut store = self.0.lock().await;
-        report(&store.reload());
+        let problems = store.reload();
+        report(&problems);
+        if let Some(problem) = problems.iter().find(|problem| problem.file == SECRETS) {
+            return Err(EditError::Refused(Refused(format!(
+                "`{extension}` is uninstalled, but its passwords may still be in {SECRETS}, which \
+                 can't be read: {}. Correct the file and delete its [{extension}] table.",
+                problem.reason
+            ))));
+        }
 
         let mut secrets = store.secrets();
         if !secrets.forget(extension) {
@@ -952,6 +961,9 @@ const PASSWORDS: &str = "passwords";
 
 /// The table of `secrets.toml` that people's passwords are kept in.
 const USERS: &str = "users";
+
+/// As a [`Problem`] names it.
+const SECRETS: &str = "secrets.toml";
 
 /// The tables of `secrets.toml` that are Irori's own and no extension's
 /// (`docs/specs/config.md` §3.4).
@@ -1503,6 +1515,39 @@ mod tests {
         assert!(!left.contains("lamp-secret"), "{left}");
         for kept in ["two-secret", "model-secret", "backup-secret", "hash-secret"] {
             assert!(left.contains(kept), "{kept}: {left}");
+        }
+        Ok(())
+    }
+
+    /// A file that can't be read says nothing about what's in it: that isn't "nothing to forget",
+    /// whether it was broken from the start or while Irori ran, and it's left as it is.
+    #[tokio::test]
+    async fn secrets_that_cannot_be_read_are_not_said_to_be_forgotten() -> anyhow::Result<()> {
+        let good = "[lamp]\npassword = \"lamp-secret\"\n";
+        let broken = "[lamp]\npassword = \"lamp-secret\"\n[other\n";
+        for before in [good, broken] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("secrets.toml");
+            std::fs::write(&path, before)?;
+            let core = core();
+            let config = Config::open_dir(dir.path(), &core);
+            std::fs::write(&path, broken)?;
+
+            let Err(EditError::Refused(why)) = config.forget_secrets(&core, &"lamp".parse()?).await
+            else {
+                anyhow::bail!("a broken file must be an error");
+            };
+            let why = why.to_string();
+            assert!(why.contains("secrets.toml"), "{why}");
+            assert!(!why.contains("lamp-secret"), "{why}");
+            assert_eq!(std::fs::read_to_string(&path)?, broken);
+
+            std::fs::write(&path, good)?;
+            config
+                .forget_secrets(&core, &"lamp".parse()?)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            assert!(!std::fs::read_to_string(&path)?.contains("lamp-secret"));
         }
         Ok(())
     }

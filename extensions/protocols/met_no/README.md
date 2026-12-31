@@ -5,7 +5,8 @@ The weather at the home and its forecast, from [MET Norway](https://www.met.no/e
 the whole earth and needs no account or key.
 
 It is written from MET Norway's published documentation and tested against a stand-in on the test
-machine. **It has not been tried against the real service yet.**
+machine. It was tried once against the real service, on 26 December 2026 for Oslo: the weather and
+the totals of both days matched the service's own answer.
 
 ## What it shows
 

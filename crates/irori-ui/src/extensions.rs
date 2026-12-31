@@ -1,4 +1,5 @@
-//! The Extensions page: every official extension, install and uninstall.
+//! The Extensions page: every official extension and those installed by address, install and
+//! uninstall.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -9,9 +10,11 @@ use leptos::task::spawn_local;
 use crate::api::{self, CatalogEntry};
 use crate::devices::icon;
 use crate::settings_form::SettingsForm;
+use irori_types::ExtensionId;
 
 #[component]
 pub fn Extensions() -> impl IntoView {
+    let live = expect_context::<crate::Live>();
     let catalog = RwSignal::new(Vec::<CatalogEntry>::new());
     let trouble = RwSignal::new(None::<String>);
     let busy = RwSignal::new(None::<String>);
@@ -45,6 +48,7 @@ pub fn Extensions() -> impl IntoView {
     // An extension with full access to the machine doesn't install on the first click. This is
     // the one waiting for that approval.
     let confirm_install = RwSignal::new(None::<String>);
+    let confirm_uninstall = RwSignal::new(None::<String>);
     let updating = Updating(RwSignal::new(None::<String>));
     provide_context(updating);
     // Which extension's whole story is open: a card says what fits, and this is the rest.
@@ -65,6 +69,7 @@ pub fn Extensions() -> impl IntoView {
         trouble,
         lost: StoredValue::new(None),
         anyway: RwSignal::new(None),
+        forget: RwSignal::new(false),
     };
     let reload = move || {
         spawn_local(async move {
@@ -170,7 +175,7 @@ pub fn Extensions() -> impl IntoView {
         <p class="lede">
             "Device support and automations are provided by extensions. Official extensions are "
             "in this repository and are not compiled into the core. Install downloads a package, "
-            "or builds it in a checkout. Uninstall deletes the package, everything it added and the passwords you gave it. "
+            "or builds it in a checkout. Uninstall deletes the package and everything it added. "
             "A build takes a few minutes and continues if you leave this page."
         </p>
         {move || trouble.get().map(|why| {
@@ -257,6 +262,7 @@ pub fn Extensions() -> impl IntoView {
                                         settings_open,
                                         log_open,
                                         confirm_install,
+                                        confirm_uninstall,
                                         more_open,
                                         log_errors,
                                         cleared,
@@ -280,11 +286,56 @@ pub fn Extensions() -> impl IntoView {
             let entry = catalog
                 .with_untracked(|entries| entries.iter().find(|entry| entry.id == id).cloned())?;
             let schema = entry.config_schema.clone()?;
+            let extension_id = ExtensionId::try_from(id.as_str()).ok();
+            let is = |ask: fn(&crate::api::Extension) -> bool| {
+                let id = extension_id.clone();
+                move |home: &crate::api::Home| {
+                    home.extensions
+                        .iter()
+                        .find(|(known, _)| Some(*known) == id.as_ref())
+                        .is_some_and(|(_, extension)| ask(extension))
+                }
+            };
+            let guided =
+                live.home.with_untracked(is(|extension| crate::setup::place(extension).is_some()));
+            let shows_flow = is(crate::setup::shows_flow);
+            // Setup that is not finished is a flow, and stays one until the window closes, so it
+            // can say it's done. So is setup with a step that was put off. Signing out in the plain window brings the flow back in it.
+            let flow = Memo::new(move |before: Option<&bool>| {
+                before == Some(&true) || live.home.with(&shows_flow)
+            });
+            if let Some(flow_id) = extension_id
+                && flow.get()
+            {
+                return Some(view! {
+                    <crate::modal::Modal
+                        title=format!("Set up {}", entry.name)
+                        on_close=move || {
+                            settings_open.set(None);
+                            reload();
+                        }
+                    >
+                        <crate::setup::SetupFlow
+                            id=flow_id
+                            schema=schema
+                            current=entry.settings.clone()
+                            secrets_set=entry.secrets_set.clone()
+                            on_close=move || {
+                                settings_open.set(None);
+                                reload();
+                            }
+                        />
+                    </crate::modal::Modal>
+                }.into_any());
+            }
             Some(view! {
                 <crate::modal::Modal
                     title=format!("{} settings", entry.name)
                     on_close=move || settings_open.set(None)
                 >
+                    {ExtensionId::try_from(id.as_str()).ok().map(|id| view! {
+                        <crate::devices::AccountActions id=id />
+                    })}
                     <SettingsForm
                         id=id.clone()
                         schema=schema
@@ -294,9 +345,10 @@ pub fn Extensions() -> impl IntoView {
                             settings_open.set(None);
                             reload();
                         }
+                        no_guide=guided
                     />
                 </crate::modal::Modal>
-            })
+            }.into_any())
         }}
 
         // Everything a card had no room for: the whole description, what access it has, how it
@@ -314,10 +366,27 @@ pub fn Extensions() -> impl IntoView {
                             {entry.state.clone().map(|state| format!(" · {}", state.replace('_', " ")))}
                         </p>
                         <p>{entry.description.clone()}</p>
+                        {origin(&entry)}
+                        {unofficial_words(&entry).map(|(_, words)| view! { <p>{words}</p> })}
                         {entry.full_access.then(|| view! {
                             <p class="ext-access">
                                 "Full access to this machine: it can download and run other "
                                 "programs, like a terminal."
+                            </p>
+                        })}
+                        {entry.expose.then(|| view! {
+                            <p class="ext-access">"Makes Irori reachable from the internet."</p>
+                        })}
+                        {entry.webhook.then(|| view! {
+                            <p class="muted small">
+                                "Can receive messages at a secret web address, without a sign-in. "
+                                "If Irori can be reached from the internet, so can this address."
+                            </p>
+                        })}
+                        {entry.public_file.clone().map(|name| view! {
+                            <p class="muted small">
+                                "Publishes a file that anyone who can reach Irori can read: "
+                                <code>{format!("/.well-known/appspecific/{name}")}</code>
                             </p>
                         })}
                         {entry.reason.clone().map(|why| view! {
@@ -365,7 +434,9 @@ pub fn Extensions() -> impl IntoView {
                     spawn_local(async move {
                         let newest = match api::fetch_extension_log(&id).await {
                             Ok(lines) => crate::log_window::last_error(&lines).map(str::to_owned),
-                            Err(_) => log_errors.with_untracked(|errors| errors.get(&id).cloned()),
+                            Err(_) => log_errors
+                                .try_with_untracked(|errors| errors.get(&id).cloned())
+                                .flatten(),
                         };
                         log_errors.update(|errors| match &newest {
                             Some(error) => {
@@ -402,12 +473,22 @@ pub fn Extensions() -> impl IntoView {
             }
         })}
 
-        // Full access is the one install that has to be asked about (extensions.md §7). The
-        // words are the contract's own: "full access to this machine".
+        // Full access, and opening Irori to the internet, are the installs that have to be asked
+        // about (extensions.md §7). The words are the contract's own: "full access to this machine".
         {move || {
             let id = confirm_install.get()?;
             let entry = catalog.get().into_iter().find(|entry| entry.id == id)?;
-            let name = entry.name.clone();
+            // The one that goes in: an installed package can have the id of another extension.
+            let name = entry
+                .replacement
+                .as_ref()
+                .map_or_else(|| entry.name.clone(), |official| official.name.clone());
+            let (full_access, expose) = entry
+                .replacement
+                .as_ref()
+                .map_or((entry.full_access, entry.expose), |official| {
+                    (official.full_access, official.expose)
+                });
             let id_install = id.clone();
             // The same question for a newer version of one that's installed: it's new code
             // being given the same reach.
@@ -421,13 +502,32 @@ pub fn Extensions() -> impl IntoView {
                     title=format!("{verb} {name}?")
                     on_close=move || confirm_install.set(None)
                 >
-                    <p>
-                        {name}
-                        " has "
-                        <strong>"full access to this machine"</strong>
-                        ". It can download and run other programs, the same as a terminal. "
-                        {format!("{verb} it only if that is what you want.")}
-                    </p>
+                    {full_access.then(|| view! {
+                        <p>
+                            {name.clone()}
+                            " has "
+                            <strong>"full access to this machine"</strong>
+                            ". It can download and run other programs, the same as a terminal."
+                        </p>
+                    })}
+                    {expose.then(|| view! {
+                        <p>
+                            {name.clone()}
+                            " makes Irori "
+                            <strong>"reachable from the internet"</strong>
+                            "."
+                        </p>
+                    })}
+                    <p>{format!("{verb} it only if that is what you want.")}</p>
+                    // An update is by whoever wrote the version that goes in, which isn't who
+                    // wrote the installed one when that isn't the official extension.
+                    {match &entry.replacement {
+                        Some(official) => {
+                            origin_of(&official.author, &official.license, &official.source)
+                                .into_any()
+                        }
+                        None => origin(&entry).into_any(),
+                    }}
                     <div class="ext-actions">
                         <button
                             type="button"
@@ -450,6 +550,57 @@ pub fn Extensions() -> impl IntoView {
                 </crate::modal::Modal>
             })
         }}
+
+        // Uninstalling deletes what Irori can't show or restore, so it's asked about first. One
+        // that keeps something for the next install says what, and can delete that too.
+        {move || {
+            let id = confirm_uninstall.get()?;
+            let entry = catalog
+                .with_untracked(|entries| entries.iter().find(|entry| entry.id == id).cloned())?;
+            Some(view! {
+                <crate::modal::Modal
+                    title=format!("Uninstall {}?", entry.name)
+                    on_close=move || confirm_uninstall.set(None)
+                >
+                  <div class="confirm">
+                    <p>"Irori deletes the extension and removes its devices from your home."</p>
+                    <p>
+                        "Irori also deletes any passwords, keys and codes you gave it. You cannot get "
+                        "them back, and have to enter them again if you reinstall it."
+                    </p>
+                    {(!entry.keeps.is_empty()).then(|| view! {
+                        <p>"Irori keeps this for the next install:"</p>
+                        <ul>
+                            {entry.keeps.iter().map(|kept| view! { <li>{kept.clone()}</li> }).collect_view()}
+                        </ul>
+                        <label class="pick-all" style="white-space: normal">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || watch.forget.get()
+                                on:change=move |event| watch.forget.set(event_target_checked(&event))
+                            />
+                            " Delete this too. You cannot get it back."
+                        </label>
+                    })}
+                    <div class="confirm-actions">
+                        <button type="button" on:click=move |_| confirm_uninstall.set(None)>
+                            "Cancel"
+                        </button>
+                        <button
+                            type="button"
+                            class="danger-solid"
+                            on:click=move |_| {
+                                confirm_uninstall.set(None);
+                                act(id.clone(), Do::Uninstall, busy, watch, trouble, false, updating);
+                            }
+                        >
+                            "Uninstall"
+                        </button>
+                    </div>
+                  </div>
+                </crate::modal::Modal>
+            })
+        }}
     }
 }
 
@@ -465,6 +616,7 @@ fn card(
     settings_open: RwSignal<Option<String>>,
     log_open: RwSignal<Option<String>>,
     confirm_install: RwSignal<Option<String>>,
+    confirm_uninstall: RwSignal<Option<String>>,
     more_open: RwSignal<Option<String>>,
     log_errors: RwSignal<BTreeMap<String, String>>,
     cleared: RwSignal<BTreeMap<String, String>>,
@@ -479,10 +631,61 @@ fn card(
     let id_marked = id.clone();
     let installed = entry.installed;
     let full_access = entry.full_access;
+    let expose = entry.expose;
+    let needs_approval = full_access || expose;
+    // Of the version Update installs, which the installed one may not be an older version of.
+    let update_needs_approval = entry
+        .replacement
+        .as_ref()
+        .map_or(needs_approval, |official| {
+            official.full_access || official.expose
+        });
     let running = entry.state.as_deref() == Some("running");
     // Nothing is wrong with it — it just hasn't been told something it can't start without, and
     // the way out is the very button next to this.
     let needs_setup = entry.state.as_deref() == Some("needs_setup");
+    // It can sign in to a vendor's account and nobody has: its settings start with that, so the
+    // button says so.
+    let live = expect_context::<crate::Live>();
+    let signs_in = Memo::new({
+        let id = id.clone();
+        move |_| {
+            live.home.with(|home| {
+                home.extensions
+                    .iter()
+                    .find(|(known, _)| known.as_str() == id)
+                    .is_some_and(|(_, extension)| {
+                        extension.actions.iter().any(|action| {
+                            action.place == irori_types::ActionPlace::Account
+                                && !action.ways.is_empty()
+                                && extension.available_actions.contains(&action.id)
+                        })
+                    })
+            })
+        }
+    });
+    let unfinished = Memo::new({
+        let id = id.clone();
+        move |_| {
+            live.home.with(|home| {
+                home.extensions
+                    .iter()
+                    .find(|(known, _)| known.as_str() == id)
+                    .is_some_and(|(_, extension)| crate::setup::unfinished(extension).is_some())
+            })
+        }
+    });
+    let gear_says = move || {
+        if needs_setup {
+            "Set it up"
+        } else if unfinished.get() {
+            "Finish setup"
+        } else if signs_in.get() {
+            "Sign in"
+        } else {
+            "Settings"
+        }
+    };
     // Waiting for its program to dial in is not a failure. The reason is what it's waiting
     // for, shown as ordinary text, and it doesn't mark the log button.
     let waiting = entry.state.as_deref() == Some("waiting");
@@ -536,7 +739,13 @@ fn card(
                     </span>
                 })}
                 {waiting_for.map(|why| view! { <span class="muted small">{why}</span> })}
+                {unofficial_words(&entry).map(|(label, words)| view! {
+                    <span class="chip quiet" title=words>{label}</span>
+                })}
                 {full_access.then(|| view! { <span class="chip quiet ext-full">"full access"</span> })}
+                {expose.then(|| view! {
+                    <span class="chip quiet ext-full">"reachable from the internet"</span>
+                })}
                 {(!entry.network.is_empty()).then(|| view! {
                     <span class="chip quiet" title=format!("Connects to {}", entry.network.join(", "))>
                         "uses the internet"
@@ -558,7 +767,10 @@ fn card(
                             type="button"
                             class="danger ext-btn"
                             disabled=move || is_busy.get()
-                            on:click=move |_| act(id_click.clone(), Do::Uninstall, busy, watch, trouble, false, updating)
+                            on:click=move |_| {
+                                watch.forget.set(false);
+                                confirm_uninstall.set(Some(id_click.clone()));
+                            }
                         >
                             {move || doing(Do::Uninstall).then(|| view! { <span class="bar" aria-hidden="true"></span> })}
                             <span class="label">
@@ -574,7 +786,7 @@ fn card(
                             class="add ext-btn"
                             disabled=move || is_busy.get()
                             on:click=move |_| {
-                                if full_access {
+                                if needs_approval {
                                     confirm_install.set(Some(id.clone()));
                                 } else {
                                     act(id.clone(), Do::Install, busy, watch, trouble, false, updating);
@@ -589,16 +801,16 @@ fn card(
                     }
                         .into_any()
                 }}
-                {outdated(&entry).then(|| {
+                {entry.update_available.then(|| {
                     let id = id_update.clone();
                     view! {
                         <button
                             type="button"
                             class="add ext-btn"
                             disabled=move || is_busy.get()
-                            title="Replaces this version with the newer one. Its devices, settings and data are kept."
+                            title="Replaces this version with the official one. Its devices, settings and data are kept."
                             on:click=move |_| {
-                                if full_access {
+                                if update_needs_approval {
                                     confirm_install.set(Some(id.clone()));
                                 } else {
                                     act(id.clone(), Do::Update, busy, watch, trouble, false, updating);
@@ -619,15 +831,14 @@ fn card(
                         <button
                             type="button"
                             class="ext-settings-btn"
-                            class:wants-setup=needs_setup
-                            aria-label=if needs_setup { "Set it up" } else { "Settings" }
-                            title=if needs_setup { "Set it up" } else { "Settings" }
+                            class:wants-setup=move || needs_setup || signs_in.get() || unfinished.get()
+                            aria-label=gear_says
+                            title=gear_says
                             on:click=move |_| settings_open.set(Some(id_gear.clone()))
                         >
-                            {if needs_setup {
-                                "Set it up".into_any()
-                            } else {
-                                crate::icons::icon(crate::icons::Icon::Gear)
+                            {move || match gear_says() {
+                                "Settings" => crate::icons::icon(crate::icons::Icon::Gear).into_any(),
+                                says => says.into_any(),
                             }}
                         </button>
                     }
@@ -660,6 +871,61 @@ fn card(
                 })}
             </div>
         </section>
+    }
+}
+
+/// Who wrote an extension, its licence and where its source is. A line the author left out says
+/// "not given" and stays: that it's missing is worth knowing.
+fn origin(entry: &CatalogEntry) -> impl IntoView + use<> {
+    origin_of(&entry.author, &entry.license, &entry.source)
+}
+
+fn origin_of(
+    author: &Option<String>,
+    license: &Option<String>,
+    source: &Option<String>,
+) -> impl IntoView + use<> {
+    let given = |value: &Option<String>| match value {
+        Some(value) => view! { <span>{value.clone()}</span> }.into_any(),
+        None => view! { <span class="muted">"not given"</span> }.into_any(),
+    };
+    // The core takes only an https address. Checked again, because this becomes a link.
+    let source = match source.clone() {
+        Some(source) if source.starts_with("https://") => view! {
+            <a href=source.clone() target="_blank" rel="noopener noreferrer">{source.clone()}</a>
+        }
+        .into_any(),
+        other => given(&other),
+    };
+    view! {
+        <dl class="facts ext-origin">
+            <dt>"Author"</dt>
+            <dd>{given(author)}</dd>
+            <dt>"Licence"</dt>
+            <dd>{given(license)}</dd>
+            <dt>"Source"</dt>
+            <dd>{source}</dd>
+        </dl>
+    }
+}
+
+/// The label of a package that isn't the official extension, and what it means. Irori kept no
+/// record of where a package came from before 1.5.0, so one with an official id may be either.
+fn unofficial_words(entry: &CatalogEntry) -> Option<(&'static str, &'static str)> {
+    if entry.official {
+        None
+    } else if entry.replacement.is_some() {
+        Some((
+            "not confirmed official",
+            "It has the id of an official extension, but it was installed by address, or by a \
+             version of Irori before 1.5.0, which did not record where an extension came from. \
+             Update replaces it with the official one.",
+        ))
+    } else {
+        Some((
+            "not official",
+            "Installed by address, not from the official list.",
+        ))
     }
 }
 
@@ -699,9 +965,11 @@ fn troubled(
 
 fn category_label(category: &str) -> String {
     match category {
+        "unknown" => "Unknown".into(),
         "protocol" => "Protocol".into(),
         "demo" => "Demo".into(),
         "automation" => "Automation".into(),
+        "app" => "App".into(),
         other => other.into(),
     }
 }
@@ -755,6 +1023,9 @@ struct Watch {
     /// The extension whose Uninstall was refused because it couldn't undo what it changed
     /// outside Irori, and that refusal: the banner offers to uninstall it anyway.
     anyway: RwSignal<Option<(String, String)>>,
+    /// Whether the Uninstall underway also deletes what the extension keeps, also when it is
+    /// asked for again with "Uninstall anyway".
+    forget: RwSignal<bool>,
 }
 
 impl Watch {
@@ -806,12 +1077,23 @@ fn act(
     // time the catalog is.
     updating.0.set((what == Do::Update).then(|| id.clone()));
     busy.set(Some(id.clone()));
+    // The version the card shows as this is pressed. Irori refuses if another one is on offer by
+    // then, so nobody gets one with more reach than they were shown.
+    let version = watch.catalog.with_untracked(|entries| {
+        let entry = entries.iter().find(|entry| entry.id == id);
+        entry.map(|entry| entry.version.clone())
+    });
+    let forget = watch.forget.get_untracked();
     spawn_local(async move {
         let result = match what {
-            Do::Install => api::install_extension(&id, approve_full_access, false).await,
-            Do::Update => api::install_extension(&id, approve_full_access, true).await,
-            Do::Uninstall => api::uninstall_extension(&id, false).await,
-            Do::UninstallAnyway => api::uninstall_extension(&id, true).await,
+            Do::Install => {
+                api::install_extension(&id, approve_full_access, false, version.as_deref()).await
+            }
+            Do::Update => {
+                api::install_extension(&id, approve_full_access, true, version.as_deref()).await
+            }
+            Do::Uninstall => api::uninstall_extension(&id, false, forget).await,
+            Do::UninstallAnyway => api::uninstall_extension(&id, true, forget).await,
         };
         let _ = watch.anyway.try_set(match &result {
             Err(refused) if refused.undo_failed => Some((id.clone(), refused.error.clone())),
@@ -827,7 +1109,11 @@ fn act(
             // by Irori's own update entity: nothing to put right. The card shows that work
             // from the catalog, which the page keeps reading until it's done.
             Err(refused) if refused.underway.is_some() => watch.refresh().await,
-            Err(refused) => trouble.set(Some(refused.error)),
+            // Read again first: a refusal can be about a version the card doesn't show yet.
+            Err(refused) => {
+                watch.refresh().await;
+                trouble.set(Some(refused.error));
+            }
         }
         let _ = busy.try_set(None);
     });
@@ -899,19 +1185,13 @@ fn unplaced_unmodeled(id: &str) -> Option<String> {
     })
 }
 
-/// Whether a newer version than the one installed is there to update to.
-fn outdated(entry: &CatalogEntry) -> bool {
-    entry
-        .installed_version
-        .as_ref()
-        .is_some_and(|installed| *installed != entry.version)
-}
-
 /// The version to show for an extension: the one running, and the newer one when the catalog
-/// has moved on. An installed extension stays as it was until it's updated.
+/// or a release has moved on. An installed extension stays as it was until it's updated.
 fn version_words(entry: &CatalogEntry) -> String {
     match &entry.installed_version {
-        Some(installed) if *installed != entry.version => {
+        // Its manifest can't be read. `version` is the official one's, or empty.
+        None if entry.installed && !entry.official => "version unknown".into(),
+        Some(installed) if entry.update_available && *installed != entry.version => {
             format!("{installed} · {} available", entry.version)
         }
         Some(installed) => installed.clone(),
@@ -923,11 +1203,62 @@ fn version_words(entry: &CatalogEntry) -> String {
 mod tests {
     use super::*;
 
+    fn entry(more: serde_json::Value) -> CatalogEntry {
+        let mut entry = serde_json::json!({
+            "id": "mqtt", "name": "MQTT", "category": "protocol", "description": "",
+            "version": "0.3.0", "official": true, "installed": true, "icon": false,
+        });
+        if let (Some(entry), Some(more)) = (entry.as_object_mut(), more.as_object()) {
+            entry.extend(more.clone());
+        }
+        serde_json::from_value(entry).expect("a catalog entry")
+    }
+
+    /// A package with an official id that isn't the official one isn't said to be unofficial
+    /// outright: Irori may not have recorded that it is.
+    #[test]
+    fn a_package_with_an_official_id_names_the_official_one_it_can_become() {
+        let official = entry(serde_json::json!({ "installed_version": "0.3.0" }));
+        assert_eq!(unofficial_words(&official), None);
+
+        let same_id = entry(serde_json::json!({
+            "official": false, "installed_version": "0.3.0", "replacement": { "name": "MQTT" },
+            "update_available": true,
+        }));
+        assert_eq!(version_words(&same_id), "0.3.0");
+        // Whatever version it calls itself.
+        let newer = entry(serde_json::json!({
+            "official": false, "installed_version": "99.0.0", "replacement": { "name": "MQTT" },
+            "update_available": true,
+        }));
+        assert_eq!(version_words(&newer), "99.0.0 · 0.3.0 available");
+        let label = |entry| unofficial_words(entry).map(|(label, _)| label);
+        assert_eq!(label(&same_id), Some("not confirmed official"));
+
+        let by_address = entry(serde_json::json!({ "official": false, "version": "" }));
+        assert_eq!(label(&by_address), Some("not official"));
+        assert_eq!(version_words(&by_address), "version unknown");
+    }
+
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
             .iter()
             .map(|(id, value)| ((*id).to_owned(), (*value).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn the_version_on_offer_is_named_only_when_it_is_an_update() {
+        let entry = |update_available: bool| -> CatalogEntry {
+            serde_json::from_value(serde_json::json!({
+                "id": "tplink", "name": "TP-Link", "category": "protocol", "description": "",
+                "version": "0.10.0", "official": true, "installed": true,
+                "installed_version": "0.9.0", "update_available": update_available, "icon": true,
+            }))
+            .expect("a catalog entry")
+        };
+        assert_eq!(version_words(&entry(true)), "0.9.0 · 0.10.0 available");
+        assert_eq!(version_words(&entry(false)), "0.9.0");
     }
 
     #[test]

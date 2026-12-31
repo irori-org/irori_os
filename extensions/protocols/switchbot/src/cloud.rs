@@ -7,6 +7,7 @@ use irori_cloud::reqwest::header::HeaderValue;
 use irori_cloud::reqwest::{self, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest as _, Sha256};
 
 use crate::map::Command;
 use crate::settings::Account;
@@ -14,6 +15,10 @@ use crate::sign;
 
 /// Where SwitchBot's API lives.
 pub const API: &str = "https://api.switch-bot.com";
+
+/// How long a command waits for a connection to SwitchBot. Until there is one nothing was sent,
+/// so it can make way for another command, or be tried again.
+pub const COMMAND_CONNECTS_WITHIN: Duration = Duration::from_secs(3);
 
 /// A hub's id when a device has none: it is a hub, or it's on Wi-Fi itself.
 const NO_HUB: &str = "000000000000";
@@ -36,13 +41,15 @@ pub enum CloudError {
     Refused { code: i64, message: String },
     /// Couldn't reach SwitchBot, or it answered with an HTTP error.
     Unreachable(String),
+    /// Irori stopped waiting for the answer. SwitchBot may have done it.
+    Unanswered,
 }
 
 impl CloudError {
     /// A sentence for a person, never repeating a credential.
     pub fn describe(&self) -> String {
         match self {
-            CloudError::Unauthorized => "SwitchBot refused the token and secret key".into(),
+            CloudError::Unauthorized => "SwitchBot refused the account's API token".into(),
             CloudError::TooMany(_) => "SwitchBot asked Irori to slow down".into(),
             CloudError::DeviceOffline => "the device is offline".into(),
             CloudError::HubOffline => "the hub it is reached through is offline".into(),
@@ -54,6 +61,10 @@ impl CloudError {
                 format!("SwitchBot rejected the request: {message} (code {code})")
             }
             CloudError::Unreachable(why) => format!("could not reach SwitchBot: {why}"),
+            CloudError::Unanswered => {
+                "SwitchBot did not answer in time. Check the device's state before you try again"
+                    .into()
+            }
         }
     }
 }
@@ -70,7 +81,7 @@ pub struct Listed {
 }
 
 /// An infrared remote the account's hub has learned.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remote {
     pub id: String,
     pub name: String,
@@ -88,6 +99,8 @@ pub struct DeviceList {
 #[derive(Debug, Clone)]
 pub struct Cloud {
     http: reqwest::Client,
+    /// For commands: it gives up on a connection sooner.
+    commands: reqwest::Client,
     base: String,
     account: Account,
 }
@@ -103,12 +116,27 @@ struct Envelope {
 }
 
 impl Cloud {
-    pub fn new(http: reqwest::Client, base: impl Into<String>, account: Account) -> Self {
-        Self {
-            http,
+    /// `product` names the extension in the user agent.
+    pub fn new(
+        product: &str,
+        base: impl Into<String>,
+        account: Account,
+    ) -> Result<Self, reqwest::Error> {
+        Ok(Self {
+            http: irori_cloud::client(product)?,
+            commands: irori_cloud::client_connecting_within(product, COMMAND_CONNECTS_WITHIN)?,
             base: base.into(),
             account,
-        }
+        })
+    }
+
+    /// Tells one account from another without giving its token away: the start of the token's hash.
+    pub fn fingerprint(&self) -> String {
+        Sha256::digest(self.account.token.expose().as_bytes())
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 
     pub async fn devices(&self) -> Result<DeviceList, CloudError> {
@@ -165,19 +193,69 @@ impl Cloud {
         }
     }
 
-    pub async fn command(&self, id: &str, command: &Command) -> Result<(), CloudError> {
+    /// Sends a command, once. While there is no connection to SwitchBot nothing is sent, so a
+    /// connection that doesn't come is tried again for as long as `patient` says so.
+    pub async fn command(
+        &self,
+        id: &str,
+        command: &Command,
+        patient: impl Fn() -> bool,
+    ) -> Result<(), CloudError> {
         let body = json!({
-            "commandType": "command",
+            "commandType": if command.custom { "customize" } else { "command" },
             "command": command.command,
             "parameter": command.parameter,
         });
+        let path = format!("/v1.1/devices/{id}/commands");
+        loop {
+            let request = self.request(
+                &self.commands,
+                reqwest::Method::POST,
+                &path,
+                Some(body.clone()),
+            )?;
+            match request.send().await {
+                Err(error) if error.is_connect() && error.is_timeout() && patient() => {}
+                sent => return Self::answer(sent).await.map(drop),
+            }
+        }
+    }
+
+    /// The addresses the account sends its events to.
+    pub async fn webhooks(&self) -> Result<Vec<String>, CloudError> {
+        let body = self
+            .webhook("queryWebhook", json!({ "action": "queryUrl" }))
+            .await?;
+        match body.get("urls") {
+            Some(Value::Array(urls)) => Ok(urls
+                .iter()
+                .filter_map(|url| url.as_str().map(str::to_owned))
+                .collect()),
+            None | Some(Value::Null) if body.is_object() => Ok(Vec::new()),
+            _ => Err(CloudError::Unreachable(
+                "its answer was not readable".into(),
+            )),
+        }
+    }
+
+    /// Sends the events of every device on the account to `url`.
+    pub async fn set_webhook(&self, url: &str) -> Result<(), CloudError> {
+        let body = json!({ "action": "setupWebhook", "url": url, "deviceList": "ALL" });
+        self.webhook("setupWebhook", body).await.map(drop)
+    }
+
+    pub async fn delete_webhook(&self, url: &str) -> Result<(), CloudError> {
+        let body = json!({ "action": "deleteWebhook", "url": url });
+        self.webhook("deleteWebhook", body).await.map(drop)
+    }
+
+    async fn webhook(&self, action: &str, body: Value) -> Result<Value, CloudError> {
         self.call(
             reqwest::Method::POST,
-            &format!("/v1.1/devices/{id}/commands"),
+            &format!("/v1.1/webhook/{action}"),
             Some(body),
         )
         .await
-        .map(drop)
     }
 
     async fn call(
@@ -186,6 +264,18 @@ impl Cloud {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, CloudError> {
+        let request = self.request(&self.http, method, path, body)?;
+        Self::answer(request.send().await).await
+    }
+
+    /// A signed request, ready to send.
+    fn request(
+        &self,
+        http: &reqwest::Client,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<reqwest::RequestBuilder, CloudError> {
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_millis());
@@ -194,8 +284,7 @@ impl Cloud {
         let mut token = HeaderValue::from_str(self.account.token.expose())
             .map_err(|_| CloudError::Unauthorized)?;
         token.set_sensitive(true);
-        let mut request = self
-            .http
+        let mut request = http
             .request(method, format!("{}{path}", self.base))
             .header("Authorization", token)
             .header("t", signed.t)
@@ -205,8 +294,15 @@ impl Cloud {
         if let Some(body) = body {
             request = request.body(body.to_string());
         }
-        let response = request.send().await.map_err(|error| {
-            CloudError::Unreachable(if error.is_timeout() {
+        Ok(request)
+    }
+
+    /// What SwitchBot answered.
+    async fn answer(sent: Result<reqwest::Response, reqwest::Error>) -> Result<Value, CloudError> {
+        let response = sent.map_err(|error| {
+            CloudError::Unreachable(if error.is_connect() {
+                "no connection".into()
+            } else if error.is_timeout() {
                 "it did not answer in time".into()
             } else {
                 "no connection".into()

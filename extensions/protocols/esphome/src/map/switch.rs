@@ -15,23 +15,19 @@ pub fn describe(
     device: &UniqueId,
     entity: &ListEntitiesSwitchResponse,
 ) -> Result<EntityDescription, ProtocolError> {
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::Switch, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::Switch(SwitchCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::Switch, entity.key)?,
+        Capabilities::Switch(SwitchCapabilities {
             device_class: match entity.device_class.as_str() {
                 "outlet" => Some(SwitchClass::Outlet),
                 "switch" => Some(SwitchClass::Switch),
                 _ => None,
             },
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 pub fn state(state: &SwitchStateResponse) -> State {

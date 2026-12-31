@@ -446,32 +446,12 @@ mod tests {
     }
 
     fn device(unique: &str, via: Option<&str>) -> DeviceDescription {
-        DeviceDescription {
-            unique_id: uid(unique),
-            name: Name::try_from(unique).expect("valid"),
-            manufacturer: None,
-            model: None,
-            sw_version: None,
-            hw_version: None,
-            serial_number: None,
-            suggested_area: None,
-            via_device_unique_id: via.map(uid),
-            connections: Vec::new(),
-        }
+        DeviceDescription::new(uid(unique), Name::try_from(unique).expect("valid"))
+            .with_via_device_unique_id(via.map(uid))
     }
 
     fn entity(unique: &str, device: &str, capabilities: Capabilities) -> EntityDescription {
-        EntityDescription {
-            room_of: None,
-            table: None,
-            description: None,
-            unique_id: uid(unique),
-            name: None,
-            device_unique_id: Some(uid(device)),
-            suggested_object_id: None,
-            capabilities,
-            entity_category: None,
-        }
+        EntityDescription::new(uid(unique), capabilities).with_device_unique_id(Some(uid(device)))
     }
 
     fn switch() -> Capabilities {
@@ -483,13 +463,7 @@ mod tests {
     }
 
     fn report(unique: &str, state: State) -> StateReport {
-        StateReport {
-            unique_id: uid(unique),
-            state: Some(state),
-            attributes: BTreeMap::new(),
-            caused_by: None,
-            replayed: false,
-        }
+        StateReport::new(uid(unique), Some(state))
     }
 
     /// The store between two runs: what `known_to_store` wrote, as the storage would hold it.

@@ -51,15 +51,9 @@ pub fn describe(
     } else {
         1.0
     };
-    Ok(EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id(device, EntityKind::WaterHeater, entity.key)?,
-        name: Some(Name::try_from(entity.name.as_str())?),
-        device_unique_id: Some(device.clone()),
-        suggested_object_id: None,
-        capabilities: Capabilities::WaterHeater(WaterHeaterCapabilities {
+    Ok(EntityDescription::new(
+        entity_id(device, EntityKind::WaterHeater, entity.key)?,
+        Capabilities::WaterHeater(WaterHeaterCapabilities {
             operation_modes: if modes.is_empty() {
                 vec![WaterHeaterMode::Off]
             } else {
@@ -72,8 +66,10 @@ pub fn describe(
             target_temperature: true,
             on_off: entity.supported_features & water_heater_bits::SUPPORTS_ON_OFF != 0,
         }),
-        entity_category: category(entity.entity_category),
-    })
+    )
+    .with_name(Some(Name::try_from(entity.name.as_str())?))
+    .with_device_unique_id(Some(device.clone()))
+    .with_entity_category(category(entity.entity_category)))
 }
 
 /// A water heater's state, in °C. One switched off by its own switch reads `off`.

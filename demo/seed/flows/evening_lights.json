@@ -1,0 +1,90 @@
+{
+  "id": "evening_lights",
+  "name": "Outdoor lights in the evening",
+  "description": "On half an hour before sunset, off at 23:00.",
+  "nodes": {
+    "sunset": {
+      "type": "trigger",
+      "trigger": {
+        "type": "sun",
+        "event": "sunset",
+        "offset": "-30m"
+      }
+    },
+    "late": {
+      "type": "trigger",
+      "trigger": {
+        "type": "time",
+        "at": "23:00"
+      }
+    },
+    "outdoor_on": {
+      "type": "call",
+      "service": "switch.turn_on",
+      "entity": "switch.outdoor_lights"
+    },
+    "porch_on": {
+      "type": "call",
+      "service": "light.turn_on",
+      "entity": "light.matter_0000000000000001_0000000000000001"
+    },
+    "outdoor_off": {
+      "type": "call",
+      "service": "switch.turn_off",
+      "entity": "switch.outdoor_lights"
+    },
+    "porch_off": {
+      "type": "call",
+      "service": "light.turn_off",
+      "entity": "light.matter_0000000000000001_0000000000000001"
+    }
+  },
+  "wires": [
+    [
+      "sunset",
+      "outdoor_on"
+    ],
+    [
+      "outdoor_on",
+      "porch_on"
+    ],
+    [
+      "late",
+      "outdoor_off"
+    ],
+    [
+      "outdoor_off",
+      "porch_off"
+    ]
+  ],
+  "layout": {
+    "sunset": [
+      40,
+      40
+    ],
+    "outdoor_on": [
+      320,
+      40
+    ],
+    "porch_on": [
+      600,
+      40
+    ],
+    "late": [
+      40,
+      260
+    ],
+    "outdoor_off": [
+      320,
+      260
+    ],
+    "porch_off": [
+      600,
+      260
+    ]
+  },
+  "groups": {
+    "sunset": "Evening",
+    "late": "Night"
+  }
+}

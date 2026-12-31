@@ -1,0 +1,18 @@
+# An extension the way somebody outside this repository writes one: its own workspace, and the
+# Irori crates by version. `cargo xtask check-crates` copies it out of the repository and builds
+# it against the crates exactly as they would be published.
+[package]
+name = "outside-extension"
+description = "Builds against the published irori-types and irori-protocol. Not a real extension."
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+irori-protocol = "0.1"
+irori-types = "0.1"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

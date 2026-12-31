@@ -137,6 +137,7 @@ core's process.
 | Send live video | receives a camera entity's `unique_id`, a quality and the codecs the page plays; sends an init segment, then video, until told to stop | Only for its own `camera` entities that say `live`. §5.3 |
 | Answer another extension | receives a question (a method and its parameters) from an extension its manifest names in `answers`; replies with JSON or why not | Only with `answers` in its manifest. §5.5 |
 | Tidy up before removal | is told it's about to be removed; undoes what it changed outside Irori, replies with a result | Only with `tidies_up` in its manifest. An error keeps it installed unless the owner uninstalls it anyway. §5.6 |
+| Take webhook messages | receives a token and a body someone sent to its webhook address; replies whether it takes it | Only with `webhook` in its manifest. The extension checks the token. §5.8 |
 | Lend history | receives an entity's `unique_id`, a stretch of time and whether hours are wanted; replies with the changes or hourly summaries the bridged system kept | Only with `history` in its manifest. §5.7 |
 | Store small data | key (1–128 characters) → JSON value, up to 64 KB each; load, store, forget | Private to the protocol, kept across restarts of it and of Irori, in the data directory's database. E.g. pairing keys, a cloud token refresh, the value a helper was left at. Not for settings (a person's decisions go in the config directory) and not for history |
 | Log | leveled, structured log lines | Tagged with the protocol id |
@@ -178,12 +179,15 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
   switch opens the same network, and that shows as the same countdown.
 - An open action can be **stopped** early. The protocol receives the same action with `stop` set.
 - An action can have **ways**, each a small form: `[[...actions.ways]]` with `id`, `label`, an
-  optional `hint`, `fields = [{ id, label, hint?, placeholder? }]` (lines of text) and
+  optional `hint`, `fields = [{ id, label, hint?, placeholder?, secret?, landing? }]` (lines of text) and
   `settings = [...]` (names from the extension's `config_schema`). At most 4 ways, 4 fields and 8
   settings each. Matter's "Add device" has two: *It is set up in another app* (a pairing code) and
   *It is new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
   - The page shows a choice of way when there's more than one, then that way's settings,
     prefilled the way the settings form is, then its fields.
+  - A field with `secret = true` is a password: the page hides it, it arrives exactly as typed, and
+    the SDK leaves every field out of its debug output. A protocol uses a password for the sign-in
+    it was typed for and does not keep it.
   - The call carries the way and every one of its fields, trimmed, not empty and at most 512 bytes.
     The API refuses a missing way when there's more than one, a blank or unknown field, a setting
     the way doesn't list, and anything at all for an action without ways.
@@ -195,6 +199,33 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
   `answer_within_seconds` (1 to 300). The core waits that long for it instead of the usual ten
   seconds. Adding a Matter device takes up to two minutes, about five over Bluetooth. While it waits, the protocol keeps
   serving everything else: it answers the action from a task of its own.
+
+- An action can answer with something to **show** (`IncomingAction::answer`): a `text` of up to 1000
+  bytes in place of the page's own "Done", or a `qr`, a code to scan with a phone (up to 1000 bytes),
+  with a `text` that says what to do with it. SwitchBot signs in with its own app this way.
+  - A `qr` means the action is not done. The page draws the code and calls the same way again with
+    `wait` set and no fields. The protocol answers within about half a minute, so that no proxy on
+    the way ends the request: with the same code to go on, with another one when the first ran out,
+    or with how it ended. The page stops asking when the person cancels or leaves.
+  - Such a code can let whoever reads it finish the sign-in. The core passes it only to the page that
+    asked. It is not in the home's state, the activity list or the log.
+- `place = "setup"` is for an action that finishes a setup step (§6.6). It is drawn only inside the
+  step that names it.
+- `landing = true` on a field says that it takes the address a vendor's sign-in page sends the person
+  back to. If that address is this Irori's own `/irori/<extension id>`, the page there fills the
+  field in and runs the action. It needs an owner who is signed in to Irori, like any action. At
+  another address, the person pastes it: the form is folded away in the step. The field is the only one
+  of its way, and the protocol checks that the address answers the sign-in it asked for (`state`).
+  - A vendor that takes only public `https` addresses can send the person to
+    `https://my.irori-os.com/irori/<extension id>` ([return-page](../../return-page/README.md)). That
+    page sends the person to the same path at their own Irori.
+  - For that, the page adds its own address to the `state` of the step's link (§6.6), if the link has
+    one: `<state>.<address in lowercase hex>`. The protocol compares only what is before the first
+    dot, so a `state` that it makes has no dot.
+- `place = "account"` is for signing in to a vendor's account and out of it. The action is at the top
+  of the extension's settings, and the settings button on its card says "Sign in" while an action
+  with ways is offered. One with ways is also on "+ Add device". The protocol offers signing in while
+  nobody is signed in, and signing out otherwise.
 
 A protocol whose devices are paired to a network it keeps declares `unpairs = true`. Removing one
 of its devices then asks the protocol to unpair it first ([config.md](config.md) §3.2):
@@ -208,8 +239,8 @@ of its devices then asks the protocol to unpair it first ([config.md](config.md)
 - A protocol refuses what can't be unpaired. Zigbee refuses its own controller. Matter refuses a
   device it reaches through a bridge: that one leaves through the bridge's own app.
 
-On the wire these are `action_call { id, action_id, stop, way, fields }` and
-`unpair_device { id, unique_id, force }`, both answered with `action_result { id, error }`, and
+On the wire these are `action_call { id, action_id, stop, way, fields, wait }` and
+`unpair_device { id, unique_id, force }`, both answered with `action_result { id, error, answer }`, and
 `set_action_open { action_id, closes_in_ms }` from the protocol.
 
 ### 5.2 Pictures
@@ -437,6 +468,61 @@ through the proxy, not just its adverts. They will be more methods on the same p
 `bluetooth.connect`, `bluetooth.write`, `bluetooth.read`, `bluetooth.notifications`, `bluetooth.disconnect`, with
 ESPHome holding the connection and the proxy's slots (3 by default). They aren't built yet.
 
+### 5.8 Webhooks
+
+Some vendors' clouds send a message when something changes, to an address the customer gives them
+(SwitchBot, issue #140). A protocol that declares `webhook = true` receives them at
+`POST /api/webhooks/<extension id>/<token>`.
+
+- **The token is the only lock.** A vendor's cloud can't sign in to Irori, so this address asks for
+  no session, no API token and no `x-irori-ui` header. The protocol makes a random secret of at
+  least 32 characters (`A-Z a-z 0-9 - _`, at most 128), keeps it in its storage, puts it in the
+  address it gives the vendor, and compares it in constant time before it reads the body.
+- **The sender learns nothing.** A wrong token, a protocol that takes no webhooks and an extension
+  that doesn't exist all answer `404`. A message that was taken answers `204`.
+- **The address is never logged**, because it holds the secret, and leaves no row in the activity log.
+- **From the internet**, the rules for every visitor apply first: nothing is answered while no owner
+  has a password, and only over https.
+- **Limits.** The body is text of at most 64 KB. The core passes on 8 messages at a time and answers
+  `503` to the rest. It doesn't wait for a protocol that is busy, and waits 5 seconds for an answer.
+- **On the wire** it is `webhook { id, token, body }`, answered with `action_result { id, error? }`.
+  In the SDK it is `Incoming::Webhook`, from `ProtocolContext::next`.
+- **Registering the address is the protocol's work**, and so is deleting it: a protocol that
+  registered one also declares `tidies_up` (§5.6). It never replaces an address that isn't its own
+  without the owner's decision.
+
+### 5.9 A public file
+
+Some vendors read a small file from the customer's own domain, a public key for example (Tesla). A
+protocol that declares `public_file = "com.vendor.key.pem"` publishes one at
+`GET /.well-known/appspecific/<name>`. When the domain is this Irori's public address, the person
+does not need another website for it.
+
+- **Anyone who can reach Irori can read it**, with nobody signed in. From the internet, the rules for
+  every visitor apply first (§5.8).
+- **The core serves one stored value and nothing else:** the text that the protocol keeps under the
+  store key `public_file`. In the SDK, `ProtocolContext::publish_file` puts it there. It is at most
+  16 KB, and always sent as plain text.
+- **The name is one path segment** of letters, digits, `-`, `_` and single dots. Only
+  `appspecific/` is open to extensions: other names under `/.well-known/` can prove who controls the
+  domain.
+- **It is served while the protocol runs.** An address that no running protocol has answers `404`. If
+  two declare the same name, the first by id that has published something is served.
+
+### 5.10 What stays after an uninstall
+
+Uninstalling deletes everything that a protocol stored. For most values that is correct. A private
+key can be different: when a vendor's website and a car trust it, a new key means that the person has
+to do the work outside Irori again. A protocol lists such values in its manifest:
+`keeps = [{ key = "private_key", label = "The private key that your cars trust" }]`.
+
+- **The owner is told.** The Extensions page and `irori extensions uninstall` show each `label`
+  before the uninstall, and can delete the values too (`DELETE /api/extensions/<id>?forget=true`,
+  `--forget`).
+- **Only the listed values stay.** Sign-in tokens, readings and all other stored values are deleted.
+- **Only an official extension keeps values.** A package from an address can have any id. Before Irori
+  installs such a package, it deletes what an extension with that id kept.
+
 **What it can't do:** see or change other protocols' devices and entities (without the `api`
 permissions, [extensions.md](extensions.md) §7), touch rules, write history, or set timestamps and
 contexts itself.
@@ -561,12 +647,40 @@ stopped protocol is out of date.
 |---|---|---|---|
 | `unique_id` | `UniqueId` | yes | The handle the device will have once it's in the registry, so what a person provides now stays attached to it (ROADMAP D31) |
 | `name` | `Name` | yes | What it announced itself as |
-| `reason` | string | yes | What's needed, in a sentence: `it wants an encryption key`, `the encryption key doesn't match` |
+| `reason` | string | yes | What's needed: `it wants an encryption key`, `the encryption key doesn't match`. A step done elsewhere may take a few lines (where to go, what to do, what to expect); each line is a paragraph, and a line that is only an `https://` address is shown as an address |
 | `secret` | `{ path, label, hint? }` | no | Where a secret that would unlock it goes |
+| `link` | `{ label, url, scan? }` | no | A page to open for the step, when it's done somewhere else: signing in to a vendor, adding a key to a car in its app. `https://` only, up to 2048 characters; opened in a new tab. With `scan`, the page is for a phone and is also shown as a QR code |
+| `copy` | `{ label, text }` | no | Text the person puts somewhere else, shown with a Copy button and its line breaks kept: a public key for their website. Up to 4 KB |
+| `step` | integer ≥ 1 | no | Which of the manifest's setup steps this is. Shown in the setup flow instead of among the found devices: see "Setup steps" below |
+| `action` | slug | no | The action that finishes the setup step, drawn inside it |
+| `later` | `{ action, chosen? }` | no | The person may put the step off: `action` is the setup action that does it, and its label is the button's. `chosen` once they did |
+| `alternative` | bool | no | This is one of several ways to do its setup step. The person picks one of the step's items that say so, by `name`, and only that one is shown |
+| `unavailable` | string | no | Why the person cannot pick this `alternative` now. It is shown, turned off, with this text as its tooltip |
 
 Waiting items are **not** devices in the registry. Nothing is known about them beyond what they
 announced, and a device with no entities that can't do anything is worse to show than a clear
 "found, needs a key".
+
+**Setup steps.** A cloud protocol's setup (connect an app, put a key on a website, sign in) is one
+flow in the extension's settings window. The manifest lists the steps' titles in order (`setup`,
+[extensions.md](extensions.md) §6.1), and the first is always the settings form. The protocol
+says which step is to be done now: a waiting item with its number as `step`, keyed by the account
+or by the device that the step is for. It sends only that step, and the next one when that is
+done. An item with a `step` is shown in the flow only, not among the found devices; "+ Add device"
+links to the flow until it is finished.
+
+A step that the extension can do without has `later`. After the person puts it off, the protocol
+keeps sending the item, with `chosen`. The step then does not hold setup up. The flow shows it as
+"Later", with a button that opens it again.
+
+A step that can be done in more than one way is sent as one item for each way, with `alternative` and
+its own `unique_id`. An item of the same step without `alternative` is shown above them and says what
+the step is for. Nothing is picked for the person. A way that is not possible now has `unavailable`.
+
+What finishes a step is in the step: a `link`, text to `copy`, and `action`, the id of one of its
+actions with `place = "setup"`. A step with none of the three is one the protocol does itself, and
+is shown as busy. Setup is done when no item has a `step` and the protocol offers at least one
+action, so a protocol sends its waiting items before its available actions.
 
 **Secrets.** `secret.path` is a list of table keys inside the protocol's own table in
 `secrets.toml`, e.g. `["keys", "00:11:22:33:44:55"]`. The UI can take a secret for any
@@ -852,7 +966,9 @@ new state is confirmed; that comes as a state report):
   - `unavailable`: the device can't be reached right now;
   - `failed`: the device or service refused or failed, e.g. the cloud API returned an error.
 
-The core adds `timeout` when there's no reply within 10 seconds. Errors go back to whoever made
+The core adds `timeout` when there's no reply within 10 seconds, or within the protocol's
+`answer_within_seconds` (1–120) when its manifest sets one: Tesla's car has to wake before it
+hears a command, which takes up to a minute. Errors go back to whoever made
 the call (the UI, the CLI, a rule's trace).
 
 ## 8. What the core checks
@@ -914,6 +1030,9 @@ async fn run(config: Config, mut ctx: ProtocolContext) -> Result<(), ProtocolErr
 
 The exact API is settled in M1.1, with `extensions/demo` as the reference protocol to copy.
 
+An extension outside this repository uses the same trait and runs it as a process of its own (§10)
+with `irori_protocol::serve`; `fixtures/outside-extension` is a complete one.
+
 ## 10. External protocols
 
 External protocols are separate processes, in any language. They do the **same operations**,
@@ -962,10 +1081,11 @@ answered with the same `id`. Sample conversations are in
 | → core | `service_result` | `id`, `error`?: `{code, message}` | Done, or why not (§7.3). |
 | → core | `set_available_actions` | `actions` | The extension's own buttons on its card. |
 | → core | `set_action_open` | `action_id`, `closes_in_ms`? | A timed action is open (for this long), or closed. |
-| core → | `action_call` | `id`, `action_id`, `stop`?, `way`?, `fields`? | Someone pressed one of its actions. |
+| core → | `action_call` | `id`, `action_id`, `stop`?, `way`?, `fields`?, `wait`? | Someone pressed one of its actions, or with `wait`, a page shows the code it answered with (§5.1). |
 | core → | `unpair_device` | `id`, `unique_id`, `force`? | Take a device off the network. Only to a protocol whose manifest says `unpairs`. |
 | core → | `removing` | `id` | It's about to be removed: undo what only it can undo outside Irori. Only to a protocol whose manifest says `tidies_up` (§5.6). |
-| → core | `action_result` | `id`, `error`? | The answer to `action_call`, `unpair_device` and `removing`. |
+| core → | `webhook` | `id`, `token`, `body` | Someone sent this to its webhook address. Not to be believed before `token` is checked. Only to a protocol whose manifest says `webhook` (§5.8). |
+| → core | `action_result` | `id`, `error`?, `answer`?: `{text?, qr?}` | The answer to `action_call`, `unpair_device`, `removing` and `webhook`. `answer` is what the page shows, for `action_call` only (§5.1). |
 | core → | `camera_picture` | `id`, `unique_id` | A page wants a picture from this camera. |
 | → core | `picture_result` | `id`, `picture`?: `{content_type, data}` (base64), `error`? | The picture, or why there's none. |
 | core → | `past_history` | `id`, `unique_id`, `since`, `until`, `hourly`? | An entity's history from before Irori recorded it (§5.7). Only to a protocol whose manifest says `history`. |

@@ -5,6 +5,7 @@
 //! so the same types and JSON Schema check them whatever the file format.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -13,7 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::{err, string_newtype};
 use crate::release_version::is_release_version;
-use crate::{Description, EntityKind, ExtensionId, IdError, InvariantError, Name, ProtocolId};
+use crate::{
+    Author, Description, EntityKind, ExtensionId, IdError, InvariantError, Name, ProtocolId,
+};
 
 /// The contents of an extension's `irori-extension.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -148,6 +151,16 @@ pub struct ExtensionInfo {
     pub irori: CoreRequirement,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<Description>,
+    /// Who wrote it, in the author's own words: a person, a group or a company. Shown as given,
+    /// not checked, like `license` and `source`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Author>,
+    /// The licence it is under, as an SPDX expression, e.g. `Apache-2.0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<LicenseExpression>,
+    /// The address of the repository its source code is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceUrl>,
     /// JSON Schema for the extension's settings, relative to the package root. External
     /// extensions only: a built-in extension's schema comes from its Rust config type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -326,6 +339,20 @@ pub struct ProtocolContribution {
     /// first, and the device is gone rather than back among what was found.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unpairs: bool,
+    /// How long the core waits for its answer to a service call, in seconds: for a protocol
+    /// whose devices take a while (a car that has to wake first). Leave it out for the usual 10.
+    /// At most [`MAX_CALL_ANSWER_SECONDS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 120))]
+    pub answer_within_seconds: Option<u32>,
+    /// The steps that set the extension up, by title and in order, for a vendor whose setup takes
+    /// more than a form: "Connect your Tesla app", "Sign in to Tesla". The first is always the
+    /// settings form. The page shows them as one flow in the extension's settings, and a
+    /// [`Waiting`](crate::Waiting) with a `step` says which one is to be done. At most
+    /// [`MAX_SETUP_STEPS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 8), inner(length(min = 1, max = 100)))]
+    pub setup: Vec<String>,
     /// What to check when a device isn't found, shown on its "+ Add device" screen with a
     /// button to its settings: "A device on Wi-Fi may not answer the search. Add its IP address
     /// to Known hosts.", say.
@@ -350,7 +377,65 @@ pub struct ProtocolContribution {
     /// answers keeps it installed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tidies_up: bool,
+    /// Whether a vendor's cloud may send it messages (`docs/specs/protocols.md` §5.8). With this
+    /// set, a `POST` to `/api/webhooks/{id}/{token}` reaches it, from anyone who can reach
+    /// Irori: it has to check the token itself, and refuse one it did not make.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub webhook: bool,
+    /// The name of one small text file it publishes at `/.well-known/appspecific/{name}`, for a
+    /// vendor that reads it there (`docs/specs/protocols.md` §5.9): a public key, say. Anyone who
+    /// can reach Irori can read it. The core serves what the extension keeps in its store under
+    /// `public_file`, and nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 128),
+        pattern(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")
+    )]
+    pub public_file: Option<String>,
+    /// What it keeps in its store that outlives an uninstall, because losing it means work outside
+    /// Irori: a key that a website and a car trust, say (`docs/specs/protocols.md` §5.10). The
+    /// owner is told, and can delete it with the rest. Only for an official extension.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 8))]
+    pub keeps: Vec<Kept>,
 }
+
+/// One stored value that outlives an uninstall ([`ProtocolContribution::keeps`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Kept {
+    /// The key it is stored under.
+    #[schemars(length(min = 1))]
+    pub key: String,
+    /// What it is, for the owner: "The private key that your cars trust".
+    #[schemars(length(min = 1))]
+    pub label: String,
+}
+
+/// The most values one extension can keep through an uninstall.
+pub const MAX_KEPT: usize = 8;
+
+/// The longest name of a [`ProtocolContribution::public_file`].
+pub const MAX_PUBLIC_FILE_NAME: usize = 128;
+
+/// Whether `name` can be a [`ProtocolContribution::public_file`]: one path segment that needs no
+/// encoding, and is not hidden or a way up.
+fn public_file_name(name: &str) -> bool {
+    name.len() <= MAX_PUBLIC_FILE_NAME
+        && name.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+}
+
+/// The longest a protocol may say its service calls take. A person pressed something and waits
+/// for it: past two minutes they'd rather be told it didn't work.
+pub const MAX_CALL_ANSWER_SECONDS: u32 = 120;
+
+/// The most steps setting an extension up may take.
+pub const MAX_SETUP_STEPS: usize = 8;
 
 impl ProtocolContribution {
     fn validate(&self) -> Result<(), InvariantError> {
@@ -360,6 +445,47 @@ impl ProtocolContribution {
             ));
         }
         no_duplicates("entity_kinds", &self.entity_kinds)?;
+        if self
+            .answer_within_seconds
+            .is_some_and(|seconds| seconds == 0 || seconds > MAX_CALL_ANSWER_SECONDS)
+        {
+            return Err(InvariantError(format!(
+                "contributes.protocol.answer_within_seconds must be between 1 and \
+                 {MAX_CALL_ANSWER_SECONDS}"
+            )));
+        }
+        if self.setup.len() > MAX_SETUP_STEPS
+            || self
+                .setup
+                .iter()
+                .any(|title| title.trim().is_empty() || title.chars().count() > 100)
+        {
+            return Err(InvariantError(format!(
+                "contributes.protocol.setup is at most {MAX_SETUP_STEPS} titles of 1 to 100 \
+                 characters"
+            )));
+        }
+        if let Some(name) = &self.public_file
+            && !public_file_name(name)
+        {
+            return Err(InvariantError(format!(
+                "contributes.protocol.public_file is a file name of letters, digits, `-`, `_` and \
+                 single dots, up to {MAX_PUBLIC_FILE_NAME} characters"
+            )));
+        }
+        if self.keeps.len() > MAX_KEPT
+            || self
+                .keeps
+                .iter()
+                .any(|kept| kept.key.trim().is_empty() || kept.label.trim().is_empty())
+        {
+            return Err(InvariantError(format!(
+                "contributes.protocol.keeps lists up to {MAX_KEPT} stored values, each with a key \
+                 and a label"
+            )));
+        }
+        let kept: Vec<&str> = self.keeps.iter().map(|kept| kept.key.as_str()).collect();
+        no_duplicates("contributes.protocol.keeps keys", &kept)?;
         no_duplicates("contributes.protocol.answers", &self.answers)?;
         let action_ids: Vec<&str> = self.actions.iter().map(|a| a.id.as_str()).collect();
         no_duplicates("contributes.protocol.actions ids", &action_ids)?;
@@ -439,8 +565,9 @@ pub struct ProtocolAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 300))]
     pub answer_within_seconds: Option<u32>,
-    /// Where its button is: on "+ Add device" (the default), or on the network map, for one
-    /// that's about the network rather than adding to it (Zigbee's scan).
+    /// Where its button is: on "+ Add device" (the default), on the network map, for one that's
+    /// about the network rather than adding to it (Zigbee's scan), or in the extension's
+    /// settings, for signing in to a vendor's account.
     #[serde(default, skip_serializing_if = "ActionPlace::is_add_device")]
     pub place: ActionPlace,
     /// Run once each time this protocol's "+ Add device" page opens, with no button: a search
@@ -458,6 +585,12 @@ pub enum ActionPlace {
     AddDevice,
     /// On the network map (the Devices page's Network map tab), beside the networks it draws.
     Network,
+    /// At the top of the extension's settings: signing in to a vendor's account, or out of it.
+    /// One with `ways` is on "+ Add device" as well, since signing in is what finds the devices.
+    Account,
+    /// Inside the setup step that names it (a [`Waiting`](crate::Waiting)'s `action`), and
+    /// nowhere else.
+    Setup,
 }
 
 impl ActionPlace {
@@ -526,6 +659,17 @@ pub struct ActionField {
     /// Example text shown in the empty field, e.g. "3497-011-2332".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<String>,
+    /// It is a password: the page hides what is typed, and it reaches the protocol exactly as
+    /// typed, spaces included.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+    /// It takes the address a vendor's sign-in page sends the person back to. When that address
+    /// is this Irori's own `/irori/{extension id}`, the page there fills the field in and runs the
+    /// action, so nobody copies it. The field must be the only one of its way. In the step's link,
+    /// the page adds its own address to `state` after a dot, for the page that sends the person
+    /// back (`docs/specs/protocols.md` §5).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub landing: bool,
 }
 
 /// An action's ways, each way's fields and settings: ids slugs and unique, labels said, within
@@ -568,6 +712,12 @@ fn check_ways(action: &ProtocolAction) -> Result<(), InvariantError> {
             }
         }
         for field in &way.fields {
+            if field.landing && (way.fields.len() > 1 || !way.settings.is_empty()) {
+                return refuse(format!(
+                    "way `{}`: field `{}` is a landing field, so it must be the only one",
+                    way.id, field.id
+                ));
+            }
             if let Err(error) = crate::id::check_slug("field id", &field.id) {
                 return refuse(format!("way `{}`: {error}", way.id));
             }
@@ -750,6 +900,40 @@ impl Version {
     pub fn pre_release(&self) -> Option<&str> {
         self.0.split_once('-').map(|(_, pre)| pre)
     }
+}
+
+/// [Semantic Versioning precedence](https://semver.org/#spec-item-11): a pre-release comes before
+/// its release, and `beta.9` before `beta.10`.
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let pre = |version: &Self| version.pre_release().map(str::to_owned);
+        self.release()
+            .cmp(&other.release())
+            .then_with(|| match (pre(self), pre(other)) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(a), Some(b)) => pre_release_order(&a, &b),
+            })
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Identifier by identifier: numbers by value and before words, words in ASCII order, and the
+/// longer list last when one starts with the other.
+fn pre_release_order(a: &str, b: &str) -> Ordering {
+    // A number has no leading zeros (`parse_version`), so the longer one is the larger one. This
+    // holds for numbers of any length, which parsing to an integer would not.
+    let key = |id: &str| {
+        let number = id.bytes().all(|b| b.is_ascii_digit());
+        (!number, if number { id.len() } else { 0 }, id.to_owned())
+    };
+    a.split('.').map(key).cmp(b.split('.').map(key))
 }
 
 type Release = (u32, u32, u32);
@@ -960,6 +1144,151 @@ impl JsonSchema for PackagePath {
     }
 }
 
+/// A licence as an [SPDX expression](https://spdx.github.io/spdx-spec/v3.0.1/annexes/spdx-license-expressions/),
+/// e.g. `MIT` or `(MIT OR Apache-2.0) AND BSD-3-Clause`, at most 255 characters.
+///
+/// The form is checked, not whether each identifier is on SPDX's list: the list grows, and an
+/// extension under a newer licence has to install on an older Irori.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct LicenseExpression(String);
+
+string_newtype!(LicenseExpression, check_license);
+
+const LICENSE_WORD: &str = "[A-Za-z0-9][A-Za-z0-9.-]*";
+
+fn is_license_word(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        && !matches!(word, "AND" | "OR" | "WITH")
+}
+
+fn is_license_id(id: &str) -> bool {
+    if let Some((document, license)) = id.split_once(':') {
+        return document.starts_with("DocumentRef-")
+            && license.starts_with("LicenseRef-")
+            && is_license_word(document)
+            && is_license_word(license);
+    }
+    is_license_word(id.strip_suffix('+').unwrap_or(id))
+}
+
+fn check_license(value: &str) -> Result<(), IdError> {
+    const WHAT: &str = "license";
+    check_length(WHAT, value)?;
+    let bad = || {
+        err(
+            WHAT,
+            value,
+            "must be an SPDX expression, like `Apache-2.0` or `MIT OR Apache-2.0`; a licence that is not on SPDX's list is `LicenseRef-<name>`",
+        )
+    };
+    let mut open = 0usize;
+    let mut words = value.split(' ');
+    loop {
+        let word = words.next().ok_or_else(bad)?;
+        let unopened = word.trim_start_matches('(');
+        open += word.len() - unopened.len();
+        let id = unopened.trim_end_matches(')');
+        let mut closed = unopened.len() - id.len();
+        if !is_license_id(id) {
+            return Err(bad());
+        }
+        let mut next = words.next();
+        if next == Some("WITH") && closed == 0 {
+            let word = words.next().ok_or_else(bad)?;
+            let exception = word.trim_end_matches(')');
+            closed = word.len() - exception.len();
+            if !is_license_word(exception) {
+                return Err(bad());
+            }
+            next = words.next();
+        }
+        open = open.checked_sub(closed).ok_or_else(bad)?;
+        match next {
+            None if open == 0 => return Ok(()),
+            Some("AND" | "OR") => {}
+            _ => return Err(bad()),
+        }
+    }
+}
+
+impl JsonSchema for LicenseExpression {
+    fn schema_name() -> Cow<'static, str> {
+        "LicenseExpression".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        // Balanced brackets can't be written as a pattern; `check_license` has the last word.
+        let one = format!(
+            "\\(*(DocumentRef-[A-Za-z0-9.-]+:LicenseRef-[A-Za-z0-9.-]+|{LICENSE_WORD}\\+?)( WITH {LICENSE_WORD})?\\)*"
+        );
+        json_schema!({
+            "type": "string",
+            "description": "A licence as an SPDX expression, e.g. `Apache-2.0` or `MIT OR Apache-2.0`. A licence that is not on SPDX's list is `LicenseRef-<name>`. At most 255 characters.",
+            "pattern": format!("^{one}( (AND|OR) {one})*$"),
+            "maxLength": 255,
+        })
+    }
+}
+
+/// The web address of an extension's source code, e.g. `https://github.com/someone/irori-lamp`:
+/// `https://` only, at most 255 characters. It is shown as a link, so no other scheme, and no
+/// user name in front of the host (`https://github.com@example.com` is not on GitHub).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SourceUrl(String);
+
+string_newtype!(SourceUrl, check_source_url);
+
+fn check_source_url(value: &str) -> Result<(), IdError> {
+    const WHAT: &str = "source";
+    check_length(WHAT, value)?;
+    let valid = value.strip_prefix("https://").is_some_and(|rest| {
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let (host, port) = match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        host.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && host.ends_with(|c: char| c.is_ascii_alphanumeric())
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+            && port.is_none_or(|port| {
+                (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit())
+            })
+            && path
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._~:/?#@!$&'()*+,;=%-".contains(c))
+    });
+    if !valid {
+        return Err(err(
+            WHAT,
+            value,
+            "must be a web address like `https://github.com/someone/irori-lamp`: https, with no user name",
+        ));
+    }
+    Ok(())
+}
+
+impl JsonSchema for SourceUrl {
+    fn schema_name() -> Cow<'static, str> {
+        "SourceUrl".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "description": "The https address of a source code repository, e.g. `https://github.com/someone/irori-lamp`. At most 255 characters.",
+            "pattern": "^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~:/?#@!$&'()*+,;=%-]*)?$",
+            "maxLength": 255,
+        })
+    }
+}
+
 /// A serial or USB device under `/dev`, e.g. `/dev/ttyUSB0` or `/dev/serial/by-id/usb-…`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -1157,6 +1486,32 @@ mod tests {
     }
 
     #[test]
+    fn versions_are_ordered_by_semver_precedence() {
+        // The first eight are the example in semver.org §11.
+        let ascending = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+            "1.0.1-0",
+            "1.0.1-99999999999999999999999",
+            "1.0.1-100000000000000000000000",
+            "1.9.0",
+            "1.10.0",
+        ];
+        for (at, a) in ascending.iter().enumerate() {
+            for (other, b) in ascending.iter().enumerate() {
+                let [x, y] = [a, b].map(|v| Version::try_from(*v).expect("valid"));
+                assert_eq!(x.cmp(&y), at.cmp(&other), "{a} and {b}");
+            }
+        }
+    }
+
+    #[test]
     fn versions() {
         let nines = format!("{0}.{0}.{0}", "9".repeat(9));
         let ten_digits = format!("1{}.0.0", "0".repeat(9));
@@ -1214,6 +1569,84 @@ mod tests {
         assert!(req.matches(&v("0.2.0-dev")));
         assert!(req.matches(&v("0.2.99")));
         assert!(!req.matches(&v("0.3.0")));
+    }
+
+    #[test]
+    fn an_author_can_be_seen() {
+        agree::<Author>(&[
+            ("Sam Example", true),
+            ("X", true),
+            ("山田 太郎", true),
+            // A zero width non-joiner is part of how this name is spelled.
+            ("علی\u{200C}رضا", true),
+            ("Sam \u{2764}\u{FE0F}", true),
+            ("Sam \u{1F469}\u{200D}\u{1F4BB}", true),
+            ("", false),
+            (" Sam", false),
+            ("Sam\nExample", false),
+            ("\u{200B}", false),
+            ("\u{200D}", false),
+            ("\u{FE0F}", false),
+            ("\u{2800}", false),
+            ("\u{3164}", false),
+            ("\u{E0041}", false),
+            ("Sam\u{202E}elpmaxE", false),
+            ("Sam\u{2066}Example", false),
+            ("Sam\u{200F}Example", false),
+        ]);
+    }
+
+    #[test]
+    fn a_licence_is_an_spdx_expression() {
+        agree::<LicenseExpression>(&[
+            ("MIT", true),
+            ("GPL-2.0+", true),
+            ("GPL-2.0-only WITH Classpath-exception-2.0", true),
+            ("(MIT OR Apache-2.0) AND BSD-3-Clause", true),
+            ("MIT AND (Apache-2.0 OR (ISC AND Zlib))", true),
+            ("LicenseRef-Proprietary", true),
+            ("DocumentRef-lamp:LicenseRef-Mine", true),
+            ("", false),
+            ("MIT License", false),
+            ("MIT/Apache-2.0", false),
+            ("MIT or Apache-2.0", false),
+            ("MIT OR", false),
+            ("MIT  OR ISC", false),
+            ("MIT WITH", false),
+            ("lamp:MIT", false),
+            ("MIT\n", false),
+        ]);
+        // What a pattern can't say: brackets that close, and an operator that isn't a licence.
+        for bad in [
+            "(MIT",
+            "MIT)",
+            "MIT) AND (ISC",
+            "OR AND MIT",
+            "(MIT) WITH x)",
+        ] {
+            assert!(LicenseExpression::try_from(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_source_is_an_https_address() {
+        agree::<SourceUrl>(&[
+            ("https://github.com/someone/irori-lamp", true),
+            (
+                "https://git.example.org:8443/lamp/tree/main?x=1#readme",
+                true,
+            ),
+            ("https://example.org", true),
+            ("http://example.org/lamp", false),
+            ("javascript:alert(1)", false),
+            ("https://github.com@example.org/lamp", false),
+            ("https://", false),
+            ("https:///lamp", false),
+            ("https://example.org:/", false),
+            ("https://example.org/a b", false),
+            ("https://example.org/\"onclick", false),
+            ("github.com/someone/irori-lamp", false),
+        ]);
     }
 
     #[test]
@@ -1343,8 +1776,105 @@ mod tests {
         assert!(rejected.to_string().contains("action id"), "{rejected}");
     }
 
+    #[test]
+    fn a_protocol_lists_its_setup_steps_by_title() {
+        let protocol = |setup: serde_json::Value| {
+            serde_json::from_value::<ExtensionManifest>(serde_json::json!({
+                "extension": { "id": "car", "name": "Car", "version": "0.1.0", "irori": ">=0.0.0" },
+                "contributes": { "protocol": [{
+                    "iot_class": "cloud_polling",
+                    "entity_kinds": ["switch"],
+                    "actions": [{ "id": "sign_in", "label": "Sign in", "place": "setup" }],
+                    "setup": setup
+                }] }
+            }))
+        };
+        let manifest = protocol(serde_json::json!(["Connect your app", "Sign in"])).expect("valid");
+        assert_eq!(manifest.contributes.protocol[0].setup.len(), 2);
+        assert!(protocol(serde_json::json!(["Connect your app", " "])).is_err());
+        assert!(protocol(serde_json::json!([])).is_ok());
+        let many = vec!["A step"; MAX_SETUP_STEPS + 1];
+        assert!(protocol(serde_json::json!(many)).is_err());
+    }
+
+    #[test]
+    fn a_public_file_is_one_plain_name_and_a_landing_field_is_alone() {
+        let protocol = |extra: serde_json::Value| {
+            let mut protocol = serde_json::json!({
+                "iot_class": "cloud_polling",
+                "entity_kinds": ["switch"],
+            });
+            for (key, value) in extra.as_object().expect("an object") {
+                protocol[key] = value.clone();
+            }
+            serde_json::from_value::<ExtensionManifest>(serde_json::json!({
+                "extension": { "id": "car", "name": "Car", "version": "0.1.0", "irori": ">=0.0.0" },
+                "contributes": { "protocol": [protocol] }
+            }))
+        };
+        let file = |name: &str| protocol(serde_json::json!({ "public_file": name }));
+        assert!(file("com.example.3p.public-key.pem").is_ok());
+        for name in [
+            "", "..", "a/b", "../x", ".hidden", "a..b", "a b", "a%2Fb", "é",
+        ] {
+            assert!(file(name).is_err(), "{name}");
+        }
+        assert!(file(&"a".repeat(MAX_PUBLIC_FILE_NAME + 1)).is_err());
+
+        let keeps = |keeps: serde_json::Value| protocol(serde_json::json!({ "keeps": keeps }));
+        let key = serde_json::json!({ "key": "private_key", "label": "The key" });
+        assert!(keeps(serde_json::json!([key])).is_ok());
+        assert!(keeps(serde_json::json!([key, key])).is_err(), "twice");
+        assert!(keeps(serde_json::json!([{ "key": "", "label": "The key" }])).is_err());
+        assert!(keeps(serde_json::json!([{ "key": "private_key", "label": " " }])).is_err());
+
+        let fields = |fields: serde_json::Value| {
+            protocol(serde_json::json!({ "actions": [{
+                "id": "sign_in", "label": "Sign in", "place": "setup",
+                "ways": [{ "id": "landed", "label": "I signed in", "fields": fields }],
+            }] }))
+        };
+        let landing = serde_json::json!({ "id": "address", "label": "Address", "landing": true });
+        let other = serde_json::json!({ "id": "name", "label": "Name" });
+        assert!(fields(serde_json::json!([landing])).is_ok());
+        assert!(fields(serde_json::json!([landing, other])).is_err());
+    }
+
     /// An action that asks for a line of text (Matter's pairing code) and takes a while to
     /// answer. A blank field label or an answer time of nothing or forever is refused.
+    #[test]
+    fn a_protocol_may_say_its_calls_take_longer_up_to_two_minutes() {
+        let protocol = |seconds: u32| {
+            serde_json::from_value::<ExtensionManifest>(serde_json::json!({
+                "extension": {
+                    "id": "car",
+                    "name": "Car",
+                    "version": "0.1.0",
+                    "irori": ">=0.0.0"
+                },
+                "contributes": {
+                    "protocol": [{
+                        "iot_class": "cloud_polling",
+                        "entity_kinds": ["switch"],
+                        "answer_within_seconds": seconds
+                    }]
+                }
+            }))
+        };
+        let manifest = protocol(90).expect("valid");
+        assert_eq!(
+            manifest.contributes.protocol[0].answer_within_seconds,
+            Some(90)
+        );
+        for seconds in [0, MAX_CALL_ANSWER_SECONDS + 1] {
+            let error = protocol(seconds).expect_err("out of range");
+            assert!(
+                error.to_string().contains("answer_within_seconds"),
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     fn an_action_can_ask_for_text_and_say_how_long_it_takes() {
         let manifest = |action: serde_json::Value| {

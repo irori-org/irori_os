@@ -233,7 +233,7 @@ pub fn ConnectHomeAssistant(
                         "Installing the Home Assistant extension. The first installation can take \
                          a few minutes.",
                     );
-                    match api::install_extension(ID, false, false).await {
+                    match api::install_extension(ID, false, false, None).await {
                         Ok(()) => {
                             let _ = installed_here.try_set(true);
                             asked = true;
@@ -391,7 +391,7 @@ pub fn ConnectHomeAssistant(
             forget.insert("url".into(), "".into());
             let _ = api::set_extension_settings(ID, &forget).await;
             // Nothing was switched off yet, so there is nothing to undo: no need to force it.
-            match api::uninstall_extension(ID, false).await {
+            match api::uninstall_extension(ID, false, false).await {
                 Ok(()) => {
                     let _ = installed_here.try_set(false);
                     let _ = working.try_set(None);

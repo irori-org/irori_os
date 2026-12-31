@@ -107,29 +107,12 @@ pub fn descriptions(found: &Found) -> Result<(DeviceDescription, EntityDescripti
     let device_id = UniqueId::try_from(found.uuid.as_str()).map_err(|error| error.to_string())?;
     let entity_id =
         UniqueId::try_from(format!("media:{}", found.uuid)).map_err(|error| error.to_string())?;
-    let device = DeviceDescription {
-        unique_id: device_id.clone(),
-        name: device_name(&found.name),
-        manufacturer: Some("Google".to_owned()),
-        model: blank_to_none(&found.model),
-        sw_version: blank_to_none(&found.version),
-        hw_version: None,
-        serial_number: None,
-        suggested_area: None,
-        via_device_unique_id: None,
-        connections: Vec::new(),
-    };
-    let entity = EntityDescription {
-        room_of: None,
-        table: None,
-        description: None,
-        unique_id: entity_id,
-        name: None,
-        device_unique_id: Some(device_id),
-        suggested_object_id: None,
-        capabilities: Capabilities::MediaPlayer(capabilities(class)),
-        entity_category: None,
-    };
+    let device = DeviceDescription::new(device_id.clone(), device_name(&found.name))
+        .with_manufacturer(Some("Google".to_owned()))
+        .with_model(blank_to_none(&found.model))
+        .with_sw_version(blank_to_none(&found.version));
+    let entity = EntityDescription::new(entity_id, Capabilities::MediaPlayer(capabilities(class)))
+        .with_device_unique_id(Some(device_id));
     Ok((device, entity))
 }
 

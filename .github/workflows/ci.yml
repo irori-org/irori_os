@@ -37,7 +37,7 @@ jobs:
       - name: Check code formatting
         run: cargo fmt --all --check
       - name: Check the shell scripts have no syntax errors
-        run: for f in install/install.sh dev/pi dev/smoke-test.sh; do bash -n "$f"; done
+        run: for f in install/install.sh dev/pi dev/smoke-test.sh .github/scripts/*.sh; do bash -n "$f"; done
       - name: Check the code for common mistakes (full build)
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Check the code for common mistakes (minimal build)
@@ -53,6 +53,34 @@ jobs:
       - name: Check the docs match the default features
         run: cargo xtask check-docs
 
+  # `irori-types` and `irori-protocol` are what extensions outside this repository build against.
+  crates:
+    name: Extensions outside this repository still build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # Build scripts and tests from the PR run in this job; don't leave a token on disk.
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-semver-checks@0.52.0
+
+      - name: Check the example extension's formatting
+        run: cargo fmt --manifest-path fixtures/outside-extension/Cargo.toml --check
+      - name: Build an extension against the crates as they would be published
+        run: cargo xtask check-crates
+      - name: Check the crates break nothing without a new version
+        # Each cargo-semver-checks reads the documentation format of the Rust versions it knows, so
+        # the two are pinned together: raise both at once, and in `xtask/src/crates.rs`.
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          RUSTUP_TOOLCHAIN=1.98.1 cargo xtask check-crate-changes
+
   # Builds the Leptos app to wasm. This is also the wasm32 check for `irori-types`: the UI
   # compiles it into the browser bundle, which is the point of keeping those types portable.
   ui:
@@ -65,7 +93,8 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
-          targets: wasm32-unknown-unknown
+          # The demo runs the Automations engine in the browser, as WASI.
+          targets: wasm32-unknown-unknown, wasm32-wasip1
           # This job runs its own fmt and clippy; don't rely on the runner image carrying them.
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
@@ -86,23 +115,27 @@ jobs:
           cargo fmt --manifest-path crates/irori-ui/Cargo.toml --all --check
           cargo fmt --manifest-path crates/irori-ui-kit/Cargo.toml --all --check
           cargo fmt --manifest-path extensions/automations/app/Cargo.toml --all --check
+          cargo fmt --manifest-path demo/automations/Cargo.toml --check
       - name: Check the web page code for common mistakes
         run: |
           cargo clippy --locked --manifest-path crates/irori-ui/Cargo.toml \
             --target wasm32-unknown-unknown --all-targets -- -D warnings
           cargo clippy --locked --manifest-path extensions/automations/app/Cargo.toml \
             --target wasm32-unknown-unknown --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path demo/automations/Cargo.toml \
+            --target wasm32-wasip1 -- -D warnings
       # The page's own logic (what to show, and which of two states is newer) is plain Rust and
       # runs on the host; the browser is not needed to check it.
       - name: Run the web page tests
-        run: cargo test --locked --manifest-path crates/irori-ui/Cargo.toml
+        run: |
+          cargo test --locked --manifest-path crates/irori-ui/Cargo.toml
       - name: Build the web page
         run: cargo xtask ui
       - name: Build the browser demo from it
         run: cargo xtask demo
       # They ask the rules the build compiled, so they come after it.
-      - name: Run the browser demo's tests
-        run: node --test demo/fake.test.mjs demo/assistant/worker.test.mjs
+      - name: Run the browser demo's and the return page's tests
+        run: node --test demo/fake.test.mjs demo/assistant/worker.test.mjs return-page/home.test.mjs
 
       - name: Check the page download is under 5 MB
         run: |
@@ -144,11 +177,11 @@ jobs:
             features: ""
           - label: Linux on ARM, such as a Raspberry Pi (full build)
             target: aarch64-unknown-linux-musl
-            runner: qemu-aarch64-static
+            runner: qemu-aarch64
             features: ""
           - label: Linux on ARM, such as a Raspberry Pi (minimal build)
             target: aarch64-unknown-linux-musl
-            runner: qemu-aarch64-static
+            runner: qemu-aarch64
             features: --no-default-features
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5

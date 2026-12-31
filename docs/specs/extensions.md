@@ -50,24 +50,92 @@ and checks it with the same types and JSON Schema (`schemas/extension-manifest.s
 as everything else, so editors and LLM tooling can validate it too.
 
 Install (the Extensions page, or `POST /api/extensions/<id>/install`) copies a package into
-`$DATA/extensions/<id>/` and starts it. Official packages come from, in order: packages shipped
+`$DATA/extensions/<id>/` and starts it. A released Irori fetches the newest published version that
+fits it (see "Releases" below). When that is the version it shipped with, and always for a
+development build, official packages come from, in order: packages shipped
 beside the binary (`IRORI_OFFICIAL_PACKAGES` or `/usr/share/irori/extensions`), a git checkout of
 this repo (`cargo build`, only when this isn't the binary the release workflow built, and cargo
 is on its PATH), or a GitHub release of this repo — a distributed release always takes this last
 path, the same as a machine with no checkout at all. Uninstall stops the process, removes its
 devices, and deletes the package. Update (the same request with `"update": true`, offered on
-the page when the catalog's version isn't the installed one) stops the process, replaces the
+the page when the version Install would fetch is newer than the installed one, or is any other
+version and the installed one cannot start) stops the process, replaces the
 package and starts it again: its devices, settings and `extension-data` are untouched, and what
 the old package had that the new one doesn't (what it downloaded for itself) is carried over.
-Updating Irori doesn't update installed extensions. A third-party tarball URL uses the same machinery
+Updating Irori doesn't update installed extensions. An update to an older version is refused
+unless the installed one cannot start. `"version"` in the request is the version the person was
+shown: when another one is on offer by then, or a newer one is found that has full access, makes
+Irori reachable from the internet (`expose`) or connects to more internet hosts, the answer is 409 and nothing is installed. A third-party tarball URL uses the same machinery
 (`POST /api/extensions/install`); how those URLs are discovered is later.
+
+**By address, a person sees the package before it is installed.** `POST /api/extensions/inspect`
+with `{"url": …}` downloads the package and answers with what its manifest says: `id`,
+`name`, `version`, `description`, `author`, `license`, `source`, `full_access`, `permissions` (the
+manifest's own table), `webhook` and the package's `sha256`. When its `id` is an official extension's,
+`official_name` is that extension's name, and `install-url` says that Irori cannot confirm that the
+package is that extension. Fields the manifest doesn't give are left out. Irori keeps
+the last package it showed for 15 minutes, and an install request with that address and `sha256`
+installs that copy, so what is installed is what was shown, also from an address that builds its
+archive for each request. A request refused only because it lacks the approval leaves the copy for
+the next one. Without the copy the package is downloaded again, and refused with 409 if
+its `sha256` is another one. `irori extensions install-url` does both and asks in between
+([cli.md](cli.md)); the Extensions page has no install by address yet. What was installed this way
+is in the catalog (`GET /api/catalog`) with `"official": false`, and on the page, marked "not
+official". One whose manifest can't be read is there too, under its id and with the reason, so it can
+be uninstalled.
+
+A package can call itself by an official extension's id. The catalog and the page then show the
+installed package's own name, author and access, not the official one's, and the page marks it "not
+confirmed official": an Irori from before 1.5.0 didn't record where a package came from, so it may be
+the official one after all. `version` and `replacement` (`name`, `author`, `license`, `source`,
+`full_access`, `expose`) are what Update installs in its place, whatever version the installed package
+says it is. That update carries nothing over from the old
+package's folder, so nothing it left there is run by the official one; devices, settings and
+`extension-data` stay.
 
 An official extension's version is its own, not Irori's: the one in its manifest, which the
 catalog (`extensions/official.toml`) repeats so the page knows it before anything is installed. A
 test fails when the two differ. Raise it in both files when the extension's package changes, or
-an installed copy is never offered the change. The package itself still comes from the Irori
-release that built it (`<bin>-<target>.tar.gz` under that release's tag), so each release ships
-every official extension at the version its catalog names.
+an installed copy is never offered the change.
+
+**Releases.** An extension's packages (`<bin>-<target>.tar.gz`) are published in two ways. Each
+release of Irori (`v1.10.0`) carries every official extension at the version its catalog names. One
+extension is released without Irori by a tag of its own, `ext-<id>-v<version>`
+(`ext-tplink-v0.3.1`), whose release holds that extension's packages only.
+
+Each of these releases also carries `extensions.json`, which lists the versions in it: id,
+version, the manifest's `irori` requirement, whether it has full access, whether it makes Irori
+reachable from the internet (`expose`), its internet hosts, and
+each package's file name and SHA-256. The release workflows merge those files into one index,
+`index.json` on the release `extension-index`. A version is listed once, from the release that
+published it first. Pre-releases, of Irori or of an extension, are published but not listed.
+
+A released Irori reads the index when it looks for a newer version of itself
+([config.md](config.md), `[updates] check`), and before an install or an update when it has not
+read it in the last hour. It keeps the last copy in `$DATA/extension-index.json`. The newest version listed whose `irori` requirement the running
+Irori meets, and which has a package for this machine, is the one the Extensions page and the
+extension's update entity offer, if it is newer than the one this Irori shipped. The package must
+match its listed SHA-256 before it is unpacked. If it can't be downloaded, an update fails and
+leaves the installed version as it is, and a first install uses the version this Irori shipped.
+
+To release one extension:
+
+1. Raise its version in `irori-extension.toml` and `extensions/official.toml`, and check that its
+   `irori` requirement names the oldest Irori it runs on. An extension that uses something no
+   released Irori has yet must require the next release, and is not offered until then.
+2. Merge that to `main`, tag the commit `ext-<id>-v<version>` and push the tag. The
+   `Release an extension` workflow refuses a tag that disagrees with those files, a version
+   already published, or a commit that is not on `main`. That check catches a mistake only: a
+   tagged commit brings its own copy of the workflow. Only a tag rule in the repository's
+   settings can limit who may create `ext-*` tags, so add one before the first release.
+
+A published version's files are never replaced: running a release workflow again leaves them as
+they are.
+
+To withdraw a version, add it to `extensions/withdrawn.toml` on `main` and run the
+`Extension index` workflow by hand. Deleting its release is not enough, because a release of Irori
+can carry the same version. A home that has it installed keeps it, and an Irori that shipped it
+still installs it: release a newer version for those.
 
 One extension is installed, updated or uninstalled by one request at a time, and the work
 finishes even if the page that asked is closed. While it's underway the catalog
@@ -95,8 +163,11 @@ How packages are signed is still Phase 3 (ROADMAP §8.1).
 id = "switchbot"
 name = "SwitchBot"
 version = "0.3.0"
-irori = ">=0.1.0, <0.2.0"
+irori = ">=1.10.0"
 description = "SwitchBot plugs, meters, and curtains, through the SwitchBot cloud API."
+author = "Sam Example"
+license = "Apache-2.0"
+source = "https://github.com/example/irori-switchbot"
 config_schema = "config.schema.json"
 
 [[contributes.protocol]]
@@ -119,10 +190,21 @@ More, valid and invalid, in `fixtures/types/extension-manifest/`.
 | `version` | version, see below | yes | |
 | `irori` | requirement, see below | yes | Which versions of Irori it works with |
 | `description` | 1–500 chars, one line | no | |
-| `config_schema` | package path | no | JSON Schema (draft 2020-12) for its settings. External extensions only: a built-in extension's schema is generated from its Rust config type. The settings form also reads a few keywords of its own: `writeOnly` (a secret: kept in `secrets.toml`, never sent back; the page is told only that one is saved), `format: "serial-port"` (offer the ports plugged in), `format: "hex"` (checked as hex before saving, spaces taken out), `x-irori-warn: {"starts_with": "<text>", "except_starts_with": ["<text>", …], "text": "<warning>"}` (a warning beside a text field while its value starts with that text, ignoring case, unless it starts with one of the optional exceptions, such as an `http://` address on this machine), `x-irori-secret-for: "<setting>"` on a secret (the secret belongs to that ordinary setting, such as a token to an address: saving a different value for the setting removes the stored secret unless the same save gives a new one, and the form says it needs entering again; a first value for the setting, the same value, and any other setting leave it alone), and `x-irori-group: "<name>"` (drawn with the other fields naming the same section, folded on the settings page; a form that asks for those fields, such as adding a device, opens it while nothing in it is saved) |
+| `author` | `Name` (1–100 chars) without invisible or direction-changing characters | no | Who wrote it: a person, a group or a company. The joiners that some scripts and emoji are written with are allowed after another character |
+| `license` | [SPDX expression](https://spdx.github.io/spdx-spec/v3.0.1/annexes/spdx-license-expressions/), at most 255 chars | no | `Apache-2.0`, `(MIT OR Apache-2.0) AND BSD-3-Clause`. Operators in capitals, one space between words. A licence that isn't on SPDX's list is `LicenseRef-<name>` |
+| `source` | `https://` address, at most 255 chars | no | The repository its source code is in. No user name in it |
+| `config_schema` | package path | no | JSON Schema (draft 2020-12) for its settings. External extensions only: a built-in extension's schema is generated from its Rust config type. The settings form also reads a few keywords of its own: `writeOnly` (a secret: kept in `secrets.toml`, never sent back; the page is told only that one is saved), `format: "serial-port"` (offer the ports plugged in), `format: "hex"` (checked as hex before saving, spaces taken out), `x-irori-warn: {"starts_with": "<text>", "except_starts_with": ["<text>", …], "text": "<warning>"}` (a warning beside a text field while its value starts with that text, ignoring case, unless it starts with one of the optional exceptions, such as an `http://` address on this machine), `x-irori-secret-for: "<setting>"` on a secret (the secret belongs to that ordinary setting, such as a token to an address: saving a different value for the setting removes the stored secret unless the same save gives a new one, and the form says it needs entering again; a first value for the setting, the same value, and any other setting leave it alone), and `x-irori-group: "<name>"` (drawn with the other fields naming the same section, folded on the settings page; a form that asks for those fields, such as adding a device, opens it while nothing in it is saved). The schema's top-level `description`, if any, is shown above the form as a guide: a blank line starts a paragraph, and only an address written `<https://…>` becomes a link |
 | `icon` | package path | no | A square SVG shown beside the extension and its devices. Always displayed as an image (`<img>`, served with a no-script content policy), never inlined into a page. A built-in extension embeds the same file (`Protocol::ICON`), and the two must agree. Irori's binary also carries each official extension's icon, so the Extensions page shows it before Install; a running extension's own icon is served first |
 | `entity_format` | integer ≥ 1 | no | The entity format it reads through the API (registry, states, history, events, its page's bridge). Default 1, the first. Irori sends it entities and states in that format, leaving out kinds and fields added since: see below |
 | `inbound` | bool | no | The program connects to Irori instead of Irori starting it (`docs/specs/api.md` §6). No `run` command. Only a protocol or an automation engine. Default false |
+
+**Author, licence and source** are what an author says about their own extension. The Extensions page
+shows them, and so does the question before a package is installed by its address, with "not given"
+for one that is left out. They are shown as given: Irori checks their form, not that they are true,
+and not whether a licence's identifier is on SPDX's list, which grows after a release of Irori. An
+official extension's are in its manifest and once for all of them in `extensions/official.toml`; a
+test keeps the two the same. Irori 1.10.0 is the first that knows these fields and an older one
+refuses the manifest, so a manifest that has any of them says `irori = ">=1.10.0"`.
 
 **Versions** are [Semantic Versioning](https://semver.org) `MAJOR.MINOR.PATCH` with an optional
 pre-release: `1.4.0`, `0.3.0-beta.1`. No build metadata (`+abc`), so two equal versions are
@@ -134,6 +216,10 @@ versions may break extensions, so extensions should cap the next minor (`>=0.1.0
 pre-release of Irori counts as its release: `0.2.0-dev` satisfies `>=0.2.0`. A build that isn't a release is
 always a development build of the next one (`crates/irori-types/next-release`, e.g. `0.7.0-dev`),
 so extensions built beside it can require the version they'll ship with.
+
+An extension in Rust builds against `irori-types` and `irori-protocol`, whose version is not
+Irori's. [crates/CHANGELOG.md](../../crates/CHANGELOG.md) lists the requirement to write for each
+version of them.
 
 An extension whose requirement doesn't match the running Irori isn't started; it shows as
 `failed` with the reason, e.g. `requires Irori >=0.2.0, this is 0.1.0`.
@@ -207,11 +293,16 @@ One list per contribution kind, written as TOML arrays of tables (`[[contributes
 | `entity_kinds` | list of entity kinds, at least one, no repeats | yes | The kinds it creates. It must handle the standard services of each ([protocols.md](protocols.md) §6) |
 | `run` | `{ command = <package path>, args = [<string>…] }` | external only | How the core starts it. Built-in extensions leave it out |
 | `unpairs` | bool | no | Removing one of its devices takes it off the protocol's network too ([protocols.md](protocols.md) §5.1) |
+| `answer_within_seconds` | integer 1–120 | no | How long the core waits for its answer to a service call, for devices that take a while (a car that has to wake first). Default 10 ([protocols.md](protocols.md) §7.3) |
+| `setup` | list of 1 to 8 titles (1–100 chars each) | no | The steps that set it up, in order, for a protocol whose setup is more than its settings form. The first is that form. They are shown as one flow in its settings window ([protocols.md](protocols.md) §6.6) |
 | `missing_hint` | string (1–300) | no | What to check when a device isn't found. Shown on its "+ Add device" screen with a button that opens its settings |
 | `answers` | list of extension ids, no repeats | no | The extensions that may ask it questions about what it bridges, e.g. `["automations"]` ([protocols.md](protocols.md) §5.5). Nobody else may. Needs `irori = ">=1.9.0"`: an older core refuses the field |
 | `tidies_up` | bool | no | Removing it first asks it to undo what it changed outside Irori; an error keeps it installed unless the owner uninstalls it anyway ([protocols.md](protocols.md) §5.6). Needs `irori = ">=1.9.0"`: an older core refuses the field |
+| `webhook` | bool | no | A vendor's cloud may send it messages at `/api/webhooks/<id>/<token>`, with nobody signed in. The Extensions page says so for an installed extension, and `install-url` says so before it installs one. It must check the token itself ([protocols.md](protocols.md) §5.8). Needs `irori = ">=1.10.0"`: an older core refuses the field |
+| `keeps` | array of `{ key, label }` (up to 8) | no | Stored values that stay after an uninstall, for the next install, because a new value means work outside Irori: a private key that a website and a car trust. `label` tells the owner what it is, and the owner can delete it too ([protocols.md](protocols.md) §5.10). Only for an official extension. Needs `irori = ">=1.10.0"`: an older core refuses the field |
+| `public_file` | file name (1–128 chars) | no | It publishes one small text file at `/.well-known/appspecific/<name>`, which anyone who can reach Irori can read. The Extensions page and `install-url` say so ([protocols.md](protocols.md) §5.9). Needs `irori = ">=1.10.0"`: an older core refuses the field |
 | `history` | bool | no | It can lend the history the system it bridges kept before Irori did, and is asked for it ([protocols.md](protocols.md) §5.7) |
-| `actions` | list of `{ id, label, seconds?, place?, ways?, answer_within_seconds?, on_open? }` | no | Buttons on its "+ Add device" screen, or on the network map with `place = "network"`. `ways = [{ id, label, hint?, fields?, settings? }]` makes it a form: a choice of way, the settings that way changes, and lines of text (`fields = [{ id, label, hint?, placeholder? }]`); `answer_within_seconds` (1–300) is how long the core waits for the answer ([protocols.md](protocols.md) §5.1); `on_open = true` runs a plain action once each time its "+ Add device" screen opens, with no button (a search) |
+| `actions` | list of `{ id, label, seconds?, place?, ways?, answer_within_seconds?, on_open? }` | no | Buttons on its "+ Add device" screen, on the network map with `place = "network"`, or in its settings with `place = "account"` (signing in to a vendor's account), or inside a setup step with `place = "setup"`. `ways = [{ id, label, hint?, fields?, settings? }]` makes it a form: a choice of way, the settings that way changes, and lines of text (`fields = [{ id, label, hint?, placeholder?, secret?, landing? }]`, `secret` for a password, `landing` for the address a vendor's sign-in sends the person back to); `answer_within_seconds` (1–300) is how long the core waits for the answer ([protocols.md](protocols.md) §5.1); `on_open = true` runs a plain action once each time its "+ Add device" screen opens, with no button (a search) |
 
 **At most one protocol per extension** in this version (D25). The protocol's id is the
 extension id.
@@ -272,7 +363,8 @@ core stops the program and everything it started, as if the extension were turne
 believes the visitor's address in Cloudflare's headers, from a request that comes from this machine
 ([config.md](config.md) §3.5). Irori 1.10.0 is the first that knows `expose`, so a manifest that has it
 says `irori = ">=1.10.0"`. A built-in extension cannot have it: there is no program to hold back.
-A package from a URL that has it is installed only after an approval, as one with full access is.
+A package that has it is installed or updated only after an approval, as one with full access is. The
+page and the CLI say which of the two an extension has. An approval covers only what was shown.
 
 **Enforcement.** API scopes are enforced on every engine request over the wire
 ([automations.md](automations.md) §B2) and by the shell's bridge for app pages (§B4). `lan`, `bluetooth`,
@@ -363,11 +455,11 @@ Warnings for ignored contribution kinds come from layer 2 (`ExtensionManifest::w
 |---|---|
 | Protocol lifecycle, services, and messages | [protocols.md](protocols.md) |
 | Turning extensions off, and where their settings live | [config.md](config.md) §3.4–3.5. Approved permissions: planned for `extensions/<id>.toml` |
-| Signing, registry index, `install`/`update` | Phase 3 (ROADMAP §8.1) |
+| Signing, and a registry of extensions by other authors | Phase 3 (ROADMAP §8.1) |
 | Dashboard and card fields | The phases that build them (§6) |
 | Automation and app fields, engine wire operations | [automations.md](automations.md) |
 | Namespaced ids (`author.switchbot`) | ROADMAP open question 12, before the registry opens |
-| Icons, homepage, author, license | Later, when the Extensions page needs them |
+| A homepage beside `source` | Later, when an extension needs one |
 
 ## 11. Changes from the roadmap draft
 

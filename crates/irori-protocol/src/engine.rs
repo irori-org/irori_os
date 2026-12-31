@@ -32,7 +32,7 @@ use tokio::sync::{mpsc, oneshot};
 /// history read; past it, the core is taken to have lost the request.
 pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-use crate::process::{FromExt, MAX_LINE, ToExt, WireCommand, read_json, write_json};
+use crate::messages::{FromExt, MAX_LINE, ToExt, WireCommand, read_json, write_json};
 
 /// What `get_registry` answers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -380,6 +380,7 @@ impl EngineClient {
 
 /// Connects over this process's stdin and stdout, the way the core starts an engine. Returns its
 /// settings (from `hello`), the client, and what the core pushes.
+#[cfg(not(target_family = "wasm"))]
 pub async fn connect_stdio() -> Result<
     (
         serde_json::Value,
@@ -541,6 +542,7 @@ async fn read_incoming<R>(
             | ToExt::ActionCall { .. }
             | ToExt::UnpairDevice { .. }
             | ToExt::Removing { .. }
+            | ToExt::Webhook { .. }
             | ToExt::CameraPicture { .. }
             | ToExt::PastHistory { .. } => continue,
         };
