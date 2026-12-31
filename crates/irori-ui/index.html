@@ -1887,9 +1887,19 @@
     .setup-step:not(:last-child)::before { content: ""; position: absolute; left: .78rem;
       top: 1.8rem; bottom: .15rem; width: 1px; background: var(--line); }
     .setup-step-head { display: flex; align-items: center; gap: .6rem; min-height: 1.6rem; }
-    /* A title is in the other font than the text under it, so the two are not taken for one. */
-    .setup-step-head h3 { margin: 0; flex: 1; font: 500 .95rem/1.4 var(--mono);
+    /* Three kinds of text, the same in every step. A title: bold, in the other font. What to do
+       and what to know: one size, gray. What is to be filled in or pressed: one size, dark. */
+    .setup-step-head h3, .setup-found h3 { margin: 0; flex: 1; font: 700 1rem/1.4 var(--mono);
       color: var(--muted); }
+    .setup-found h3 { flex: none; color: var(--fg); }
+    .setup-flow :is(.why-waiting, .setup-wait, .settings-intro, .settings-help, .setup-found > p,
+      .action-form > p:not(.why), .waiting-link .small, .settings-form p:not(.banner)) {
+      font: .9rem/1.5 var(--sans); color: var(--muted); }
+    .setup-flow :is(.settings-field, .settings-toggle-label, .setup-step-do > p.small, h4) {
+      font: 500 .9rem/1.5 var(--sans); color: var(--fg); }
+    .setup-flow .why { font: .9rem/1.5 var(--sans); }
+    .setup-flow .settings-field input { font-weight: 400; }
+    .setup-flow :is(.settings-intro, .setup-found, .settings-help) a { color: var(--fg); text-decoration: underline; }
     .setup-step.here .setup-step-head h3 { color: var(--fg); }
     .setup-step-mark { position: absolute; left: 0; top: 0; width: 1.6rem; height: 1.6rem;
       display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%;
@@ -1918,15 +1928,15 @@
       margin-top: .5rem; }
     .setup-step-do + .setup-step-do { margin-top: 1.2rem; }
     .setup-step-do p, .setup-step-do h4 { margin: 0; }
-    .setup-step-do .why-waiting { overflow-wrap: anywhere; font-size: .9rem; line-height: 1.5; }
+    .setup-step-do .why-waiting { overflow-wrap: anywhere; }
     .setup-step-do .why-waiting p + p { margin-top: .4rem; }
-    .setup-step-body .settings-intro { margin-top: .5rem; font-size: .9rem; }
+    .setup-step-body .settings-intro { margin-top: .5rem; }
     .setup-step-do .waiting-copy, .setup-step-do .action-form { width: 100%; }
     .setup-step-do .action-form { display: flex; flex-direction: column; gap: .7rem; }
     .setup-step-do form.action-form > button.add { align-self: flex-start; margin-left: 0; }
     .setup-step-do .waiting-link .press { padding: .45rem .9rem; font-size: .9rem; }
     .setup-step-body .settings-form { margin-top: .5rem; }
-    .setup-step-body > .why { margin: .4rem 0 .6rem; font-size: .9rem; line-height: 1.5; }
+    .setup-step-body > .why { margin: .4rem 0 .6rem; }
     .setup-wait { display: flex; align-items: center; gap: .6rem; margin: .5rem 0 0; }
     button.press.setup-finish, .setup-step-do .action-form > .add { align-self: flex-start;
       padding: .45rem .9rem; font: inherit; font-size: .9rem; border: 1px solid var(--ember);

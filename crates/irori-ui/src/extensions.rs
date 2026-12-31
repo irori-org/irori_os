@@ -287,24 +287,22 @@ pub fn Extensions() -> impl IntoView {
                 .with_untracked(|entries| entries.iter().find(|entry| entry.id == id).cloned())?;
             let schema = entry.config_schema.clone()?;
             let extension_id = ExtensionId::try_from(id.as_str()).ok();
-            let place = {
+            let is = |ask: fn(&crate::api::Extension) -> bool| {
                 let id = extension_id.clone();
                 move |home: &crate::api::Home| {
                     home.extensions
                         .iter()
                         .find(|(known, _)| Some(*known) == id.as_ref())
-                        .and_then(|(_, extension)| crate::setup::place(extension))
+                        .is_some_and(|(_, extension)| ask(extension))
                 }
             };
-            let guided = live.home.with_untracked(&place).is_some();
+            let guided =
+                live.home.with_untracked(is(|extension| crate::setup::place(extension).is_some()));
+            let shows_flow = is(crate::setup::shows_flow);
             // Setup that is not finished is a flow, and stays one until the window closes, so it
-            // can say it's done. Signing out in the plain window brings the flow back in it.
+            // can say it's done. So is setup with a step that was put off. Signing out in the plain window brings the flow back in it.
             let flow = Memo::new(move |before: Option<&bool>| {
-                before == Some(&true)
-                    || live
-                        .home
-                        .with(&place)
-                        .is_some_and(|place| place != crate::setup::Place::Done)
+                before == Some(&true) || live.home.with(&shows_flow)
             });
             if let Some(flow_id) = extension_id
                 && flow.get()

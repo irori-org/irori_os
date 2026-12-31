@@ -55,6 +55,13 @@ fn put_off(item: &Waiting) -> bool {
     item.later.as_ref().is_some_and(|later| later.chosen)
 }
 
+/// Whether the settings window shows the flow and not only the form: something is still to be done,
+/// or was put off and is done from there.
+pub fn shows_flow(extension: &Extension) -> bool {
+    place(extension)
+        .is_some_and(|place| place != Place::Done || extension.waiting.iter().any(put_off))
+}
+
 /// The title of the step to do, for an extension whose setup is not finished.
 pub fn unfinished(extension: &Extension) -> Option<String> {
     match place(extension)? {
@@ -649,6 +656,7 @@ mod tests {
         car.waiting[0].later = later(true);
         assert_eq!(place(&car), Some(Place::Done));
         assert_eq!(unfinished(&car), None);
+        assert!(shows_flow(&car), "the way back to the step");
         // Another car that nobody has decided about is the step again.
         let mut other = car.waiting[0].clone();
         other.later = later(false);
