@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
   schedule:
     - cron: "19 6 * * 1"
   workflow_dispatch:
@@ -36,6 +35,7 @@ jobs:
           import pathlib, re, sys
 
           pin_re = re.compile(r'^[^@]+@[0-9a-f]{40}$')
+          docker_re = re.compile(r'^docker://[^@]+@sha256:[0-9a-f]{64}$')
           uses_re = re.compile(r'^\s*(?:-\s*)?uses:\s*([^\s#]+)')
           unpinned = []
 
@@ -45,9 +45,10 @@ jobs:
                   if not m:
                       continue
                   ref = m.group(1).strip('"\'')
-                  if ref.startswith('./') or ref.startswith('docker://'):
+                  if ref.startswith('./'):
                       continue
-                  if not pin_re.match(ref):
+                  pinned = docker_re if ref.startswith('docker://') else pin_re
+                  if not pinned.match(ref):
                       unpinned.append(f'{path}:{lineno}: {ref}')
 
           if unpinned:
@@ -59,7 +60,17 @@ jobs:
 
       - name: Check Rust advisories and crate sources
         if: ${{ !cancelled() }}
-        run: cargo deny check advisories sources
+        # Some crates are outside the root workspace and have a lockfile of their own.
+        run: |
+          set -euo pipefail
+          failed=0
+          while IFS= read -r lock; do
+            echo "::group::$lock"
+            cargo deny --locked --manifest-path "$(dirname "$lock")/Cargo.toml" --config deny.toml \
+              check advisories sources || { echo "::error file=$lock::cargo deny failed"; failed=1; }
+            echo "::endgroup::"
+          done < <(git ls-files 'Cargo.lock' '*/Cargo.lock')
+          exit "$failed"
 
       - name: Review dependency changes
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
