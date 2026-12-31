@@ -61,6 +61,9 @@ They are kept for 30 days, up to 100 MB each for versions and for deleted files,
 versions of one file. The oldest go first, and the one kept last always stays. They are in the
 extension's private data, readable only by Irori's own user. Only changes made on this page are kept.
 
+Irori's backups include that data ([backup.md](backup.md) §1), so a backup can grow by up to 200 MB,
+and deleting something permanently here doesn't remove it from backups already made.
+
 ## 5. In Irori itself
 
 - Changes made on this page are in the activity log with the person and the file's path, never its

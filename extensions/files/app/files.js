@@ -157,8 +157,26 @@ async function load(path) {
 }
 
 async function refresh() {
+  const before = JSON.stringify([...folders]);
   await Promise.all([...unfolded].map(load));
+  // Left as it is when nothing changed: the press that brought the page into focus is on a row
+  // of the list, and would be lost with it.
+  if (JSON.stringify([...folders]) === before) return;
   draw();
+  if (shown.folder && folders.has(shown.path)) showFolder(shown.path);
+}
+
+/** One file or folder of a list, which opens when it is pressed. */
+function rowOf(path, entry, ...more) {
+  const note = entry.access === "locked" ? "locked"
+    : entry.access === "view" && !entry.folder ? "view only"
+    : editing?.path === path && isChanged() ? "not saved" : "";
+  const row = el("button", { className: "row", title: entry.name },
+    icon(entry.access === "locked" ? "lock" : entry.folder ? "folder" : "file"),
+    el("span", { className: "name" }, entry.name),
+    el("span", { className: "note" }, note), ...more);
+  row.onclick = doing(() => press(path, entry));
+  return row;
 }
 
 function draw() {
@@ -167,19 +185,12 @@ function draw() {
     const listing = folders.get(folder);
     for (const entry of listing?.entries ?? []) {
       const path = logic.join(folder, entry.name);
-      const note = entry.access === "locked" ? "locked"
-        : entry.access === "view" && !entry.folder ? "view only"
-        : editing?.path === path && isChanged() ? "not saved" : "";
-      const row = el("button", { className: "row", title: entry.name },
-        icon(entry.access === "locked" ? "lock" : entry.folder ? "folder" : "file"),
-        el("span", { className: "name" }, entry.name),
-        el("span", { className: "note" }, note));
+      const row = rowOf(path, entry);
       row.style.setProperty("--depth", depth);
       row.setAttribute("aria-current", String(shown.path === path));
       if (entry.folder && entry.access !== "locked") {
         row.setAttribute("aria-expanded", String(unfolded.has(path)));
       }
-      row.onclick = doing(() => press(path, entry));
       rows.push(row);
       if (entry.folder && unfolded.has(path)) add(path, depth + 1);
     }
@@ -293,7 +304,12 @@ function showFolder(path) {
     full && button("Rename", doing(() => rename(path))),
     full && button("Delete", doing(() => remove(path, true)), "danger"),
   ], el("div", { className: "page" },
-    el("p", {}, listing?.entries.length ? "Choose a file to open it." : "This folder is empty."),
+    listing?.entries.length
+      ? el("div", { className: "list" }, ...listing.entries.map((entry) =>
+          rowOf(logic.join(path, entry.name), entry, entry.folder ? null
+            : el("span", { className: "note" },
+                `${logic.sizeInWords(entry.size)}, ${when(entry.modified)}`))))
+      : el("p", {}, "This folder is empty."),
     path === "" ? el("p", { className: "muted" },
       "These files hold what you told Irori about your home. Irori reads a changed file within a few seconds.") : null,
     /^dashboards(\/|$)/i.test(path) ? el("p", { className: "muted" },
@@ -353,7 +369,8 @@ function edit(path, text, hash, actions, note, writable) {
     bar.hidden = true;
     try {
       // "Save mine": in place of what is there now, which becomes a version.
-      if (over) mine.hash = (await ask("read", { path })).hash;
+      // One deleted meanwhile is made again; the save still refuses if something is there.
+      if (over) mine.hash = (await ask("read", { path }).catch(() => ({}))).hash ?? null;
       const saved = await ask("save", {
         path,
         text: mine.windows ? typed.replaceAll("\n", "\r\n") : typed,
@@ -376,6 +393,8 @@ function edit(path, text, hash, actions, note, writable) {
     const actions = error.startsWith("changed:")
       ? [
           button("Open the current file", doing(async () => {
+            // What was typed is let go only when there is a file to show instead.
+            await ask("read", { path });
             editing = null;
             await showFile(path);
           })),
