@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use irori_flow_types::api::{Backtest, RunSummary, TestRequest, Timeline, VersionEntry};
-use irori_flow_types::trace::{NearMiss, NearMissKind, RunRecord, Step};
+use irori_flow_types::trace::{NearMiss, NearMissKind, RunRecord, Step, TestKind};
 use irori_flow_types::{Flow, NodeId};
 use irori_types::EntityId;
 use leptos::prelude::*;
@@ -41,13 +41,70 @@ pub fn show_run(ed: Editing, record: RunRecord, flow: Option<Flow>) {
             }
         };
         let upto = record.steps.len().saturating_sub(1);
+        // A dry run is over when it is answered, and is not kept.
+        let going = record.finished_at.is_none() && record.test != Some(TestKind::Dry);
+        let (id, run_id) = (record.flow_id.to_string(), record.run_id.to_string());
         ed.view.set(View::Trace {
             record: Box::new(record),
             flow: Box::new(flow),
             upto,
         });
         ed.tab.set(Tab::Runs);
+        if going {
+            follow(ed, &id, &run_id).await;
+        }
     });
+}
+
+/// How often a run that is still going is read again while it is open.
+const FOLLOW: Duration = Duration::from_millis(500);
+
+/// How often in a row that may fail, about a minute. A run that Irori lost, or no longer keeps, is
+/// not asked for without end.
+const MISSED: u32 = 120;
+
+/// Keeps an open run up to date until it ends, or until something else is shown.
+async fn follow(ed: Editing, id: &str, run_id: &str) {
+    let open = |view: &View| matches!(view, View::Trace { record, .. } if record.run_id.as_str() == run_id);
+    let mut missed = 0;
+    while missed < MISSED {
+        gloo_timers::future::sleep(FOLLOW).await;
+        // `None` once the editor is closed.
+        if ed.view.try_with_untracked(open) != Some(true) {
+            return;
+        }
+        // Without an answer, what is shown stays, and the next round asks again.
+        let Ok(fresh) = api::run(id, run_id).await else {
+            missed += 1;
+            continue;
+        };
+        missed = 0;
+        let ended = fresh.finished_at.is_some();
+        let news = |view: &View| matches!(view, View::Trace { record, .. } if record.run_id == fresh.run_id && **record != fresh);
+        // It may have been closed while this was asked. Without news nothing is drawn again.
+        if ed.view.try_with_untracked(news) == Some(true) {
+            let _ = ed.view.try_update(|view| {
+                if let View::Trace { record, upto, .. } = view {
+                    *upto = keep_place(*upto, record.steps.len(), fresh.steps.len());
+                    **record = fresh;
+                }
+            });
+        }
+        if ended {
+            return;
+        }
+    }
+}
+
+/// The step to show when a run that had `before` steps has `now`: the newest one for somebody who
+/// was on the newest, and otherwise the step they had chosen.
+fn keep_place(upto: usize, before: usize, now: usize) -> usize {
+    let last = now.saturating_sub(1);
+    if upto + 1 >= before {
+        last
+    } else {
+        upto.min(last)
+    }
 }
 
 fn outcome_chip(summary: &RunSummary) -> impl IntoView + use<> {
@@ -857,5 +914,22 @@ pub fn Versions() -> impl IntoView {
                 }
             }).collect_view().into_any(),
         }}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep_place;
+
+    #[test]
+    fn a_run_that_goes_on_shows_its_newest_step_unless_another_was_chosen() {
+        // On the newest step: goes on with the run.
+        assert_eq!(keep_place(2, 3, 5), 4);
+        assert_eq!(keep_place(0, 0, 1), 0);
+        // The same steps, one of them answered since.
+        assert_eq!(keep_place(2, 3, 3), 2);
+        // On an earlier step: stays there.
+        assert_eq!(keep_place(1, 3, 5), 1);
+        assert_eq!(keep_place(0, 3, 3), 0);
     }
 }

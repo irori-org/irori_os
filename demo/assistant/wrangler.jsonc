@@ -4,6 +4,9 @@
   "name": "try",
   "main": "worker.mjs",
   "compatibility_date": "2026-12-01",
+  // Publishing makes the DNS record and the certificate for this address.
+  "routes": [{ "pattern": "try.irori-os.com", "custom_domain": true }],
+  // The first address, try.irori-org.workers.dev, stays on, so that older links still work.
   "workers_dev": true,
   "preview_urls": false,
   "assets": {
