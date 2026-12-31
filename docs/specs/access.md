@@ -180,6 +180,9 @@ something: `POST /api/webhooks/<extension>/<token>`, for a vendor's cloud, which
 token in it is a secret the extension made and checks, and the address reaches nothing but that
 extension ([protocols.md](protocols.md) §5.8).
 
+`GET /.well-known/appspecific/<name>` only reads: the one file that a running extension publishes
+for a vendor, a public key for example ([protocols.md](protocols.md) §5.9).
+
 ### 2.6 Nothing is let through by being forgotten
 
 Every address under `/api/` is listed, with what a person who has only some rooms gets from it, in

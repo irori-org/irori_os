@@ -463,6 +463,9 @@ pub enum ExtensionsCmd {
     /// Delete an extension and the devices it added. With no id, on a terminal, a menu.
     Uninstall {
         id: Option<String>,
+        /// Also delete what the extension keeps for the next install, for example its private key.
+        #[arg(long)]
+        forget: bool,
     },
     /// Replace an extension's settings with a JSON object. Secrets stay out of this file.
     Settings {

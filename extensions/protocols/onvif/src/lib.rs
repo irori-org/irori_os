@@ -1341,6 +1341,13 @@ fn waiting(cams: &BTreeMap<String, Cam>) -> Vec<Waiting> {
                         placeholder: Some("admin".to_owned()),
                     }),
                 }),
+                link: None,
+                copy: None,
+                step: None,
+                action: None,
+                later: None,
+                alternative: false,
+                unavailable: None,
             })
         })
         .collect()
@@ -1382,5 +1389,12 @@ fn moved_here(cam: &Cam, doubt: &Doubt) -> Waiting {
             )),
             username: None,
         }),
+        link: None,
+        copy: None,
+        step: None,
+        action: None,
+        later: None,
+        alternative: false,
+        unavailable: None,
     }
 }
