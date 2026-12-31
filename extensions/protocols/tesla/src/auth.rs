@@ -372,7 +372,13 @@ pub fn parse_landed(address: &str, state: &str) -> Result<String, String> {
         let why = param("error_description").unwrap_or(error);
         return Err(format!("Tesla did not sign you in: {why}"));
     }
-    if param("state").as_deref() != Some(state) {
+    let Some(landed) = param("state") else {
+        return Err(
+            "this address is not complete. Copy the full address of the page and paste it again"
+                .to_owned(),
+        );
+    };
+    if landed != state {
         return Err(
             "this address is from an older sign-in. Open the sign-in page again and paste the new \
              address"
@@ -404,6 +410,12 @@ mod tests {
             parse_landed(landed, "s2")
                 .expect_err("old")
                 .contains("older sign-in")
+        );
+        // Cut off while it was copied.
+        assert!(
+            parse_landed("https://tesla.example.com/irori/tesla?code=NA_a", "s1")
+                .expect_err("cut off")
+                .contains("not complete")
         );
         assert!(
             parse_landed("NA_abc", "s1")
