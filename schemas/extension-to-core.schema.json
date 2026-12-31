@@ -5025,6 +5025,13 @@
           "maximum": 255,
           "minimum": 0
         },
+        "unavailable": {
+          "description": "Why the person cannot pick this alternative now. It is shown, turned off, with this as its\ntooltip.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "unique_id": {
           "description": "The same handle the device will have once it's in the registry, so what a person\nprovides now is attached to what it's for (ROADMAP D31).",
           "$ref": "#/$defs/UniqueId"

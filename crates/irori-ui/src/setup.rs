@@ -234,12 +234,20 @@ pub fn SetupFlow(
                     .find_map(|item| item.later.as_ref())
                     .and_then(|later| action_of(extension, &later.action))
                     .map(|action| view! { <PlainAction id=id.clone() action=action quiet=true /> });
+                // With ways to pick from, the other items say what the step is for.
+                if !ways.is_empty() {
+                    let why = items
+                        .iter()
+                        .map(|item| crate::waiting::reason_view(&item.reason))
+                        .collect_view();
+                    let ways = ways_view(&id, ways, picked, extension, &forms);
+                    return view! { <div class="setup-step-do">{why}</div>{ways}{later} }.into_any();
+                }
                 let steps = items
                     .into_iter()
                     .map(|item| step_view(&id, item, several, extension, &forms))
                     .collect_view();
-                let ways = ways_view(&id, ways, picked, extension, &forms);
-                view! { {ways}{steps}{later} }.into_any()
+                view! { {steps}{later} }.into_any()
             };
             let form = (step == 1).then(|| {
                 let form = form.clone();
@@ -322,14 +330,19 @@ fn action_of(extension: Memo<Option<Extension>>, id: &str) -> Option<api::Protoc
     })
 }
 
-/// The way to show of those a step can be done in: the one picked, or the first.
+/// The way to show of those a step can be done in: the one picked, while it can be, or the only
+/// one there is.
 fn way_shown<'a>(ways: &'a [Waiting], picked: Option<&str>) -> Option<&'a Waiting> {
+    if let [only] = ways {
+        return Some(only);
+    }
     ways.iter()
+        .filter(|way| way.unavailable.is_none())
         .find(|way| Some(way.unique_id.as_str()) == picked)
-        .or(ways.first())
 }
 
-/// The ways a step can be done in, by name, and what the picked one asks for.
+/// The ways a step can be done in, by name, and what the picked one asks for. One that cannot be
+/// picked now is turned off, and says why on hover, on focus and on a tap.
 fn ways_view(
     id: &ExtensionId,
     ways: Vec<Waiting>,
@@ -338,22 +351,43 @@ fn ways_view(
     forms: &ActionForms,
 ) -> impl IntoView + use<> {
     let picker = (ways.len() > 1).then(|| {
-        let options = ways
+        let buttons = ways
             .iter()
-            .map(|way| (way.unique_id.to_string(), way.name.to_string()))
-            .collect();
-        let known = ways.clone();
-        crate::choices::choices(
-            "How to do this step",
-            options,
-            move || {
-                picked.with(|picked| {
-                    way_shown(&known, picked.as_deref()).map(|way| way.unique_id.to_string())
-                })
-            },
-            || false,
-            move |way| picked.set(Some(way)),
-        )
+            .map(|way| {
+                let id = way.unique_id.to_string();
+                let tip_id = format!("why-not-{id}");
+                let off = way.unavailable.is_some();
+                let pressed = {
+                    let id = id.clone();
+                    move || (!off && picked.with(|p| p.as_deref() == Some(&id))).to_string()
+                };
+                view! {
+                    <span class="setup-way">
+                        <button
+                            type="button"
+                            aria-pressed=pressed
+                            aria-disabled=off.then_some("true")
+                            aria-describedby=off.then(|| tip_id.clone())
+                            on:click=move |_| {
+                                if !off {
+                                    picked.set(Some(id.clone()));
+                                }
+                            }
+                        >
+                            {way.name.to_string()}
+                        </button>
+                        {way.unavailable.clone().map(|why| view! {
+                            <span class="setup-way-tip" role="tooltip" id=tip_id>{why}</span>
+                        })}
+                    </span>
+                }
+            })
+            .collect_view();
+        view! {
+            <div class="choices setup-ways" role="group" aria-label="How to do this step">
+                {buttons}
+            </div>
+        }
     });
     let id = id.clone();
     let forms = forms.clone();
@@ -362,7 +396,7 @@ fn ways_view(
             .with(|picked| way_shown(&ways, picked.as_deref()).cloned())
             .map(|way| step_view(&id, way, false, extension, &forms))
     };
-    view! { {picker.map(|picker| view! { <div class="setup-ways">{picker}</div> })}{shown} }
+    view! { {picker}{shown} }
 }
 
 /// What one step asks for: what to do, then the link, the text to copy and the field or button
@@ -623,18 +657,24 @@ mod tests {
     }
 
     #[test]
-    fn a_step_with_several_ways_shows_the_first_until_one_is_picked() {
+    fn a_step_with_several_ways_shows_the_one_that_was_picked() {
         let mut car = extension("running", &[2, 2], &["check_key"]);
         for (way, id) in car.waiting.iter_mut().zip(["here", "elsewhere"]) {
             way.unique_id = id.parse().expect("an id");
             way.alternative = true;
         }
         assert_eq!(place(&car), Some(Place::Step(2)));
-        let shown = |picked| way_shown(&car.waiting, picked).map(|way| way.unique_id.as_str());
-        assert_eq!(shown(None), Some("here"));
-        assert_eq!(shown(Some("elsewhere")), Some("elsewhere"));
-        assert_eq!(shown(Some("gone")), Some("here"));
-        assert!(way_shown(&[], None).is_none());
+        let shown =
+            |ways: &[Waiting], picked| way_shown(ways, picked).map(|way| way.unique_id.to_string());
+        assert_eq!(
+            shown(&car.waiting, None),
+            None,
+            "nothing is picked for them"
+        );
+        assert_eq!(shown(&car.waiting, Some("here")).as_deref(), Some("here"));
+        assert_eq!(shown(&car.waiting[..1], None).as_deref(), Some("here"));
+        car.waiting[0].unavailable = Some("Not now".into());
+        assert_eq!(shown(&car.waiting, Some("here")), None);
     }
 
     #[test]

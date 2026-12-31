@@ -1065,6 +1065,7 @@ impl Protocol for Keyed {
                 action: None,
                 later: None,
                 alternative: false,
+                unavailable: None,
             }])
             .await;
         }

@@ -224,12 +224,17 @@ impl World {
             .values()
             .flat_map(|slot| [slot.next_live, slot.next_history])
             .flatten();
-        [self.next_list, self.next_states, self.next_register]
-            .into_iter()
-            .flatten()
-            .chain(cars)
-            .chain(sites)
-            .min()
+        [
+            self.next_list,
+            self.next_states,
+            self.next_register,
+            self.next_reach,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(cars)
+        .chain(sites)
+        .min()
     }
 
     /// Starts whatever is due.
@@ -247,6 +252,10 @@ impl World {
         if due(self.next_register) {
             self.next_register = None;
             self.register(None);
+        }
+        if due(self.next_reach) {
+            self.next_reach = None;
+            self.check_reach();
         }
         let cars: Vec<String> = self
             .cars

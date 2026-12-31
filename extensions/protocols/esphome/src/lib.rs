@@ -156,6 +156,7 @@ fn needs_key(mac: &Mac, name: &str, why: &str) -> Option<Waiting> {
         action: None,
         later: None,
         alternative: false,
+        unavailable: None,
     })
 }
 

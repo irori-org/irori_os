@@ -38,6 +38,8 @@ pub struct Hosts {
     pub auth: String,
     pub na: String,
     pub eu: String,
+    /// In place of the person's own website, `https://` and the domain, in tests.
+    pub website: Option<String>,
 }
 
 impl Hosts {
@@ -46,6 +48,7 @@ impl Hosts {
             auth: "https://fleet-auth.prd.vn.cloud.tesla.com".to_owned(),
             na: "https://fleet-api.prd.na.vn.cloud.tesla.com".to_owned(),
             eu: "https://fleet-api.prd.eu.vn.cloud.tesla.com".to_owned(),
+            website: None,
         }
     }
 

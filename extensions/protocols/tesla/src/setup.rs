@@ -100,6 +100,7 @@ fn account_step(reason: String) -> Waiting {
         action: None,
         later: None,
         alternative: false,
+        unavailable: None,
     }
 }
 
@@ -157,59 +158,91 @@ pub fn secret_step(words: &str) -> Waiting {
     }
 }
 
-/// How to give Irori a public address, for the way that needs no website.
-const REMOTE_ACCESS: &str = "https://github.com/irori-org/irori_os/blob/main/docs/remote-access.md";
+/// The most of a page that is read to find what this Irori serves.
+const MOST_READ: usize = 16 * 1024;
 
-/// The step that puts the public key where Tesla reads it, when Tesla refused the app or has
-/// another key for it: the two ways to do it, of which the person picks one. `asked` is whether
-/// the person pressed the check themself: the first check, which Irori does on its own, is refused
-/// for everyone whose website has no key yet, and saying so then would only read as a failure.
-pub fn key_steps(domain: &str, key: &Key, why: &Registered, asked: bool) -> Vec<Waiting> {
+/// Whether the page at `address` shows `served`, as it does when the domain opens this Irori.
+pub async fn shows(http: &irori_cloud::reqwest::Client, address: &str, served: &str) -> bool {
+    let Ok(mut response) = http.get(address).send().await else {
+        return false;
+    };
+    let mut page = Vec::new();
+    while page.len() < MOST_READ {
+        match response.chunk().await {
+            Ok(Some(chunk)) => page.extend_from_slice(&chunk),
+            _ => break,
+        }
+    }
+    String::from_utf8_lossy(&page).contains(served)
+}
+
+/// Why Irori cannot publish the key.
+pub fn not_reached(domain: &str) -> String {
+    format!(
+        "Not available: {domain} does not open this Irori from the internet. To connect it, you \
+         can use the Cloudflare Tunnel extension"
+    )
+}
+
+/// The step that proves to Tesla that the domain is the person's, when Tesla refused the app or
+/// has another key for it: why, then the two ways to do it. `asked` is whether the person had the
+/// key checked: the first check, which Irori does on its own, fails for everyone whose domain has
+/// no key yet, and saying so then would only read as a failure. `reached` is whether the domain
+/// opens this Irori.
+pub fn key_steps(
+    domain: &str,
+    key: &Key,
+    why: &Registered,
+    asked: bool,
+    reached: Option<bool>,
+) -> Vec<Waiting> {
     let address = key_address(domain);
     let differs = *why == Registered::KeyDiffers;
-    let refused = match why {
+    let outcome = match why {
         Registered::Refused(words) if asked => format!(
-            "Tesla did not accept the key: {words}. Make sure that the Allowed Origin of your \
-             Tesla app is https://{domain}.\n"
+            "\nTesla did not accept the key: {words}. Make sure that the Allowed Origin of your \
+             Tesla app is https://{domain}."
         ),
+        Registered::KeyDiffers if asked => {
+            format!("\nNot done yet: Tesla found a different key at {domain}.")
+        }
         _ => String::new(),
     };
-    let way = |id: &str, name: &str, reason: String| Waiting {
-        unique_id: UniqueId::try_from(id).expect("a valid id"),
-        name: Name::try_from(name).expect("a valid name"),
-        step: Some(step::KEY),
-        action: Some("check_key".into()),
-        alternative: true,
-        ..account_step(reason)
-    };
-    // Said first, and as an answer when the person pressed the check: the step looks the same after.
-    let not_ready = |what: &str| match (differs, asked) {
-        (true, true) => format!("Checked. Not ready: {domain} {what}.\n"),
-        (true, false) => format!("Not ready: {domain} {what}.\n"),
-        (false, _) => String::new(),
-    };
-    let elsewhere = not_ready("opens a different website");
-    let old_key = not_ready("has a different key");
     let other_program = if differs {
-        "Does another program use the different key? Then do not replace it. Paste its private key \
-         in step 1.\n"
+        "\nA different key is there now. If another program uses it, do not replace it. Paste its \
+         private key in step 1."
     } else {
         ""
     };
+    let way = |id: &str, name: &str, action: &str, reason: String| Waiting {
+        unique_id: UniqueId::try_from(id).expect("a valid id"),
+        name: Name::try_from(name).expect("a valid name"),
+        step: Some(step::KEY),
+        action: Some(action.into()),
+        alternative: true,
+        ..account_step(reason)
+    };
     vec![
         Waiting {
-            link: Some(WaitingLink {
-                label: "Open the instructions".into(),
-                url: REMOTE_ACCESS.into(),
-                scan: false,
-            }),
+            step: Some(step::KEY),
+            ..account_step(format!(
+                "Tesla must read Irori's public key at {domain}. This proves that you own the \
+                 domain.{outcome}"
+            ))
+        },
+        Waiting {
+            unavailable: match reached {
+                Some(true) => None,
+                Some(false) => Some(format!("{}.", not_reached(domain))),
+                None => Some(format!("Irori checks if {domain} opens this Irori.")),
+            },
             ..way(
                 "tesla_key_by_irori",
-                "Irori publishes the key",
+                "Publish key",
+                "publish_key",
                 format!(
-                    "{refused}{elsewhere}1. Connect {domain} to this Irori. The Cloudflare Tunnel \
-                     extension can do this.\n\
-                     2. Press Check the key."
+                    "Irori shows its public key at {domain}. A public key is safe to share. The \
+                     private key stays in Irori."
                 ),
             )
         },
@@ -220,16 +253,16 @@ pub fn key_steps(domain: &str, key: &Key, why: &Registered, asked: bool) -> Vec<
                 scan: false,
             }),
             copy: Some(WaitingCopy {
-                label: "Public key".into(),
+                label: "Public key (safe to share)".into(),
                 text: key.public_pem(),
             }),
             ..way(
-                "tesla_key_on_website",
-                "I use a different website",
+                "tesla_key_by_person",
+                "I will do it",
+                "check_key",
                 format!(
-                    "{refused}{old_key}{other_program}1. Save the key below on your website, at this \
-                     address:\n{address}\n\
-                     2. Press Check the key."
+                    "1. Save the public key below as a file at this address:\n{address}\n\
+                     2. Press Check the key.{other_program}"
                 ),
             )
         },
@@ -284,6 +317,7 @@ pub fn virtual_key_step(domain: &str, vin: &str, name: &str, put_off: bool) -> O
             chosen: put_off,
         }),
         alternative: false,
+        unavailable: None,
     })
 }
 
@@ -311,10 +345,28 @@ mod tests {
     #[test]
     fn every_step_is_a_valid_waiting_item() {
         let key = Key::generate().expect("a key");
-        let ways = key_steps("tesla.example.com", &key, &Registered::KeyDiffers, false);
-        let [by_irori, step] = <[Waiting; 2]>::try_from(ways).expect("two ways");
-        assert!(by_irori.alternative && step.alternative);
-        assert!(by_irori.copy.is_none(), "no file to save");
+        let ways = key_steps(
+            "tesla.example.com",
+            &key,
+            &Registered::KeyDiffers,
+            false,
+            Some(true),
+        );
+        let [why, publish, step] = <[Waiting; 3]>::try_from(ways).expect("why, and two ways");
+        assert!(!why.alternative && publish.alternative && step.alternative);
+        assert!(!why.reason.contains("different key"), "nobody asked yet");
+        assert!(publish.unavailable.is_none());
+        for reached in [None, Some(false)] {
+            let ways = key_steps(
+                "tesla.example.com",
+                &key,
+                &Registered::KeyDiffers,
+                false,
+                reached,
+            );
+            assert!(ways[1].unavailable.is_some(), "{reached:?}");
+            assert!(ways[2].unavailable.is_none(), "always possible");
+        }
         assert_eq!(
             step.link.as_ref().map(|link| link.url.as_str()),
             Some("https://tesla.example.com/.well-known/appspecific/com.tesla.3p.public-key.pem")
@@ -338,7 +390,8 @@ mod tests {
             irori_protocol::parse_manifest(include_str!("../irori-extension.toml")).expect("valid");
         let protocol = &manifest.contributes.protocol[0];
         for step in [
-            by_irori,
+            why,
+            publish,
             step,
             signed_out,
             car,
@@ -355,19 +408,17 @@ mod tests {
                 }));
             }
         }
-        // Pressing the check says that it checked, although the step is the same as before.
-        for way in key_steps("tesla.example.com", &key, &Registered::KeyDiffers, true) {
-            assert!(way.reason.starts_with("Checked. Not ready"));
-        }
         let refused = Registered::Refused("not found".into());
-        for first in key_steps("tesla.example.com", &key, &refused, false) {
-            assert!(
-                !first.reason.contains("not found"),
-                "expected the first time"
-            );
-        }
-        for asked in key_steps("tesla.example.com", &key, &refused, true) {
-            assert!(asked.reason.contains("not found"));
-        }
+        let said = |why: &Registered, asked| {
+            let ways = key_steps("tesla.example.com", &key, why, asked, None);
+            ways[0].reason.clone()
+        };
+        assert!(
+            !said(&refused, false).contains("not found"),
+            "expected the first time"
+        );
+        assert!(said(&refused, true).contains("not found"));
+        // The step looks the same after a check, so it says how that went.
+        assert!(said(&Registered::KeyDiffers, true).contains("different key"));
     }
 }

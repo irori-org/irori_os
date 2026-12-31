@@ -81,6 +81,8 @@ pub(crate) struct Timing {
     /// How long after registering with Tesla fails it's tried again, the first time; each
     /// failure in a row doubles it, up to `REGISTER_RETRY_MOST`.
     pub register_retry: Duration,
+    /// How often it's checked whether the domain opens this Irori, while that matters.
+    pub reach: Duration,
 }
 
 /// The longest wait (seconds) between tries once Tesla suspended the account over billing.
@@ -100,6 +102,7 @@ impl Timing {
             woken: Duration::from_secs(25),
             patience: sending::Patience::real(),
             register_retry: Duration::from_secs(60),
+            reach: Duration::from_secs(30),
         }
     }
 }
@@ -116,11 +119,15 @@ mod stored {
     /// The cars whose key step the person put off. Apart from the listing, which replaces what is
     /// known of each car.
     pub const PUT_OFF: &str = "key_put_off";
+    /// Whether the person let Irori publish the public key at its own address.
+    pub const PUBLISHED: &str = "key_published";
 }
 
 /// What a task sends back to the loop.
 enum Done {
     Registered(Result<Registered, ApiError>, Option<IncomingAction>),
+    /// Whether the domain opens this Irori, and what was looked for there.
+    Reached(bool, String),
     SignedIn(Result<api::Region, ApiError>, IncomingAction),
     Listed(Result<(Products, Option<KeyStatus>), ApiError>),
     /// Which cars have Irori's key, when the person says that they approved it.
@@ -196,6 +203,13 @@ struct World {
     known: Known,
     /// The cars whose key step the person put off.
     put_off: BTreeSet<String>,
+    http: irori_cloud::reqwest::Client,
+    /// What Irori serves at the key's address: the public key once the person published it, and
+    /// before that a random text, only to see whether the domain opens this Irori.
+    served: String,
+    /// Whether the domain opens this Irori; `None` until that was checked.
+    reached: Option<bool>,
+    next_reach: Option<Instant>,
     listing: bool,
     /// Whether the cars and sites were listed since the person signed in, or since the start.
     listed: bool,
@@ -259,7 +273,7 @@ pub(crate) async fn drive(
     );
     let signed_in = session.signed_in().await;
     let api = Api::new(
-        http,
+        http.clone(),
         timing.hosts.clone(),
         session,
         Arc::clone(&meter),
@@ -269,11 +283,14 @@ pub(crate) async fn drive(
     let sign_in_state: Option<String> = load(&ctx, stored::SIGN_IN_STATE).await;
     let known: Known = load(&ctx, stored::PRODUCTS).await.unwrap_or_default();
     let put_off: BTreeSet<String> = load(&ctx, stored::PUT_OFF).await.unwrap_or_default();
+    let published: bool = load(&ctx, stored::PUBLISHED).await.unwrap_or_default();
+    let served = match &key {
+        Ok(key) if published => key.public_pem(),
+        _ => auth::new_state(),
+    };
     // Before the first registration, which makes Tesla read it.
-    if let Ok(key) = &key
-        && let Err(error) = ctx.publish_file(&key.public_pem()).await
-    {
-        tracing::warn!("could not publish the public key: {error}");
+    if let Err(error) = ctx.publish_file(&served).await {
+        tracing::warn!("could not publish at the key's address: {error}");
     }
     let registration = match (&key, registered) {
         (Ok(key), Some(kept)) if kept == registration_of(key, &settings) => {
@@ -296,6 +313,10 @@ pub(crate) async fn drive(
         trouble: None,
         known,
         put_off,
+        http,
+        served,
+        reached: None,
+        next_reach: Some(Instant::now()),
         listing: false,
         listed: false,
         next_list: signed_in.then(Instant::now),
@@ -522,6 +543,7 @@ impl World {
                     self.register(Some(action));
                 }
             }
+            "publish_key" => self.publish_key(action).await,
             "check_car" => {
                 let api = self.api.clone();
                 let done = self.done.clone();
@@ -540,6 +562,57 @@ impl World {
             "sign_out" => self.sign_out(action).await,
             other => action.reply(Err(format!("there is no action with the name {other}"))),
         }
+    }
+
+    /// Publishes the public key at Irori's own address, then has Tesla read it.
+    async fn publish_key(&mut self, action: IncomingAction) {
+        let Ok(key) = &self.key else {
+            action.reply(Err(
+                "Irori cannot use the private key in the settings".into()
+            ));
+            return;
+        };
+        if self.registration == Registration::Checking {
+            action.reply(Err("Irori already checks the key".into()));
+            return;
+        }
+        if self.reached != Some(true) {
+            action.reply(Err(setup::not_reached(&self.settings.domain)));
+            return;
+        }
+        let pem = key.public_pem();
+        if self.serve_key(pem).await.is_err() {
+            action.reply(Err("Irori could not save the key. Try again".into()));
+            return;
+        }
+        self.register(Some(action));
+    }
+
+    /// Serves the public key at its address, from now on and after a restart.
+    async fn serve_key(&mut self, pem: String) -> Result<(), irori_protocol::Rejected> {
+        self.ctx.publish_file(&pem).await?;
+        self.ctx.store(stored::PUBLISHED, true.into()).await?;
+        self.served = pem;
+        Ok(())
+    }
+
+    /// Looks at the key's address for what this Irori serves there: found, the domain opens this
+    /// Irori. Only until Tesla has the key.
+    fn check_reach(&mut self) {
+        if self.registration == Registration::Done(Registered::Yes) {
+            return;
+        }
+        let http = self.http.clone();
+        let address = match &self.timing.hosts.website {
+            Some(website) => format!("{website}{}", keys::WELL_KNOWN),
+            None => setup::key_address(&self.settings.domain),
+        };
+        let served = self.served.clone();
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let reached = setup::shows(&http, &address, served.trim()).await;
+            let _ = done.send(Done::Reached(reached, served)).await;
+        });
     }
 
     /// Registers the app with Tesla, unless that's done or under way.
@@ -645,7 +718,15 @@ impl World {
                             && let Ok(key) = &self.key
                         {
                             let kept = registration_of(key, &self.settings);
+                            let pem = key.public_pem();
                             let _ = self.ctx.store(stored::REGISTERED, kept).await;
+                            // Tesla has it already, so it is public. A car's approval reads it at
+                            // the domain, also after the extension was installed again.
+                            if self.served != pem
+                                && let Err(error) = self.serve_key(pem).await
+                            {
+                                tracing::warn!("could not publish the public key: {error}");
+                            }
                         }
                         self.registration = Registration::Done(registered);
                         self.register_fails = 0;
@@ -659,6 +740,13 @@ impl World {
                 if let Some(action) = asked {
                     action.answer(answer);
                 }
+            }
+            Done::Reached(reached, looked_for) => {
+                // What is served changed meanwhile: the answer is about the text before.
+                if looked_for == self.served {
+                    self.reached = Some(reached);
+                }
+                self.next_reach = Some(Instant::now() + self.timing.reach);
             }
             Done::SignedIn(result, action) => match result {
                 Ok(_) => {
@@ -863,7 +951,8 @@ impl World {
             Registration::Done(why @ (Registered::KeyDiffers | Registered::Refused(_))) => {
                 if let Ok(key) = &self.key {
                     let domain = &self.settings.domain;
-                    return setup::key_steps(domain, key, why, self.checked_by_person);
+                    let asked = self.checked_by_person;
+                    return setup::key_steps(domain, key, why, asked, self.reached);
                 }
             }
             // Someone signed in has done this before: Irori checks again by itself.
@@ -983,6 +1072,9 @@ impl World {
         }
         if self.key.is_ok() && self.registration != Registration::Done(Registered::Yes) {
             actions.push("check_key".to_owned());
+            if self.reached == Some(true) {
+                actions.push("publish_key".to_owned());
+            }
         }
         if self.signed_in {
             if !self.known.unpaired.is_empty() {

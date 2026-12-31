@@ -108,6 +108,10 @@ pub struct Waiting {
     /// step's items that say so, by `name`, and only that one is shown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alternative: bool,
+    /// Why the person cannot pick this alternative now. It is shown, turned off, with this as its
+    /// tooltip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
 /// A setup step that can be put off.

@@ -201,6 +201,7 @@ impl Devices {
                 action: None,
                 later: None,
                 alternative: false,
+                unavailable: None,
             });
         };
         // Heard, or given an address, and without a usable key.

@@ -17,7 +17,7 @@ const GUIDE: &str = "You need a Tesla account and a website that you control. Th
 must use HTTPS.
 
 The website can be the public address of this Irori, for example through the Cloudflare Tunnel \
-extension. Irori then publishes its key and finishes the sign-in itself.
+extension. Irori can then publish its key, and finishes the sign-in itself.
 
 1. Put the website online. An empty page is sufficient. Its address must not contain \"tesla\".
 

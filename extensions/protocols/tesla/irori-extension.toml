@@ -22,8 +22,8 @@ entity_kinds = ["sensor", "binary_sensor", "lock", "switch", "button", "number",
 run = { command = "bin/irori-ext-tesla" }
 # Waking a sleeping car takes up to a minute before it hears the command.
 answer_within_seconds = 90
-# The public key, where Tesla looks for it. When the app's domain is this Irori's own public
-# address, nobody has to put the key on a website.
+# The public key, where Tesla looks for it, once the person publishes it. Before that, a random text
+# that shows whether the app's domain opens this Irori.
 public_file = "com.tesla.3p.public-key.pem"
 # The website and the cars have its public half: with a new key, both have to be done again.
 keeps = [{ key = "private_key", label = "The private key that your website and your cars trust" }]
@@ -32,12 +32,19 @@ keeps = [{ key = "private_key", label = "The private key that your website and y
 # extension says which of the others is to be done now (`Waiting::step`).
 setup = [
   "Connect your Tesla app",
-  "Put Irori's key on your website",
+  "Prove to Tesla that you own your domain",
   "Sign in to Tesla",
   "Approve Irori's key on your car",
 ]
 
-# Step 2: after the public key is on the website, register with Tesla and compare keys.
+# Step 2: Irori publishes the public key at the domain, or the person puts it there. Then the app
+# is registered with Tesla, and the keys are compared.
+[[contributes.protocol.actions]]
+id = "publish_key"
+label = "Publish now"
+place = "setup"
+answer_within_seconds = 30
+
 [[contributes.protocol.actions]]
 id = "check_key"
 label = "Check the key"

@@ -7066,6 +7066,7 @@ mod tests {
                     action: None,
                     later: None,
                     alternative: false,
+                    unavailable: None,
                 }])
                 .await;
             }
@@ -8161,6 +8162,7 @@ mod tests {
                     action: None,
                     later: None,
                     alternative: false,
+                    unavailable: None,
                 }]
             };
             ctx.set_waiting(waiting).await;

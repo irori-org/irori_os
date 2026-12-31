@@ -649,6 +649,7 @@ stopped protocol is out of date.
 | `action` | slug | no | The action that finishes the setup step, drawn inside it |
 | `later` | `{ action, chosen? }` | no | The person may put the step off: `action` is the setup action that does it, and its label is the button's. `chosen` once they did |
 | `alternative` | bool | no | This is one of several ways to do its setup step. The person picks one of the step's items that say so, by `name`, and only that one is shown |
+| `unavailable` | string | no | Why the person cannot pick this `alternative` now. It is shown, turned off, with this text as its tooltip |
 
 Waiting items are **not** devices in the registry. Nothing is known about them beyond what they
 announced, and a device with no entities that can't do anything is worse to show than a clear
@@ -667,7 +668,8 @@ keeps sending the item, with `chosen`. The step then does not hold setup up. The
 "Later", with a button that opens it again.
 
 A step that can be done in more than one way is sent as one item for each way, with `alternative` and
-its own `unique_id`. Put the easiest way first: it is shown until the person picks another.
+its own `unique_id`. An item of the same step without `alternative` is shown above them and says what
+the step is for. Nothing is picked for the person. A way that is not possible now has `unavailable`.
 
 What finishes a step is in the step: a `link`, text to `copy`, and `action`, the id of one of its
 actions with `place = "setup"`. A step with none of the three is one the protocol does itself, and

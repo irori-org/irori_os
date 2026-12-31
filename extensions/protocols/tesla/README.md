@@ -15,7 +15,7 @@ You need a Tesla account and a website that you control. The website must use HT
 must not contain "tesla". Put the website online first. An empty page is sufficient.
 
 The website can be the public address of your Irori, for example through a
-[Cloudflare Tunnel](../../../docs/remote-access.md). Irori then publishes its key and finishes the
+[Cloudflare Tunnel](../../../docs/remote-access.md). Irori can then publish its key, and finishes the
 sign-in itself. If Cloudflare Access protects the address, let `/.well-known/appspecific/` through
 without a sign-in.
 
@@ -30,14 +30,14 @@ Install **Tesla** from Extensions and press **Set it up**. The window shows one 
 
    Then enter the Client ID, the Client Secret and the domain in Irori, and save. If Tesla does not
    accept a new website, wait some minutes and try again.
-2. **Put Irori's key on your website.** Select one of two ways:
-   - **Irori publishes the key.** Use this if your domain opens your Irori. There is no file to
-     save. If the domain opens your Irori before step 1, Irori completes this step without you.
-   - **I use a different website.** Save the key as a file at
-     `https://{domain}/.well-known/appspecific/com.tesla.3p.public-key.pem`.
+2. **Prove to Tesla that you own your domain.** Tesla must read Irori's public key at
+   `https://{domain}/.well-known/appspecific/com.tesla.3p.public-key.pem`. Select one of two ways:
+   - **Publish key.** Irori shows the key at that address. This is possible only if the domain opens
+     your Irori from the internet. Irori checks this every 30 seconds.
+   - **I will do it.** Save the key as a file at that address, then press **Check the key**.
 
-   Then press **Check the key**. Irori registers the app with Tesla in North America and Europe,
-   and compares the keys.
+   A public key is safe to share. The private key stays in Irori. Irori then registers the app with
+   Tesla in North America and Europe, and makes sure that Tesla has the correct key.
 3. **Sign in to Tesla.** Open the sign-in page and allow all access. Tesla then opens a page of
    your website. The page can be empty or show a 404 error. This is correct. Paste its address in
    Irori. If your website is your Irori, the page completes this step. Sign in to Irori there if it
@@ -59,8 +59,8 @@ paste its private key. Add the redirect address to the app. Steps 2 and 4 are th
 
 **If you uninstall the extension,** Irori keeps its private key, because your website and your cars
 trust it. After you install the extension again, sign in again. Steps 2 and 4 are not necessary. To
-delete the key too, select that in the uninstall window. After the next install, put the new key on
-the website and approve it on the car.
+delete the key too, select that in the uninstall window. After the next install, do steps 2 and 4
+again.
 
 The settings as a file:
 

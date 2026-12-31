@@ -148,6 +148,7 @@ impl Fake {
             auth: format!("{}/auth", self.base),
             na: format!("{}/na", self.base),
             eu: format!("{}/eu", self.base),
+            website: Some(format!("{}/website", self.base)),
         }
     }
 
@@ -213,7 +214,11 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
         if answer.status == 0 {
             return;
         }
-        let body = answer.body.to_string();
+        // A website's page is its text, and not JSON.
+        let body = match &answer.body {
+            Value::String(page) => page.clone(),
+            json => json.to_string(),
+        };
         let mut head = format!(
             "HTTP/1.1 {} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
             answer.status,

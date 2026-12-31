@@ -1899,7 +1899,19 @@
       border-color: var(--ember); }
     .setup-step.done .setup-step-mark { color: var(--ember); border-color: var(--ember); }
     .setup-later { font-size: .85rem; color: var(--muted); }
-    .setup-ways { margin: .6rem 0 .8rem; }
+    .choices.setup-ways { display: flex; margin: .8rem 0; }
+    .choices.setup-ways button { padding: .45rem .9rem; font-size: .9rem; color: var(--fg); }
+    .choices.setup-ways button[aria-disabled="true"] { color: var(--muted); opacity: .5; cursor: help;
+                 border-color: var(--line); }
+    .setup-way { position: relative; }
+    .setup-way-tip { position: absolute; top: calc(100% + .4rem); left: 0; z-index: 30;
+                 width: max-content; max-width: min(18rem, 70vw); padding: .55rem .7rem;
+                 background: var(--card); color: var(--fg); border: 1px solid var(--line);
+                 border-radius: .6rem; box-shadow: 0 .6rem 1.6rem rgba(0,0,0,.14);
+                 font-size: .8rem; line-height: 1.4; visibility: hidden; opacity: 0;
+                 transition: opacity 140ms var(--ease-out); }
+    .setup-way:hover .setup-way-tip, .setup-way:focus-within .setup-way-tip {
+                 visibility: visible; opacity: 1; }
     .setup-step-do .qr { width: min(11rem, 100%); height: auto; border-radius: .4rem; }
     button.setup-put-off { margin-top: .7rem; }
     .setup-step-do { display: flex; flex-direction: column; align-items: flex-start; gap: .7rem;

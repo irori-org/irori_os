@@ -497,6 +497,7 @@ mod protocol {
                 busy: Duration::from_millis(10),
             },
             register_retry,
+            reach: Duration::from_millis(50),
         };
         let drive = tokio::spawn(drive(settings, ctx, timing));
         Home {
@@ -654,16 +655,23 @@ mod protocol {
             .await;
         let key = Key::from_stored(&kept).expect("a key");
         assert_eq!(step.copy.expect("a copy").text, key.public_pem());
-        // Published too, for a domain that is this Irori: the public half, and only that.
-        let published = home.log.lock().expect("log").stored["public_file"].clone();
-        assert_eq!(published, json!(key.public_pem()));
-        assert!(
-            home.log
-                .lock()
-                .expect("log")
-                .actions
-                .contains(&"check_key".to_owned())
-        );
+        // Not published unasked, and Irori says that it can't: the domain is another website.
+        {
+            let log = home.log.lock().expect("log");
+            assert!(!log.stored["public_file"].to_string().contains("KEY"));
+            assert!(log.actions.contains(&"check_key".to_owned()));
+            assert!(!log.actions.contains(&"publish_key".to_owned()));
+        }
+        home.until("why it can't be published", |log| {
+            let mut ways = log
+                .waiting
+                .iter()
+                .filter_map(|way| way.unavailable.as_ref());
+            ways.any(|why| why.contains("does not open this Irori"))
+                .then_some(())
+        })
+        .await;
+        assert!(home.act("publish_key", None).await.is_err());
 
         // The person puts it on the website; Tesla now has it.
         let hex = key.public_hex();
@@ -685,6 +693,67 @@ mod protocol {
                 .iter()
                 .any(|step| step.action.as_deref() == Some("sign_in"))
                 .then_some(())
+        })
+        .await;
+    }
+
+    /// Where the domain opens this Irori, one press publishes the key and Tesla takes it.
+    #[tokio::test]
+    async fn irori_publishes_the_key_when_the_domain_opens_it() {
+        let fake = Fake::start().await;
+        let home = home(fake, crate::settings::for_tests(), BTreeMap::new()).await;
+        let page = "GET /website/.well-known/appspecific/com.tesla.3p.public-key.pem";
+        let served = |log: &Log| log.stored.get("public_file").cloned();
+        let before = home.until("something to look for", served).await;
+        home.fake
+            .answer(page, vec![Answer::with(200, before.clone())]);
+        home.until("the key can be published", |log| {
+            let offered = log.actions.contains(&"publish_key".to_owned());
+            let ways = log.waiting.iter().filter(|way| way.alternative);
+            (offered && ways.clone().count() == 2 && ways.clone().all(|w| w.unavailable.is_none()))
+                .then_some(())
+        })
+        .await;
+        assert!(!before.to_string().contains("KEY"), "not before the press");
+
+        let kept = home.log.lock().expect("log").stored["private_key"].clone();
+        let key = Key::from_stored(kept.as_str().expect("text")).expect("a key");
+        let hex = key.public_hex();
+        home.fake.with(|state| {
+            state.registered.insert("na".into(), hex.clone());
+            state.registered.insert("eu".into(), hex.clone());
+        });
+        home.act("publish_key", None).await.expect("published");
+        {
+            let log = home.log.lock().expect("log");
+            assert_eq!(log.stored["public_file"], json!(key.public_pem()));
+            assert_eq!(log.stored["key_published"], json!(true));
+        }
+        home.until("signing in comes next", |log| {
+            log.waiting
+                .iter()
+                .any(|step| step.action.as_deref() == Some("sign_in"))
+                .then_some(())
+        })
+        .await;
+    }
+
+    /// Installed again with the key it kept: Tesla has it, so step 2 is not asked for, and Irori
+    /// shows the key at its address again for the cars.
+    #[tokio::test]
+    async fn a_key_that_tesla_has_is_published_again() {
+        let key = Key::generate().expect("a key");
+        let fake = Fake::start().await;
+        let hex = key.public_hex();
+        fake.with(|state| {
+            state.registered.insert("na".into(), hex.clone());
+            state.registered.insert("eu".into(), hex.clone());
+        });
+        let home = home(fake, pasted(&key), BTreeMap::new()).await;
+        home.until("the key", |log| {
+            (log.stored.get("public_file") == Some(&json!(key.public_pem()))
+                && log.stored.get("key_published") == Some(&json!(true)))
+            .then_some(())
         })
         .await;
     }
