@@ -10,7 +10,7 @@
 #   build      the static irori binary, the same kind of artifact a Pi runs
 #   pi         Debian slim (what Raspberry Pi OS is based on) with only the binary
 #
-# This image is not the release artifact. CI keeps fat LTO. Here the release
+# This image is not the release artifact. Releases and CI on main keep fat LTO. Here the release
 # profile is overridden so a one-line change does not pay a full-program link,
 # and the wasm pages are dev builds. `dev/pi check` uses the toolchain stage,
 # which does not carry those overrides.
@@ -76,6 +76,7 @@ COPY crates/irori-node-runtime crates/irori-node-runtime
 COPY extensions/protocols/cast extensions/protocols/cast
 COPY extensions/protocols/matter extensions/protocols/matter
 COPY extensions/protocols/switchbot extensions/protocols/switchbot
+COPY extensions/protocols/tesla extensions/protocols/tesla
 COPY extensions/protocols/homeassistant extensions/protocols/homeassistant
 COPY extensions/protocols/mqtt extensions/protocols/mqtt
 COPY extensions/protocols/zigbee extensions/protocols/zigbee
@@ -130,7 +131,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM wasmtools AS build
 ARG FEATURES=""
 ARG LAB=0
-# Fat LTO and one codegen unit are for the binaries CI ships. This image is a
+# Fat LTO and one codegen unit are for the binaries a release ships. This image is a
 # dev stand-in: opt-level and strip stay, the link does not. The split that
 # linked `irori` alone existed because six fat-LTO links OOM a 4 GB VM.
 ENV CARGO_PROFILE_RELEASE_LTO=off \
@@ -160,10 +161,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
            -p irori \
            -p irori-protocol-demo -p irori-protocol-esphome -p irori-protocol-cast \
            -p irori-protocol-mqtt -p irori-protocol-zigbee -p irori-protocol-matter \
-           -p irori-protocol-switchbot -p irori-engine-automations \
+           -p irori-protocol-switchbot -p irori-protocol-tesla -p irori-engine-automations \
          && cp /target/release/irori /irori \
          && mkdir -p /official/demo/bin /official/esphome/bin /official/cast/bin /official/mqtt/bin \
-           /official/zigbee/bin /official/matter/bin /official/switchbot/bin /official/automations/bin \
+           /official/zigbee/bin /official/matter/bin /official/switchbot/bin /official/tesla/bin /official/automations/bin \
          && cp extensions/demo/irori-extension.toml extensions/demo/icon.svg /official/demo/ \
          && cp /target/release/irori-ext-demo /official/demo/bin/ \
          && cp extensions/protocols/esphome/irori-extension.toml extensions/protocols/esphome/icon.svg /official/esphome/ \
@@ -181,6 +182,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
          && cp extensions/protocols/switchbot/irori-extension.toml extensions/protocols/switchbot/config.schema.json \
               extensions/protocols/switchbot/icon.svg /official/switchbot/ \
          && cp /target/release/irori-ext-switchbot /official/switchbot/bin/ \
+         && cp extensions/protocols/tesla/irori-extension.toml extensions/protocols/tesla/config.schema.json \
+              extensions/protocols/tesla/icon.svg /official/tesla/ \
+         && cp /target/release/irori-ext-tesla /official/tesla/bin/ \
          && cp extensions/automations/irori-extension.toml extensions/automations/icon.svg /official/automations/ \
          && cp /target/release/irori-ext-automations /official/automations/bin/ \
          && if [ -f extensions/automations/app/dist/index.html ]; then \
