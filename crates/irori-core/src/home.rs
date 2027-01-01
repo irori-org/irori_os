@@ -140,8 +140,9 @@ struct Found {
     description: DeviceDescription,
     entities: BTreeMap<UniqueId, (Vec<EntityKind>, EntityDescription)>,
     reports: BTreeMap<UniqueId, StateReport>,
-    /// What the protocol last said about whether the device can be reached.
-    available: bool,
+    /// The entities its protocol last said are unavailable. Describing one makes it available, as
+    /// in the home.
+    unavailable: BTreeSet<UniqueId>,
 }
 
 /// A device found but not in the home, as "+ Add device" lists it: enough to recognise it and
@@ -412,7 +413,7 @@ impl Home {
             description,
             entities: BTreeMap::new(),
             reports: BTreeMap::new(),
-            available: true,
+            unavailable: BTreeSet::new(),
         };
         let owned: Vec<Entity> = self
             .entities
@@ -434,7 +435,7 @@ impl Home {
             }
             if let Some(state) = self.states.get(&entity.id) {
                 if state.availability == Availability::Unavailable {
-                    found.available = false;
+                    found.unavailable.insert(entity.unique_id.clone());
                 }
                 found.reports.insert(
                     entity.unique_id.clone(),
@@ -496,11 +497,12 @@ impl Home {
                     .unwrap_or_default(),
             );
         }
-        if !found.available {
+        // One at a time: if an entity was refused just now, the others are still said.
+        for unique_id in found.unavailable {
             events.extend(
                 self.set_availability(
                     &protocol,
-                    AvailabilityTarget::Device(found.description.unique_id),
+                    AvailabilityTarget::Entities(vec![unique_id]),
                     Availability::Unavailable,
                     stamp,
                 )
@@ -822,7 +824,7 @@ impl Home {
                             description,
                             entities: BTreeMap::new(),
                             reports: BTreeMap::new(),
-                            available: true,
+                            unavailable: BTreeSet::new(),
                         },
                     );
                 }
@@ -1013,6 +1015,7 @@ impl Home {
             if let Some(found) = self.found.get_mut(&device_id) {
                 self.found_entities
                     .insert((protocol.clone(), unique_id.clone()), device_id);
+                found.unavailable.remove(unique_id);
                 found
                     .entities
                     .insert(unique_id.clone(), (kinds.to_vec(), description));
@@ -1234,6 +1237,7 @@ impl Home {
             if let Some(found) = self.found.get_mut(&device) {
                 found.entities.remove(unique_id);
                 found.reports.remove(unique_id);
+                found.unavailable.remove(unique_id);
             }
             return Ok(vec![]);
         }
@@ -1609,7 +1613,10 @@ impl Home {
         let target = match target {
             AvailabilityTarget::Device(device) => {
                 if let Some(found) = self.found.get_mut(&device_id_for(protocol, &device)) {
-                    found.available = availability == Availability::Available;
+                    found.unavailable = match availability {
+                        Availability::Available => BTreeSet::new(),
+                        Availability::Unavailable => found.entities.keys().cloned().collect(),
+                    };
                     return Ok(vec![]);
                 }
                 AvailabilityTarget::Device(device)
@@ -1618,9 +1625,17 @@ impl Home {
                 let kept: Vec<UniqueId> = unique_ids
                     .into_iter()
                     .filter(|u| {
-                        !self
-                            .found_entities
-                            .contains_key(&(protocol.clone(), u.clone()))
+                        let key = (protocol.clone(), u.clone());
+                        let Some(device) = self.found_entities.get(&key) else {
+                            return true;
+                        };
+                        if let Some(found) = self.found.get_mut(device) {
+                            match availability {
+                                Availability::Available => found.unavailable.remove(u),
+                                Availability::Unavailable => found.unavailable.insert(u.clone()),
+                            };
+                        }
+                        false
                     })
                     .collect();
                 if kept.is_empty() {
@@ -2555,6 +2570,105 @@ mod tests {
         assert!(home.devices.contains_key(&key("lamp")));
         assert!(home.entities.contains_key(&lamp_id()), "with its entities");
         assert!(home.held_devices().is_empty());
+    }
+
+    /// A found lamp with two entities, and the availability of both once it is added.
+    fn availability_once_added(say: impl FnOnce(&mut Home)) -> [Availability; 2] {
+        let mut home = Home::default();
+        home.settle(asking(&[]));
+        home.describe_device(&protocol(), device("lamp", "Desk lamp"))
+            .expect("lamp");
+        for id in ["lamp-light", "lamp-night"] {
+            describe_found(&mut home, id);
+        }
+        say(&mut home);
+        home.settle(asking(&["lamp"]));
+        ["lamp-light", "lamp-night"].map(|id| {
+            let id = home.entity_id(&protocol(), &uid(id)).expect("added");
+            home.state(id).expect("state").availability
+        })
+    }
+
+    fn describe_found(home: &mut Home, id: &str) {
+        home.describe_entity(
+            &protocol(),
+            ALL,
+            entity(id, Some(id), Some("lamp"), dimmable()),
+            &stamp(0),
+        )
+        .expect("described while found");
+    }
+
+    fn say_availability(home: &mut Home, target: AvailabilityTarget, availability: Availability) {
+        home.set_availability(&protocol(), target, availability, &stamp(1))
+            .expect("availability while found");
+    }
+
+    /// Describing an entity marks it available (`docs/specs/protocols.md` §6.4), also while its
+    /// device waits to be added. An extension that describes a device again when it returns,
+    /// because its firmware changed, says nothing else.
+    #[test]
+    fn a_found_device_described_again_is_available_once_added() {
+        use Availability::{Available, Unavailable};
+        let lamp = || AvailabilityTarget::Device(uid("lamp"));
+        assert_eq!(
+            availability_once_added(|home| say_availability(home, lamp(), Unavailable)),
+            [Unavailable, Unavailable]
+        );
+        assert_eq!(
+            availability_once_added(|home| {
+                say_availability(home, lamp(), Unavailable);
+                describe_found(home, "lamp-light");
+            }),
+            [Available, Unavailable],
+            "only what was described again"
+        );
+        assert_eq!(
+            availability_once_added(|home| {
+                say_availability(home, lamp(), Unavailable);
+                say_availability(home, lamp(), Available);
+            }),
+            [Available, Available]
+        );
+    }
+
+    #[test]
+    fn what_is_said_of_one_entity_of_a_found_device_is_kept() {
+        use Availability::{Available, Unavailable};
+        let night = || AvailabilityTarget::Entities(vec![uid("lamp-night")]);
+        assert_eq!(
+            availability_once_added(|home| say_availability(home, night(), Unavailable)),
+            [Available, Unavailable]
+        );
+        assert_eq!(
+            availability_once_added(|home| {
+                let lamp = AvailabilityTarget::Device(uid("lamp"));
+                say_availability(home, lamp, Unavailable);
+                say_availability(home, night(), Available);
+            }),
+            [Unavailable, Available]
+        );
+    }
+
+    /// Taken out of the home and put back, each entity is as it was.
+    #[test]
+    fn a_removed_device_keeps_which_of_its_entities_are_unavailable() {
+        let mut home = Home::default();
+        home.settle(asking(&["lamp"]));
+        home.describe_device(&protocol(), device("lamp", "Desk lamp"))
+            .expect("lamp");
+        describe_found(&mut home, "lamp-light");
+        describe_found(&mut home, "lamp-night");
+        let night = AvailabilityTarget::Entities(vec![uid("lamp-night")]);
+        say_availability(&mut home, night, Availability::Unavailable);
+        home.forget_device(&key("lamp")).expect("removed");
+        home.settle(asking(&[]));
+        home.settle(asking(&["lamp"]));
+        let shown = ["lamp-light", "lamp-night"].map(|id| {
+            let id = home.entity_id(&protocol(), &uid(id)).expect("added");
+            home.state(id).expect("state").availability
+        });
+        assert_eq!(shown, [Availability::Available, Availability::Unavailable]);
     }
 
     /// A device waiting to be added has to be heard when it appears or changes. The page
