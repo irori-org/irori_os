@@ -362,6 +362,8 @@ start. The device page hatches them on the chart and says them over the history.
 command (the `parent_id` of a state change that answered it) to who sent it, when the activity
 log has the command: the owner and a person with the whole home are told the name, a person with
 some rooms is told their own and "someone" for the rest (`docs/specs/access.md` §3.1).
+A `context.origin` that names a person or a token by id (a button press) names `someone` to a
+person with some rooms, here and wherever else a state is sent (`docs/specs/access.md` §2).
 `borrowed`, `{ "from", "until" }`, says the changes before `until` were read from the system the
 entity's protocol bridges (`from` names the extension), for this answer only: Irori wasn't
 recording the entity yet, and keeps no copy (`docs/specs/protocols.md` §5.7). The summary,
