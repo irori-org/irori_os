@@ -112,9 +112,9 @@ jobs:
             .
             crates/irori-ui
             extensions/automations/app
-      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: trunk
+          tool: trunk@0.22.3
       - name: Build the web page
         run: cargo xtask ui
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

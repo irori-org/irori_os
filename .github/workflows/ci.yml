@@ -110,9 +110,9 @@ jobs:
             .
             crates/irori-ui
             extensions/automations/app
-      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: trunk
+          tool: trunk@0.22.3
 
       # The UI, the Automations page and the kit they share are outside the workspace, so the
       # check job's fmt and clippy don't reach them.
