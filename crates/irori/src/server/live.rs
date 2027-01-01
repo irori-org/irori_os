@@ -274,7 +274,7 @@ fn frame(event: Event, reach: &irori_core::Reach) -> Option<LiveMessage> {
             ..
         } => reach.sees_entity(&entity_id).then_some(LiveMessage::State {
             entity_id,
-            state: new_state,
+            state: Box::new(reach.state(*new_state)),
         }),
         Event::ServiceCalled { entity_id, .. } => reach
             .sees_entity(&entity_id)

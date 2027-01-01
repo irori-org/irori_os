@@ -18,8 +18,9 @@ const LAMP = "light.living_room_lamp";
 const RELAY = "https://relay.example/";
 
 /** A page with the fake in it. `passed` is what reached the real network. With `cloudflare`, the
-    demo was built with an assistant. `failing` is what goes wrong first when it reads the home. */
-async function page(path = "/floorplan", cloudflare = null, failing = []) {
+    demo was built with an assistant. `failing` is what goes wrong first when it reads the home.
+    `opened` is when the page is opened. */
+async function page(path = "/floorplan", cloudflare = null, failing = [], opened = Date.now()) {
   const passed = [];
   class RealWebSocket {
     static CONNECTING = 0;
@@ -48,7 +49,7 @@ async function page(path = "/floorplan", cloudflare = null, failing = []) {
     },
   };
   // Time passes only when a test says so.
-  let now = Date.now();
+  let now = opened;
   const timers = [];
   const pass = (ms) => {
     const until = now + ms;
@@ -1209,6 +1210,20 @@ test("the weather agrees with itself and with the thermometer outside", async ()
   const { states } = await jsonOf(window, "/api/history/weather.met_no_forecast_weather");
   assert.ok(states.length > 10);
   assert.ok(states.every(({ state }) => state.kind === "weather"));
+});
+
+test("no state changed after it was last updated, whenever the page is opened", async () => {
+  // The weather changes on the quarter hour, so the seconds after one are the hard ones: the
+  // Automations engine stops at a home whose times are the wrong way round.
+  const quarter = 15 * 60_000;
+  const last = Math.floor(Date.now() / quarter) * quarter;
+  for (const after of [0, 5_000, 60_000, quarter - 1]) {
+    const { window } = await page("/floorplan", null, [], last + after);
+    for (const state of (await jsonOf(window, "/api/home")).states) {
+      const [changed, updated, reported] = ["last_changed", "last_updated", "last_reported"].map((key) => Date.parse(state[key]));
+      assert.ok(changed <= updated && updated <= reported, `${state.entity_id}, ${after} ms after a quarter hour`);
+    }
+  }
 });
 
 test("the shopping list is there, and takes what a list takes", async () => {
