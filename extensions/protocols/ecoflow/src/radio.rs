@@ -12,7 +12,7 @@ use btleplug::api::{
 };
 use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures_util::{Stream, StreamExt as _};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, Notify, mpsc};
 
 use crate::link::PROFILES;
 use crate::model::{COMPANY, serial_of};
@@ -41,9 +41,34 @@ pub enum Radio {
 pub struct Nearby {
     adapter: Adapter,
     peripheral: Peripheral,
+    scan: Arc<Scan>,
+}
+
+/// The adapter's one scan, which opening a connection interrupts.
+#[derive(Debug, Default)]
+struct Scan {
     /// Held while a connection is opened: one at a time, since each stops the scan and starts it
     /// again.
-    opening: Arc<Mutex<()>>,
+    opening: Mutex<()>,
+    /// The scan could not be started again, so [`listen`] hears nothing more.
+    lost: Notify,
+}
+
+impl Scan {
+    /// Starts the scan again after a connection interrupted it. If that fails, [`listen`] ends
+    /// and is tried again.
+    async fn resume(&self, adapter: &Adapter) {
+        if let Err(error) = start_scan(adapter).await {
+            tracing::warn!("the Bluetooth adapter does not scan again: {error}");
+            self.lost.notify_one();
+        }
+    }
+}
+
+/// Starts the scan, also when one is running: BlueZ refuses a second one.
+async fn start_scan(adapter: &Adapter) -> btleplug::Result<()> {
+    let _ = adapter.stop_scan().await;
+    adapter.start_scan(ScanFilter::default()).await
 }
 
 /// How long until an adapter that failed is tried again.
@@ -54,9 +79,9 @@ const NOT_READY: &str = "Bluetooth is not ready on this machine. On a Mac, allow
 
 /// [`listen`], again and again. `listed` are the stations to connect to.
 pub async fn keep_listening(number: usize, listed: Vec<Serial>, out: mpsc::Sender<Radio>) {
-    let opening = Arc::new(Mutex::new(()));
+    let scan = Arc::new(Scan::default());
     let mut left = Some(listed);
-    while let Err(why) = listen(number, &mut left, &opening, out.clone()).await {
+    while let Err(why) = listen(number, &mut left, &scan, out.clone()).await {
         if out.send(Radio::Failed(why)).await.is_err() {
             return;
         }
@@ -69,7 +94,7 @@ pub async fn keep_listening(number: usize, listed: Vec<Serial>, out: mpsc::Sende
 async fn listen(
     number: usize,
     left: &mut Option<Vec<Serial>>,
-    opening: &Arc<Mutex<()>>,
+    scan: &Arc<Scan>,
     out: mpsc::Sender<Radio>,
 ) -> Result<(), String> {
     let adapter = {
@@ -94,8 +119,7 @@ async fn listen(
         .events()
         .await
         .map_err(|error| format!("the Bluetooth adapter cannot be monitored: {error}"))?;
-    adapter
-        .start_scan(ScanFilter::default())
+    start_scan(&adapter)
         .await
         .map_err(|error| format!("the Bluetooth adapter cannot scan: {error}"))?;
     if out.send(Radio::Listening).await.is_err() {
@@ -103,7 +127,14 @@ async fn listen(
     }
     tracing::info!("listening with this machine's Bluetooth adapter");
     let mut hears = false;
-    while let Some(event) = events.next().await {
+    loop {
+        let event = tokio::select! {
+            event = events.next() => event,
+            () = scan.lost.notified() => None,
+        };
+        let Some(event) = event else {
+            return Err("the Bluetooth adapter stopped scanning".into());
+        };
         if let CentralEvent::StateUpdate(state) = &event {
             ready(&Ok(state.clone()))?;
         } else if !hears {
@@ -132,7 +163,7 @@ async fn listen(
             nearby: Nearby {
                 adapter: adapter.clone(),
                 peripheral,
-                opening: Arc::clone(opening),
+                scan: Arc::clone(scan),
             },
             rssi,
         };
@@ -141,7 +172,6 @@ async fn listen(
             Err(mpsc::error::TrySendError::Closed(_)) => return Ok(()),
         }
     }
-    Err("the Bluetooth adapter stopped scanning".into())
 }
 
 /// Whether the adapter can be used as it is, or why not.
@@ -182,11 +212,28 @@ async fn open(number: usize) -> Result<Adapter, String> {
     let unavailable = |error| format!("Bluetooth is not available: {error}");
     let manager = Manager::new().await.map_err(unavailable)?;
     let adapters = manager.adapters().await.map_err(unavailable)?;
+    let mut names = Vec::new();
+    for adapter in &adapters {
+        names.push(adapter.adapter_info().await.unwrap_or_default());
+    }
     let count = adapters.len();
-    adapters.into_iter().nth(number).ok_or_else(|| match count {
-        0 => "no Bluetooth adapter found".to_owned(),
-        _ => format!("there is no Bluetooth adapter number {number} (found {count})"),
-    })
+    pick(&names, number)
+        .and_then(|at| adapters.into_iter().nth(at))
+        .ok_or_else(|| match count {
+            0 => "no Bluetooth adapter found".to_owned(),
+            _ => format!("there is no Bluetooth adapter `hci{number}` (found {count})"),
+        })
+}
+
+/// Which of the adapters called `names` is number `number`. BlueZ lists them in any order, as
+/// `hci0 (…)`. The only adapter is also number 0, whatever its name: one that is plugged in again
+/// can become `hci1`, and a Mac's has no number.
+fn pick(names: &[String], number: usize) -> Option<usize> {
+    let wanted = format!("hci{number}");
+    names
+        .iter()
+        .position(|name| name.split_whitespace().next() == Some(&wanted))
+        .or_else(|| (names.len() == 1 && (number == 0 || cfg!(target_os = "macos"))).then_some(0))
 }
 
 /// An open connection to a station.
@@ -204,19 +251,24 @@ impl std::fmt::Debug for Connection {
 }
 
 impl Nearby {
-    /// Ends a connection that was being opened when it was no longer wanted.
+    /// Ends a connection that was being opened when it was no longer wanted. [`connect`] may have
+    /// been dropped while the scan was off.
+    ///
+    /// [`connect`]: Self::connect
     pub async fn abandon(&self) {
         disconnect(&self.peripheral).await;
+        // Whoever is opening a connection now starts the scan again afterwards.
+        if let Ok(_one) = self.scan.opening.try_lock() {
+            self.scan.resume(&self.adapter).await;
+        }
     }
 
     pub async fn connect(&self) -> Result<Connection, String> {
-        let _one = self.opening.lock().await;
+        let _one = self.scan.opening.lock().await;
         // Many adapters can't open a connection while they scan.
         let _ = self.adapter.stop_scan().await;
         let connected = tokio::time::timeout(CONNECT_WITHIN, self.open()).await;
-        if let Err(error) = self.adapter.start_scan(ScanFilter::default()).await {
-            tracing::warn!("the Bluetooth adapter does not scan again: {error}");
-        }
+        self.scan.resume(&self.adapter).await;
         let connected = connected.unwrap_or_else(|_| Err("no response over Bluetooth".to_owned()));
         if connected.is_err() {
             disconnect(&self.peripheral).await;
@@ -291,6 +343,19 @@ async fn disconnect(peripheral: &Peripheral) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_adapter_is_picked_by_its_name_not_its_place() {
+        let names = ["hci1 (usb:v1)", "hci0 (usb:v2)"].map(str::to_owned);
+        assert_eq!(pick(&names, 0), Some(1));
+        assert_eq!(pick(&names, 1), Some(0));
+        assert_eq!(pick(&names, 2), None);
+        // Not hci1 for hci10.
+        assert_eq!(pick(&["hci10 (usb:v1)".to_owned(), String::new()], 1), None);
+        assert_eq!(pick(&["hci1 (usb:v1)".to_owned()], 0), Some(0));
+        assert_eq!(pick(&["CoreBluetooth".to_owned()], 0), Some(0));
+        assert_eq!(pick(&[], 0), None);
+    }
 
     /// A scan started without Bluetooth hears nothing and reports no error.
     #[test]
