@@ -10,7 +10,7 @@
 #   build      the static irori binary, the same kind of artifact a Pi runs
 #   pi         Debian slim (what Raspberry Pi OS is based on) with only the binary
 #
-# This image is not the release artifact. CI keeps fat LTO. Here the release
+# This image is not the release artifact. Releases and CI on main keep fat LTO. Here the release
 # profile is overridden so a one-line change does not pay a full-program link,
 # and the wasm pages are dev builds. `dev/pi check` uses the toolchain stage,
 # which does not carry those overrides.
@@ -131,7 +131,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM wasmtools AS build
 ARG FEATURES=""
 ARG LAB=0
-# Fat LTO and one codegen unit are for the binaries CI ships. This image is a
+# Fat LTO and one codegen unit are for the binaries a release ships. This image is a
 # dev stand-in: opt-level and strip stay, the link does not. The split that
 # linked `irori` alone existed because six fat-LTO links OOM a 4 GB VM.
 ENV CARGO_PROFILE_RELEASE_LTO=off \

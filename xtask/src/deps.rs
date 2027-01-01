@@ -72,6 +72,7 @@ const ALLOWED_WORKSPACE_DEPS: &[(&str, &[&str])] = &[
             "irori-ha-discovery",
             "irori-node-runtime",
             "irori-cloud",
+            "irori-fmp4",
             "irori-forecast",
         ],
     ),
@@ -81,6 +82,9 @@ const ALLOWED_WORKSPACE_DEPS: &[(&str, &[&str])] = &[
     // What a vendor-cloud protocol shares (SwitchBot, Tesla): an HTTPS client, secrets, a call
     // budget. Knows nothing of Irori itself, so local protocols never carry it.
     ("irori-cloud", &[]),
+    // The container live video goes to a page in, shared by the camera protocols (ONVIF, Eufy).
+    // Knows nothing of Irori itself.
+    ("irori-fmp4", &[]),
     // What the forecast protocols share (MET Norway, Forecast.Solar): the home's place and days,
     // and one device to report. Not in `irori-cloud`, which knows nothing of Irori.
     ("irori-forecast", &["irori-types", "irori-protocol"]),

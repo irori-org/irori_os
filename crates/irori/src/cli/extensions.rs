@@ -587,7 +587,8 @@ async fn uninstall(
         None => String::new(),
     };
     let question = format!(
-        "Uninstall {name}? The package is deleted, and {devices} of its devices leave the home.{kept}"
+        "Uninstall {name}? The package and any passwords, keys and codes you gave it are deleted, and \
+         {devices} of its devices leave the home.{kept}"
     );
     if !prompt::confirm(&question, yes, json)? {
         return output::done(json, "left it installed");
