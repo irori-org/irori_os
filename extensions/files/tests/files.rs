@@ -276,16 +276,28 @@ fn a_data_folder_inside_the_config_folder_is_not_there() {
 fn a_folder_on_the_way_to_the_data_folder_keeps_its_name() {
     let dir = tempfile::tempdir().expect("a folder");
     let config = dir.path().join("config");
-    // Straight in a folder, in a hidden one, and through a link.
-    for (nth, data) in ["state/irori", "state/.deep/irori", "state/link/irori"]
-        .iter()
-        .enumerate()
+    // Straight in a folder, in a hidden one, through a link in it, and through a link that leads
+    // to another one in it.
+    for (nth, data) in [
+        "state/irori",
+        "state/.deep/irori",
+        "state/link/irori",
+        "to-link/irori",
+        "to-dots/irori",
+    ]
+    .iter()
+    .enumerate()
     {
         let elsewhere = dir.path().join(format!("elsewhere{nth}"));
         fs::create_dir_all(config.join("state")).expect("a folder");
         if data.contains("link") {
             fs::create_dir_all(&elsewhere).expect("a folder");
             symlink(&elsewhere, config.join("state/link")).expect("a link");
+            symlink("state/link", config.join("to-link")).expect("a link");
+        }
+        if data.contains("dots") {
+            fs::create_dir(config.join("state/in")).expect("a folder");
+            symlink("state/in/../in", config.join("to-dots")).expect("a link");
         }
         let data = config.join(data);
         fs::create_dir_all(data.join("own")).expect("a folder");

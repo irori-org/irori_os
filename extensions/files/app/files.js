@@ -449,8 +449,15 @@ function edit(path, text, hash, actions, note, writable) {
     const actions = error.startsWith("changed:")
       ? [
           button("Open the current file", doing(async () => {
+            const turn = ++latest;
+            const before = field.value;
             // What was typed stays on screen when there is no file to show instead.
-            showFile(path, await ask("read", { path }));
+            const file = await ask("read", { path });
+            // Pressing this lets go of what was typed until then, and of nothing typed since or
+            // opened since.
+            const still = () => turn === latest && editing === mine;
+            if (!still() || (field.value !== before && !(await mayLeave())) || !still()) return;
+            showFile(path, file);
           })),
           button("Save mine", () => keep(true)),
         ]
@@ -577,6 +584,7 @@ async function rename(path) {
     title: "Rename", text: path, value: logic.nameOf(path), yes: "Rename",
   });
   if (!to || to === logic.nameOf(path)) return;
+  const before = shown;
   const renamed = await ask("rename", { path, to });
   for (const known of [...unfolded]) {
     if (known === path || known.startsWith(`${path}/`)) {
@@ -585,10 +593,13 @@ async function rename(path) {
     }
   }
   await load(logic.parentOf(path));
-  await go(renamed.path);
+  if (shown === before) await go(renamed.path);
+  else draw();
 }
 
 async function remove(path, folder) {
+  // The bin gets what is saved, so text that isn't is asked about first.
+  if (!(await mayLeave())) return;
   const sure = await question({
     title: `Delete ${logic.nameOf(path)}?`,
     text: logic.beforeDeleting(path, folder),
@@ -597,10 +608,10 @@ async function remove(path, folder) {
   });
   if (!sure) return;
   await ask("delete", { path });
-  if (editing?.path === path) editing = null;
   unfolded.delete(path);
   await load(logic.parentOf(path));
-  // Another file may have been opened meanwhile.
+  // Another file may have been opened meanwhile. Text typed meanwhile is asked about by `go`, and
+  // can still be saved as a new file.
   if (shown.path === path) await go(logic.parentOf(path));
   else draw();
   say(folder ? "Deleted the folder." : "Deleted. You can restore it from Deleted files.");

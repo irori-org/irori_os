@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::fd::OwnedFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
@@ -532,16 +532,45 @@ impl Root {
     }
 }
 
-/// The folders on the way to `data`: as its path is written, and where links in it lead.
+/// The folders that opening `data` goes through, those on the way of each link in it included: a
+/// link can lead to another link.
 fn above(data: &Path) -> Vec<Identity> {
-    let real = std::fs::canonicalize(data).ok();
-    [Some(data), real.as_deref()]
-        .into_iter()
-        .flatten()
-        .flat_map(|path| path.ancestors().skip(1))
-        .filter_map(|folder| rustix::fs::stat(folder).ok())
-        .map(|stat| identity(&stat))
-        .collect()
+    /// As many links as a system follows in one path.
+    const MOST_LINKS: usize = 40;
+    let parts = |path: &Path| -> Vec<std::ffi::OsString> {
+        let parts = path.components().rev();
+        parts.map(|part| part.as_os_str().to_owned()).collect()
+    };
+    let Ok(data) = std::path::absolute(data) else {
+        return Vec::new();
+    };
+    let mut folders = Vec::new();
+    let mut links = 0;
+    // Where the walk is, never through a link, and what is left of it, the next part last.
+    let mut at = PathBuf::new();
+    let mut left = parts(&data);
+    while let Some(part) = left.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(&part);
+        if let Ok(target) = std::fs::read_link(&next) {
+            links += 1;
+            if links > MOST_LINKS {
+                break;
+            }
+            // One that starts at the root does so here as well: `join` then drops what is before.
+            left.extend(parts(&target));
+            continue;
+        }
+        let Ok(stat) = rustix::fs::stat(&next) else {
+            break;
+        };
+        folders.push(identity(&stat));
+        at = next;
+    }
+    folders
 }
 
 /// Whether Automations can read a flow file: its name is the ID of the flow in it.
