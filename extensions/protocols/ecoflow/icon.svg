@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" role="img" aria-label="EcoFlow">
+  <!-- EcoFlow's app icon, as ecoflow.com shows it: the E and F of its wordmark, white on black.
+       A trademark of EcoFlow. -->
+  <rect width="180" height="180" rx="36" fill="#000"/>
+  <path fill="#fff" d="M20 51h64v12H20Zm0 33h64v12H20Zm0 33h64v12H20ZM98 51h62v12H98Zm0 33h62v12h-50v33H98Z"/>
+</svg>

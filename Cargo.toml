@@ -25,6 +25,7 @@ members = [
     "extensions/protocols/matter",
     "extensions/protocols/mqtt",
     "extensions/protocols/switchbot",
+    "extensions/protocols/ecoflow",
     "extensions/protocols/tesla",
     "extensions/protocols/petkit",
     "extensions/protocols/met_no",
@@ -92,6 +93,7 @@ irori-protocol-echonet = { path = "extensions/protocols/echonet" }
 irori-protocol-matter = { path = "extensions/protocols/matter" }
 irori-protocol-bambu = { path = "extensions/protocols/bambu" }
 irori-protocol-switchbot = { path = "extensions/protocols/switchbot" }
+irori-protocol-ecoflow = { path = "extensions/protocols/ecoflow" }
 irori-protocol-tesla = { path = "extensions/protocols/tesla" }
 irori-protocol-petkit = { path = "extensions/protocols/petkit" }
 irori-protocol-met-no = { path = "extensions/protocols/met_no" }

@@ -1789,6 +1789,42 @@ async fn a_package_being_installed_is_claimed_until_the_work_ends() {
     host.shutdown().await;
 }
 
+/// An extension is given the table of `secrets.toml` with its id, so one can't have an id whose
+/// table is Irori's own: not when it's installed, and not when it's on disk already.
+#[tokio::test]
+async fn a_package_with_a_reserved_id_is_neither_installed_nor_started() {
+    for reserved in ExtensionId::RESERVED {
+        let core = Core::new(Arc::new(SystemClock));
+        let packages_dir = tempfile::tempdir().expect("temp dir");
+        let dir = packages_dir.path().to_path_buf();
+        let manifest = LAMP_MANIFEST.replace("\"lamp\"", &format!("\"{reserved}\""));
+        assert!(manifest.contains(&format!("\"{reserved}\"")));
+        write_manifest(&dir.join(reserved), &manifest);
+        let host =
+            ExtensionHost::start_with_packages(&core, vec![], Timing::default(), dir.clone())
+                .expect("starts");
+        assert!(
+            matches!(
+                status(&core, reserved),
+                Some(ExtensionStatus::Failed { reason, retry_at: None })
+                    if reason.contains("reserved")
+            ),
+            "{reserved} is not started"
+        );
+
+        let id = ExtensionId::try_from(reserved).expect("valid");
+        host.uninstall(&id, false, false)
+            .await
+            .expect("can be removed");
+        let stage = host.new_stage().expect("a stage");
+        write_manifest(&stage, &manifest);
+        let refused = host.install_package(stage).expect_err("refused");
+        assert!(refused.contains("reserved"), "{refused}");
+        assert!(!dir.join(reserved).exists());
+        host.shutdown().await;
+    }
+}
+
 /// What the manifest `keeps` outlives an uninstall, and nothing else does; without `keep`, that
 /// goes too.
 #[tokio::test]

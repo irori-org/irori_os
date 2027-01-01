@@ -99,7 +99,9 @@ pub async fn save(extension: &str, mut host: HostEnd, renamed: &[(&str, &str)]) 
                         "time_zone": "Europe/Brussels",
                         "location": { "latitude": 50.84671, "longitude": 4.3525 },
                     });
-                    let _ = reply.send(Ok(serde_json::from_value(place).expect("a place")));
+                    let place: irori_types::HomeSettings =
+                        serde_json::from_value(place).expect("a place");
+                    let _ = reply.send(Ok(place.into()));
                     false
                 }
                 Op::SetNetworks(mut drawn) => {

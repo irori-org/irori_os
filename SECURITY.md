@@ -10,7 +10,7 @@ the fix ships, or once 90 days have passed, you're free to share it publicly.
 ## Reporting a vulnerability
 
 Use **Report a vulnerability** on this repository's
-[Security tab](https://github.com/nicosandller/irori_os/security/advisories/new). Only the
+[Security tab](https://github.com/irori-org/irori_os/security/advisories/new). Only the
 maintainers see the report, and the advisory, the fix and the credit are worked out there.
 
 Please don't open a public issue, pull request or discussion for a vulnerability. Ordinary bugs

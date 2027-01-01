@@ -69,6 +69,9 @@ two entities:
 
 Then turn off Wi-Fi on your phone and open the address.
 
+Once the device is added, the QR code in **Settings → Phone app**, which connects the Irori app for
+Android, contains the public address too.
+
 ## What is different from outside
 
 - **Without an owner password, Irori refuses every visitor** who comes through Cloudflare, whichever

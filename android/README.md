@@ -31,6 +31,29 @@ off USB debugging when you don't need it.
 
 Irori needs an owner with a password, and must run with `--tls`: the app connects over https only.
 
+The quickest way is the QR code:
+
+1. In Irori on another screen, open **Settings → Phone app** and select **Show QR code**. Check the
+   addresses beside it, and correct them if the phone reaches Irori another way.
+2. In the app, select **Scan QR code**, check the addresses it shows, and select **Connect**.
+
+The code holds both addresses, the fingerprint of the home certificate and a sign-in code, so there
+is nothing to type or compare. You are signed in at both addresses, as the person who made the code.
+If Irori does not answer at the outside address, the app saves that address and you sign in there
+once yourself.
+**Do not share it:** until it is used, or for five minutes, anyone who scans it is signed in as you.
+If somebody else saw it, select **Cancel code**.
+
+The app saves nothing from a code until Irori accepts it. If the code has expired or was already
+used, create a new one. If it would replace the certificate of a home address that is already saved,
+the app warns you first. The app reads the code on the phone itself and keeps no picture.
+
+If the outside address has a sign-in page of its own in front of it, such as Cloudflare Access, scan
+the code at home. If both addresses have the same name with different ports, enter one of them
+yourself.
+
+You can also enter the addresses yourself:
+
 - **Home address:** Irori on your home network, for example `192.168.1.20:8480`. Save it while the
   phone is at home. Irori makes its own certificate, so the app shows its fingerprint and asks you
   once. To compare it, run this on the Irori machine, in the data directory:
@@ -42,9 +65,10 @@ Irori needs an owner with a password, and must run with `--tls`: the app connect
 - **Outside address:** Irori from the internet, for example through a Cloudflare Tunnel. Its
   certificate must be one that phones trust.
 
-One address is enough. You sign in once at each. To change them later, hold the app's icon and select
-**Change addresses**. You can do that away from home too: a home address that is already saved does
-not have to answer.
+One address is enough. If you enter them, you sign in once at each, and again when you change the home
+address or its certificate. To change them later, hold the
+app's icon and select **Change addresses**. You can do that away from home too: a home address that
+is already saved does not have to answer.
 
 ## Which address it uses
 
@@ -64,7 +88,8 @@ home address then does not answer until you turn mobile data off.
 ## How your sign-in is protected
 
 - The app connects to the home address only if it sees the certificate you accepted. The same address
-  on another network can be a different machine: the app sends that machine nothing.
+  on another network can be a different machine: the app sends that machine nothing. If a scanned
+  code and the certificate disagree, the app does not offer to accept the certificate.
 - The page has no way to call the app. Extensions draw their pages in frames inside Irori's page, and
   a way in would be open to them too.
 - Only Irori's own page can use the microphone, and Android asks you first.
