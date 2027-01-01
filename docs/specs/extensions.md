@@ -167,7 +167,7 @@ A released Irori reads the list from the `main` branch, with the look for a newe
 when it has not read it in the last five minutes. So an entry can be added, or taken off, without a
 release of Irori. An install does not go ahead when the current list can't be read, no longer has the
 extension, or says something else than the person was shown: another version than `"version"` in the
-request, or more access than its `"permissions"` (the `[permissions]` that was shown).
+request, or more access than its `"permissions"` and `"without_sign_in"` (the tables that were shown).
 Irori keeps the last copy in `$DATA/community-list.toml`. Until there is one, or when Irori itself was
 built after it was read, the list in the binary is shown. A development build uses its own list only.
 Taking an entry off does not uninstall the extension from a home that has it.
@@ -181,22 +181,25 @@ empty, and no extension from another author is installed, the section is not sho
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `id`, `name`, `version`, `irori` | as in §5 | yes | The same as in its manifest. The id can't be an official extension's or another entry's |
+| `id`, `name`, `version`, `irori` | as in §5 | yes | The same as in its manifest. The id can't be an official extension's, one of Irori's own (`helpers`, `irori`, `assistant`, `backup`, `users`) or another entry's |
 | `author`, `license`, `source` | as in §5 | yes | |
 | `releases` | as `source` | yes | The page that lists its releases |
 | `category` | text | yes | `protocol`, `automation`, … |
 | `description` | as in §5 | yes | |
 | `permissions` | table | yes | The whole `[permissions]` of its manifest (§7); an empty table for one that asks for nothing |
+| `without_sign_in` | table | no | What its manifest opens to people who have not signed in: `webhook` and `public_file`, as in §6. Left out for an extension that has neither |
 | `package` | `https://` address | yes | The package. `{version}` and `{target}` (a Rust target, such as `aarch64-unknown-linux-musl`) are filled in |
 | `packages.<target>` | `sha256`, `size` | yes | One table for each target there is a package for. `size` is in bytes |
 
 An entry is for one version, so a new version is a new pull request. What is installed is what was
 reviewed. A package whose SHA-256 or size differs is refused before it is unpacked, and a larger one
 is not downloaded to its end. One whose manifest has another id or version, or asks for any
-permission that the entry does not name, is refused even if full access was approved. An entry whose
+permission that the entry does not name, or has a `webhook` or `public_file` that is not in its
+`without_sign_in`, is refused even if full access was approved. An entry whose
 `irori` requirement does not match, or that has no package for this machine, is shown with the
 reason and cannot be installed. A field that this Irori does not know is ignored, except inside
-`permissions`, where it makes the entry unusable: Irori could not tell a person about it. An entry
+`permissions` and `without_sign_in`, where it makes the entry unusable: Irori could not tell a person
+about it. An entry
 that can't be read is left out without hiding the others.
 
 An install from the list leaves a mark in the package (`.irori-listed`), as an official install
@@ -212,12 +215,14 @@ Being on the list gives an extension nothing else. It is not marked official, so
 trusted with regular users (§7); it is not among the updates on Irori's own device; and restoring a
 backup does not install it again. Update is offered on the page, when the list has a later version.
 Installing or updating one always asks first, on the page and on the command line. Both show its
-author, licence, source and everything it asks for, and say that the listed version was reviewed
+author, licence, source, everything it asks for and what it opens without a sign-in, and say that the listed version was reviewed
 and that Irori does not limit an extension to the access it declares. A script passes `--yes`, or
 `--approve-full-access` for one that has full access or makes Irori reachable from the internet.
 
 An extension installed from an address, or whose entry has been removed from the list, stays on the
 page in the same section for as long as it is installed, so it can be set up and uninstalled there.
+One that was installed from the list, and is no longer on it, is marked "taken off the list" there and
+in `irori extensions list` (`taken_off` in the catalog).
 
 To try an entry before proposing it, start Irori with `IRORI_COMMUNITY_LIST=<file>`: it reads that
 file instead of the list it was built with, and logs a warning at start for each entry that can't

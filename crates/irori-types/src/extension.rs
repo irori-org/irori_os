@@ -109,6 +109,15 @@ impl ExtensionManifest {
             })
     }
 
+    /// What it opens to people who have not signed in.
+    pub fn without_sign_in(&self) -> WithoutSignIn {
+        let protocols = &self.contributes.protocol;
+        WithoutSignIn {
+            webhook: protocols.iter().any(|protocol| protocol.webhook),
+            public_file: protocols.iter().find_map(|p| p.public_file.clone()),
+        }
+    }
+
     /// Whether it contributes an automation engine.
     pub fn is_engine(&self) -> bool {
         !self.contributes.automation.is_empty()
@@ -433,6 +442,67 @@ fn public_file_name(name: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         })
+}
+
+/// What an extension opens to people who have not signed in. It is declared with the protocol and
+/// not under `[permissions]`, and a person has to read it before they install the extension too.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WithoutSignIn {
+    /// As [`ProtocolContribution::webhook`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub webhook: bool,
+    /// As [`ProtocolContribution::public_file`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_file: Option<String>,
+}
+
+impl WithoutSignIn {
+    pub fn validate(&self) -> Result<(), InvariantError> {
+        match &self.public_file {
+            Some(name) if !public_file_name(name) => Err(InvariantError(format!(
+                "public_file `{name}` is not a file name of letters, digits, `-`, `_` and single dots"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// A sentence for each thing it opens, for a person to read before they approve it.
+    pub fn in_words(&self) -> Vec<String> {
+        // Every field by name, so one added later can't be left out here.
+        let Self {
+            webhook,
+            public_file,
+        } = self;
+        let webhook = webhook.then(|| {
+            "It can receive messages at a secret web address, without a sign-in. If Irori can be \
+             reached from the internet, so can this address."
+                .to_owned()
+        });
+        let file = public_file.as_ref().map(|name| {
+            format!(
+                "It publishes a file at /.well-known/appspecific/{name}. Anyone who can reach \
+                 Irori can read it."
+            )
+        });
+        webhook.into_iter().chain(file).collect()
+    }
+
+    /// What this opens that `reviewed` doesn't, in words.
+    pub fn beyond(&self, reviewed: &Self) -> Vec<String> {
+        // Every field by name, so one added later can't be left out here.
+        let Self {
+            webhook,
+            public_file,
+        } = self;
+        Self {
+            webhook: *webhook && !reviewed.webhook,
+            public_file: public_file
+                .clone()
+                .filter(|_| *public_file != reviewed.public_file),
+        }
+        .in_words()
+    }
 }
 
 /// The longest a protocol may say its service calls take. A person pressed something and waits

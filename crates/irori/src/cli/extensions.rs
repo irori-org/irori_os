@@ -1,7 +1,7 @@
 //! Extensions, including the uninstall menu, and the built-in toggles.
 
 use irori_client::{CatalogEntry, Client, Home, InspectedPackage, Origin};
-use irori_types::Permissions;
+use irori_types::{Permissions, WithoutSignIn};
 use serde_json::{Map, Value, json};
 
 use super::args::{ExtensionsCmd, HelperKind, HelperSettings, HelpersCmd, Remote, ToggleCmd};
@@ -58,6 +58,9 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
                 .await
                 .map_err(err)?;
             let entry = find(&catalog, &id)?;
+            if let Some(why) = &entry.unavailable {
+                return Err(format!("{} was not installed. {why}", entry.name));
+            }
             let offer = offer(entry);
             let approved = approve(&offer, approve_full_access, link.yes, link.json)?;
             if !approved {
@@ -68,6 +71,7 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
                 "update": update,
                 "version": entry.version,
                 "permissions": offer.permissions,
+                "without_sign_in": offer.without_sign_in,
             });
             link.client
                 .empty_slow(
@@ -252,16 +256,28 @@ fn print_catalog(catalog: &[CatalogEntry]) {
             (Some(new), _) if new.listed => "\tnot the reviewed one",
             (Some(_), _) => "\tnot confirmed official",
             (None, false) if entry.listed => "\tfrom another author",
+            (None, false) if entry.taken_off => {
+                "\ttaken off the list of extensions from other authors"
+            }
             (None, false) => "\tnot official",
             (None, true) => "",
         };
+        // For an installed one, this is about the version it could be updated to.
+        let unavailable = entry.unavailable.as_ref().map_or_else(String::new, |why| {
+            let what = if entry.installed {
+                "no update"
+            } else {
+                "not available"
+            };
+            format!("\t{what}: {why}")
+        });
         let reason = entry
             .reason
             .as_deref()
             .map(|reason| format!("\t{reason}"))
             .unwrap_or_default();
         println!(
-            "{}\t{}\t{state}{standing}{access}{reason}",
+            "{}\t{}\t{state}{standing}{access}{unavailable}{reason}",
             entry.id, entry.name
         );
     }
@@ -313,19 +329,11 @@ fn package_lines(package: &InspectedPackage) -> Vec<String> {
     if package.permissions.expose {
         lines.push("It makes Irori reachable from the internet.".to_owned());
     }
-    if package.webhook {
-        lines.push(
-            "It can receive messages at a secret web address, without a sign-in. If Irori can be \
-             reached from the internet, so can this address."
-                .to_owned(),
-        );
-    }
-    if let Some(name) = &package.public_file {
-        lines.push(format!(
-            "It publishes a file at /.well-known/appspecific/{name}. Anyone who can reach Irori can \
-             read it."
-        ));
-    }
+    let open = WithoutSignIn {
+        webhook: package.webhook,
+        public_file: package.public_file.clone(),
+    };
+    lines.extend(open.in_words());
     lines
 }
 
@@ -353,6 +361,7 @@ struct Offer<'a> {
     listed: bool,
     origin: &'a Origin,
     permissions: Option<&'a Permissions>,
+    without_sign_in: Option<&'a WithoutSignIn>,
     full_access: bool,
     expose: bool,
 }
@@ -366,6 +375,7 @@ fn offer(entry: &CatalogEntry) -> Offer<'_> {
             listed: new.listed,
             origin: &new.origin,
             permissions: new.permissions.as_ref(),
+            without_sign_in: new.without_sign_in.as_ref(),
             full_access: new.full_access,
             expose: new.expose,
         },
@@ -375,6 +385,7 @@ fn offer(entry: &CatalogEntry) -> Offer<'_> {
             listed: entry.listed,
             origin: &entry.origin,
             permissions: entry.permissions.as_ref(),
+            without_sign_in: entry.without_sign_in.as_ref(),
             full_access: entry.full_access,
             expose: entry.expose,
         },
@@ -400,6 +411,11 @@ impl Offer<'_> {
             if let Some(permissions) = self.permissions {
                 lines.extend(access_lines(permissions));
             }
+            lines.extend(
+                self.without_sign_in
+                    .map(|o| o.in_words())
+                    .unwrap_or_default(),
+            );
         }
         if self.full_access {
             lines.push(format!("{} {FULL_ACCESS}", self.name));
@@ -882,6 +898,7 @@ mod tests {
             "version": "0.1.0", "official": !listed, "listed": listed, "installed": false,
             "author": "Sam Example", "full_access": full_access, "expose": expose,
             "permissions": { "host_fs": ["$CONFIG"], "network": ["api.example.com"] },
+            "without_sign_in": { "webhook": true, "public_file": "key.pem" },
         }))
         .unwrap()
     }
@@ -928,6 +945,8 @@ mod tests {
             "api.example.com",
             "reviewed this version",
             "does not limit",
+            "without a sign-in",
+            "/.well-known/appspecific/key.pem",
         ] {
             assert!(said.contains(expected), "{expected}: {said}");
         }

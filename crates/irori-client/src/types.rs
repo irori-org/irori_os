@@ -141,6 +141,9 @@ pub struct Replacement {
     pub expose: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<irori_types::Permissions>,
+    /// What it opens to people who have not signed in, when it isn't official.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_sign_in: Option<irori_types::WithoutSignIn>,
 }
 
 /// What the package at an address says about itself (`POST /api/extensions/inspect`).
@@ -181,6 +184,9 @@ pub struct CatalogEntry {
     /// On the reviewed list of extensions from other authors.
     #[serde(default)]
     pub listed: bool,
+    /// It was installed from that list, which no longer has it.
+    #[serde(default)]
+    pub taken_off: bool,
     /// Who wrote it, under what licence, and where its source is: its author's own words.
     #[serde(flatten)]
     pub origin: Origin,
@@ -195,6 +201,9 @@ pub struct CatalogEntry {
     /// Everything it asks for, when it isn't official.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<irori_types::Permissions>,
+    /// What it opens to people who have not signed in, when it isn't official.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_sign_in: Option<irori_types::WithoutSignIn>,
     /// What Update would install, for a package that has the id of an official or a listed
     /// extension without being it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

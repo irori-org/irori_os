@@ -145,6 +145,15 @@ fn resolve(
     }
 }
 
+/// Helpers and Irori's own device are core to Irori, not installable extensions: they run every
+/// time, in-process, and never appear on the Extensions page.
+fn builtins() -> Result<Vec<irori_protocol::Builtin>, String> {
+    Ok(vec![
+        irori_protocol::builtin::<irori_helpers::Helpers>()?,
+        irori_protocol::builtin::<system_device::IroriDevice>()?,
+    ])
+}
+
 fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
     // A restore that was asked for is put in place before anything is opened: the config is
     // read just below, and the database after it, and neither may change under a running Irori.
@@ -322,13 +331,7 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
                 let data = data.clone();
                 tokio::spawn(async move { assistant::wake(&settings, &data).await });
             }
-            // Helpers and Irori's own device are core to Irori, not installable extensions: they
-            // run every time, in-process, and never appear on the Extensions page.
-            let builtins = vec![
-                irori_protocol::builtin::<irori_helpers::Helpers>().map_err(anyhow::Error::msg)?,
-                irori_protocol::builtin::<system_device::IroriDevice>()
-                    .map_err(anyhow::Error::msg)?,
-            ];
+            let builtins = builtins().map_err(anyhow::Error::msg)?;
             // The home as it was when Irori last ran, before any extension can describe it
             // again: a device whose extension is slow to start, or that is offline, is listed
             // and named in flows straight away, unavailable with its last value (issue #92).

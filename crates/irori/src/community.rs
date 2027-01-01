@@ -18,12 +18,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, PoisonError, RwLock};
+use std::sync::{LazyLock, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
 use irori_types::{
     Author, CoreRequirement, Description, ExtensionId, ExtensionManifest, LicenseExpression, Name,
-    Permissions, SourceUrl, Version,
+    Permissions, SourceUrl, Version, WithoutSignIn,
 };
 use serde::Deserialize;
 
@@ -55,7 +55,18 @@ const LATELY: Duration = Duration::from_secs(5 * 60);
 static TRIED: Tried = Tried::new();
 
 /// The list as last read, or `None` while it is the one this build shipped.
-static CURRENT: RwLock<Option<Vec<Listed>>> = RwLock::new(None);
+static CURRENT: RwLock<Option<Read>> = RwLock::new(None);
+
+/// The ids no entry can have: the official extensions', and those of Irori's own parts.
+static NOT_FOR_ENTRIES: LazyLock<BTreeSet<ExtensionId>> = LazyLock::new(|| {
+    let official = crate::packages::official().into_iter().map(|item| item.id);
+    let builtins = crate::builtins().unwrap_or_default().into_iter();
+    let reserved = ExtensionId::RESERVED.into_iter();
+    official
+        .chain(builtins.map(|builtin| builtin.manifest.extension.id))
+        .chain(reserved.filter_map(|id| ExtensionId::try_from(id).ok()))
+        .collect()
+});
 
 /// Where the last good copy is kept. Unset in a process that never opens a home.
 static KEPT: OnceLock<PathBuf> = OnceLock::new();
@@ -65,6 +76,17 @@ const LIST_FILE: &str = "IRORI_COMMUNITY_LIST";
 
 /// The build target packages are chosen by.
 pub const TARGET: &str = env!("IRORI_TARGET");
+
+/// What a list says.
+#[derive(Debug, Clone, Default)]
+struct Read {
+    /// The entries that can be used, in the file's order.
+    entries: Vec<Listed>,
+    /// What is wrong with the others.
+    problems: Vec<String>,
+    /// The id of every entry, also of one that can't be used.
+    ids: BTreeSet<String>,
+}
 
 /// One extension from another author. A field this Irori does not know is ignored, so a newer
 /// list can still be read.
@@ -87,6 +109,10 @@ pub struct Listed {
     /// more is refused. Unlike elsewhere, a field this Irori does not know makes the entry
     /// unusable: Irori could not tell a person about it.
     pub permissions: Permissions,
+    /// What it opens to people who have not signed in. Compared and shown like `permissions`, and
+    /// an unknown field makes the entry unusable in the same way.
+    #[serde(default)]
+    pub without_sign_in: WithoutSignIn,
     /// The package's address, with `{version}` and `{target}` filled in at install.
     package: String,
     /// The package for each target it is built for.
@@ -111,6 +137,7 @@ impl Listed {
             return Err("`package` must be an https:// address".into());
         }
         self.permissions.validate().map_err(|e| e.to_string())?;
+        self.without_sign_in.validate().map_err(|e| e.to_string())?;
         if self.packages.is_empty() {
             return Err("`packages` names no package".into());
         }
@@ -156,14 +183,17 @@ impl Listed {
     pub fn matches(&self, manifest: &ExtensionManifest) -> Result<(), String> {
         let version = &manifest.extension.version;
         let more = manifest.permissions.beyond(&self.permissions);
+        let open = manifest.without_sign_in().beyond(&self.without_sign_in);
         let differs = if version != &self.version {
-            Some(format!("its version is {version}"))
+            Some(format!("its version is {version}."))
+        } else if !more.is_empty() {
+            Some(format!("it also asks for {}.", more.join("; ")))
         } else {
-            (!more.is_empty()).then(|| format!("it also asks for {}", more.join("; ")))
+            (!open.is_empty()).then(|| format!("its entry does not say this: {}", open.join(" ")))
         };
         match differs {
             Some(how) => Err(format!(
-                "the package of `{}` is not the one that was reviewed: {how}. It was not installed.",
+                "the package of `{}` is not the one that was reviewed: {how} It was not installed.",
                 self.id
             )),
             None => Ok(()),
@@ -173,17 +203,32 @@ impl Listed {
 
 /// Every listed extension, in the file's order.
 pub fn listed() -> Vec<Listed> {
+    current().map_or_else(|_| Vec::new(), |read| read.entries)
+}
+
+/// Those of `ids` that the list no longer has. An entry that this Irori can't use is still there,
+/// and nothing is known of a list that can't be read.
+pub fn taken_off(ids: impl IntoIterator<Item = ExtensionId>) -> BTreeSet<ExtensionId> {
+    let Ok(read) = current() else {
+        return BTreeSet::new();
+    };
+    ids.into_iter()
+        .filter(|id| !read.ids.contains(id.as_str()))
+        .collect()
+}
+
+fn current() -> Result<Read, String> {
     if let Some(path) = std::env::var_os(LIST_FILE) {
-        return read_file(Path::new(&path)).map_or_else(|_| Vec::new(), |(entries, _)| entries);
+        return read_file(Path::new(&path));
     }
     let current = CURRENT.read().unwrap_or_else(PoisonError::into_inner);
     match &*current {
-        Some(entries) => entries.clone(),
-        None => parse(LIST).map_or_else(|_| Vec::new(), |(entries, _)| entries),
+        Some(read) => Ok(read.clone()),
+        None => parse(LIST),
     }
 }
 
-fn read_file(path: &Path) -> Result<(Vec<Listed>, Vec<String>), String> {
+fn read_file(path: &Path) -> Result<Read, String> {
     parse(&std::fs::read_to_string(path).map_err(|error| error.to_string())?)
 }
 
@@ -191,22 +236,23 @@ fn read_file(path: &Path) -> Result<(Vec<Listed>, Vec<String>), String> {
 /// `IRORI_COMMUNITY_LIST`: whoever tries an entry has to be told why it is not shown.
 pub fn open(data: &Path) {
     if let Some(path) = std::env::var_os(LIST_FILE) {
-        let problems = read_file(Path::new(&path)).map_or_else(|why| vec![why], |read| read.1);
+        let problems =
+            read_file(Path::new(&path)).map_or_else(|why| vec![why], |read| read.problems);
         for problem in problems {
             tracing::warn!("{LIST_FILE}: {problem}");
         }
     }
     let path = data.join(FILE);
     if reads_current()
-        && let Some(entries) = kept(&path, crate::build_info::BUILT_AT)
+        && let Some(read) = kept(&path, crate::build_info::BUILT_AT)
     {
-        set(entries);
+        set(read);
     }
     let _ = KEPT.set(path);
 }
 
 /// The copy at `path`, unless this build is later and so may have shipped a later one.
-fn kept(path: &Path, built_at: &str) -> Option<Vec<Listed>> {
+fn kept(path: &Path, built_at: &str) -> Option<Read> {
     let saved = std::fs::metadata(path)
         .and_then(|file| file.modified())
         .ok()?;
@@ -217,7 +263,7 @@ fn kept(path: &Path, built_at: &str) -> Option<Vec<Listed>> {
         return None;
     }
     match read_file(path) {
-        Ok((entries, _)) => Some(entries),
+        Ok(read) => Some(read),
         Err(why) => {
             tracing::warn!(path = %path.display(), "{WHAT}: {why}");
             None
@@ -225,8 +271,8 @@ fn kept(path: &Path, built_at: &str) -> Option<Vec<Listed>> {
     }
 }
 
-fn set(entries: Vec<Listed>) {
-    *CURRENT.write().unwrap_or_else(PoisonError::into_inner) = Some(entries);
+fn set(read: Read) {
+    *CURRENT.write().unwrap_or_else(PoisonError::into_inner) = Some(read);
 }
 
 /// Whether the list on the main branch is the one to use. A development build uses its own, and
@@ -242,8 +288,8 @@ pub async fn refresh() -> Result<(), String> {
     }
     let read = fetch(URL).await;
     TRIED.now(read.is_ok());
-    let (entries, bytes) = read?;
-    set(entries);
+    let (read, bytes) = read?;
+    set(read);
     // The entry is in use either way, so an install doesn't stop for this.
     if let Some(path) = KEPT.get()
         && let Err(error) = crate::extension_index::keep(path, &bytes)
@@ -253,15 +299,15 @@ pub async fn refresh() -> Result<(), String> {
     Ok(())
 }
 
-async fn fetch(url: &str) -> Result<(Vec<Listed>, Vec<u8>), String> {
+async fn fetch(url: &str) -> Result<(Read, Vec<u8>), String> {
     let bytes = crate::extension_index::fetch(url, WHAT).await?;
     let text = std::str::from_utf8(&bytes).map_err(|error| format!("{WHAT}: {error}."))?;
-    let (entries, problems) = parse(text).map_err(|why| format!("{WHAT}: {why}."))?;
+    let read = parse(text).map_err(|why| format!("{WHAT}: {why}."))?;
     // An entry for a later Irori is one of these, so they are no warning.
-    for problem in problems {
+    for problem in &read.problems {
         tracing::debug!("{WHAT}: {problem}");
     }
-    Ok((entries, bytes))
+    Ok((read, bytes))
 }
 
 /// What a person was shown of an entry before they said yes. What is `None` was not said, and is
@@ -270,6 +316,7 @@ async fn fetch(url: &str) -> Result<(Vec<Listed>, Vec<u8>), String> {
 pub struct Shown {
     pub version: Option<Version>,
     pub permissions: Option<Permissions>,
+    pub without_sign_in: Option<WithoutSignIn>,
 }
 
 /// The entry to install for somebody who asked for `before`. The current list decides, and is read
@@ -313,6 +360,17 @@ fn still_as_shown(before: &Listed, now: Option<Listed>, shown: &Shown) -> Result
             more.join("; ")
         ));
     }
+    let open = shown.without_sign_in.as_ref();
+    let more = now
+        .without_sign_in
+        .beyond(open.unwrap_or(&before.without_sign_in));
+    if !more.is_empty() {
+        return Err(format!(
+            "The list now says more about `{}`: {} Check it on the Extensions page and try again.",
+            now.id,
+            more.join(" ")
+        ));
+    }
     Ok(now)
 }
 
@@ -322,7 +380,7 @@ pub fn listed_by_id(id: &ExtensionId) -> Option<Listed> {
 
 /// The entries of a list that can be used, and what is wrong with the others. One bad entry does
 /// not hide the rest. An error says that `text` is not a list this Irori can read.
-fn parse(text: &str) -> Result<(Vec<Listed>, Vec<String>), String> {
+fn parse(text: &str) -> Result<Read, String> {
     let mut file: toml::Table = toml::from_str(text).map_err(|error| error.to_string())?;
     match file.get("format").and_then(toml::Value::as_integer) {
         Some(FORMAT) => {}
@@ -336,15 +394,14 @@ fn parse(text: &str) -> Result<(Vec<Listed>, Vec<String>), String> {
     let items = match file.remove("extension") {
         Some(toml::Value::Array(items)) => items,
         Some(_) => return Err("`extension` is not a list".into()),
-        None => return Ok((Vec::new(), Vec::new())),
+        None => return Ok(Read::default()),
     };
-    let mut taken: BTreeSet<ExtensionId> = crate::packages::official()
-        .into_iter()
-        .map(|item| item.id)
-        .collect();
+    let mut taken = NOT_FOR_ENTRIES.clone();
     let mut entries = Vec::new();
     let mut problems = Vec::new();
+    let mut ids = BTreeSet::new();
     for (index, item) in items.into_iter().enumerate() {
+        ids.extend(item.get("id").and_then(|id| id.as_str()).map(str::to_owned));
         let read = item
             .try_into::<Listed>()
             .map_err(|e| format!("entry {}: {e}", index + 1))
@@ -358,7 +415,11 @@ fn parse(text: &str) -> Result<(Vec<Listed>, Vec<String>), String> {
             Err(why) => problems.push(why),
         }
     }
-    Ok((entries, problems))
+    Ok(Read {
+        entries,
+        problems,
+        ids,
+    })
 }
 
 /// Downloads a listed extension's package into `dest`, checking it before unpacking anything.
@@ -423,7 +484,8 @@ pub(crate) mod tests {
 
     /// What is read from a list of these entries.
     fn list(entries: &[String]) -> (Vec<Listed>, Vec<String>) {
-        parse(&format!("format = 1\n{}", entries.join("\n"))).expect("a list")
+        let read = parse(&format!("format = 1\n{}", entries.join("\n"))).expect("a list");
+        (read.entries, read.problems)
     }
 
     pub(crate) fn one(changes: &[(&str, &str)]) -> Listed {
@@ -454,7 +516,7 @@ pub(crate) mod tests {
     /// What a pull request that adds an entry is checked by.
     #[test]
     fn every_entry_in_the_shipped_list_can_be_used() {
-        let (_, problems) = parse(LIST).expect("a list");
+        let problems = parse(LIST).expect("a list").problems;
         assert!(problems.is_empty(), "{problems:#?}");
     }
 
@@ -462,6 +524,12 @@ pub(crate) mod tests {
     fn a_bad_entry_does_not_hide_the_others() {
         for (from, to, said) in [
             ("\"example\"", "\"demo\"", "taken"),
+            // Parts of Irori itself, and the names of its own secrets.
+            ("\"example\"", "\"helpers\"", "taken"),
+            ("\"example\"", "\"irori\"", "taken"),
+            ("\"example\"", "\"users\"", "taken"),
+            ("\"example\"", "\"assistant\"", "taken"),
+            ("\"example\"", "\"backup\"", "taken"),
             ("https://example.com/v", "http://example.com/v", "https"),
             ("Example Author", " ", "author"),
             ("version = \"0.2.0\"", "", "version"),
@@ -475,6 +543,16 @@ pub(crate) mod tests {
             ),
             // Access this Irori has no words for is not left unsaid.
             ("network =", "telepathy = true\nnetwork =", "telepathy"),
+            (
+                "[extension.permissions]",
+                "[extension.without_sign_in]\ntelepathy = true\n[extension.permissions]",
+                "telepathy",
+            ),
+            (
+                "[extension.permissions]",
+                "[extension.without_sign_in]\npublic_file = \"../key\"\n[extension.permissions]",
+                "public_file",
+            ),
         ] {
             let bad = example(&[(from, to)]);
             let good = example(&[("id = \"example\"", "id = \"other\"")]);
@@ -502,10 +580,10 @@ pub(crate) mod tests {
             ("/page".into(), b"<html>Sign in</html>".to_vec()),
             ("/later".into(), b"format = 2\n".to_vec()),
         ]);
-        let (entries, bytes) = fetch(&format!("{host}/list")).await.expect("the list");
-        assert_eq!((entries.len(), bytes), (1, text.into_bytes()));
-        let (entries, _) = fetch(&format!("{host}/none")).await.expect("a list");
-        assert!(entries.is_empty(), "every entry was taken off");
+        let (read, bytes) = fetch(&format!("{host}/list")).await.expect("the list");
+        assert_eq!((read.entries.len(), bytes), (1, text.into_bytes()));
+        let (read, _) = fetch(&format!("{host}/none")).await.expect("a list");
+        assert!(read.entries.is_empty(), "every entry was taken off");
         for other in ["empty", "page", "later", "missing"] {
             assert!(fetch(&format!("{host}/{other}")).await.is_err(), "{other}");
         }
@@ -520,7 +598,7 @@ pub(crate) mod tests {
         let text = format!("format = 1\n{}", example(&[]));
         crate::extension_index::keep(&path, text.as_bytes()).expect("kept");
         assert_eq!(
-            kept(&path, "2026-01-01 00:00 UTC").map(|k| k.len()),
+            kept(&path, "2026-01-01 00:00 UTC").map(|k| k.entries.len()),
             Some(1)
         );
         assert!(kept(&path, "2999-01-01 00:00 UTC").is_none());
@@ -536,7 +614,7 @@ pub(crate) mod tests {
         let changed = |from: &str, to: &str| Some(one(&[(from, to)]));
         let shown = |text: &str| Shown {
             version: Some(version(text)),
-            permissions: None,
+            ..Shown::default()
         };
         let nothing = Shown::default();
         assert!(still_as_shown(&before, Some(before.clone()), &shown("0.2.0")).is_ok());
@@ -550,11 +628,16 @@ pub(crate) mod tests {
         assert!(still_as_shown(&before, newer(), &shown("0.3.0")).is_ok());
 
         let more = || changed("network =", "lan = true\nnetwork =");
+        let open = || {
+            let table = "[extension.without_sign_in]\nwebhook = true\n[extension.permissions]";
+            changed("[extension.permissions]", table)
+        };
         for (now, shown, said) in [
             (None, Shown::default(), "taken off the list"),
             (newer(), Shown::default(), "0.3.0 is available now"),
             (newer(), shown("0.2.0"), "0.3.0 is available now"),
             (more(), Shown::default(), "local network"),
+            (open(), Shown::default(), "without a sign-in"),
         ] {
             let why = still_as_shown(&before, now, &shown).expect_err(said);
             assert!(why.contains(said), "{why}");
@@ -564,10 +647,47 @@ pub(crate) mod tests {
         let page = Shown {
             version: Some(version("0.2.0")),
             permissions: Some(before.permissions.clone()),
+            without_sign_in: Some(before.without_sign_in.clone()),
         };
         let current = more().expect("an entry");
         let why = still_as_shown(&current, more(), &page).expect_err("not what was shown");
         assert!(why.contains("local network"), "{why}");
+        let current = open().expect("an entry");
+        let why = still_as_shown(&current, open(), &page).expect_err("not what was shown");
+        assert!(why.contains("without a sign-in"), "{why}");
+    }
+
+    /// Neither is under `[permissions]`, and both let in somebody who has not signed in.
+    #[test]
+    fn what_a_package_opens_without_a_sign_in_has_to_be_in_its_entry() {
+        let declares = |lines: &str| {
+            let mut manifest = manifest("0.2.0", "");
+            let text = format!("iot_class = \"cloud_push\"\nentity_kinds = [\"switch\"]\n{lines}");
+            manifest.contributes.protocol = vec![toml::from_str(&text).expect("a protocol")];
+            manifest
+        };
+        let entry = |lines: &str| {
+            let table = format!("[extension.without_sign_in]\n{lines}\n[extension.permissions]");
+            one(&[("[extension.permissions]", &table)])
+        };
+        let (webhook, file) = ("webhook = true", "public_file = \"key.pem\"");
+        for (lines, said) in [(webhook, "without a sign-in"), (file, "key.pem")] {
+            let why = one(&[]).matches(&declares(lines)).expect_err(said);
+            assert!(why.contains(said), "{why}");
+            assert!(entry(lines).matches(&declares(lines)).is_ok());
+        }
+        assert!(entry(webhook).matches(&declares(file)).is_err());
+        let other = "public_file = \"other.pem\"";
+        assert!(entry(other).matches(&declares(file)).is_err());
+        assert!(entry(webhook).matches(&declares("")).is_ok());
+    }
+
+    /// An entry that this Irori can't use was not taken off.
+    #[test]
+    fn an_entry_that_cannot_be_used_still_counts_as_listed() {
+        let bad = example(&[("size = 1000", "size = 0")]);
+        let read = parse(&format!("format = 1\n{bad}")).expect("a list");
+        assert!(read.entries.is_empty() && read.ids.contains("example"));
     }
 
     #[test]

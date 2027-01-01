@@ -2915,6 +2915,7 @@ struct Listed {
     full_access: bool,
     expose: bool,
     permissions: Option<irori_types::Permissions>,
+    without_sign_in: Option<irori_types::WithoutSignIn>,
     network: Vec<String>,
     origin: crate::packages::Origin,
     releases: Option<irori_types::SourceUrl>,
@@ -2938,6 +2939,8 @@ struct Replacement {
     #[serde(skip_serializing_if = "Option::is_none")]
     permissions: Option<irori_types::Permissions>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    without_sign_in: Option<irori_types::WithoutSignIn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     releases: Option<irori_types::SourceUrl>,
 }
 
@@ -2954,6 +2957,7 @@ impl Listed {
             full_access: item.full_access,
             expose: item.expose,
             permissions: None,
+            without_sign_in: None,
             network: item.network,
             origin,
             releases: None,
@@ -2977,6 +2981,7 @@ impl Listed {
             expose: item.permissions.expose,
             network: hosts(&item.permissions),
             permissions: Some(item.permissions),
+            without_sign_in: Some(item.without_sign_in),
             origin: crate::packages::Origin {
                 author: Some(item.author),
                 license: Some(item.license),
@@ -3000,6 +3005,7 @@ impl Listed {
                 listed: offered.listed,
                 expose: offered.expose,
                 permissions: offered.permissions,
+                without_sign_in: offered.without_sign_in,
                 releases: offered.releases,
             }),
             ..self
@@ -3025,6 +3031,7 @@ impl Listed {
                 full_access: false,
                 expose: false,
                 permissions: None,
+                without_sign_in: None,
                 network: Vec::new(),
                 origin: crate::packages::Origin::default(),
                 releases: None,
@@ -3055,6 +3062,7 @@ impl Listed {
             expose: manifest.permissions.expose,
             network: hosts(&manifest.permissions),
             origin: info.into(),
+            without_sign_in: Some(manifest.without_sign_in()),
             permissions: Some(manifest.permissions),
             releases: None,
             unavailable: None,
@@ -3136,6 +3144,11 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
         configured.insert(id.clone(), state.0.config.extension_settings(id).await);
     }
     let secrets = state.0.config.secrets_set().await;
+    let packages = state.0.host.packages_dir();
+    let from_list = running
+        .keys()
+        .filter(|id| crate::packages::is_listed_install(packages, id));
+    let taken_off = crate::community::taken_off(from_list.cloned());
     Json(
         listed(
             crate::packages::offered(),
@@ -3153,6 +3166,7 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
             let icon = state.0.core.has_extension_icon(&item.id)
                 || (item.official && crate::packages::official_icon(&item.id).is_some());
             let busy = work.get(&item.id).map(|work| work.as_str());
+            let taken_off = item.replacement.is_none() && taken_off.contains(&item.id);
             let keeps = match overview {
                 Some(_) => {
                     crate::packages::kept_after_uninstall(state.0.host.packages_dir(), &item.id)
@@ -3196,11 +3210,13 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
                 official: item.official,
                 origin: item.origin,
                 listed: item.listed,
+                taken_off,
                 releases: item.releases,
                 unavailable: item.unavailable,
                 full_access: item.full_access,
                 expose: item.expose,
                 permissions: item.permissions,
+                without_sign_in: item.without_sign_in,
                 network: item.network,
                 webhook: overview
                     .and_then(|o| o.info.as_ref())
@@ -3271,6 +3287,9 @@ struct CatalogEntry {
     /// not another package that has the id of one.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     listed: bool,
+    /// It was installed from that list, which no longer has it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    taken_off: bool,
     #[serde(flatten)]
     origin: crate::packages::Origin,
     /// The page that lists the releases of one from the list.
@@ -3284,6 +3303,10 @@ struct CatalogEntry {
     /// the manifest can't be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     permissions: Option<irori_types::Permissions>,
+    /// What one that isn't official opens to people who have not signed in, given like
+    /// `permissions`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    without_sign_in: Option<irori_types::WithoutSignIn>,
     /// `host_shell`, or a `host_fs` path outside Irori's own folders. The page says "full
     /// access to this machine" and install is refused until that is approved.
     full_access: bool,
@@ -3351,6 +3374,9 @@ struct InstallApproval {
     /// for more by now, nothing is installed.
     #[serde(default)]
     permissions: Option<irori_types::Permissions>,
+    /// The same for what it opens to people who have not signed in.
+    #[serde(default)]
+    without_sign_in: Option<irori_types::WithoutSignIn>,
 }
 
 async fn install_by_id(
@@ -3381,6 +3407,7 @@ async fn install_by_id(
             let shown = crate::community::Shown {
                 version: shown,
                 permissions: asked.permissions,
+                without_sign_in: asked.without_sign_in,
             };
             let current = crate::community::for_install(item, shown);
             place_listed(host, id, what, approved, current).await

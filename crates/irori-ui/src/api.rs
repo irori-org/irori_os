@@ -1159,6 +1159,9 @@ pub struct Replacement {
     pub releases: Option<String>,
     #[serde(default)]
     pub permissions: Option<irori_types::Permissions>,
+    /// What it opens to people who have not signed in, when it isn't official.
+    #[serde(default)]
+    pub without_sign_in: Option<irori_types::WithoutSignIn>,
     #[serde(default)]
     pub author: Option<String>,
     #[serde(default)]
@@ -1186,6 +1189,9 @@ pub struct CatalogEntry {
     /// the id of one.
     #[serde(default)]
     pub listed: bool,
+    /// It was installed from that list, which no longer has it.
+    #[serde(default)]
+    pub taken_off: bool,
     /// The page that lists the releases of one from the list.
     #[serde(default)]
     pub releases: Option<String>,
@@ -1195,6 +1201,9 @@ pub struct CatalogEntry {
     /// Everything one that isn't official asks for.
     #[serde(default)]
     pub permissions: Option<irori_types::Permissions>,
+    /// What it opens to people who have not signed in, when it isn't official.
+    #[serde(default)]
+    pub without_sign_in: Option<irori_types::WithoutSignIn>,
     /// Who wrote it, its licence (an SPDX expression) and the https address of its source: its
     /// author's own words. The core checks their form and leaves out what isn't given.
     #[serde(default)]
@@ -1426,19 +1435,21 @@ async fn package_checked(response: gloo_net::http::Response) -> Result<(), Packa
     })
 }
 
+/// `version` and `asks` are what the person was shown of it.
 pub async fn install_extension(
     id: &str,
     approve_full_access: bool,
     update: bool,
     version: Option<&str>,
-    permissions: Option<&irori_types::Permissions>,
+    asks: Option<&Replacement>,
 ) -> Result<(), PackageRefused> {
     let response = post(&format!("/api/extensions/{id}/install"))
         .json(&serde_json::json!({
             "approve_full_access": approve_full_access,
             "update": update,
             "version": version,
-            "permissions": permissions,
+            "permissions": asks.and_then(|asks| asks.permissions.as_ref()),
+            "without_sign_in": asks.and_then(|asks| asks.without_sign_in.as_ref()),
         }))
         .map_err(|e| e.to_string())?
         .send()

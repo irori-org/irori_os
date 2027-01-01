@@ -205,7 +205,10 @@ A pull request adds or changes one entry and nothing else. The fields are in
 - `permissions` is the whole `[permissions]` table of the manifest, with every field of it (`api`,
   `lan`, `bluetooth`, `network`, `serial`, `host_fs`, `host_shell`, `expose`), and the extension
   needs each one for what it does. `$CONFIG` in `host_fs` includes the saved passwords;
-- the id and the name are not those of an official extension, or easy to mistake for one;
+- `without_sign_in` has the `webhook` and the `public_file` of the manifest's
+  `[[contributes.protocol]]`, if it has them, and the code checks the token of every webhook message;
+- the id and the name are not those of an official extension or of a part of Irori, or easy to mistake
+  for one;
 - the person who opened the pull request is the author, or has the author's agreement.
 
 A review can miss a bug or a harmful library, and the page tells people to install only extensions

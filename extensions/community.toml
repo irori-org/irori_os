@@ -24,6 +24,10 @@ format = 1
 # [extension.permissions]
 # lan = true
 #
+# # Only for one whose manifest has `webhook` or `public_file`.
+# [extension.without_sign_in]
+# webhook = true
+#
 # [extension.packages.aarch64-unknown-linux-musl]
 # sha256 = "<the package's SHA-256, 64 lowercase hexadecimal digits>"
 # size = <its size in bytes>

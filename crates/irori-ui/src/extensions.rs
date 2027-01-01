@@ -401,6 +401,7 @@ pub fn Extensions() -> impl IntoView {
                         {entry.expose.then(|| view! {
                             <p class="ext-access">"Makes Irori reachable from the internet."</p>
                         })}
+                        {entry.without_sign_in.as_ref().filter(|_| !entry.installed).map(opens)}
                         {entry.webhook.then(|| view! {
                             <p class="muted small">
                                 "Can receive messages at a secret web address, without a sign-in. "
@@ -547,6 +548,7 @@ pub fn Extensions() -> impl IntoView {
                     })}
                     {origin_of(&new)}
                     {new.permissions.as_ref().map(asks_for)}
+                    {new.without_sign_in.as_ref().map(opens)}
                     <p>{format!("{verb} it only if that is what you want.")}</p>
                     <div class="ext-actions">
                         <button
@@ -921,6 +923,7 @@ fn incoming(entry: &CatalogEntry) -> Replacement {
         releases: entry.releases.clone(),
         expose: entry.expose,
         permissions: entry.permissions.clone(),
+        without_sign_in: entry.without_sign_in.clone(),
         author: entry.author.clone(),
         license: entry.license.clone(),
         source: entry.source.clone(),
@@ -941,6 +944,12 @@ fn asks_for(permissions: &irori_types::Permissions) -> impl IntoView + use<> {
         </div>
     }
     .into_any()
+}
+
+/// What an extension opens to people who have not signed in, a paragraph each.
+fn opens(open: &irori_types::WithoutSignIn) -> impl IntoView + use<> {
+    let lines = open.in_words().into_iter();
+    lines.map(|line| view! { <p>{line}</p> }).collect_view()
 }
 
 /// Who wrote an extension, its licence and where its source is. A line the author left out says
@@ -1008,10 +1017,16 @@ fn unofficial_words(entry: &CatalogEntry) -> Option<(&'static str, &'static str)
              version of Irori before 1.5.0, which did not record where an extension came from. \
              Update replaces it with the official one.",
         ))
+    } else if entry.taken_off {
+        Some((
+            "taken off the list",
+            "Taken off the list of extensions from other authors after it was installed.",
+        ))
     } else {
         Some((
             "not official",
-            "Installed by address, or no longer on the list of extensions from other authors.",
+            "Not an official extension, and not one that this Irori can find on the list of \
+             extensions from other authors.",
         ))
     }
 }
@@ -1166,13 +1181,12 @@ fn act(
     busy.set(Some(id.clone()));
     // The version and the access the card shows as this is pressed. Irori refuses if it is another
     // version or more access by then, so nobody gets one with more reach than they were shown.
-    let (version, permissions) = watch.catalog.with_untracked(|entries| {
+    let (version, asks) = watch.catalog.with_untracked(|entries| {
         let entry = entries.iter().find(|entry| entry.id == id);
         entry
-            .map(|entry| (entry.version.clone(), incoming(entry).permissions))
+            .map(|entry| (entry.version.clone(), incoming(entry)))
             .unzip()
     });
-    let permissions = permissions.flatten();
     let forget = watch.forget.get_untracked();
     spawn_local(async move {
         let install = |update| {
@@ -1181,7 +1195,7 @@ fn act(
                 approve_full_access,
                 update,
                 version.as_deref(),
-                permissions.as_ref(),
+                asks.as_ref(),
             )
         };
         let result = match what {
@@ -1361,6 +1375,9 @@ mod tests {
         }));
         assert!(!is_among_official(&impostor));
         assert_eq!(label(&impostor), Some("not the reviewed one"));
+        let gone = entry(serde_json::json!({ "official": false, "taken_off": true }));
+        assert!(!is_among_official(&gone));
+        assert_eq!(label(&gone), Some("taken off the list"));
     }
 
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
