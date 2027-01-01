@@ -42,5 +42,10 @@ android {
 dependencies {
     implementation("androidx.activity:activity-ktx:1.13.1")
     implementation("androidx.core:core-ktx:1.20.0")
+    // Reading a QR code on the phone itself, with no Google service.
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
+    implementation("androidx.camera:camera-view:1.7.0")
+    implementation("com.google.zxing:core:3.6.0")
     testImplementation("junit:junit:4.13.2")
 }

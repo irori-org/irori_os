@@ -4197,6 +4197,14 @@
                        transition: stroke-dashoffset var(--dur-base) var(--ease-spring); }
     .scope-pick.on .scope-tick rect { stroke: var(--ember); fill: var(--ember); }
     .scope-pick.on .scope-tick path { stroke-dashoffset: 0; }
+    /* The Phone app row: the code to scan, and the addresses in it beside it. */
+    .phone-connect { display: flex; flex-wrap: wrap; gap: 1.25rem; align-items: flex-start; }
+    .phone-connect-code { flex: 0 1 17rem; }
+    .phone-connect-code .qr { display: block; width: 100%; height: auto; border-radius: .4rem; }
+    .phone-connect-code p { margin: .4rem 0 0; text-align: center; }
+    .phone-connect-about { flex: 1 1 16rem; display: grid; gap: .8rem; justify-items: start; }
+    .phone-connect-about p { margin: 0; }
+    .phone-connect-about .settings-field { width: 100%; max-width: 24rem; }
     .token-secret { display: grid; gap: .6rem; padding: .8rem .9rem; border-radius: .7rem;
                     border: 1px solid color-mix(in srgb, #3f8f6b 45%, var(--line));
                     background: var(--card); max-width: 34rem;

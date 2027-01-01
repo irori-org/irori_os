@@ -927,6 +927,16 @@ that made it, every change in a locked home must also carry the `x-irori-ui: 1` 
 Irori's own page sends. Tokens for other programs are kept the same way, beside sessions
 (`docs/specs/api.md`).
 
+**A phone is signed in by a code.** Settings → Phone app draws a QR code for the Android app, with a
+sign-in code in it that the app trades for a session of its own ([api.md](api.md) §3.1). Whoever is
+signed in can make one, for themselves alone. It is as good as their password while it lasts, so:
+
+- it is 32 random bytes, works once, and lasts five minutes;
+- each person has one: making another, on any screen, replaces it, and **Cancel code** ends it;
+- it ends with the session it was made from: signing out, or a changed password, ends both. The
+  session the phone got is its own, and ends as any other does;
+- only its SHA-256 is kept, in memory, so a restart ends it too.
+
 ### 3.11 `handovers.toml`
 
 Devices that stepped aside for another way of reaching the same hardware: usually a device first
