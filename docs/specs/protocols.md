@@ -187,7 +187,7 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
   switch opens the same network, and that shows as the same countdown.
 - An open action can be **stopped** early. The protocol receives the same action with `stop` set.
 - An action can have **ways**, each a small form: `[[...actions.ways]]` with `id`, `label`, an
-  optional `hint`, `fields = [{ id, label, hint?, placeholder?, secret? }]` (lines of text) and
+  optional `hint`, `fields = [{ id, label, hint?, placeholder?, secret?, landing? }]` (lines of text) and
   `settings = [...]` (names from the extension's `config_schema`). At most 4 ways, 4 fields and 8
   settings each. Matter's "Add device" has two: *It is set up in another app* (a pairing code) and
   *It is new, or reset* (a pairing code, plus Bluetooth and the Wi-Fi network to join).
@@ -216,6 +216,19 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
     or with how it ended. The page stops asking when the person cancels or leaves.
   - Such a code can let whoever reads it finish the sign-in. The core passes it only to the page that
     asked. It is not in the home's state, the activity list or the log.
+- `place = "setup"` is for an action that finishes a setup step (§6.6). It is drawn only inside the
+  step that names it.
+- `landing = true` on a field says that it takes the address a vendor's sign-in page sends the person
+  back to. If that address is this Irori's own `/irori/<extension id>`, the page there fills the
+  field in and runs the action. It needs an owner who is signed in to Irori, like any action. At
+  another address, the person pastes it: the form is folded away in the step. The field is the only one
+  of its way, and the protocol checks that the address answers the sign-in it asked for (`state`).
+  - A vendor that takes only public `https` addresses can send the person to
+    `https://my.irori-os.com/irori/<extension id>` ([return-page](../../return-page/README.md)). That
+    page sends the person to the same path at their own Irori.
+  - For that, the page adds its own address to the `state` of the step's link (§6.6), if the link has
+    one: `<state>.<address in lowercase hex>`. The protocol compares only what is before the first
+    dot, so a `state` that it makes has no dot.
 - `place = "account"` is for signing in to a vendor's account and out of it. The action is at the top
   of the extension's settings, and the settings button on its card says "Sign in" while an action
   with ways is offered. One with ways is also on "+ Add device". The protocol offers signing in while
@@ -505,6 +518,38 @@ Some vendors' clouds send a message when something changes, to an address the cu
   registered one also declares `tidies_up` (§5.6). It never replaces an address that isn't its own
   without the owner's decision.
 
+### 5.9 A public file
+
+Some vendors read a small file from the customer's own domain, a public key for example (Tesla). A
+protocol that declares `public_file = "com.vendor.key.pem"` publishes one at
+`GET /.well-known/appspecific/<name>`. When the domain is this Irori's public address, the person
+does not need another website for it.
+
+- **Anyone who can reach Irori can read it**, with nobody signed in. From the internet, the rules for
+  every visitor apply first (§5.8).
+- **The core serves one stored value and nothing else:** the text that the protocol keeps under the
+  store key `public_file`. In the SDK, `ProtocolContext::publish_file` puts it there. It is at most
+  16 KB, and always sent as plain text.
+- **The name is one path segment** of letters, digits, `-`, `_` and single dots. Only
+  `appspecific/` is open to extensions: other names under `/.well-known/` can prove who controls the
+  domain.
+- **It is served while the protocol runs.** An address that no running protocol has answers `404`. If
+  two declare the same name, the first by id that has published something is served.
+
+### 5.10 What stays after an uninstall
+
+Uninstalling deletes everything that a protocol stored. For most values that is correct. A private
+key can be different: when a vendor's website and a car trust it, a new key means that the person has
+to do the work outside Irori again. A protocol lists such values in its manifest:
+`keeps = [{ key = "private_key", label = "The private key that your cars trust" }]`.
+
+- **The owner is told.** The Extensions page and `irori extensions uninstall` show each `label`
+  before the uninstall, and can delete the values too (`DELETE /api/extensions/<id>?forget=true`,
+  `--forget`).
+- **Only the listed values stay.** Sign-in tokens, readings and all other stored values are deleted.
+- **Only an official extension keeps values.** A package from an address can have any id. Before Irori
+  installs such a package, it deletes what an extension with that id kept.
+
 **What it can't do:** see or change other protocols' devices and entities (without the `api`
 permissions, [extensions.md](extensions.md) §7), touch rules, write history, or set timestamps and
 contexts itself.
@@ -629,12 +674,40 @@ stopped protocol is out of date.
 |---|---|---|---|
 | `unique_id` | `UniqueId` | yes | The handle the device will have once it's in the registry, so what a person provides now stays attached to it (ROADMAP D31) |
 | `name` | `Name` | yes | What it announced itself as |
-| `reason` | string | yes | What's needed, in a sentence: `it wants an encryption key`, `the encryption key doesn't match` |
+| `reason` | string | yes | What's needed: `it wants an encryption key`, `the encryption key doesn't match`. A step done elsewhere may take a few lines (where to go, what to do, what to expect); each line is a paragraph, and a line that is only an `https://` address is shown as an address |
 | `secret` | `{ path, label, hint? }` | no | Where a secret that would unlock it goes |
+| `link` | `{ label, url, scan? }` | no | A page to open for the step, when it's done somewhere else: signing in to a vendor, adding a key to a car in its app. `https://` only, up to 2048 characters; opened in a new tab. With `scan`, the page is for a phone and is also shown as a QR code |
+| `copy` | `{ label, text }` | no | Text the person puts somewhere else, shown with a Copy button and its line breaks kept: a public key for their website. Up to 4 KB |
+| `step` | integer ≥ 1 | no | Which of the manifest's setup steps this is. Shown in the setup flow instead of among the found devices: see "Setup steps" below |
+| `action` | slug | no | The action that finishes the setup step, drawn inside it |
+| `later` | `{ action, chosen? }` | no | The person may put the step off: `action` is the setup action that does it, and its label is the button's. `chosen` once they did |
+| `alternative` | bool | no | This is one of several ways to do its setup step. The person picks one of the step's items that say so, by `name`, and only that one is shown |
+| `unavailable` | string | no | Why the person cannot pick this `alternative` now. It is shown, turned off, with this text as its tooltip |
 
 Waiting items are **not** devices in the registry. Nothing is known about them beyond what they
 announced, and a device with no entities that can't do anything is worse to show than a clear
 "found, needs a key".
+
+**Setup steps.** A cloud protocol's setup (connect an app, put a key on a website, sign in) is one
+flow in the extension's settings window. The manifest lists the steps' titles in order (`setup`,
+[extensions.md](extensions.md) §6.1), and the first is always the settings form. The protocol
+says which step is to be done now: a waiting item with its number as `step`, keyed by the account
+or by the device that the step is for. It sends only that step, and the next one when that is
+done. An item with a `step` is shown in the flow only, not among the found devices; "+ Add device"
+links to the flow until it is finished.
+
+A step that the extension can do without has `later`. After the person puts it off, the protocol
+keeps sending the item, with `chosen`. The step then does not hold setup up. The flow shows it as
+"Later", with a button that opens it again.
+
+A step that can be done in more than one way is sent as one item for each way, with `alternative` and
+its own `unique_id`. An item of the same step without `alternative` is shown above them and says what
+the step is for. Nothing is picked for the person. A way that is not possible now has `unavailable`.
+
+What finishes a step is in the step: a `link`, text to `copy`, and `action`, the id of one of its
+actions with `place = "setup"`. A step with none of the three is one the protocol does itself, and
+is shown as busy. Setup is done when no item has a `step` and the protocol offers at least one
+action, so a protocol sends its waiting items before its available actions.
 
 **Secrets.** `secret.path` is a list of table keys inside the protocol's own table in
 `secrets.toml`, e.g. `["keys", "00:11:22:33:44:55"]`. The UI can take a secret for any
@@ -920,7 +993,9 @@ new state is confirmed; that comes as a state report):
   - `unavailable`: the device can't be reached right now;
   - `failed`: the device or service refused or failed, e.g. the cloud API returned an error.
 
-The core adds `timeout` when there's no reply within 10 seconds. Errors go back to whoever made
+The core adds `timeout` when there's no reply within 10 seconds, or within the protocol's
+`answer_within_seconds` (1–120) when its manifest sets one: Tesla's car has to wake before it
+hears a command, which takes up to a minute. Errors go back to whoever made
 the call (the UI, the CLI, a rule's trace).
 
 ## 8. What the core checks

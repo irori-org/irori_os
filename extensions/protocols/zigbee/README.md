@@ -55,8 +55,20 @@ Behind the gear icon on the Extensions page (auto-generated from
 | `adapter` | no, default `ember` | The dongle's radio chip family: `ember` (most current Silicon Labs–based dongles), `zstack` (Texas Instruments), `deconz` (ConBee/RaspBee), `zboss`. |
 | `channel`, `pan_id` | no | Left to Zigbee2MQTT's own defaults if omitted. |
 | `network_key` | no | Hex (32 digits) — only needed to join an existing network. Left out, Zigbee2MQTT generates and keeps its own. A secret: never sent back once given. |
-| `zigbee2mqtt_version` | no | Pins a version. Left out, the first start installs current and remembers exactly which — updating after that is a deliberate re-install, never silent. |
+| `zigbee2mqtt_version` | no | Pins a version. Left out, the first start installs 2.14.1, the version this extension was tested with, and keeps it. A different version reinstalls. See [What gets installed](#what-gets-installed). |
 | `broker_port` | no, default `17883` | The embedded broker's own loopback port. Only change it if something else on the machine already uses the default. |
+
+## What gets installed
+
+The first start downloads Node.js and Zigbee2MQTT. For version 2.14.1, [`npm/pnpm-lock.yaml`](npm)
+names every package that Zigbee2MQTT needs, with its version and checksum. Every home that installs
+it gets the same packages, and a package that does not match its checksum is refused.
+
+A different `zigbee2mqtt_version` has no such list. The npm registry then decides, on the day of the
+installation, which versions of the other packages it gets. A home that already has Zigbee2MQTT
+keeps what it has.
+
+To change the version, see [Changing a locked version](../../../CONTRIBUTING.md#changing-a-locked-version).
 
 ## Known limits
 

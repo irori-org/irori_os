@@ -225,6 +225,9 @@ pub struct ExtensionInfo {
     /// manifest's `unpairs`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unpairs: bool,
+    /// The titles of the steps that set it up (the manifest's `setup`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<String>,
     /// What to check when a device isn't found (the manifest's `missing_hint`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing_hint: Option<String>,
@@ -238,6 +241,10 @@ pub struct ExtensionInfo {
     /// Whether it's an automation engine.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub engine: bool,
+    /// How long its protocol's service calls may take, from the manifest; `None` for the usual
+    /// [`SERVICE_CALL_TIMEOUT`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer_within_seconds: Option<u32>,
     /// The extensions its protocol answers questions from (the manifest's `answers`). Not
     /// served: it's the core's to check.
     #[serde(skip)]
@@ -250,6 +257,9 @@ pub struct ExtensionInfo {
     /// `webhook`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub webhook: bool,
+    /// The file it publishes for anyone to read (the manifest's `public_file`), by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_file: Option<String>,
     /// Whether it makes Irori reachable from the internet (the manifest's `expose`). Not sent:
     /// what the page needs to know about it is in the extension's status.
     #[serde(skip)]
@@ -1034,7 +1044,14 @@ impl Core {
             }
             *place = home.clone();
         }
-        self.publish(vec![Event::PlaceChanged { home }]);
+        let mut events = Vec::new();
+        if let Some(location) = &home.location {
+            let stamp = self.stamp();
+            events =
+                write(&self.0.home).place_trackers((location.latitude, location.longitude), &stamp);
+        }
+        events.insert(0, Event::PlaceChanged { home });
+        self.publish(events);
     }
 
     /// Where the home is and its time zone, as last said.
@@ -1181,8 +1198,9 @@ impl Core {
         context: Context,
         its_turn: bool,
     ) -> Result<(), CallError> {
-        // The whole call, queueing included, fits in SERVICE_CALL_TIMEOUT.
-        let deadline = tokio::time::Instant::now() + SERVICE_CALL_TIMEOUT;
+        // The whole call, queueing included, fits in SERVICE_CALL_TIMEOUT, or what its
+        // protocol's manifest asks for.
+        let deadline = tokio::time::Instant::now() + self.call_wait(entity_id);
 
         // One call at a time per entity: two toggles arriving together must not both read the
         // same "off" and both turn it on. Held until the protocol answers, so the second
@@ -1676,6 +1694,27 @@ impl Core {
         Ok(answer)
     }
 
+    /// How long a call to this entity may take: what its protocol's manifest says, or the usual.
+    fn call_wait(&self, entity_id: &EntityId) -> Duration {
+        let Some(protocol) = read(&self.0.home)
+            .entity(entity_id)
+            .map(|entity| entity.protocol.clone())
+        else {
+            return SERVICE_CALL_TIMEOUT;
+        };
+        let Ok(extension) = ExtensionId::try_from(protocol.as_str()) else {
+            return SERVICE_CALL_TIMEOUT;
+        };
+        read(&self.0.extensions)
+            .get(&extension)
+            .and_then(|overview| overview.info.as_ref())
+            .and_then(|info| info.answer_within_seconds)
+            .map(|seconds| {
+                Duration::from_secs(u64::from(seconds.min(irori_types::MAX_CALL_ANSWER_SECONDS)))
+            })
+            .unwrap_or(SERVICE_CALL_TIMEOUT)
+    }
+
     /// How long to wait for an action's answer: what its manifest says, or the usual.
     fn action_wait(&self, extension: &ExtensionId, action_id: &str) -> Duration {
         read(&self.0.extensions)
@@ -1752,6 +1791,31 @@ impl Core {
                 tokio::time::timeout(WEBHOOK_TIMEOUT, result).await,
                 Ok(Ok(Ok(())))
             )
+    }
+
+    /// The text a running extension publishes under `name` (the manifest's `public_file`,
+    /// `docs/specs/protocols.md` §5.9). When two declare the same name, the first by id that has
+    /// published something.
+    pub fn public_file(&self, name: &str) -> Option<String> {
+        let declare: Vec<ExtensionId> = {
+            let links = read(&self.0.action_links);
+            read(&self.0.extensions)
+                .iter()
+                .filter(|(id, overview)| {
+                    links.contains_key(*id)
+                        && overview
+                            .info
+                            .as_ref()
+                            .is_some_and(|info| info.public_file.as_deref() == Some(name))
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        declare.iter().find_map(|extension| {
+            let value = self.load(extension, irori_protocol::PUBLIC_FILE).ok()??;
+            let text = value.as_str()?;
+            (text.len() <= irori_protocol::MAX_PUBLIC_FILE).then(|| text.to_owned())
+        })
     }
 
     /// Whether removing this device has to unpair it: its protocol's manifest says `unpairs`.
@@ -2656,7 +2720,19 @@ impl Core {
             );
         }
         let mut rejected_count = 0;
-        for report in reports {
+        let home_point = read(&self.0.place)
+            .location
+            .as_ref()
+            .map(|location| (location.latitude, location.longitude));
+        for mut report in reports {
+            // A tracker that says where it is is home by where the home is, which only the core
+            // knows: the protocol's own guess stands only when the home has no location.
+            if let (Some(point), Some(irori_types::State::DeviceTracker(tracker))) =
+                (home_point, report.state.as_mut())
+                && let Some(home) = tracker.is_at(point)
+            {
+                tracker.home = home;
+            }
             if let Err(rejected) =
                 self.change(|home, stamp| home.report_state(protocol, report, stamp))
             {
@@ -2721,8 +2797,23 @@ impl Core {
     }
 
     /// Drops the protocol's private stored values (pairing keys, helper states, …).
-    pub fn clear_extension_storage(&self, extension: &ExtensionId) {
-        let _ = read(&self.0.storage).clear(extension);
+    pub fn clear_extension_storage(&self, extension: &ExtensionId, kept: &[String]) {
+        let storage = read(&self.0.storage);
+        if kept.is_empty() {
+            let _ = storage.clear(extension);
+            return;
+        }
+        let gone = storage.keys(extension, "").and_then(|keys| {
+            let gone: Vec<_> = keys
+                .into_iter()
+                .filter(|key| !kept.contains(key))
+                .map(|key| (key, None))
+                .collect();
+            storage.store_many(extension, &gone)
+        });
+        if let Err(error) = gone {
+            tracing::warn!(%extension, %error, "could not delete what the extension stored");
+        }
     }
 
     fn link(&self, protocol: &ProtocolId, calls: mpsc::Sender<IncomingCall>) {

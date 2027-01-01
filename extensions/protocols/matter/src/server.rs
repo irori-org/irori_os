@@ -6,14 +6,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use irori_node_runtime::child::{self, LogStyle};
-use irori_node_runtime::install::{self, Package};
+use irori_node_runtime::install::{self, Lock, Package};
 use tokio::process::{Child, Command};
 
 use crate::settings::Settings;
 
 pub use irori_node_runtime::child::Spawned;
 
-/// The version this extension was tested with, installed when settings don't pin one.
+/// The version this extension was tested with, installed when settings don't pin one. Its
+/// lockfile is in `npm/`.
 pub const DEFAULT_VERSION: &str = "1.4.0";
 
 /// The server, as installed beside the managed Node.js.
@@ -38,6 +39,12 @@ const MATTER_SERVER: Package = Package {
         "@stoprocent/noble",
         "usb",
     ],
+    lock: Lock {
+        version: DEFAULT_VERSION,
+        manifest: include_str!("../npm/package.json"),
+        workspace: include_str!("../npm/pnpm-workspace.yaml"),
+        lockfile: include_str!("../npm/pnpm-lock.yaml"),
+    },
 };
 
 const STYLE: LogStyle = LogStyle {
@@ -54,7 +61,7 @@ pub async fn ensure_node() -> Result<(), String> {
 /// Installs the server if it isn't there, or if `version` pins a different one than what's
 /// installed. `None` installs [`DEFAULT_VERSION`] the first time and leaves it alone after.
 pub async fn ensure_server(version: Option<&str>) -> Result<(), String> {
-    MATTER_SERVER.ensure(version, DEFAULT_VERSION).await
+    MATTER_SERVER.ensure(version).await
 }
 
 /// The installed server's version, for the log.
@@ -221,6 +228,11 @@ fn error_sentence(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lockfile_is_for_the_default_version() {
+        assert_eq!(MATTER_SERVER.check_lock(), Ok(()));
+    }
 
     #[test]
     fn the_program_is_found_whichever_way_a_release_names_it() {

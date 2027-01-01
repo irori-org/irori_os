@@ -486,18 +486,36 @@ impl ExtensionHost {
     /// If it can't, nothing is removed and [`NotRemoved::NotUndone`] says why, unless `anyway`:
     /// then it's removed all the same, and what it couldn't undo stays as it is out there (the
     /// owner was told what, by the refusal they chose to override).
-    pub async fn uninstall(&self, id: &ExtensionId, anyway: bool) -> Result<(), NotRemoved> {
+    ///
+    /// With `keep`, the stored values its manifest lists under `keeps` stay for the next install.
+    pub async fn uninstall(
+        &self,
+        id: &ExtensionId,
+        anyway: bool,
+        keep: bool,
+    ) -> Result<(), NotRemoved> {
         if let Err(why) = self.inner.core.tidy_up(id).await {
             if !anyway {
                 return Err(NotRemoved::NotUndone(why));
             }
             tracing::warn!(extension = %id, %why, "removed anyway, without undoing what it changed outside Irori");
         }
-        self.remove(id).await.map_err(NotRemoved::Failed)
+        self.remove(id, keep).await.map_err(NotRemoved::Failed)
     }
 
     /// The removal itself, once tidying up is done or skipped.
-    async fn remove(&self, id: &ExtensionId) -> Result<(), String> {
+    async fn remove(&self, id: &ExtensionId, keep: bool) -> Result<(), String> {
+        let dir = self.inner.packages_dir.join(id.as_str());
+        let kept: Vec<String> = match read_package_manifest(&dir) {
+            Ok(manifest) if keep => manifest
+                .contributes
+                .protocol
+                .into_iter()
+                .flat_map(|protocol| protocol.keeps)
+                .map(|kept| kept.key)
+                .collect(),
+            _ => Vec::new(),
+        };
         let task = {
             let mut running = self
                 .inner
@@ -514,10 +532,9 @@ impl ExtensionHost {
         }
         let protocol = ProtocolId::try_from(id.as_str()).map_err(|e| e.to_string())?;
         self.inner.core.remove_protocol(&protocol);
-        self.inner.core.clear_extension_storage(id);
+        self.inner.core.clear_extension_storage(id, &kept);
         self.inner.core.forget_log(id);
         self.inner.core.forget_extension(id);
-        let dir = self.inner.packages_dir.join(id.as_str());
         if dir.is_dir() {
             std::fs::remove_dir_all(&dir)
                 .map_err(|e| format!("could not delete {}: {e}", dir.display()))?;
@@ -916,13 +933,16 @@ async fn supervise(
             config_schema: Some(builtin.config_schema.clone()),
             actions: contribution.actions.clone(),
             unpairs: contribution.unpairs,
+            setup: contribution.setup.clone(),
             missing_hint: contribution.missing_hint.clone(),
             history: contribution.history,
             app: None,
             engine: false,
+            answer_within_seconds: contribution.answer_within_seconds,
             answers: contribution.answers.clone(),
             tidies_up: contribution.tidies_up,
             webhook: contribution.webhook,
+            public_file: contribution.public_file.clone(),
             exposes: false,
         },
     );
@@ -1520,13 +1540,16 @@ async fn supervise_package(
                 config_schema: None,
                 actions: Vec::new(),
                 unpairs: false,
+                setup: Vec::new(),
                 missing_hint: None,
                 history: false,
                 app,
                 engine: false,
+                answer_within_seconds: None,
                 answers: Vec::new(),
                 tidies_up: false,
                 webhook: false,
+                public_file: None,
                 exposes: false,
             },
         );
@@ -1602,15 +1625,21 @@ async fn supervise_package(
                 .map(|contribution| contribution.actions.clone())
                 .unwrap_or_default(),
             unpairs: contribution.is_some_and(|contribution| contribution.unpairs),
+            setup: contribution
+                .map(|contribution| contribution.setup.clone())
+                .unwrap_or_default(),
             missing_hint: contribution.and_then(|contribution| contribution.missing_hint.clone()),
             history: contribution.is_some_and(|contribution| contribution.history),
             app: app.clone(),
             engine: manifest.is_engine(),
+            answer_within_seconds: contribution
+                .and_then(|contribution| contribution.answer_within_seconds),
             answers: contribution
                 .map(|contribution| contribution.answers.clone())
                 .unwrap_or_default(),
             tidies_up: contribution.is_some_and(|contribution| contribution.tidies_up),
             webhook: contribution.is_some_and(|contribution| contribution.webhook),
+            public_file: contribution.and_then(|contribution| contribution.public_file.clone()),
             exposes: manifest.permissions.expose,
         },
     );

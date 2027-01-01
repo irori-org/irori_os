@@ -4952,12 +4952,56 @@
       "description": "Something a protocol found but can't use yet, because it needs a person first: a device\nthat wants an encryption key, one that has to be paired, an account that has to be signed in\nto. See `docs/specs/protocols.md` §6.6.\n\nNot a device in the registry. It has no entities and nothing is known about it beyond what\nit announced, so putting it there would show a device that can't do anything. It's listed on\nits extension instead, where the UI can offer to fix it.",
       "type": "object",
       "properties": {
+        "action": {
+          "description": "The action that finishes a setup step, by id: its form or button is inside the step.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "alternative": {
+          "description": "Whether this is one of several ways to do its setup step. The person picks one of the\nstep's items that say so, by `name`, and only that one is shown.",
+          "type": "boolean"
+        },
+        "copy": {
+          "description": "Text to put somewhere else, shown with a Copy button: a public key a vendor wants on the\nperson's own website, say.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitingCopy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "later": {
+          "description": "Set when the person may put this setup step off, because the extension is of use without\nit. Keep sending the step after they did, so that they can come back to it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitingLater"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "link": {
+          "description": "A page to open for the step, if the person has to do it somewhere else: signing in to a\nvendor's account, adding a key to a car in its app.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitingLink"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "name": {
           "description": "What it calls itself, for recognising it.",
           "$ref": "#/$defs/Name"
         },
         "reason": {
-          "description": "What's needed, in a sentence, e.g. \"it wants an encryption key\".",
+          "description": "What's needed, e.g. \"it wants an encryption key\": a sentence, or a few lines for a step\ndone elsewhere (where to go, what to do, what to expect). Line breaks are kept.",
           "type": "string"
         },
         "secret": {
@@ -4971,6 +5015,23 @@
             }
           ]
         },
+        "step": {
+          "description": "Which of the extension's setup steps this is, counted from 1 (the manifest's `setup`): it\nis then shown in the extension's settings, as part of setting it up, and not among the\nfound devices. Send only the step to do now.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "unavailable": {
+          "description": "Why the person cannot pick this alternative now. It is shown, turned off, with this as its\ntooltip.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "unique_id": {
           "description": "The same handle the device will have once it's in the registry, so what a person\nprovides now is attached to what it's for (ROADMAP D31).",
           "$ref": "#/$defs/UniqueId"
@@ -4981,6 +5042,65 @@
         "unique_id",
         "name",
         "reason"
+      ]
+    },
+    "WaitingCopy": {
+      "description": "Text a waiting step asks the person to put somewhere else.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "What it is, e.g. \"Public key\".",
+          "type": "string"
+        },
+        "text": {
+          "description": "At most [`MAX_WAITING_COPY`] bytes.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "text"
+      ]
+    },
+    "WaitingLater": {
+      "description": "A setup step that can be put off.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "The action that puts it off, by id. Its label is the button's.",
+          "type": "string"
+        },
+        "chosen": {
+          "description": "Whether the person put it off. It then no longer holds setup up.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ]
+    },
+    "WaitingLink": {
+      "description": "A page a waiting step sends the person to. Always `https`; the UI opens it in a new tab.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "What the link says, e.g. \"Sign in to Tesla\".",
+          "type": "string"
+        },
+        "scan": {
+          "description": "Whether the page is for a phone: it is then also shown as a QR code to scan.",
+          "type": "boolean"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "url"
       ]
     },
     "WaterHeaterMode": {

@@ -1,0 +1,117 @@
+{
+  "id": "tv_time",
+  "name": "Dim the lights for TV",
+  "description": "Lowers the living room lamp while the TV plays, and brings it back when it stops.",
+  "mode": "restart",
+  "nodes": {
+    "playing": {
+      "type": "trigger",
+      "trigger": {
+        "type": "state",
+        "entity": "media_player.tv",
+        "to": "playing"
+      }
+    },
+    "stopped": {
+      "type": "trigger",
+      "trigger": {
+        "type": "state",
+        "entity": "media_player.tv",
+        "to": [
+          "paused",
+          "idle",
+          "off"
+        ]
+      }
+    },
+    "lamp_on": {
+      "type": "gate",
+      "condition": {
+        "type": "state",
+        "entity": "light.living_room_lamp",
+        "is": true
+      }
+    },
+    "dim": {
+      "type": "call",
+      "service": "light.turn_on",
+      "entity": "light.living_room_lamp",
+      "data": {
+        "brightness_pct": 20
+      }
+    },
+    "ceiling": {
+      "type": "call",
+      "service": "light.turn_off",
+      "entity": "light.living_room_ceiling_light"
+    },
+    "settle": {
+      "type": "delay",
+      "for": "5s"
+    },
+    "bright": {
+      "type": "call",
+      "service": "light.turn_on",
+      "entity": "light.living_room_lamp",
+      "data": {
+        "brightness_pct": 70
+      }
+    }
+  },
+  "wires": [
+    [
+      "playing",
+      "lamp_on"
+    ],
+    [
+      "lamp_on:yes",
+      "dim"
+    ],
+    [
+      "dim",
+      "ceiling"
+    ],
+    [
+      "stopped",
+      "settle"
+    ],
+    [
+      "settle",
+      "bright"
+    ]
+  ],
+  "layout": {
+    "playing": [
+      40,
+      40
+    ],
+    "lamp_on": [
+      320,
+      40
+    ],
+    "dim": [
+      600,
+      40
+    ],
+    "ceiling": [
+      880,
+      40
+    ],
+    "stopped": [
+      40,
+      260
+    ],
+    "settle": [
+      320,
+      260
+    ],
+    "bright": [
+      600,
+      260
+    ]
+  },
+  "groups": {
+    "playing": "TV plays",
+    "stopped": "TV stops"
+  }
+}

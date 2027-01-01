@@ -606,7 +606,11 @@ fn AddDevice() -> impl IntoView {
                     .iter()
                     .filter(|device| device.protocol == id.as_str())
                     .count()
-                    + extension.waiting.len();
+                    + extension
+                        .waiting
+                        .iter()
+                        .filter(|item| item.step.is_none())
+                        .count();
                 (id.clone(), extension.clone(), here, found)
             })
             .collect::<Vec<_>>()
@@ -843,6 +847,8 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
     }
     let cloud = move || cloud_class() && account.get();
     let nearby = move || cloud_class() && !account.get();
+    let unfinished =
+        Memo::new(move |_| extension.with(|e| e.as_ref().and_then(crate::setup::unfinished)));
     let icon_there = move || extension.with(|e| e.as_ref().is_some_and(|e| e.has_icon));
 
     // What it has found that isn't in the home — what a device is, never what it's reporting, so
@@ -1060,6 +1066,19 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
             })}
             {move || trouble.get().map(|why| view! { <p class="why">{why}</p> })}
 
+            // Setting it up is in its settings, as one flow: here is only the way there.
+            {
+                let id = id.clone();
+                move || unfinished.get().map(|step| view! {
+                    <div class="missing-hint setup-hint">
+                        <p>{format!("Setup is not finished. Next step: {step}.")}</p>
+                        <A href=format!("/extensions?settings={id}") attr:class="press">
+                            "Continue setup"
+                        </A>
+                    </div>
+                })
+            }
+
             <div class="found">
                 <div class="found-head">
                     <h4>
@@ -1154,7 +1173,7 @@ fn ProtocolStep(id: ExtensionId, #[prop(into)] on_back: Callback<()>) -> impl In
                 {move || {
                     let nothing = drawn.with(Vec::is_empty) && {
                         let waiting = extension.with(|e| e.as_ref().is_some_and(|e| !e.waiting.is_empty()));
-                        !waiting
+                        !waiting && unfinished.with(Option::is_none)
                     };
                     // Listening is only said while it's true. A protocol that opens its network
                     // for a minute isn't listening the rest of the time, and saying so sent
@@ -1471,7 +1490,7 @@ fn ProtocolActions(
         .iter()
         .filter(|action| match action.place {
             irori_types::ActionPlace::AddDevice => !action.on_open,
-            irori_types::ActionPlace::Network => false,
+            irori_types::ActionPlace::Network | irori_types::ActionPlace::Setup => false,
             irori_types::ActionPlace::Account => account || !action.ways.is_empty(),
         })
         .cloned()
@@ -1708,7 +1727,7 @@ fn ProtocolActions(
 /// its extension changes; and a way that changes settings restarts the extension, so the answer
 /// comes back to a form drawn after the one that asked.
 #[derive(Clone)]
-struct FormState {
+pub(crate) struct FormState {
     chosen: RwSignal<String>,
     /// One box per field id, shared by the ways that ask for it: switching ways keeps the code.
     typed: BTreeMap<String, RwSignal<String>>,
@@ -1788,7 +1807,11 @@ impl ActionForms {
         }
     }
 
-    fn of(&self, id: &ExtensionId, action: &crate::api::ProtocolActionInfo) -> FormState {
+    pub(crate) fn of(
+        &self,
+        id: &ExtensionId,
+        action: &crate::api::ProtocolActionInfo,
+    ) -> FormState {
         if let Some(state) = self
             .forms
             .with_value(|forms| forms.get(&action.id).cloned())
@@ -1834,7 +1857,7 @@ impl ActionForms {
 /// under the form and what was typed is kept so it can be corrected; success clears the fields
 /// and reads the home again, which is where the new device shows up.
 #[component]
-fn ActionForm(
+pub(crate) fn ActionForm(
     id: ExtensionId,
     action: crate::api::ProtocolActionInfo,
     /// What's in it, kept by the screen (`ActionForms`).
@@ -1942,7 +1965,7 @@ fn ActionForm(
                         for value in typed.values() {
                             value.set(String::new());
                         }
-                        rows.with_untracked(|rows| {
+                        rows.try_with_untracked(|rows| {
                             if let Some(rows) = rows {
                                 rows.saved();
                             }
