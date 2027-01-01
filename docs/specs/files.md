@@ -1,6 +1,6 @@
 # Spec: the Files page
 
-Status: **built** (ROADMAP X30). An extension (`extensions/files`) whose page shows the files in
+Status: **built** (ROADMAP X31). An extension (`extensions/files`) whose page shows the files in
 Irori's config folder ([config.md](config.md) §3), so an owner can look at, change, upload and
 download them from any browser, without a terminal or a network share.
 

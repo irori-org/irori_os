@@ -1,0 +1,34 @@
+[package]
+name = "irori-protocol-eufy"
+description = "Eufy Security cameras, through Eufy's cloud and the community's eufy-sdk."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+irori-types.workspace = true
+irori-protocol.workspace = true
+irori-cloud.workspace = true
+irori-fmp4.workspace = true
+irori-node-runtime.workspace = true
+
+getrandom.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "irori-ext-eufy"
+path = "src/main.rs"
+
+[lints]
+workspace = true

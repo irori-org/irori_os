@@ -102,11 +102,12 @@ musl binaries, smoke-tests the `aarch64` one under QEMU, and uploads them as wor
 
 ### Changing a locked version
 
-The Zigbee and Matter extensions install a program from npm. Their `npm/` folder has a lockfile, so
-every home gets the same packages. To change the program's version, for example of Zigbee2MQTT:
+The Zigbee, Matter and Eufy extensions install a program from npm. Their `npm/` folder has a
+lockfile, so every home gets the same packages. To change the program's version, for example of
+Zigbee2MQTT:
 
 1. Change the version in `extensions/protocols/zigbee/npm/package.json` and `DEFAULT_VERSION` in
-   `src/provision.rs` (`src/server.rs` for Matter).
+   `src/provision.rs` (`src/server.rs` for Matter, `VERSION` in `src/install.rs` for Eufy).
 2. In the `npm/` folder, run `corepack pnpm install --lockfile-only`. Commit the three files.
 3. In a copy of that folder, run `corepack pnpm install --frozen-lockfile`. If pnpm names a package
    with a build script that is not decided yet, add it to `allow_builds` or `decline_builds` in the
@@ -170,13 +171,13 @@ schemas/       JSON Schemas generated from irori-types (`cargo xtask schemas`)
 fixtures/      golden examples, valid and invalid, checked by the tests, and an extension built
                from outside the workspace
 crates/        irori-types, irori-core, irori-protocol, irori-rules, irori-recorder,
-               irori-config, irori-client, irori-cloud, irori-forecast, irori-flow-types,
+               irori-config, irori-client, irori-cloud, irori-fmp4, irori-forecast, irori-flow-types,
                irori-flows, irori-ha-discovery, irori-helpers, irori-node-runtime, irori-ui-kit,
                irori (the binary), and irori-ui
                (the Leptos web UI: wasm, built by `cargo xtask ui`, outside the workspace)
 extensions/    first-party extensions: automations, files, demo, and protocols/{airgradient, bambu,
-               cast, cloudflared, echonet, ecoflow, esphome, forecast_solar, homeassistant, matter,
-               met_no, mqtt, onvif, petkit, switchbot, tesla, tplink, tuya, zigbee}
+               cast, cloudflared, echonet, ecoflow, esphome, eufy, forecast_solar, homeassistant,
+               matter, met_no, mqtt, onvif, petkit, switchbot, tesla, tplink, tuya, zigbee}
 android/       the Android app: Irori's page full screen, at home and away (Kotlin, its own build)
 demo/          the web UI with its server faked in the browser (`cargo xtask demo`)
 return-page/   the page at my.irori-os.com that sends a person back to their Irori after a vendor's sign-in

@@ -6,13 +6,27 @@
     <string name="cancel">Cancel</string>
 
     <string name="setup_title">Connect to your home</string>
-    <string name="setup_intro">Enter one address or both. With both, the app uses the home address when it answers and the outside address when it does not. You sign in once at each address.</string>
+    <string name="setup_intro">Scan the QR code that Irori shows in Settings, Phone app. It fills in the addresses and signs you in.\n\nYou can also enter one address or both. With both, the app uses the home address when it answers and the outside address when it does not. If you enter them, you sign in once at each address.</string>
     <string name="home_address">Home address</string>
     <string name="home_address_help">The address of Irori on your home network, for example 192.168.1.20:8480. Irori must run with --tls. Connect the phone to your home network before you save it.</string>
     <string name="outside_address">Outside address</string>
     <string name="outside_address_help">The address of Irori from the internet, for example home.example.com through a Cloudflare Tunnel.</string>
     <string name="save">Save</string>
     <string name="checking">Checking the home address…</string>
+
+    <string name="scan">Scan QR code</string>
+    <string name="scan_hint">In Irori on another screen, open Settings, Phone app, and select Show QR code. Point the camera at the code.</string>
+    <string name="scan_other">This is a QR code, but not the one from Irori\'s settings.</string>
+    <string name="scan_no_permission">The app needs the camera to scan the code. Allow it in the phone\'s settings, or enter the addresses instead.</string>
+    <string name="scan_no_camera">The camera did not start. Enter the addresses instead.</string>
+    <string name="connect_title">Connect to this home?</string>
+    <string name="connect_body">The code leads to:\n\n%1$s\n\nContinue only if this is your own Irori.</string>
+    <string name="connect">Connect</string>
+    <string name="connecting">Connecting…</string>
+    <string name="error_code_refused">Irori did not accept this code. It expired or was already used. Nothing was saved. Create a new code and scan it.</string>
+    <string name="error_not_irori_code">This is not the QR code from Irori\'s settings.</string>
+    <string name="error_code_certificate">The device at the home address does not show the certificate from the code, so the app sent it nothing. Make sure that the phone is on your home network, then create a new code.</string>
+    <string name="error_code_no_answer">Irori does not answer at the addresses in the code. Nothing was saved. Make sure that the phone is on your home network and that Irori runs, then scan again. You can also enter the addresses.</string>
 
     <string name="error_no_address">Enter at least one address.</string>
     <string name="error_not_an_address">This is not a valid address. Enter a name or an IP address, with a port if necessary.</string>
@@ -26,6 +40,7 @@
     <string name="certificate_body">Irori made its own certificate, so the phone cannot check it for you. The app remembers this certificate and connects to the home address only when it sees the same one.\n\nContinue only on your own home network. To be certain, compare this SHA-256 fingerprint with the one of tls/cert.pem in Irori\'s data directory:\n\n%1$s</string>
     <string name="certificate_changed_title">The certificate changed</string>
     <string name="certificate_changed_body">The home address shows a different certificate from before. This is normal if you installed Irori again or replaced its certificate. If you did not, or if you are away from home, select Keep the old one: another device may be using this address.\n\nThe new SHA-256 fingerprint:\n\n%1$s</string>
+    <string name="code_certificate_changed">The code has a different certificate for your home address from the one the app uses now. This is normal if you installed Irori again or replaced its certificate. If you did not, select Cancel: the code may lead to another device.\n\nThe new SHA-256 fingerprint:\n\n%1$s</string>
     <string name="certificate_keep">Keep the old one</string>
     <string name="certificate_accept">This is my Irori</string>
 
