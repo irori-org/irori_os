@@ -1,7 +1,7 @@
 [extension]
 id = "airgradient"
 name = "AirGradient"
-version = "0.3.1"
+version = "0.3.2"
 irori = ">=1.10.0"
 description = "AirGradient air monitors on the local network: particulates, carbon dioxide, temperature, humidity, and the VOC and NOx indexes, read from each monitor's own local API, and its LED bar, display and data-posting settings."
 author = "Irori contributors"

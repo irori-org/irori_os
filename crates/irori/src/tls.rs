@@ -147,6 +147,22 @@ pub fn config(data: &Path, bind: SocketAddr) -> anyhow::Result<Arc<ServerConfig>
     Ok(Arc::new(config))
 }
 
+/// The SHA-256 fingerprint of the certificate in the data directory, written as
+/// `openssl x509 -fingerprint -sha256` writes it. The Android app knows the home by it.
+pub fn fingerprint(data: &Path) -> anyhow::Result<String> {
+    use sha2::Digest as _;
+    let (path, _) = files(data);
+    let pem = std::fs::read(&path).with_context(|| format!("could not read {}", path.display()))?;
+    let cert = rustls_pemfile::certs(&mut pem.as_slice())
+        .next()
+        .with_context(|| format!("{} holds no certificate", path.display()))??;
+    let bytes: Vec<String> = sha2::Sha256::digest(&cert)
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    Ok(bytes.join(":"))
+}
+
 /// A listener whose connections arrive with the TLS handshake already done.
 #[derive(Debug)]
 pub struct TlsListener {
@@ -252,6 +268,18 @@ mod tests {
         // The second start uses the one that's there.
         config(dir.path(), bind())?;
         assert_eq!(std::fs::read(&cert)?, first);
+        Ok(())
+    }
+
+    #[test]
+    fn a_fingerprint_is_the_certificates_and_stays() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        assert!(fingerprint(dir.path()).is_err());
+        config(dir.path(), bind())?;
+        let first = fingerprint(dir.path())?;
+        assert_eq!(first.len(), 32 * 3 - 1, "{first}");
+        config(dir.path(), bind())?;
+        assert_eq!(fingerprint(dir.path())?, first);
         Ok(())
     }
 

@@ -344,7 +344,7 @@ pub fn Section() -> impl IntoView {
         };
         set_timeout(
             move || {
-                if stay.get_value() == this {
+                if stay.try_get_value() == Some(this) {
                     places.folded.update(|folded| {
                         folded.remove(&floor);
                     });
@@ -752,7 +752,7 @@ fn composer(
     Effect::new(move |_| {
         if open.get() {
             request_animation_frame(move || {
-                if let Some(field) = field.get_untracked() {
+                if let Some(field) = field.try_get_untracked().flatten() {
                     let _ = field.focus();
                 }
             });

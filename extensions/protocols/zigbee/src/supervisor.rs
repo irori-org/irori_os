@@ -13,6 +13,7 @@ const STYLE: LogStyle = LogStyle {
     error: error_sentence,
     // Zigbee2MQTT writes its whole log to stdout; on stderr is only what crashed it.
     ordinary: |_| false,
+    clean: std::convert::identity,
 };
 
 /// Starts Zigbee2MQTT, pointed at `data_dir` for its own `configuration.yaml` (Zigbee2MQTT's

@@ -172,7 +172,7 @@ fn cookie_needs(method: &Method, path: &str) -> Needs {
     }
     if matches!(
         path,
-        "/api/health" | "/api/session" | "/api/setup" | "/api/setup/code"
+        "/api/health" | "/api/session" | "/api/session/code" | "/api/setup" | "/api/setup/code"
     ) {
         return Needs::Nothing;
     }
@@ -187,6 +187,11 @@ fn cookie_needs(method: &Method, path: &str) -> Needs {
     let Some(rest) = path.strip_prefix("/api/") else {
         return Needs::Run;
     };
+    // A vendor's cloud, which can't sign in: the secret in the address is checked by the
+    // extension it's for (`server/webhooks.rs`).
+    if method == Method::POST && rest.starts_with("webhooks/") {
+        return Needs::Nothing;
+    }
     // Tokens, and the socket an extension dials in on, are how the home is set up. A person
     // who isn't an owner doesn't create either. The guard still refuses a token that tries
     // to call them: a token is not an owner.
@@ -213,6 +218,8 @@ fn cookie_needs(method: &Method, path: &str) -> Needs {
         };
     }
     let using = rest == "command"
+        // A code that signs the person's own phone in, as themselves.
+        || rest == "phones/code"
         // Asking the assistant, stopping an answer and clearing a chat: whoever asks is
         // answered from what they have of the home, and the chat is theirs. Setting it up is
         // running the home.
@@ -549,6 +556,15 @@ impl Auth {
         let token = token_of(headers)?;
         self.whose(token)?;
         Some(fingerprint(token))
+    }
+
+    /// Whether the session [`Self::live_session`] named is still a sign-in of `user`.
+    pub(super) fn still_in(&self, hash: &str, user: &UserId) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(hash)
+            .is_some_and(|session| &session.user == user && session.expires > now_seconds())
     }
 
     /// Ends every session of `user`, apart from the one `except` carries: a changed password
@@ -1163,7 +1179,20 @@ pub async fn sign_in(
             "incorrect user name or password".to_owned(),
         );
     };
-    let token = auth.begin(&user.id);
+    // A browser that gave the setup code still has it after signing in (an unowned home where
+    // somebody else has a password).
+    signed_in(&state, user, from, &trail, setup_code::presented(&headers)).await
+}
+
+/// Begins a session for `user` and answers with its cookie.
+pub(super) async fn signed_in(
+    state: &AppState,
+    user: User,
+    from: Client,
+    trail: &Trail,
+    code: Option<&str>,
+) -> Response {
+    let token = state.0.auth.begin(&user.id);
     tracing::info!(user = %user.id, "signed in");
     let who = Actor {
         owner: user.role.runs_the_home(),
@@ -1171,10 +1200,7 @@ pub async fn sign_in(
         token: None,
     };
     trail.actor(who.audit());
-    // A browser that gave the setup code still has it after signing in (an unowned home where
-    // somebody else has a password).
-    let code = setup_code::presented(&headers);
-    let mut response = Json(view(&state, &who, code).await).into_response();
+    let mut response = Json(view(state, &who, code).await).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
         cookie(&token, SESSION_LIFE, from.outside),

@@ -95,7 +95,9 @@ pub async fn extensions(remote: &Remote, cmd: ExtensionsCmd) -> Result<(), Strin
             url,
             approve_full_access,
         } => install_url(&link.client, &url, approve_full_access, link.yes, link.json).await,
-        ExtensionsCmd::Uninstall { id } => uninstall(&link.client, id, link.json, link.yes).await,
+        ExtensionsCmd::Uninstall { id, forget } => {
+            uninstall(&link.client, id, forget, link.json, link.yes).await
+        }
         ExtensionsCmd::Settings { id, file } => {
             let text = std::fs::read_to_string(&file)
                 .map_err(|error| format!("could not read {}: {error}", file.display()))?;
@@ -333,6 +335,19 @@ fn package_lines(package: &InspectedPackage) -> Vec<String> {
     if package.permissions.expose {
         lines.push("It makes Irori reachable from the internet.".to_owned());
     }
+    if package.webhook {
+        lines.push(
+            "It can receive messages at a secret web address, without a sign-in. If Irori can be \
+             reached from the internet, so can this address."
+                .to_owned(),
+        );
+    }
+    if let Some(name) = &package.public_file {
+        lines.push(format!(
+            "It publishes a file at /.well-known/appspecific/{name}. Anyone who can reach Irori can \
+             read it."
+        ));
+    }
     lines
 }
 
@@ -500,6 +515,7 @@ async fn install_url(
 async fn uninstall(
     client: &Client,
     id: Option<String>,
+    forget: bool,
     json: bool,
     yes: bool,
 ) -> Result<(), String> {
@@ -560,8 +576,14 @@ async fn uninstall(
     let name = entry
         .map(|entry| entry.name.as_str())
         .unwrap_or(id.as_str());
+    let kept = entry.map(|entry| entry.keeps.join(", "));
+    let kept = match kept.filter(|kept| !kept.is_empty()) {
+        Some(kept) if forget => format!(" Also deleted: {kept}."),
+        Some(kept) => format!(" Kept for the next install: {kept}. --forget deletes it."),
+        None => String::new(),
+    };
     let question = format!(
-        "Uninstall {name}? The package is deleted, and {devices} of its devices leave the home."
+        "Uninstall {name}? The package is deleted, and {devices} of its devices leave the home.{kept}"
     );
     if !prompt::confirm(&question, yes, json)? {
         return output::done(json, "left it installed");
@@ -569,7 +591,11 @@ async fn uninstall(
     client
         .empty(
             reqwest::Method::DELETE,
-            &format!("/api/extensions/{}", seg(&id)?),
+            &format!(
+                "/api/extensions/{}{}",
+                seg(&id)?,
+                if forget { "?forget=true" } else { "" }
+            ),
             None::<&()>,
         )
         .await
@@ -798,6 +824,15 @@ mod tests {
         assert!(!said.contains("official"), "{said}");
         assert!(said.contains("Source: not given"), "{said}");
         assert!(!said.contains("full access"), "{said}");
+        assert!(!said.contains("without a sign-in"), "{said}");
+        package.webhook = true;
+        package.public_file = Some("com.example.key.pem".into());
+        let said = package_lines(&package).join("\n");
+        assert!(said.contains("without a sign-in"), "{said}");
+        assert!(
+            said.contains("/.well-known/appspecific/com.example.key.pem"),
+            "{said}"
+        );
         package.full_access = true;
         package.permissions.expose = true;
         let said = package_lines(&package).join("\n");

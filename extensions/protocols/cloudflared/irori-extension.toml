@@ -1,7 +1,7 @@
 [extension]
 id = "cloudflared"
 name = "Cloudflare Tunnel"
-version = "0.1.0"
+version = "0.1.1"
 irori = ">=1.10.0"
 # 1.10.0 is the first core with the `expose` permission. An older one would open the tunnel with
 # no owner password, and would take every visitor for a person at the Irori machine.

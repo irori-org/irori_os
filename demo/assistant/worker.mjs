@@ -36,6 +36,35 @@ name, description, icon, theme, entities and control. Leave out bridge and peopl
 entities in the list. No inline scripts and nothing from the internet. Always keep one visible
 button with the attribute \`data-irori-ask\`, drawn in the page's own style.`;
 
+/** How the model writes a flow (`FLOW_GRAMMAR` in `crates/irori/src/assistant.rs`). */
+const FLOW = `Say in one or two sentences what it will do or what you changed, and that nothing is saved until
+they press Save, and Discard throws it away. Then write the whole flow in one block, which is not
+shown in the chat, so never mention JSON, flows or nodes to them:
+\`\`\`flow
+{"id": "night_light", "name": "Night light", "nodes": {"moves": {"type": "trigger", "trigger": {"type": "state", "entity": "binary_sensor.x", "to": true}}, "light_on": {"type": "call", "service": "light.turn_on", "entity": "light.x", "data": {"brightness_pct": 30}}}, "wires": [["moves", "light_on"]]}
+\`\`\`
+Leave out layout, groups and enabled. "mode" is what happens when it is triggered while already
+running: "single" ignores the new trigger, "restart" starts over, {"type":"queued","max":10} runs it
+afterwards, and {"type":"parallel","max":10} runs both. To take the description away, write
+"description": null. Never put a \`code\` in a call. Use only entities listed below, by
+their exact ids. Node ids are lower case words joined with _.
+A node is one of: {"type":"trigger","trigger":{...}}; {"type":"gate","condition":{...}};
+{"type":"switch","cases":[...]};
+{"type":"call","service":"light.turn_on","entity":"light.hall","data":{"brightness_pct":60}};
+{"type":"set","name":"level","expr":"num('sensor.lux')"}; {"type":"delay","for":"5s"};
+{"type":"wait","until":{"type":"state","entity":"binary_sensor.motion","is":false,"for":"2m"},"timeout":"10m"};
+{"type":"join","mode":"all","timeout":"1m"}; {"type":"stop"}.
+Wires are ["from", "to"] or ["from:yes", "to"]. A gate's ports are yes and no, a wait's are matched and
+timeout, a call's are out and error, and a switch's are case_1, case_2, and else. From without a port
+means out. Nothing is wired into a trigger.
+A trigger is {"type":"state","entity":"binary_sensor.motion","to":true}, {"type":"time","at":"07:00"},
+{"type":"sun","event":"sunset","offset":"-30m"}, or {"type":"startup"}. On a number, a state trigger
+takes "above" or "below" in place of "to". A condition is
+{"type":"expr","expr":"num('sensor.lux') < 30"} or
+{"type":"state","entity":"binary_sensor.motion","is":true}. A lock is "locked" or "unlocked" and a cover
+"open" or "closed"; a light, a switch and a binary sensor are true or false. A number in a call may be
+worked out: {"brightness_pct":{"expr":"var('level')"}}.`;
+
 /** What the model is told for each kind of conversation, the longest its answer may be in
     tokens, and how many questions it counts as. `demo/chat.js` names the kind. */
 const KINDS = {
@@ -53,6 +82,24 @@ shown in the chat, so never mention JSON:
 \`settings\` has everything but the name. Never say a helper has been made. If a helper cannot do
 what they ask, say so, suggest the nearest one, and write no block.`,
     answer: 700,
+    counts: 1,
+  },
+  automation: {
+    rules: `The person is asking about one automation of the home. Below are its logic, the current value of
+every entity it reads or acts on, its last run, and what is wrong with it. Answer from those. To say
+what would happen now, walk the logic from the trigger with the current values, and name the check
+that decides it. To say why a run did not do something, follow the last run's steps and name the one
+where it stopped. Only when the person asks for a change, make it in this answer, and keep the
+flow's id, name, description, mode and everything else they did not ask about.
+${FLOW}`,
+    answer: 3_000,
+    counts: 1,
+  },
+  new_automation: {
+    rules: `The person is making a new automation in the editor and has not saved anything. Write it now, in this
+answer, and ask what they want only if you cannot tell. Give it a short name; any id will do.
+${FLOW}`,
+    answer: 3_000,
     counts: 1,
   },
   plan: {

@@ -219,6 +219,26 @@ fn find_checksum(sums: &str, archive_name: &str) -> Option<String> {
     })
 }
 
+/// Every npm package of one version of a [`Package`], down to the last dependency, each with its
+/// checksum. It's a pnpm project: the three files of the extension's `npm/` folder, compiled in.
+/// So every home that installs this version runs the same code, whatever has been published since.
+///
+/// To change the version, edit it in `npm/package.json` and run `corepack pnpm install
+/// --lockfile-only` in that folder. [`Package::check_lock`] is for the extension's tests: it
+/// notices a lockfile that was forgotten.
+#[derive(Debug, Clone, Copy)]
+pub struct Lock {
+    /// The version it holds: the one that is installed when settings ask for no other.
+    pub version: &'static str,
+    /// `package.json`: the package at exactly that version, and in `packageManager` the pnpm that
+    /// installs it, with its checksum.
+    pub manifest: &'static str,
+    /// `pnpm-workspace.yaml`: which native build scripts run, and which don't.
+    pub workspace: &'static str,
+    /// `pnpm-lock.yaml`.
+    pub lockfile: &'static str,
+}
+
 /// The one npm package an extension runs, and how to install it.
 #[derive(Debug, Clone, Copy)]
 pub struct Package {
@@ -238,6 +258,8 @@ pub struct Package {
     /// extension doesn't use (the Matter server's Bluetooth). Recent pnpm refuses to install
     /// while any build is left undecided, so these are written down as declined.
     pub decline_builds: &'static [&'static str],
+    /// The version installed by default, with everything below it.
+    pub lock: Lock,
 }
 
 impl Package {
@@ -257,19 +279,32 @@ impl Package {
         version_from_package_json(&self.package_dir())
     }
 
-    /// Installs the package via `corepack pnpm` (Node's own bundled package-manager launcher —
-    /// nothing extra to download for pnpm itself) if it isn't already there, or if a `version` is
-    /// given that doesn't match what's already installed — a settings change pinning (or
-    /// re-pinning) a version is a deliberate re-install, not left silently unapplied. `None`
-    /// installs `default_version` if nothing is there yet, and leaves whatever's already
-    /// installed alone from then on.
-    pub async fn ensure(&self, version: Option<&str>, default_version: &str) -> Result<(), String> {
-        if self.entry().is_file() {
+    /// Installs the package via `corepack pnpm` (Node's own bundled package-manager launcher) if
+    /// it isn't already there, or if a `version` is given that doesn't match what's already
+    /// installed — a settings change pinning (or re-pinning) a version is a deliberate re-install,
+    /// not left silently unapplied. `None` installs the version of [`Package::lock`] if nothing is
+    /// there yet, and leaves whatever's already installed alone from then on.
+    ///
+    /// The locked version is installed from its lockfile. For any other version there is none, so
+    /// npm decides on that day which versions of the dependencies it gets.
+    pub async fn ensure(&self, version: Option<&str>) -> Result<(), String> {
+        self.ensure_in(Path::new(""), &corepack_binary(), version)
+            .await
+    }
+
+    /// [`Package::ensure`] below `base`, with this `corepack`.
+    async fn ensure_in(
+        &self,
+        base: &Path,
+        corepack: &Path,
+        version: Option<&str>,
+    ) -> Result<(), String> {
+        let entry = base.join(self.entry());
+        if entry.is_file() {
+            let installed = version_from_package_json(&base.join(self.package_dir()));
             match version {
                 None => return Ok(()),
-                Some(wanted) if self.installed_version().as_deref() == Some(wanted) => {
-                    return Ok(());
-                }
+                Some(wanted) if installed.as_deref() == Some(wanted) => return Ok(()),
                 Some(wanted) => {
                     tracing::info!(
                         wanted,
@@ -279,42 +314,149 @@ impl Package {
                 }
             }
         }
-        let dir = Path::new(self.dir);
-        tokio::fs::create_dir_all(dir)
+        let version = checked_version(version.unwrap_or(self.lock.version), self.title)?;
+        let dir = base.join(self.dir);
+        tokio::fs::create_dir_all(&dir)
             .await
             .map_err(|e| format!("could not create {}: {e}", self.dir))?;
-        claim_as_own_project(dir, self.project, self.decline_builds).await?;
-        let spec = match version {
-            Some(v) => format!("{}@{}", self.name, checked_version(v, self.title)?),
-            None if default_version == "latest" => format!("{}@latest", self.name),
-            None => format!(
-                "{}@{}",
-                self.name,
-                checked_version(default_version, self.title)?
-            ),
-        };
-        tracing::info!(package = %spec, "installing {}", self.title);
-        let mut command = Command::new(corepack_binary());
-        command.args(["pnpm", "add", &spec]);
-        for allowed in self.allow_builds {
-            command.arg(format!("--allow-build={allowed}"));
+        let mut command = Command::new(corepack);
+        if version == self.lock.version {
+            tracing::info!(version, "installing {} from its lockfile", self.title);
+            for (name, contents) in self.lock.files() {
+                write(&dir.join(name), contents).await?;
+            }
+            command.args(["pnpm", "install", "--frozen-lockfile"]);
+            // Without a terminal pnpm refuses to replace what another version left in
+            // `node_modules`, unless it's told that nobody is there to ask.
+            command.env("CI", "true");
+        } else {
+            tracing::info!(version, "installing {} without a lockfile", self.title);
+            claim_as_own_project(&dir, self).await?;
+            command.args(["pnpm", "add", "--save-exact"]);
+            command.arg(format!("{}@{version}", self.name));
+            for allowed in self.allow_builds {
+                command.arg(format!("--allow-build={allowed}"));
+            }
         }
         run(
             command
-                .current_dir(dir)
+                .current_dir(&dir)
                 .env("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0")
                 .env("PATH", path_with_managed_node()),
             &format!("pnpm (installing {})", self.title),
         )
         .await?;
-        if !self.entry().is_file() {
+        if !entry.is_file() {
             return Err(format!(
-                "installed {spec} but {} still does not exist",
+                "installed {}@{version} but {} still does not exist",
+                self.name,
                 self.entry().display()
             ));
         }
         Ok(())
     }
+
+    /// Whether [`Package::lock`] belongs to this package and its version, for the extension's
+    /// tests: what is wrong, if anything.
+    pub fn check_lock(&self) -> Result<(), String> {
+        let Lock {
+            version,
+            manifest,
+            workspace,
+            lockfile,
+        } = self.lock;
+        let manifest: serde_json::Value =
+            serde_json::from_str(manifest).map_err(|e| format!("package.json: {e}"))?;
+        if manifest["name"] != self.project {
+            return Err(format!("package.json is not named {}", self.project));
+        }
+        if manifest["dependencies"] != serde_json::json!({ self.name: version }) {
+            return Err(format!(
+                "package.json does not ask for exactly {}@{version}, and nothing else",
+                self.name
+            ));
+        }
+        let pnpm = manifest["packageManager"].as_str().unwrap_or_default();
+        if !(pnpm.starts_with("pnpm@") && pnpm.contains("+sha512.")) {
+            return Err("package.json does not name a pnpm with its checksum".into());
+        }
+        let decided = decisions(self.allow_builds, self.decline_builds);
+        if !workspace.contains(&decided) {
+            return Err(format!("pnpm-workspace.yaml does not contain:\n{decided}"));
+        }
+        // What the project asks for comes first in a lockfile, as `specifier` and `version`.
+        let specifier = lockfile.lines().find_map(|line| {
+            let value = line.trim().strip_prefix("specifier: ")?;
+            Some(value.trim_matches('\''))
+        });
+        if specifier != Some(version) {
+            return Err(format!(
+                "pnpm-lock.yaml is for {}, not {version}. Run `corepack pnpm install \
+                 --lockfile-only` in the npm folder",
+                specifier.unwrap_or("nothing")
+            ));
+        }
+        // Each package has one `resolution`, with the checksum of its archive. One that came from
+        // elsewhere than the npm registry, such as a git repository, has none.
+        let mut packages = 0;
+        for line in lockfile.lines().map(str::trim) {
+            if let Some(resolution) = line.strip_prefix("resolution: ") {
+                packages += 1;
+                if !resolution.starts_with("{integrity: sha512-") || resolution.contains("tarball")
+                {
+                    return Err(format!(
+                        "pnpm-lock.yaml has a package without a checksum, or not from the npm registry: {resolution}"
+                    ));
+                }
+            }
+        }
+        if packages == 0 {
+            return Err("pnpm-lock.yaml names no packages".into());
+        }
+        Ok(())
+    }
+}
+
+impl Lock {
+    fn files(&self) -> [(&'static str, &'static str); 3] {
+        [
+            ("package.json", self.manifest),
+            ("pnpm-workspace.yaml", self.workspace),
+            ("pnpm-lock.yaml", self.lockfile),
+        ]
+    }
+
+    /// The pnpm that installs it, with its checksum: `pnpm@11.0.0+sha512.…`.
+    fn package_manager(&self) -> Option<String> {
+        let manifest: serde_json::Value = serde_json::from_str(self.manifest).ok()?;
+        manifest["packageManager"].as_str().map(str::to_owned)
+    }
+}
+
+async fn write(path: &Path, contents: &str) -> Result<(), String> {
+    tokio::fs::write(path, contents)
+        .await
+        .map_err(|e| format!("could not write {}: {e}", path.display()))
+}
+
+/// `allowBuilds` as `pnpm-workspace.yaml` has it: every dependency with a build script, and
+/// whether it runs.
+fn decisions(allow: &[&str], decline: &[&str]) -> String {
+    let mut all: Vec<(&str, bool)> = allow
+        .iter()
+        .map(|name| (*name, true))
+        .chain(decline.iter().map(|name| (*name, false)))
+        .collect();
+    if all.is_empty() {
+        return String::new();
+    }
+    all.sort_unstable();
+    let mut text = String::from("allowBuilds:\n");
+    for (name, runs) in all {
+        // Quoted, as JSON is YAML: a scoped name starts with `@`, which YAML reserves.
+        text.push_str(&format!("  {}: {runs}\n", serde_json::Value::from(name)));
+    }
+    text
 }
 
 fn version_from_package_json(package_dir: &Path) -> Option<String> {
@@ -335,35 +477,24 @@ fn version_from_package_json(package_dir: &Path) -> Option<String> {
 /// `package.json` alone isn't enough either: a `pnpm-workspace.yaml` anywhere above still takes
 /// the lockfile and the `--allow-build` approvals. Both files, right here, stop the walk.
 ///
-/// The workspace file starts with the declined builds (`allowBuilds: { name: false }`), so pnpm
-/// knows they were decided rather than forgotten. Neither file is overwritten: after the first
-/// install they're pnpm's to keep (the dependency in one, the build approvals in the other).
-async fn claim_as_own_project(
-    dir: &Path,
-    project: &str,
-    decline_builds: &[&str],
-) -> Result<(), String> {
-    let manifest = serde_json::json!({ "name": project, "private": true }).to_string() + "\n";
-    let mut workspace = String::new();
-    if !decline_builds.is_empty() {
-        workspace.push_str("allowBuilds:\n");
-        for declined in decline_builds {
-            // Quoted, as JSON is YAML: a scoped name starts with `@`, which YAML reserves.
-            workspace.push_str(&format!(
-                "  {}: false\n",
-                serde_json::Value::from(*declined)
-            ));
-        }
+/// The workspace file starts with the decided builds ([`decisions`]), so pnpm knows they were
+/// decided rather than forgotten. Neither file is overwritten: after the first install they're
+/// pnpm's to keep (the dependency in one, the build approvals in the other).
+async fn claim_as_own_project(dir: &Path, package: &Package) -> Result<(), String> {
+    let mut manifest = serde_json::json!({ "name": package.project, "private": true });
+    // The same pnpm as for the locked version. Otherwise corepack takes the newest one.
+    if let Some(pnpm) = package.lock.package_manager() {
+        manifest["packageManager"] = pnpm.into();
     }
+    let manifest = manifest.to_string() + "\n";
+    let workspace = decisions(package.allow_builds, package.decline_builds);
     for (name, contents) in [
         ("package.json", manifest.as_str()),
         ("pnpm-workspace.yaml", workspace.as_str()),
     ] {
         let path = dir.join(name);
         if !path.exists() {
-            tokio::fs::write(&path, contents)
-                .await
-                .map_err(|e| format!("could not write {}: {e}", path.display()))?;
+            write(&path, contents).await?;
         }
     }
     Ok(())
@@ -447,8 +578,113 @@ mod tests {
         project: "irori-zigbee2mqtt",
         entry: "index.js",
         allow_builds: &["unix-dgram"],
-        decline_builds: &[],
+        decline_builds: &["@stoprocent/noble"],
+        lock: Lock {
+            version: "2.6.2",
+            manifest: r#"{"name":"irori-zigbee2mqtt","private":true,"packageManager":"pnpm@11.0.0+sha512.aa","dependencies":{"zigbee2mqtt":"2.6.2"}}"#,
+            workspace: "allowBuilds:\n  \"@stoprocent/noble\": false\n  \"unix-dgram\": true\n",
+            lockfile: "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      zigbee2mqtt:\n        specifier: 2.6.2\n        version: 2.6.2\n\npackages:\n\n  zigbee2mqtt@2.6.2:\n    resolution: {integrity: sha512-aa==}\n",
+        },
     };
+
+    /// A `corepack` that writes down how it was called, and installs the version it was asked
+    /// for: the one in `package.json`, or the one on its command line.
+    fn stand_in(base: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = base.join("corepack");
+        std::fs::write(
+            &path,
+            r#"#!/bin/sh
+echo "$* CI=$CI" >> ../calls
+version=$(sed -n 's/.*"zigbee2mqtt":"\([^"]*\)".*/\1/p' package.json)
+for word in "$@"; do case "$word" in zigbee2mqtt@*) version=${word#zigbee2mqtt@};; esac; done
+mkdir -p node_modules/zigbee2mqtt
+echo "{\"version\":\"$version\"}" > node_modules/zigbee2mqtt/package.json
+touch node_modules/zigbee2mqtt/index.js
+"#,
+        )
+        .expect("written");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("runs");
+        path
+    }
+
+    #[tokio::test]
+    async fn the_default_version_comes_from_its_lockfile_and_another_one_does_not() {
+        let base = tempfile::tempdir().expect("a temp dir");
+        let base = base.path();
+        let corepack = stand_in(base);
+        let project = base.join("z2m");
+        let read = |name: &str| std::fs::read_to_string(project.join(name)).expect(name);
+        let installed = || version_from_package_json(&base.join(Z2M.package_dir()));
+        let last_call = || {
+            let calls = std::fs::read_to_string(base.join("calls")).expect("calls");
+            (
+                calls.lines().count(),
+                calls.lines().last().map(str::to_owned),
+            )
+        };
+        let locked = Some("pnpm install --frozen-lockfile CI=true".to_owned());
+
+        Z2M.ensure_in(base, &corepack, None)
+            .await
+            .expect("installs");
+        assert_eq!(last_call(), (1, locked.clone()));
+        assert_eq!(read("pnpm-lock.yaml"), Z2M.lock.lockfile);
+        assert_eq!(installed().as_deref(), Some("2.6.2"));
+
+        // It's there, so nothing runs, named or not.
+        for version in [None, Some("2.6.2")] {
+            Z2M.ensure_in(base, &corepack, version)
+                .await
+                .expect("there");
+        }
+        assert_eq!(last_call().0, 1);
+
+        Z2M.ensure_in(base, &corepack, Some("2.7.0"))
+            .await
+            .expect("installs");
+        let (_, call) = last_call();
+        let call = call.expect("a call");
+        assert!(
+            call.starts_with("pnpm add --save-exact zigbee2mqtt@2.7.0 --allow-build=unix-dgram"),
+            "{call}"
+        );
+        assert_eq!(installed().as_deref(), Some("2.7.0"));
+        // Without a version in the settings, what is there stays.
+        Z2M.ensure_in(base, &corepack, None).await.expect("there");
+        assert_eq!(last_call().0, 2);
+
+        // Back to the default, with the lockfile whatever pnpm made of it meanwhile.
+        std::fs::write(project.join("pnpm-lock.yaml"), "changed").expect("written");
+        Z2M.ensure_in(base, &corepack, Some("2.6.2"))
+            .await
+            .expect("installs");
+        assert_eq!(last_call(), (3, locked));
+        assert_eq!(read("pnpm-lock.yaml"), Z2M.lock.lockfile);
+        assert_eq!(installed().as_deref(), Some("2.6.2"));
+    }
+
+    #[test]
+    fn a_lockfile_that_does_not_belong_to_the_version_is_noticed() {
+        assert_eq!(Z2M.check_lock(), Ok(()));
+        let with = |change: fn(&mut Lock)| {
+            let mut package = Z2M;
+            change(&mut package.lock);
+            package.check_lock().expect_err("noticed")
+        };
+        assert!(with(|lock| lock.version = "2.7.0").contains("package.json"));
+        // The version was changed in both other places, and the lockfile forgotten.
+        let forgotten = with(|lock| {
+            lock.version = "2.7.0";
+            lock.manifest = r#"{"name":"irori-zigbee2mqtt","packageManager":"pnpm@11.0.0+sha512.aa","dependencies":{"zigbee2mqtt":"2.7.0"}}"#;
+        });
+        assert!(forgotten.contains("is for 2.6.2, not 2.7.0"), "{forgotten}");
+        assert!(with(|lock| lock.workspace = "").contains("allowBuilds"));
+        let elsewhere = with(|lock| {
+            lock.lockfile = "specifier: 2.6.2\nresolution: {type: git, commit: aa}\n";
+        });
+        assert!(elsewhere.contains("without a checksum"), "{elsewhere}");
+    }
 
     #[test]
     fn a_pinned_version_is_a_version_and_not_an_npm_spec() {
@@ -510,7 +746,7 @@ mod tests {
     #[tokio::test]
     async fn the_install_directory_is_its_own_project_and_keeps_what_pnpm_wrote_there() {
         let dir = tempfile::tempdir().expect("can create a temp dir");
-        claim_as_own_project(dir.path(), "irori-zigbee2mqtt", &[])
+        claim_as_own_project(dir.path(), &Z2M)
             .await
             .expect("can claim");
         let manifest = std::fs::read_to_string(dir.path().join("package.json"))
@@ -518,11 +754,12 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_str(&manifest).expect("package.json is JSON");
         assert_eq!(manifest["name"], "irori-zigbee2mqtt");
+        assert_eq!(manifest["packageManager"], "pnpm@11.0.0+sha512.aa");
         assert!(dir.path().join("pnpm-workspace.yaml").is_file());
 
         let approvals = "allowBuilds:\n  unix-dgram: true\n";
         std::fs::write(dir.path().join("pnpm-workspace.yaml"), approvals).expect("can write");
-        claim_as_own_project(dir.path(), "irori-zigbee2mqtt", &["usb"])
+        claim_as_own_project(dir.path(), &Z2M)
             .await
             .expect("can claim again");
         assert_eq!(
@@ -534,18 +771,14 @@ mod tests {
     /// The Matter server's Bluetooth parts are declined in writing, scoped names quoted, so pnpm
     /// installs without asking about them.
     #[tokio::test]
-    async fn declined_builds_are_written_down_before_the_first_install() {
+    async fn builds_are_decided_before_the_first_install() {
         let dir = tempfile::tempdir().expect("can create a temp dir");
-        claim_as_own_project(
-            dir.path(),
-            "irori-matter-server",
-            &["@stoprocent/noble", "usb"],
-        )
-        .await
-        .expect("can claim");
+        claim_as_own_project(dir.path(), &Z2M)
+            .await
+            .expect("can claim");
         assert_eq!(
             std::fs::read_to_string(dir.path().join("pnpm-workspace.yaml")).expect("written"),
-            "allowBuilds:\n  \"@stoprocent/noble\": false\n  \"usb\": false\n"
+            "allowBuilds:\n  \"@stoprocent/noble\": false\n  \"unix-dgram\": true\n"
         );
     }
 

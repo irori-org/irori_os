@@ -4,19 +4,29 @@
 //! `deviceId` and the address its Bluetooth adverts carry. The cloud is polled one device at a
 //! time, paced so the day's share of SwitchBot's 10 000 calls lasts until midnight UTC, with
 //! doors, leaks and locks polled twice as often as the rest. A device heard over Bluetooth lately
-//! isn't polled: its adverts say the same, sooner. Locks, doors and leak sensors are the
+//! isn't polled: its adverts say the same, sooner. Locks, garage doors and leak sensors are the
 //! exception, read every ten minutes even while heard, since anyone in range can broadcast an
 //! advert; when the cloud contradicts their adverts, the cloud wins until the two agree again.
+//! Contact sensors aren't, so that a home full of them spends no calls.
 //! Everything said about a device, by either route, is merged into one reading per device,
 //! which outlives a restart.
+//!
+//! With a webhook, SwitchBot also tells Irori of a change as it happens (`webhook`).
+//!
+//! A command goes straight to a device within reach of this machine's Bluetooth when Irori can
+//! speak to it that way (`nearby`), and through the cloud otherwise.
 
 mod ble;
 mod cloud;
 mod map;
 mod model;
+mod nearby;
 mod network;
+mod remotes;
 pub mod settings;
 mod sign;
+mod signin;
+mod webhook;
 
 #[cfg(test)]
 mod demo;
@@ -26,12 +36,13 @@ mod fake;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use irori_cloud::{Backoff, Budget, Period};
 use irori_protocol::{
-    AvailabilityTarget, Health, IncomingCall, Protocol, ProtocolContext, ProtocolError,
-    ServiceError,
+    ActionAnswer, AvailabilityTarget, Health, Incoming, IncomingAction, IncomingCall,
+    IncomingRemoving, Protocol, ProtocolContext, ProtocolError, ServiceError,
 };
 use irori_types::{
     Availability, ContextId, DeviceDescription, EntityDescription, Name, ObjectId, StateReport,
@@ -41,9 +52,14 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::ble::link::Connector;
 use crate::cloud::{Cloud, CloudError, DeviceList, Listed};
 use crate::model::{Bolt, Family, Reading};
-use crate::settings::Settings;
+use crate::nearby::Nearby;
+use crate::remotes::{Remotes, SavedRemote};
+use crate::settings::{Account, Settings};
+use crate::signin::{Scan, SignIn, SignedIn};
+use crate::webhook::Webhook;
 
 /// The SwitchBot protocol.
 #[derive(Debug)]
@@ -55,21 +71,16 @@ impl Protocol for SwitchBot {
     const ICON: Option<&'static str> = Some(include_str!("../icon.svg"));
 
     async fn run(settings: Settings, ctx: ProtocolContext) -> Result<(), ProtocolError> {
-        let cloud = match settings.account() {
-            Some(account) => {
-                let http =
-                    irori_cloud::client(concat!("irori-switchbot/", env!("CARGO_PKG_VERSION")))
-                        .map_err(|error| ProtocolError::new(format!("no HTTPS client: {error}")))?;
-                Some(Cloud::new(http, cloud::API, account))
-            }
-            None => None,
-        };
+        let signin = SignIn::new(concat!("irori-switchbot/", env!("CARGO_PKG_VERSION")))
+            .map_err(|error| ProtocolError::new(format!("no HTTPS client: {error}")))?;
         // This machine's radio, and the ESPHome Bluetooth proxies: either, both, or neither.
+        let host = ble::HostRadio::default();
         let radio = (settings.bluetooth || settings.bluetooth_proxies).then(|| {
             let (radio, heard) = mpsc::channel(256);
             if settings.bluetooth {
                 tokio::spawn(ble::keep_listening(
                     usize::from(settings.bluetooth_adapter),
+                    host.clone(),
                     radio.clone(),
                 ));
             }
@@ -78,7 +89,10 @@ impl Protocol for SwitchBot {
             }
             heard
         });
-        drive(settings, ctx, cloud, radio, Timing::REAL).await
+        let connector = settings
+            .bluetooth
+            .then(|| Arc::new(host) as Arc<dyn Connector>);
+        drive(settings, ctx, signin, radio, connector, Timing::REAL).await
     }
 }
 
@@ -98,10 +112,27 @@ pub(crate) struct Timing {
     /// How long a device counts as nearby after its last Bluetooth advert. Nearby devices aren't
     /// polled; one that only Bluetooth knows is unavailable once it's been quiet this long.
     pub heard: Duration,
-    /// How often a lock, door or leak sensor heard nearby is still read from the cloud. Anyone
+    /// How lately this machine's radio must have heard a device for a command to be tried over
+    /// Bluetooth.
+    pub reach: Duration,
+    /// How often a lock, garage door or leak sensor heard nearby is still read from the cloud. Anyone
     /// in range can broadcast an advert, so what keeps a home safe is checked where it can't be
     /// faked.
     pub confirm: Duration,
+    /// How often a contact sensor is still read when SwitchBot sends its changes.
+    pub told: Duration,
+    /// How long a command may wait for the device to be connected to over Bluetooth, when the
+    /// cloud can be tried after it. The core gives a call ten seconds in all.
+    pub connect: Duration,
+    /// The same, with no cloud to try.
+    pub connect_only: Duration,
+    /// How long a device has to answer a command over Bluetooth.
+    pub answer: Duration,
+    /// The time between two questions about a lock's bolt while it turns.
+    pub follow: Duration,
+    /// How long after a removal was prepared an extension that is still running takes itself to
+    /// be staying: the core gave the removal up.
+    pub stays: Duration,
     /// How often the quiet are forgotten and the network map is redrawn if it changed.
     pub redraw: Duration,
     /// The time, in seconds since 1970. Tests fix it, so a test run near midnight UTC paces
@@ -117,7 +148,14 @@ impl Timing {
         per_device: Duration::from_secs(60),
         refused: Duration::from_secs(3600),
         heard: Duration::from_secs(600),
+        reach: Duration::from_secs(60),
         confirm: Duration::from_secs(600),
+        told: Duration::from_secs(6 * 3600),
+        connect: Duration::from_millis(5_500),
+        connect_only: Duration::from_secs(7),
+        answer: Duration::from_millis(2_500),
+        follow: Duration::from_secs(1),
+        stays: Duration::from_secs(60),
         redraw: Duration::from_secs(10),
         now: unix_now,
     };
@@ -133,15 +171,54 @@ struct Ledger {
     /// The UTC day (days since 1970) the token last worked. A refusal after it worked the same
     /// day is the day's calls running out, not a wrong token: SwitchBot says the same for both.
     worked_on: Option<u64>,
+    /// The account both are about ([`Cloud::fingerprint`]). Each account has calls of its own.
+    #[serde(default)]
+    account: Option<String>,
 }
+
+impl Ledger {
+    /// Counts for the account `cloud` from now on: from nothing when it's another one.
+    fn count_for(&mut self, cloud: &Cloud, now: u64) {
+        let account = cloud.fingerprint();
+        if self.account.as_ref().is_some_and(|known| *known != account) {
+            self.budget = Budget::new(Period::Day, self.budget.limit(), now);
+            self.worked_on = None;
+        }
+        self.account = Some(account);
+    }
+}
+
+/// The manifest's actions.
+const SIGN_IN: &str = "sign_in";
+const SIGN_OUT: &str = "sign_out";
 
 const LEDGER_KEY: &str = "ledger";
 const DEVICES_KEY: &str = "devices";
+const REMOTES_KEY: &str = "remotes";
 const LET_BACK_KEY: &str = "let_back";
 /// A device only Bluetooth knows, unheard for this long (seconds), is forgotten by the extension:
 /// it's not replayed at start, and a neighbour's device passing through doesn't stay for good.
 /// The home keeps a device someone added; it's just unavailable until heard again.
 const FORGET_UNHEARD_AFTER: u64 = 86_400;
+
+/// How long after a call came in SwitchBot's cloud may still be asked to carry it out. The core
+/// gives a call ten seconds.
+const LAST_START: Duration = Duration::from_millis(7_500);
+
+/// How long after a call came in it stops keeping others to the same device waiting: by then the
+/// core is about to answer for it.
+const LAST_ANSWER: Duration = Duration::from_millis(9_500);
+
+/// How long the extension waits for its Bluetooth connections to close when it stops. The core
+/// ends it after five seconds.
+const LET_GO: Duration = Duration::from_secs(4);
+
+/// How long the webhook may stay quiet and still be taken to work.
+const EVENTS_GO_QUIET: Duration = Duration::from_secs(24 * 3600);
+
+/// How long after a command a change in the device's adverts or events is taken to be the
+/// command's doing.
+const COMMAND_SHOWS_WITHIN: Duration = Duration::from_secs(15);
 
 /// The most devices kept that only Bluetooth knows. Adverts aren't signed, so anything in range
 /// can announce as many "devices" as it likes; a home has a few dozen at most.
@@ -204,14 +281,33 @@ struct Known {
     /// When the advert whose reading was last taken in was sent. A proxy's answer can arrive
     /// after a newer advert from this machine's radio; its older reading is then left out.
     advert_at: Option<Instant>,
+    /// The last command it took, and when: what its adverts and SwitchBot's events say soon
+    /// after is on that command's behalf.
+    commanded: Option<(ContextId, Instant)>,
+    /// When the last change SwitchBot sent happened (Unix milliseconds, SwitchBot's clock).
+    event_at: Option<u64>,
+    /// When a change of its bolt, door, contact or leak last came in, from an event or from the
+    /// lock itself. An answer SwitchBot was asked for before that may be from before the change.
+    told_at: Option<Instant>,
     /// What its last advert said about its bolt, door, contact and leak.
     advert_said: Reading,
     /// The cloud contradicted its adverts on those: they're left out, and the cloud polled as if
     /// the device weren't nearby, until the two agree again.
     distrusted: bool,
+    /// The cloud contradicted its adverts once. SwitchBot can be a few seconds behind the device,
+    /// so it is asked again before they're distrusted.
+    doubted: bool,
 }
 
 impl Known {
+    /// The command behind a change seen now, if one was just sent.
+    fn commanded_lately(&self) -> Option<ContextId> {
+        self.commanded
+            .as_ref()
+            .filter(|(_, when)| when.elapsed() < COMMAND_SHOWS_WITHIN)
+            .map(|(context, _)| context.clone())
+    }
+
     fn new(listed: Listed, family: Family, reading: Reading) -> Self {
         Self {
             listed,
@@ -224,8 +320,12 @@ impl Known {
             last_read: None,
             heard_at: None,
             advert_at: None,
+            commanded: None,
+            event_at: None,
+            told_at: None,
             advert_said: Reading::default(),
             distrusted: false,
+            doubted: false,
         }
     }
 }
@@ -233,7 +333,7 @@ impl Known {
 /// What's keeping the extension from working as it should, worst first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Trouble {
-    /// No token and secret key yet.
+    /// Nobody has signed in, and no token and secret key are set.
     NoAccount,
     /// SwitchBot refused the token and secret key, and they never worked today.
     Refused,
@@ -264,30 +364,105 @@ enum RadioState {
 /// Work done off the loop, coming back.
 #[derive(Debug)]
 enum Done {
-    Listed(Result<DeviceList, CloudError>),
+    Listed {
+        result: Result<DeviceList, CloudError>,
+        /// When it was asked for.
+        asked: Instant,
+    },
+    /// SwitchBot gave a code for its app to scan, for the page that pressed `action`.
+    Code {
+        code: signin::Code,
+        action: IncomingAction,
+    },
+    /// Someone signed in.
+    SignedIn {
+        signed: Box<SignedIn>,
+        action: IncomingAction,
+    },
+    /// Before the account someone signed in to is taken up, Irori's address was deleted from the
+    /// one used until now, or not.
+    Moved {
+        settled: webhook::Settled,
+        signed: Box<SignedIn>,
+        action: IncomingAction,
+    },
+    /// Irori's address was deleted from the account someone is signing out of, or not.
+    SigningOut {
+        settled: webhook::Settled,
+        action: IncomingAction,
+    },
     Status {
         id: String,
         result: Result<serde_json::Map<String, serde_json::Value>, CloudError>,
+        /// When it was asked for.
+        asked: Instant,
         caused_by: Option<ContextId>,
     },
-    /// A command went through: read the device again soon, on behalf of the call.
-    Commanded {
+    /// The device accepted a command over Bluetooth.
+    Accepted { id: String, caused_by: ContextId },
+    /// A lock says over its encrypted connection where its bolt is.
+    Followed {
         id: String,
+        reading: Box<Reading>,
         caused_by: ContextId,
     },
+    /// SwitchBot answered about the webhook.
+    Webhook(webhook::Next),
+    /// SwitchBot answered about deleting Irori's address, because the extension is being removed.
+    TakenBack(webhook::Settled),
+    /// A command went through: read the device again soon, on behalf of the call.
+    Commanded { id: String, caused_by: ContextId },
     /// A call failed in a way that says something about the account (refused, too many).
-    Failed(CloudError),
+    Failed {
+        error: CloudError,
+        /// When the call started.
+        asked: Instant,
+    },
     /// Calls made off the loop beyond what was counted when they started (a command's retry).
     Spent(u64),
     Recheck {
         id: String,
-        caused_by: ContextId,
+        caused_by: Option<ContextId>,
     },
 }
 
 struct World {
     ctx: ProtocolContext,
+    signin: SignIn,
+    /// The account someone signed in to. It's used rather than the token and lock keys typed in
+    /// the settings.
+    signed: Option<signin::Saved>,
+    /// The account from the token and secret key in the settings.
+    typed: Option<Account>,
+    /// The lock keys typed in the settings.
+    typed_keys: BTreeMap<String, Result<ble::control::LockKey, String>>,
+    /// The code a page shows for the SwitchBot app to scan.
+    code: Option<signin::Code>,
+    /// When the account in use was taken up. An answer to something asked before it is about
+    /// another account.
+    account_since: Instant,
+    /// The account changed: its devices are listed, and its webhook looked at, now.
+    account_changed: bool,
+    /// The account changed, and none of its devices were listed since.
+    unlisted: bool,
+    /// The actions last offered.
+    offered: Option<Vec<String>>,
     cloud: Option<Cloud>,
+    /// Commands over this machine's Bluetooth.
+    nearby: Nearby,
+    /// The infrared remotes the account's hubs have learned.
+    remotes: Remotes,
+    webhook: Webhook,
+    /// SwitchBot is being asked about the webhook.
+    webhook_busy: bool,
+    /// When SwitchBot was last asked about the address.
+    webhook_asked: Instant,
+    /// The extension is about to be removed: nothing more is registered.
+    leaving: bool,
+    /// The removal, while it waits for SwitchBot to answer something asked before it.
+    removal_waits: Option<IncomingRemoving>,
+    /// When the last event came in through it.
+    last_event: Option<Instant>,
     timing: Timing,
     ledger: Ledger,
     devices: BTreeMap<String, Known>,
@@ -335,32 +510,71 @@ struct World {
 pub(crate) async fn drive(
     settings: Settings,
     ctx: ProtocolContext,
-    cloud: Option<Cloud>,
+    signin: SignIn,
     mut radio: Option<mpsc::Receiver<ble::Radio>>,
+    connector: Option<Arc<dyn Connector>>,
     timing: Timing,
 ) -> Result<(), ProtocolError> {
     let now = (timing.now)();
     let ledger: Option<Ledger> = load(&ctx, LEDGER_KEY).await;
     let limit = u64::from(settings.daily_calls);
-    let ledger = Ledger {
+    let mut ledger = Ledger {
         budget: Budget::restored(
             ledger.as_ref().map(|l| l.budget.clone()),
             Period::Day,
             limit,
             now,
         ),
-        worked_on: ledger.and_then(|l| l.worked_on),
+        worked_on: ledger.as_ref().and_then(|l| l.worked_on),
+        account: ledger.and_then(|l| l.account),
     };
     let saved: Vec<Saved> = load(&ctx, DEVICES_KEY).await.unwrap_or_default();
+    let remotes: Vec<SavedRemote> = load(&ctx, REMOTES_KEY).await.unwrap_or_default();
     let mut let_back: VecDeque<String> = load(&ctx, LET_BACK_KEY).await.unwrap_or_default();
     while let_back.len() > MAX_LET_BACK {
         let_back.pop_front();
     }
+    let signed: Option<signin::Saved> = load(&ctx, signin::KEY).await;
+    let typed = settings.account();
+    let cloud = signed
+        .as_ref()
+        .map(signin::Saved::account)
+        .or_else(|| typed.clone())
+        .map(|account| signin.cloud(account))
+        .transpose()
+        .map_err(|error| ProtocolError::new(format!("no HTTPS client: {error}")))?;
+    if let Some(cloud) = &cloud {
+        ledger.count_for(cloud, now);
+    }
+    let webhook = Webhook::new(
+        &ctx,
+        settings.webhook_address.as_deref(),
+        load(&ctx, webhook::KEY).await,
+        cloud.is_some(),
+    )
+    .await;
     let (done, mut finished) = mpsc::channel(64);
     let mut world = World {
         ctx,
         trouble: cloud.is_none().then_some(Trouble::NoAccount),
         cloud,
+        nearby: Nearby::new(connector, keys(&settings.lock_keys, signed.as_ref())),
+        signin,
+        signed,
+        typed,
+        typed_keys: settings.lock_keys,
+        code: None,
+        account_since: Instant::now(),
+        account_changed: false,
+        unlisted: false,
+        offered: None,
+        remotes: Remotes::new(settings.remote_buttons),
+        webhook,
+        webhook_busy: false,
+        webhook_asked: Instant::now(),
+        leaving: false,
+        removal_waits: None,
+        last_event: None,
         timing,
         ledger,
         devices: BTreeMap::new(),
@@ -389,10 +603,15 @@ pub(crate) async fn drive(
         done,
     };
     world.restore(saved).await;
+    world.remotes.restore(&world.ctx, remotes).await;
+    if world.cloud.is_none() {
+        world.unread().await;
+    }
     world.report_health().await;
 
     let mut list_backoff = Backoff::new();
     let mut next_list = world.cloud.is_some().then(Instant::now);
+    let mut next_webhook = (world.cloud.is_some() && world.webhook.has_work()).then(Instant::now);
     let mut next_poll = Instant::now() + timing.min_gap;
     let mut save = tokio::time::interval(Duration::from_secs(60));
     save.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -402,9 +621,17 @@ pub(crate) async fn drive(
     loop {
         let list_at = next_list.unwrap_or_else(far_future);
         tokio::select! {
-            call = world.ctx.next_call() => {
-                let Some(call) = call else { break };
-                world.command(call).await;
+            incoming = world.ctx.next() => {
+                let Some(incoming) = incoming else { break };
+                world.incoming(incoming).await;
+            }
+            _ = tokio::time::sleep_until(next_webhook.unwrap_or_else(far_future)), if next_webhook.is_some() => {
+                next_webhook = Some(Instant::now() + timing.relist);
+                // A removal that was prepared and never came: the extension stays.
+                if !world.webhook_busy {
+                    world.leaving = false;
+                }
+                world.ask_webhook();
             }
             _ = tokio::time::sleep_until(list_at), if next_list.is_some() => {
                 next_list = None;
@@ -415,14 +642,36 @@ pub(crate) async fn drive(
                 next_poll = Instant::now() + world.gap();
             }
             Some(done) = finished.recv() => match done {
-                Done::Listed(Ok(list)) => {
+                // About the account used before this one.
+                Done::Listed { asked, .. }
+                | Done::Status { asked, .. }
+                | Done::Failed { asked, .. }
+                    if asked < world.account_since => {}
+                Done::Webhook(_) if world.webhook_asked < world.account_since => {
+                    world.webhook_free();
+                    next_webhook = world.cloud.is_some().then(Instant::now);
+                }
+                Done::Code { code, action } => world.show(code, action),
+                Done::SignedIn { signed, action } => world.signed_in(signed, action).await,
+                Done::Moved { settled, signed, action } => {
+                    let left = matches!(settled.standing, webhook::Standing::Not(_));
+                    world.webhook.settled(&world.ctx, settled).await;
+                    world.use_account(*signed, action, Some(left)).await;
+                    world.webhook_free();
+                }
+                Done::SigningOut { settled, action } => world.signed_out(settled, action).await,
+                Done::Listed { result: Ok(list), .. } => {
                     world.listing = false;
                     list_backoff.succeeded();
                     world.worked().await;
                     world.adopt(list).await;
                     next_list = Some(Instant::now() + timing.relist);
+                    // With nothing to read until now, the next poll was a long way off.
+                    if !world.sweep.is_empty() {
+                        next_poll = next_poll.min(Instant::now() + timing.min_gap);
+                    }
                 }
-                Done::Listed(Err(error)) => {
+                Done::Listed { result: Err(error), .. } => {
                     world.listing = false;
                     let wait = match &error {
                         CloudError::Unauthorized if !world.worked_today() => timing.refused,
@@ -431,22 +680,48 @@ pub(crate) async fn drive(
                     world.failed(error).await;
                     next_list = Some(Instant::now() + wait);
                 }
-                Done::Status { id, result, caused_by } => {
-                    world.status(&id, result, caused_by).await;
+                Done::Status { id, result, asked, caused_by } => {
+                    world.status(&id, result, asked, caused_by).await;
+                }
+                Done::Accepted { id, caused_by } => {
+                    if let Some(known) = world.devices.get_mut(&id) {
+                        known.commanded = Some((caused_by, Instant::now()));
+                    }
+                }
+                Done::Followed { id, reading, caused_by } => {
+                    world.followed(&id, *reading, caused_by).await;
+                }
+                Done::Webhook(webhook::Next::Register(_)) if world.leaving => world.webhook_free(),
+                Done::Webhook(webhook::Next::Register(address)) => world.register(address).await,
+                Done::TakenBack(settled) => {
+                    world.webhook_busy = false;
+                    // The extension stays when its address does.
+                    world.leaving = !matches!(settled.standing, webhook::Standing::Not(_));
+                    world.webhook.settled(&world.ctx, settled).await;
+                    // The core may have stopped waiting for this answer and kept the extension.
+                    next_webhook = Some(Instant::now() + timing.stays);
+                }
+                Done::Webhook(webhook::Next::Done(settled)) => {
+                    if settled.again {
+                        next_webhook = Some(Instant::now() + timing.refused);
+                    } else if !matches!(settled.standing, webhook::Standing::Not(_)) {
+                        world.worked().await;
+                    }
+                    world.webhook.settled(&world.ctx, settled).await;
+                    world.webhook_free();
                 }
                 Done::Commanded { id, caused_by } => {
+                    // An event or an advert may show the change before it's read back.
+                    if let Some(known) = world.devices.get_mut(&id) {
+                        known.commanded = Some((caused_by.clone(), Instant::now()));
+                    }
                     world.worked().await;
-                    let done = world.done.clone();
-                    let wait = timing.recheck;
-                    tokio::spawn(async move {
-                        tokio::time::sleep(wait).await;
-                        let _ = done.send(Done::Recheck { id, caused_by }).await;
-                    });
+                    world.recheck(id, Some(caused_by));
                 }
                 Done::Recheck { id, caused_by } => {
-                    world.read(&id, Some(caused_by)).await;
+                    world.read(&id, caused_by).await;
                 }
-                Done::Failed(error) => world.failed(error).await,
+                Done::Failed { error, .. } => world.failed(error).await,
                 Done::Spent(calls) => {
                     let now = world.now();
                     world.ledger.budget.spend(calls, now);
@@ -467,9 +742,20 @@ pub(crate) async fn drive(
             _ = redraw.tick() => world.redraw().await,
             _ = save.tick() => world.save().await,
         }
+        if std::mem::take(&mut world.account_changed) {
+            list_backoff.succeeded();
+            next_list = world.cloud.is_some().then(Instant::now);
+            next_webhook = (world.cloud.is_some() && world.webhook.has_work()).then(Instant::now);
+            // With no account the next poll was a long way off.
+            next_poll = Instant::now() + timing.min_gap;
+        }
         world.report_health().await;
     }
     world.save().await;
+    // Tells whatever still follows a lock to let go of it. A device left connected would stop
+    // advertising and take no other connection.
+    drop(finished);
+    let _ = tokio::time::timeout(LET_GO, world.nearby.closed()).await;
     Ok(())
 }
 
@@ -490,10 +776,10 @@ fn no_source(radio: &RadioState, use_proxies: bool, known: bool) -> String {
     };
     match radio {
         RadioState::Failed(why) => format!(
-            "Bluetooth is not working ({why}). To reach your devices another way, enter the SwitchBot token and secret key to use SwitchBot's cloud, or {proxies}."
+            "Bluetooth is not working ({why}). To reach your devices another way, sign in to SwitchBot in this extension's settings, or {proxies}."
         ),
         _ => format!(
-            "No device source is configured. Enter the SwitchBot token and secret key to use SwitchBot's cloud, enable Bluetooth, or {proxies}."
+            "No device source is configured. Sign in to SwitchBot in this extension's settings, enable Bluetooth, or {proxies}."
         ),
     }
 }
@@ -571,8 +857,10 @@ impl World {
         self.ledger.budget.spend(1, self.now());
         self.ledger_dirty = true;
         let done = self.done.clone();
+        let asked = Instant::now();
         tokio::spawn(async move {
-            let _ = done.send(Done::Listed(cloud.devices().await)).await;
+            let result = cloud.devices().await;
+            let _ = done.send(Done::Listed { result, asked }).await;
         });
     }
 
@@ -633,10 +921,14 @@ impl World {
     }
 
     fn heard_lately(&self, id: &str) -> bool {
-        self.ears.get(id).is_some_and(|ears| {
-            ears.values()
-                .any(|ear| ear.at.elapsed() < self.timing.heard)
-        })
+        self.heard_within(id, self.timing.heard)
+    }
+
+    /// Whether anything heard the device in the last `time`.
+    fn heard_within(&self, id: &str, time: Duration) -> bool {
+        self.ears
+            .get(id)
+            .is_some_and(|ears| ears.values().any(|ear| ear.at.elapsed() < time))
     }
 
     /// Every `timing.redraw`: forgets devices quiet for too long (one only Bluetooth knows goes
@@ -659,7 +951,10 @@ impl World {
         for id in quiet {
             self.ears.remove(&id);
             self.map_dirty = true;
-            if self.devices.get(&id).is_some_and(|known| !known.from_cloud) {
+            // With no account, nothing else reads one the account listed.
+            let account = self.cloud.is_some();
+            let known = self.devices.get(&id);
+            if known.is_some_and(|known| !known.from_cloud || !account) {
                 self.set_available(&id, false).await;
             }
         }
@@ -882,10 +1177,490 @@ impl World {
             {
                 let _ = self.describe(&mut known).await;
             }
-            self.report(&known, None, false);
+            let caused_by = known.commanded_lately();
+            self.report(&known, caused_by, false);
         }
         self.devices.insert(mac.clone(), known);
         self.set_available(&mac, true).await;
+    }
+
+    /// Whatever the core passes on: a service call, an event of SwitchBot's, or the word that the
+    /// extension is about to be removed.
+    async fn incoming(&mut self, incoming: Incoming) {
+        const NO: &str = "SwitchBot does not support this";
+        match incoming {
+            Incoming::Call(call) => self.command(call).await,
+            Incoming::Webhook(hook) => {
+                if !self.webhook.accepts(&hook.token) {
+                    hook.reply(Err("no such address".into()));
+                    return;
+                }
+                let event = webhook::event(&hook.body);
+                hook.reply(Ok(()));
+                if let Some(event) = event {
+                    self.event(event).await;
+                }
+            }
+            Incoming::Removing(removing) => {
+                // From here nothing new is registered. An address on its way to SwitchBot is
+                // waited for, so it's deleted too.
+                self.leaving = true;
+                if self.webhook_busy {
+                    self.removal_waits = Some(removing);
+                } else {
+                    self.take_back(removing);
+                }
+            }
+            Incoming::Action(action) => match action.action_id.as_str() {
+                SIGN_IN => self.sign_in(action),
+                SIGN_OUT => self.sign_out(action).await,
+                _ => action.reply(Err(NO.into())),
+            },
+            Incoming::Unpair(unpair) => unpair.reply(Err(NO.into())),
+            Incoming::Picture(picture) => picture.reply(Err(NO.into())),
+            Incoming::Live(live) => live.feed.end(Some(NO.into())),
+            Incoming::Talk(talk) => talk.line.end(Some(NO.into())),
+            Incoming::History(history) => history.reply(Err(NO.into())),
+            Incoming::Ask(ask) => ask.reply(Err(NO.into())),
+        }
+    }
+
+    /// The names of the locks signing in again would bring a Bluetooth key for: those the account
+    /// got since, or that SwitchBot could not be asked about.
+    fn locks_to_ask_for(&self) -> Vec<&str> {
+        let Some(signed) = &self.signed else {
+            return Vec::new();
+        };
+        if self.radio != RadioState::Listening {
+            return Vec::new();
+        }
+        self.devices
+            .iter()
+            .filter(|(id, known)| {
+                known.from_cloud
+                    && matches!(known.family, Family::Lock { .. })
+                    && !self.nearby.has_key(id)
+                    && !signed.is_keyless(id)
+            })
+            .map(|(_, known)| known.listed.name.as_str())
+            .collect()
+    }
+
+    /// Offers to sign in, or once someone has, to sign out. Both when signing in again helps:
+    /// SwitchBot stopped taking the sign-in, or a lock's key is missing.
+    async fn offer(&mut self) {
+        let mut actions = Vec::new();
+        if self.signed.is_none()
+            || self.trouble == Some(Trouble::Refused)
+            || !self.locks_to_ask_for().is_empty()
+        {
+            actions.push(SIGN_IN.to_owned());
+        }
+        if self.signed.is_some() {
+            actions.push(SIGN_OUT.to_owned());
+        }
+        if self.offered.as_ref() != Some(&actions) {
+            self.ctx.set_available_actions(actions.clone()).await;
+            self.offered = Some(actions);
+        }
+    }
+
+    /// Signs in to an account, off the loop: with an email address and password, or with a code
+    /// for the SwitchBot app.
+    fn sign_in(&mut self, action: IncomingAction) {
+        let (signin, done) = (self.signin.clone(), self.done.clone());
+        let code = self.code.clone();
+        tokio::spawn(async move {
+            let came = match (action.way.as_deref(), action.wait) {
+                (Some("password"), false) => {
+                    let (email, password) = (action.field("email"), action.field("password"));
+                    let asked = signin
+                        .with_password(email.unwrap_or_default(), password.unwrap_or_default());
+                    asked.await.map(|signed| Scan::Done(Box::new(signed)))
+                }
+                (Some("app"), false) => Ok(Scan::Expired),
+                (Some("app"), true) => match &code {
+                    Some(code) => signin.scanned(code).await,
+                    // The extension was started again since.
+                    None => Ok(Scan::Expired),
+                },
+                _ => Err("SwitchBot has no such way to sign in.".into()),
+            };
+            match (came, code) {
+                (Ok(Scan::Done(signed)), _) => {
+                    let _ = done.send(Done::SignedIn { signed, action }).await;
+                }
+                (Ok(Scan::Waiting), Some(code)) => action.answer(Ok(to_scan(&code))),
+                // The first code, or the next one when it ran out.
+                (Ok(_), _) => match signin.code().await {
+                    Ok(code) => {
+                        let _ = done.send(Done::Code { code, action }).await;
+                    }
+                    Err(why) => action.answer(Err(why)),
+                },
+                (Err(why), _) => action.answer(Err(why)),
+            }
+        });
+    }
+
+    fn show(&mut self, code: signin::Code, action: IncomingAction) {
+        let answer = to_scan(&code);
+        self.code = Some(code);
+        action.answer(Ok(answer));
+    }
+
+    /// Someone signed in. Another account than the one used until now is taken up only once Irori's
+    /// address was deleted from that one, while it can still be asked.
+    async fn signed_in(&mut self, signed: Box<SignedIn>, action: IncomingAction) {
+        let work = self.webhook.removal();
+        let before = self
+            .cloud
+            .clone()
+            .filter(|cloud| cloud.fingerprint() != signed.cloud.fingerprint());
+        let Some(before) = before.filter(|_| self.webhook_busy || !work.is_nothing()) else {
+            self.use_account(*signed, action, None).await;
+            return;
+        };
+        let done = self.done.clone();
+        if self.webhook_busy {
+            // The address may be on its way to that account right now.
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let _ = done.send(Done::SignedIn { signed, action }).await;
+            });
+            return;
+        }
+        self.webhook_busy = true;
+        tokio::spawn(async move {
+            let settled = work.take_back(&before, &done).await;
+            let _ = done
+                .send(Done::Moved {
+                    settled,
+                    signed,
+                    action,
+                })
+                .await;
+        });
+    }
+
+    /// Takes up the account someone signed in to: kept first, then used at once. `left` is whether
+    /// Irori's address is still on the account used before, when it was asked to delete it.
+    async fn use_account(&mut self, signed: SignedIn, action: IncomingAction, left: Option<bool>) {
+        let mut said = signed.describe();
+        if left == Some(true) {
+            said.push_str(
+                " Irori could not delete its address for events from the account used before.",
+            );
+        }
+        let kept = match serde_json::to_value(&signed.saved) {
+            Ok(value) => self.ctx.store(signin::KEY, value).await.is_ok(),
+            Err(_) => false,
+        };
+        if !kept {
+            // The account used until now goes on, and gets Irori's address back.
+            if left.is_some() {
+                self.webhook.account(self.cloud.is_some());
+                self.account_changed = true;
+            }
+            action.answer(Err("Irori could not save the sign-in. Try again.".into()));
+            return;
+        }
+        self.code = None;
+        self.signed = Some(signed.saved);
+        self.take_up(Some(signed.cloud));
+        // Listing the devices was one of the account's calls.
+        self.ledger.budget.spend(1, self.now());
+        if let Ok(list) = signed.list {
+            self.worked().await;
+            self.adopt(list).await;
+        }
+        tracing::info!("signed in to a SwitchBot account");
+        action.answer(Ok(ActionAnswer::said(said)));
+    }
+
+    /// Forgets the account. Irori's address is deleted from it first, while that's still
+    /// possible.
+    async fn sign_out(&mut self, action: IncomingAction) {
+        if self.signed.is_none() {
+            action.reply(Ok(()));
+            return;
+        }
+        let work = self.webhook.removal();
+        if self.webhook_busy {
+            action.reply(Err(
+                "Irori is updating its address on the SwitchBot account. Try again in a moment."
+                    .into(),
+            ));
+            return;
+        }
+        let Some(cloud) = self.cloud.clone().filter(|_| !work.is_nothing()) else {
+            self.forget_account(action).await;
+            return;
+        };
+        self.webhook_busy = true;
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let settled = work.take_back(&cloud, &done).await;
+            let _ = done.send(Done::SigningOut { settled, action }).await;
+        });
+    }
+
+    async fn signed_out(&mut self, settled: webhook::Settled, action: IncomingAction) {
+        // An account that no longer takes Irori's calls can still be signed out of.
+        let failed = match &settled.standing {
+            webhook::Standing::Not(why) if self.trouble != Some(Trouble::Refused) => {
+                Some(why.clone())
+            }
+            _ => None,
+        };
+        self.webhook.settled(&self.ctx, settled).await;
+        match failed {
+            Some(why) => action.reply(Err(format!("Not signed out: {why}"))),
+            None => self.forget_account(action).await,
+        }
+        self.webhook_free();
+    }
+
+    async fn forget_account(&mut self, action: IncomingAction) {
+        if self.ctx.forget(signin::KEY).await.is_err() {
+            action.reply(Err(
+                "Irori could not delete the saved sign-in. Try again.".into()
+            ));
+            return;
+        }
+        self.signed = None;
+        let typed = self.typed.clone();
+        self.take_up(typed.and_then(|account| self.signin.cloud(account).ok()));
+        if self.cloud.is_none() {
+            self.unread().await;
+        }
+        tracing::info!("signed out of the SwitchBot account");
+        action.answer(Ok(ActionAnswer::said(
+            "Signed out. Irori deleted the account's token and lock keys from this machine.",
+        )));
+    }
+
+    /// With no account, nothing reads the devices it listed any more, unless they're nearby.
+    async fn unread(&mut self) {
+        let ids: Vec<String> = self
+            .devices
+            .iter()
+            .filter(|(id, known)| known.from_cloud && !self.heard_lately(id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.set_available(&id, false).await;
+        }
+    }
+
+    /// Uses another account from now on, or none.
+    fn take_up(&mut self, cloud: Option<Cloud>) {
+        if let Some(cloud) = &cloud {
+            let now = self.now();
+            self.ledger.count_for(cloud, now);
+            self.ledger_dirty = true;
+        }
+        self.unlisted = true;
+        self.trouble = cloud.is_none().then_some(Trouble::NoAccount);
+        self.cloud = cloud;
+        self.quiet_until = None;
+        self.listing = false;
+        self.account_since = Instant::now();
+        self.account_changed = true;
+        self.map_dirty = true;
+        self.nearby
+            .use_keys(keys(&self.typed_keys, self.signed.as_ref()));
+        self.webhook.account(self.cloud.is_some());
+    }
+
+    /// Reads the account's devices again soon: signing out made them unavailable.
+    async fn revive(&mut self) {
+        let listed: Vec<(String, Family)> = self
+            .devices
+            .iter()
+            .filter(|(_, known)| known.from_cloud)
+            .map(|(id, known)| (id.clone(), known.family))
+            .collect();
+        for (id, family) in listed {
+            if family.silent() {
+                self.set_available(&id, true).await;
+            } else if !self.sweep.contains(&id) {
+                self.sweep.push_back(id);
+            }
+        }
+    }
+
+    /// Deletes Irori's address from the account, off the loop, and answers the removal with how
+    /// that went.
+    fn take_back(&mut self, removing: IncomingRemoving) {
+        let work = self.webhook.removal();
+        let Some(cloud) = self.cloud.clone() else {
+            removing.reply(if work.is_nothing() {
+                Ok(())
+            } else {
+                self.leaving = false;
+                Err("Irori's address is still registered on the SwitchBot account. Sign in to SwitchBot in this extension's settings so that Irori can delete it.".into())
+            });
+            return;
+        };
+        self.webhook_busy = true;
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let settled = work.take_back(&cloud, &done).await;
+            let answer = match &settled.standing {
+                webhook::Standing::Not(why) => Err(why.clone()),
+                _ => Ok(()),
+            };
+            let _ = done.send(Done::TakenBack(settled)).await;
+            removing.reply(answer);
+        });
+    }
+
+    /// SwitchBot answered: a removal that waited for it can go on.
+    fn webhook_free(&mut self) {
+        self.webhook_busy = false;
+        if let Some(removing) = self.removal_waits.take() {
+            self.take_back(removing);
+        }
+    }
+
+    /// Asks SwitchBot, off the loop, where the account's events go, and puts that right.
+    fn ask_webhook(&mut self) {
+        let Some(cloud) = self
+            .cloud
+            .clone()
+            .filter(|_| !self.webhook_busy && !self.leaving)
+        else {
+            return;
+        };
+        if !self.webhook.has_work() {
+            return;
+        }
+        self.webhook_busy = true;
+        self.webhook_asked = Instant::now();
+        let work = self.webhook.work();
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let next = work.look(&cloud, &done).await;
+            let _ = done.send(Done::Webhook(next)).await;
+        });
+    }
+
+    async fn register(&mut self, address: String) {
+        let Some(cloud) = self.cloud.clone() else {
+            return;
+        };
+        self.webhook.registering(&self.ctx).await;
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            spent(&done).await;
+            let settled = webhook::Work::register(&cloud, address).await;
+            let _ = done.send(Done::Webhook(webhook::Next::Done(settled))).await;
+        });
+    }
+
+    /// Takes in a change SwitchBot sent. It says only what changed, and nothing of whether the
+    /// adverts can be trusted: an event and an advert may be of different moments.
+    async fn event(&mut self, event: webhook::Event) {
+        self.last_event = Some(Instant::now());
+        let Some(mut known) = self
+            .devices
+            .get(&event.id)
+            .is_some_and(|known| known.from_cloud)
+            .then(|| self.devices.remove(&event.id))
+            .flatten()
+        else {
+            return;
+        };
+        // Events can arrive out of order.
+        if event.at.is_none() || event.at >= known.event_at {
+            known.event_at = event.at.or(known.event_at);
+            let mut reading = Reading::from_status(known.family, &event.context);
+            // An event can be seconds late: an "open" that arrives after the device itself said
+            // it is closed must not open it again. The two clocks may differ, so when they
+            // disagree the cloud is asked, a moment later.
+            if !known.distrusted && self.heard_since(&event, &known) {
+                if contradicts(&reading, &known.reading) {
+                    self.recheck(event.id.clone(), known.commanded_lately());
+                }
+                unguard(&mut reading);
+            }
+            if guarded(&reading) != Reading::default() {
+                known.told_at = Some(Instant::now());
+            }
+            known.reading.merge(reading);
+            self.readings_dirty = true;
+            self.reshape(&mut known).await;
+            let caused_by = known.commanded_lately();
+            self.report(&known, caused_by, false);
+        }
+        self.devices.insert(event.id.clone(), known);
+        self.set_available(&event.id, true).await;
+    }
+
+    /// Whether the device said how it is, over Bluetooth, after what `event` tells of. For an
+    /// event with no time, whether it did just now.
+    fn heard_since(&self, event: &webhook::Event, known: &Known) -> bool {
+        let Some(at) = event.at else {
+            return self.heard_within(&event.id, self.timing.reach);
+        };
+        let age = self.now().saturating_mul(1_000).saturating_sub(at);
+        let happened = Instant::now().checked_sub(Duration::from_millis(age));
+        known
+            .advert_at
+            .is_some_and(|heard| happened.is_none_or(|happened| heard >= happened))
+    }
+
+    /// Reads a device from the cloud in a moment, when SwitchBot has heard of its change too.
+    fn recheck(&self, id: String, caused_by: Option<ContextId>) {
+        let done = self.done.clone();
+        let wait = self.timing.recheck;
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let _ = done.send(Done::Recheck { id, caused_by }).await;
+        });
+    }
+
+    /// Whether SwitchBot's events reach Irori, going by the last one: then a contact sensor says
+    /// itself when it changes.
+    fn events_arrive(&self) -> bool {
+        self.webhook.standing == webhook::Standing::Registered
+            && self
+                .last_event
+                .is_some_and(|at| at.elapsed() < EVENTS_GO_QUIET)
+    }
+
+    /// Describes a device again when its last reading changed which entities it has.
+    async fn reshape(&mut self, known: &mut Known) {
+        let keys = map::entities(known.family, &known.reading);
+        let reshaped = keys.len() != known.described.len()
+            || keys.iter().any(|e| !known.described.contains(e.key))
+            || known.version != known.reading.version;
+        if reshaped {
+            let _ = self.describe(known).await;
+        }
+    }
+
+    /// Takes in what a lock says over its encrypted connection while it carries out a command.
+    /// That is not a reading of the cloud's: the lock's answers can't be authenticated, so the
+    /// cloud is asked as often as before.
+    async fn followed(&mut self, id: &str, mut reading: Reading, caused_by: ContextId) {
+        let Some(mut known) = self.devices.remove(id) else {
+            return;
+        };
+        let now = Instant::now();
+        if known.distrusted {
+            unguard(&mut reading);
+        } else {
+            known.told_at = Some(now);
+            // A proxy's answer may still bring an advert from before the bolt turned.
+            known.advert_at = Some(now);
+        }
+        known.reading.merge(reading);
+        self.readings_dirty = true;
+        self.report(&known, Some(caused_by), false);
+        self.devices.insert(id.to_owned(), known);
+        self.set_available(id, true).await;
     }
 
     /// Takes in a fresh device list: describes what's new or changed, removes what's gone,
@@ -960,15 +1735,18 @@ impl World {
             }
             self.devices.insert(known.listed.id.clone(), known);
         }
-        for remote in &list.remotes {
-            unmodeled.push(Unmodeled {
-                device_unique_id: None,
-                platform: platform("infrared remote"),
-                name: Name::try_from(remote.name.as_str()).ok(),
-                reason: Some("Infrared remotes come in a later version".into()),
-            });
+        unmodeled.extend(self.remotes.adopt(&self.ctx, list.remotes, &hubs).await);
+        // A remote found while its hub is down is down with it.
+        for hub in hubs {
+            if self.devices.get(&hub).is_some_and(|known| !known.available) {
+                self.remotes.hub(&self.ctx, &hub, false).await;
+            }
         }
+        self.readings_dirty = true;
         self.ctx.set_unmodeled(unmodeled).await;
+        if std::mem::take(&mut self.unlisted) {
+            self.revive().await;
+        }
         self.draw().await;
         self.rotate();
     }
@@ -1127,16 +1905,24 @@ impl World {
     }
 
     /// Whether the cloud should be asked about `id`: the account lists it, and Bluetooth hasn't
-    /// heard it lately, or its adverts aren't trusted. A lock, door or leak sensor heard nearby
-    /// is still read now and then, to check its adverts.
+    /// heard it lately, or its adverts aren't trusted. A lock, garage door or leak sensor heard
+    /// nearby is still read now and then, to check its adverts. A contact sensor isn't: a home
+    /// has many of them, and each would spend 144 calls a day. One whose changes SwitchBot sends
+    /// is read a few times a day, in case an event was lost.
     fn wants_reading(&self, id: &str) -> bool {
         let Some(known) = self.devices.get(id).filter(|known| known.from_cloud) else {
             return false;
         };
+        if known.family == Family::Contact && !known.distrusted && self.events_arrive() {
+            return known
+                .last_read
+                .is_none_or(|at| at.elapsed() >= self.timing.told);
+        }
         if !self.heard_lately(id) || known.distrusted {
             return true;
         }
         known.family.urgent()
+            && known.family != Family::Contact
             && known
                 .last_read
                 .is_none_or(|at| at.elapsed() >= self.timing.confirm)
@@ -1155,12 +1941,14 @@ impl World {
         self.ledger_dirty = true;
         let done = self.done.clone();
         let id = id.to_owned();
+        let asked = Instant::now();
         tokio::spawn(async move {
             let result = cloud.status(&id).await;
             let _ = done
                 .send(Done::Status {
                     id,
                     result,
+                    asked,
                     caused_by,
                 })
                 .await;
@@ -1171,6 +1959,7 @@ impl World {
         &mut self,
         id: &str,
         result: Result<serde_json::Map<String, serde_json::Value>, CloudError>,
+        asked: Instant,
         caused_by: Option<ContextId>,
     ) {
         // Any answer from SwitchBot says it's reachable and the token good, even one about the
@@ -1186,11 +1975,33 @@ impl World {
                 let Some(mut known) = self.devices.remove(id) else {
                     return;
                 };
-                let reading = Reading::from_status(known.family, &status);
+                let mut reading = Reading::from_status(known.family, &status);
                 let online = reading.online.unwrap_or(true);
+                // A change came in while SwitchBot was answering. The answer may be from before
+                // it, so where they disagree SwitchBot is asked again.
+                let outdated = known.told_at.is_some_and(|told| told >= asked);
+                if outdated {
+                    if contradicts(&reading, &known.reading) {
+                        self.recheck(id.to_owned(), caused_by.clone());
+                    }
+                    unguard(&mut reading);
+                }
                 // Only against adverts heard lately: one from hours ago may just be out of date.
                 let heard = self.heard_lately(id);
-                let contradicted = heard && contradicts(&reading, &known.advert_said);
+                let mut contradicted = if outdated {
+                    known.distrusted
+                } else {
+                    heard && contradicts(&reading, &known.advert_said)
+                };
+                if !outdated {
+                    let first = contradicted && !known.distrusted && !known.doubted;
+                    known.doubted = first;
+                    if first {
+                        contradicted = false;
+                        unguard(&mut reading);
+                        self.recheck(id.to_owned(), caused_by.clone());
+                    }
+                }
                 if contradicted != known.distrusted {
                     if contradicted {
                         tracing::warn!(
@@ -1207,13 +2018,7 @@ impl World {
                 }
                 known.reading.merge(reading);
                 self.readings_dirty = true;
-                let keys = map::entities(known.family, &known.reading);
-                let reshaped = keys.len() != known.described.len()
-                    || keys.iter().any(|e| !known.described.contains(e.key))
-                    || known.version != known.reading.version;
-                if reshaped {
-                    let _ = self.describe(&mut known).await;
-                }
+                self.reshape(&mut known).await;
                 self.report(&known, caused_by, false);
                 self.devices.insert(id.to_owned(), known);
                 Some(online)
@@ -1245,7 +2050,10 @@ impl World {
                 None
             }
         };
-        if let Some(available) = available {
+        // Offline to the cloud, but heard nearby: Bluetooth reaches it without its hub.
+        if let Some(available) = available
+            && (available || !self.heard_lately(id))
+        {
             self.set_available(id, available).await;
         }
         // A hub with nothing of its own to read is only known to be up or down through the
@@ -1267,40 +2075,29 @@ impl World {
             return;
         }
         known.available = available;
-        if let Ok(device) = UniqueId::try_from(id) {
-            let _ = self
-                .ctx
-                .set_availability(
-                    AvailabilityTarget::Device(device),
-                    if available {
-                        Availability::Available
-                    } else {
-                        Availability::Unavailable
-                    },
-                )
-                .await;
+        set_available(&self.ctx, id, available).await;
+        if matches!(self.devices.get(id), Some(known) if matches!(known.family, Family::Hub(_))) {
+            // A remote is only its hub's infrared light.
+            self.remotes.hub(&self.ctx, id, available).await;
         }
     }
 
-    /// Carries out a service call: SwitchBot commands, sent off the loop, answered when SwitchBot
-    /// took them. The device is read again a few seconds later to report what happened.
+    /// Carries out a service call, off the loop: over Bluetooth when the device is within reach
+    /// and Irori can speak to it that way, else through SwitchBot. Answered when the device or
+    /// SwitchBot took it. What happened is reported when it's read: from the lock as it turns, from
+    /// the device's adverts, or from the cloud a few seconds later.
     async fn command(&mut self, call: IncomingCall) {
+        const NO_SUCH: &str = "no SwitchBot device has that entity";
         let Some((id, key)) = call.call.unique_id.as_str().rsplit_once(':') else {
-            call.reply(Err(ServiceError::failed(
-                "no SwitchBot device has that entity",
-            )));
+            call.reply(Err(ServiceError::failed(NO_SUCH)));
             return;
         };
+        if self.remotes.has(id) {
+            self.press(call);
+            return;
+        }
         let Some(known) = self.devices.get(id) else {
-            call.reply(Err(ServiceError::failed(
-                "no SwitchBot device has that entity",
-            )));
-            return;
-        };
-        let Some(cloud) = self.cloud.clone() else {
-            call.reply(Err(ServiceError::unavailable(
-                "Controlling SwitchBot devices goes through SwitchBot's cloud for now: add the token and secret key in the extension's settings",
-            )));
+            call.reply(Err(ServiceError::failed(NO_SUCH)));
             return;
         };
         let commands = match map::command(known.family, key, &call.call.service, &known.reading) {
@@ -1310,43 +2107,175 @@ impl World {
                 return;
             }
         };
-        let now = self.now();
-        self.ledger
-            .budget
-            .spend(u64::try_from(commands.len()).unwrap_or(u64::MAX), now);
-        self.ledger_dirty = true;
+        let near = self
+            .ears
+            .get(id)
+            .and_then(|ears| ears.get(&None))
+            .is_some_and(|ear| ear.at.elapsed() < self.timing.reach);
+        // What sends a lock's adverts would get its commands too, and could say it did them. When
+        // the cloud contradicts those adverts, the cloud gets the commands.
+        let trusted = !known.distrusted || self.cloud.is_none();
+        let direct = (near && trusted)
+            .then(|| {
+                self.nearby
+                    .order(&known.listed, key, &call.call.service, self.cloud.is_some())
+            })
+            .flatten();
+        if direct.is_none() && self.cloud.is_none() {
+            let why = self.nearby.why_not(&known.listed, known.family, near);
+            call.reply(Err(ServiceError::unavailable(why)));
+            return;
+        }
+        let turns = self.nearby.queue(id, known.family);
+        let cloud = self.cloud.clone();
         let done = self.done.clone();
         let id = id.to_owned();
         let caused_by = call.call.context.id.clone();
+        let timing = self.timing;
+        let started = Instant::now();
         tokio::spawn(async move {
+            let mut why_not_direct = None;
+            // Held to the end, so two commands to one device are carried out in order.
+            let mut turn_held = None;
+            if direct.is_none()
+                && let Some(turns) = &turns
+            {
+                match turns.take(started + LAST_START).await {
+                    Ok(turn) => turn_held = Some(turn),
+                    Err(error) => {
+                        call.reply(Err(error));
+                        return;
+                    }
+                }
+            }
+            if let Some(direct) = direct {
+                match direct.carry_out(timing, cloud.is_some()).await {
+                    nearby::Outcome::Done(follow) => {
+                        call.reply(Ok(()));
+                        let _ = done
+                            .send(Done::Accepted {
+                                id: id.clone(),
+                                caused_by: caused_by.clone(),
+                            })
+                            .await;
+                        follow.watch(&id, &caused_by, &done, timing).await;
+                        return;
+                    }
+                    nearby::Outcome::Failed(error) => {
+                        call.reply(Err(error));
+                        return;
+                    }
+                    nearby::Outcome::TryCloud(why, turn) => {
+                        tracing::info!("SwitchBot over Bluetooth: {why}; using the cloud instead");
+                        why_not_direct = Some(why);
+                        turn_held = Some(turn);
+                    }
+                }
+            }
+            let Some(cloud) = cloud else {
+                let why = why_not_direct.unwrap_or_default();
+                call.reply(Err(ServiceError::unavailable(format!(
+                    "Bluetooth: {why}. Move the device closer, or sign in to SwitchBot in this extension's settings to use the cloud."
+                ))));
+                return;
+            };
+            // Whoever called is told it failed after ten seconds. Nothing is sent so late that it
+            // would happen after that.
+            if started.elapsed() > LAST_START {
+                call.reply(Err(ServiceError::unavailable(format!(
+                    "Bluetooth: {}. There was no time left to use the cloud. Try again.",
+                    why_not_direct.unwrap_or_default()
+                ))));
+                return;
+            }
+            // With no connection nothing was sent, so it makes way for a command that waits.
+            let patient =
+                || time_to_connect(started) && turns.as_ref().is_none_or(|turns| !turns.wanted());
+            let queued = turns.is_some();
             for command in &commands {
-                let mut sent = cloud.command(&id, command).await;
+                let _ = done.send(Done::Spent(1)).await;
+                let sending = cloud.command(&id, command, patient);
+                let mut sent = in_turn(sending, queued, started).await;
                 // 190 is SwitchBot's "something went wrong on our side": worth one more try.
-                if matches!(sent, Err(CloudError::Refused { code: 190, .. })) {
+                if matches!(sent, Err(CloudError::Refused { code: 190, .. }))
+                    && started.elapsed() < LAST_START
+                {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     // The retry is a call too, counted against the day's allowance.
                     let _ = done.send(Done::Spent(1)).await;
-                    sent = cloud.command(&id, command).await;
+                    let sending = cloud.command(&id, command, patient);
+                    sent = in_turn(sending, queued, started).await;
                 }
                 if let Err(error) = sent {
-                    let reply = match &error {
-                        CloudError::DeviceOffline | CloudError::HubOffline => {
-                            ServiceError::unavailable(error.describe())
-                        }
-                        CloudError::Unauthorized => ServiceError::unavailable(
-                            "SwitchBot is not taking calls: the token is wrong, or the day's calls are used up",
-                        ),
-                        _ => ServiceError::failed(error.describe()),
-                    };
+                    let mut reply = refusal(&error);
+                    if let Some(why) = why_not_direct {
+                        reply.message = format!("Bluetooth: {why}. Cloud: {}", reply.message);
+                    }
                     call.reply(Err(reply));
-                    if matches!(error, CloudError::Unauthorized | CloudError::TooMany(_)) {
-                        let _ = done.send(Done::Failed(error)).await;
+                    match error {
+                        CloudError::Unauthorized | CloudError::TooMany(_) => {
+                            let _ = done
+                                .send(Done::Failed {
+                                    error,
+                                    asked: started,
+                                })
+                                .await;
+                        }
+                        // It may have been carried out all the same.
+                        CloudError::Unanswered => {
+                            // The next command needn't wait for this.
+                            drop(turn_held);
+                            tokio::time::sleep(timing.recheck).await;
+                            let caused_by = Some(caused_by);
+                            let _ = done.send(Done::Recheck { id, caused_by }).await;
+                        }
+                        _ => {}
                     }
                     return;
                 }
             }
             call.reply(Ok(()));
             let _ = done.send(Done::Commanded { id, caused_by }).await;
+        });
+    }
+
+    /// Presses a button of an infrared remote, off the loop. Sent once and never again, whatever
+    /// SwitchBot answers: a second press would undo a power button's first. There is nothing to
+    /// read afterwards, since infrared light doesn't answer.
+    fn press(&mut self, call: IncomingCall) {
+        let command = match self
+            .remotes
+            .command(call.call.unique_id.as_str(), &call.call.service)
+        {
+            Ok(command) => command,
+            Err(error) => {
+                call.reply(Err(error));
+                return;
+            }
+        };
+        let Some(cloud) = self.cloud.clone() else {
+            call.reply(Err(ServiceError::unavailable(
+                "Infrared remotes need SwitchBot's cloud: sign in to SwitchBot in the extension's settings",
+            )));
+            return;
+        };
+        self.ledger.budget.spend(1, self.now());
+        self.ledger_dirty = true;
+        let done = self.done.clone();
+        let started = Instant::now();
+        tokio::spawn(async move {
+            let (id, command) = command;
+            let patient = || time_to_connect(started);
+            let sent = cloud.command(&id, &command, patient).await;
+            call.reply(sent.as_ref().map(drop).map_err(refusal));
+            if let Err(error @ (CloudError::Unauthorized | CloudError::TooMany(_))) = sent {
+                let _ = done
+                    .send(Done::Failed {
+                        error,
+                        asked: started,
+                    })
+                    .await;
+            }
         });
     }
 
@@ -1371,7 +2300,7 @@ impl World {
                 )),
             },
             Some(Trouble::Refused) => Health::Degraded(
-                "SwitchBot refused the token and secret key. Check them in this extension's settings.".into(),
+                "SwitchBot refused Irori's access to the account. Sign in to SwitchBot again in this extension's settings.".into(),
             ),
             Some(Trouble::Spent) => Health::Degraded(
                 "SwitchBot's calls for today are used up (another app on the account, such as Home Assistant, may share them). Readings resume after midnight UTC.".into(),
@@ -1390,10 +2319,26 @@ impl World {
                 )),
             },
         };
+        let health = match (&health, &self.webhook.standing) {
+            (Health::Running, webhook::Standing::Not(why)) => {
+                Health::Degraded(format!("SwitchBot's events do not reach Irori: {why}"))
+            }
+            _ => health,
+        };
+        let locks = self.locks_to_ask_for();
+        let health = if health == Health::Running && !locks.is_empty() {
+            let names: String = locks.join(", ").chars().take(120).collect();
+            Health::Degraded(format!(
+                "Irori has no Bluetooth key for: {names}. It controls this through SwitchBot's cloud only. To get the key, sign in to SwitchBot again in this extension's settings."
+            ))
+        } else {
+            health
+        };
         if self.reported.as_ref() != Some(&health) {
             self.ctx.set_health(health.clone()).await;
             self.reported = Some(health);
         }
+        self.offer().await;
     }
 
     async fn save_ledger(&mut self) {
@@ -1427,12 +2372,86 @@ impl World {
             .collect();
         if let Ok(value) = serde_json::to_value(&saved)
             && self.ctx.store(DEVICES_KEY, value).await.is_ok()
+            && let Ok(value) = serde_json::to_value(self.remotes.saved())
+            && self.ctx.store(REMOTES_KEY, value).await.is_ok()
             && let Ok(value) = serde_json::to_value(&self.let_back)
             && self.ctx.store(LET_BACK_KEY, value).await.is_ok()
         {
             self.readings_dirty = false;
         }
     }
+}
+
+/// Waits for SwitchBot's answer to a command, and when it keeps others to the same device waiting
+/// (`queued`), only until the core answers for it. Not less: SwitchBot may have the command, and
+/// one that overtook it could be undone by it.
+async fn in_turn(
+    sent: impl Future<Output = Result<(), CloudError>>,
+    queued: bool,
+    started: Instant,
+) -> Result<(), CloudError> {
+    if !queued {
+        return sent.await;
+    }
+    tokio::time::timeout_at(started + LAST_ANSWER, sent)
+        .await
+        .unwrap_or(Err(CloudError::Unanswered))
+}
+
+/// Whether a command that came in at `started` can wait for one more connection to SwitchBot.
+fn time_to_connect(started: Instant) -> bool {
+    started.elapsed() + cloud::COMMAND_CONNECTS_WITHIN < LAST_ANSWER
+}
+
+/// Counts one call to SwitchBot made off the loop.
+async fn spent(done: &mpsc::Sender<Done>) {
+    let _ = done.send(Done::Spent(1)).await;
+}
+
+async fn set_available(ctx: &ProtocolContext, id: &str, available: bool) {
+    let Ok(device) = UniqueId::try_from(id) else {
+        return;
+    };
+    let availability = if available {
+        Availability::Available
+    } else {
+        Availability::Unavailable
+    };
+    let _ = ctx
+        .set_availability(AvailabilityTarget::Device(device), availability)
+        .await;
+}
+
+/// What a call through SwitchBot's cloud is answered with when it failed.
+fn refusal(error: &CloudError) -> ServiceError {
+    match error {
+        CloudError::DeviceOffline | CloudError::HubOffline => {
+            ServiceError::unavailable(error.describe())
+        }
+        CloudError::Unauthorized => ServiceError::unavailable(
+            "SwitchBot is not taking calls: the token is wrong, or the day's calls are used up",
+        ),
+        _ => ServiceError::failed(error.describe()),
+    }
+}
+
+/// What the page shows while the SwitchBot app is waited for.
+fn to_scan(code: &signin::Code) -> ActionAnswer {
+    ActionAnswer::scan(
+        &code.qr,
+        "Open the SwitchBot app on your phone, scan this code with it, and confirm the sign-in.",
+    )
+}
+
+/// The locks' keys: those typed in the settings, and over them those the sign-in brought, which
+/// SwitchBot itself says are right.
+fn keys(
+    typed: &BTreeMap<String, Result<ble::control::LockKey, String>>,
+    signed: Option<&signin::Saved>,
+) -> BTreeMap<String, Result<ble::control::LockKey, String>> {
+    let mut keys = typed.clone();
+    keys.extend(signed.into_iter().flat_map(signin::Saved::keys));
+    keys
 }
 
 async fn load<T: serde::de::DeserializeOwned>(ctx: &ProtocolContext, key: &str) -> Option<T> {

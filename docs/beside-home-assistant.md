@@ -47,7 +47,7 @@ shell on the machine (`ssh`) and `sudo`.
 1. Install the program system-wide, into `/usr/local/bin`:
 
    ```sh
-   curl -fsSL https://github.com/nicosandller/irori_os/releases/latest/download/install.sh \
+   curl -fsSL https://github.com/irori-org/irori_os/releases/latest/download/install.sh \
      | sudo bash -s -- --system
    ```
 
@@ -56,7 +56,7 @@ shell on the machine (`ssh`) and `sudo`.
 
    ```sh
    sudo useradd --system --home-dir /var/lib/irori --create-home --shell /usr/sbin/nologin irori
-   curl -fsSL https://raw.githubusercontent.com/nicosandller/irori_os/main/install/irori.service \
+   curl -fsSL https://raw.githubusercontent.com/irori-org/irori_os/main/install/irori.service \
      | sudo tee /etc/systemd/system/irori.service >/dev/null
    sudo systemctl enable --now irori
    ```
@@ -133,13 +133,13 @@ answers there, or something other than Home Assistant does, the extension's page
 
 ## In Docker
 
-Irori's image, `ghcr.io/nicosandller/irori` (published from the release after 1.7.0 on), holds the same program and the official extensions,
+Irori's image, `ghcr.io/irori-org/irori` (from 1.9.1), holds the same program and the official extensions,
 for Intel/AMD and ARM machines. [`install/docker/compose.yaml`](../install/docker/compose.yaml)
 runs it with host networking, the way Home Assistant Container itself runs, and keeps the home in
 a Docker volume:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/nicosandller/irori_os/main/install/docker/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/irori-org/irori_os/main/install/docker/compose.yaml
 docker compose up -d
 ```
 
@@ -154,6 +154,9 @@ To update, change the version in the compose file's `image:` line to a newer rel
 ```sh
 docker compose pull && docker compose up -d
 ```
+
+If the `image:` line still names `ghcr.io/nicosandller/irori`, change the address to
+`ghcr.io/irori-org/irori` too. The old address gets no releases after 1.8.0.
 
 ## USB radios and Bluetooth stay Home Assistant's
 
@@ -176,7 +179,8 @@ Installing one of these brings the clash back:
   Zigbee2MQTT then loses it. Give each its own dongle. Handing devices over from Home Assistant
   to Irori is #168.
 - **SwitchBot** reads nearby devices over Bluetooth by default. Next to Home Assistant's
-  Bluetooth, turn off "Read nearby devices over Bluetooth" in its settings.
+  Bluetooth, turn off "Read nearby devices over Bluetooth" in its settings. A SwitchBot account sends
+  its events to one address: if Home Assistant receives them, Irori leaves that as it is.
 
 ## Memory and CPU
 

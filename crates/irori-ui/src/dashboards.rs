@@ -685,6 +685,10 @@ pub fn DashboardPage() -> impl IntoView {
             let saved = api::fetch_dashboards()
                 .await
                 .map(|list| list.into_iter().find(|entry| entry.id.as_str() == id));
+            // The page may have gone meanwhile, and its address with it.
+            if !current() {
+                return;
+            }
             // A new dashboard is only ever shown as its draft.
             let never_saved = matches!(&saved, Ok(Some(entry)) if !entry.saved);
             // Asked for only when there is one, so a dashboard with none is one request.
@@ -1726,8 +1730,10 @@ fn Board(
     }
 
     let post = move |reply: &Reply| {
+        // An answer can come back after the dashboard has gone: there is nobody left to tell.
         let Some(target) = frame
-            .get_untracked()
+            .try_get_untracked()
+            .flatten()
             .and_then(|frame| frame.content_window())
         else {
             return;

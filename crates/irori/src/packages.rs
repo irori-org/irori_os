@@ -167,6 +167,8 @@ pub fn official_icon(id: &ExtensionId) -> Option<&'static str> {
         "zigbee" => include_str!("../../../extensions/protocols/zigbee/icon.svg"),
         "matter" => include_str!("../../../extensions/protocols/matter/icon.svg"),
         "switchbot" => include_str!("../../../extensions/protocols/switchbot/icon.svg"),
+        "ecoflow" => include_str!("../../../extensions/protocols/ecoflow/icon.svg"),
+        "tesla" => include_str!("../../../extensions/protocols/tesla/icon.svg"),
         "petkit" => include_str!("../../../extensions/protocols/petkit/icon.svg"),
         "met_no" => include_str!("../../../extensions/protocols/met_no/icon.svg"),
         "forecast_solar" => {
@@ -198,6 +200,23 @@ pub fn is_official_install(packages: &Path, id: &ExtensionId) -> bool {
         .get_or_init(|| official().into_iter().map(|item| item.id).collect())
         .contains(id)
         && packages.join(id.as_str()).join(OFFICIAL_MARK).is_file()
+}
+
+/// What the package installed as `id` keeps through an uninstall, in its manifest's words. Only an
+/// official one keeps anything: whatever is installed under that id next is then the same
+/// extension, and not somebody else's that would read it.
+pub fn kept_after_uninstall(packages: &Path, id: &ExtensionId) -> Vec<String> {
+    if !is_official_install(packages, id) {
+        return Vec::new();
+    }
+    let Ok(manifest) = read_manifest(&packages.join(id.as_str())) else {
+        return Vec::new();
+    };
+    let protocols = manifest.contributes.protocol.into_iter();
+    protocols
+        .flat_map(|protocol| protocol.keeps)
+        .map(|kept| kept.label)
+        .collect()
 }
 
 /// The version in the manifest of the package installed as `id` under `packages`.

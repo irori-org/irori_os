@@ -18,9 +18,15 @@ getrandom.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+# The browser demo (`demo/automations`) runs this engine without a process.
+[target.'cfg(target_family = "wasm")'.dependencies]
+tokio = { version = "1.53.1", features = ["macros", "rt", "sync", "time"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tokio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

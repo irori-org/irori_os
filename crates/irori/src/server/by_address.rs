@@ -57,6 +57,11 @@ struct Inspected {
     full_access: bool,
     /// Everything it asks for, as in its manifest.
     permissions: Permissions,
+    /// It takes messages from outside with nobody signed in (`/api/webhooks/<id>/…`).
+    webhook: bool,
+    /// The file it publishes at `/.well-known/appspecific/<name>`, by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_file: Option<String>,
     sha256: String,
 }
 
@@ -72,6 +77,16 @@ impl Inspected {
             origin: info.into(),
             full_access: manifest.permissions.full_access(),
             permissions: manifest.permissions.clone(),
+            webhook: manifest
+                .contributes
+                .protocol
+                .iter()
+                .any(|protocol| protocol.webhook),
+            public_file: manifest
+                .contributes
+                .protocol
+                .iter()
+                .find_map(|protocol| protocol.public_file.clone()),
             sha256,
         }
     }
@@ -258,6 +273,11 @@ pub(super) async fn install(State(state): State<AppState>, Json(body): Json<Inst
                 .claim(&id, irori_core::PackageWork::Installing)
                 .map_err(|underway| refused_underway(&underway))?;
             retry = false;
+            // An official extension may have kept a private key under this id. This package is
+            // another one, whatever it calls itself.
+            if !host.packages_dir().join(id.as_str()).exists() {
+                state.0.core.clear_extension_storage(&id, &[]);
+            }
             host.install_package(dest.clone())
                 .map_err(|why| refused(StatusCode::BAD_REQUEST, why))
         }
@@ -280,4 +300,34 @@ pub(super) async fn install(State(state): State<AppState>, Json(body): Json<Inst
         }
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_package_that_takes_webhooks_is_shown_as_one() -> anyhow::Result<()> {
+        let shown = |webhook: bool| {
+            let manifest: ExtensionManifest = toml::from_str(&format!(
+                r#"
+                    [extension]
+                    id = "lamp"
+                    name = "Lamp"
+                    version = "0.2.0"
+                    irori = ">=1.10.0"
+
+                    [[contributes.protocol]]
+                    iot_class = "cloud_push"
+                    entity_kinds = ["switch"]
+                    run = {{ command = "bin/lamp" }}
+                    webhook = {webhook}
+                "#
+            ))?;
+            anyhow::Ok(Inspected::new(&manifest, String::new()).webhook)
+        };
+        assert!(shown(true)?);
+        assert!(!shown(false)?);
+        Ok(())
+    }
 }

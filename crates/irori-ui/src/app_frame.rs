@@ -114,7 +114,8 @@ fn Frame(id: String) -> impl IntoView {
     let adding = RwSignal::new(None::<Adding>);
 
     let post = move |reply: &Reply| {
-        let Some(frame) = frame.get_untracked() else {
+        // An answer can come back after the page has gone: there is nobody left to tell.
+        let Some(frame) = frame.try_get_untracked().flatten() else {
             return;
         };
         let Some(target) = frame.content_window() else {
@@ -406,7 +407,8 @@ fn Frame(id: String) -> impl IntoView {
                                         .unwrap_or_else(|| protocol.to_string())
                                 }),
                                 asker: app
-                                    .get_untracked()
+                                    .try_get_untracked()
+                                    .flatten()
                                     .map(|(app, _, _)| app.label)
                                     .unwrap_or_default(),
                                 protocol,

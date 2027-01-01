@@ -7,11 +7,12 @@
 </h1>
 
 <p align="center">
-  <a href="https://try.irori-org.workers.dev"><img src="assets/try-irori.svg" alt="Try Irori in your browser" width="300"></a>
+  <a href="https://try.irori-os.com"><img src="assets/try-irori.svg" alt="Try Irori in your browser" width="300"></a>
 </p>
 
 <p align="center">
-  Explore a simulated home: switch its devices, open its dashboard, ask its assistant.
+  Explore a simulated home: switch its devices, change and run its automations, open its
+  dashboard, ask its assistant.
   <br>
   Nothing to install and no account.
 </p>
@@ -61,10 +62,10 @@ one installs separately; none is compiled into the core.</sub></p>
 ## Install
 
 ```sh
-curl -fsSL https://github.com/nicosandller/irori_os/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/irori-org/irori_os/releases/latest/download/install.sh | bash
 ```
 
-This checks the download against the [release](https://github.com/nicosandller/irori_os/releases)'s
+This checks the download against the [release](https://github.com/irori-org/irori_os/releases)'s
 `SHA256SUMS` and installs `irori` in `~/.irori/bin`. Open a new shell to pick it up. Linux and
 macOS, x64 and arm64. Other ways to install are in
 [the guide](docs/guide.md#installer-options).

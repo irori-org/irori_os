@@ -23,6 +23,14 @@ data class Home(val inside: Address?, val pin: String?, val outside: Address?) {
     fun accepts(url: String?, fingerprint: String?): Boolean =
         pin != null && fingerprint == pin && inside?.owns(url) == true
 
+    /**
+     * Whether the sign-ins kept for this home must go before [next] is used: they must not reach
+     * whoever has an old address, or is behind a certificate that is new. Nor behind a first one,
+     * which may be at the same host as the outside address.
+     */
+    fun mustForgetSignIns(next: Home): Boolean = isSet &&
+        (inside != next.inside || pin != next.pin || (outside != null && outside != next.outside))
+
     companion object {
         fun load(context: Context): Home {
             val kept = kept(context)

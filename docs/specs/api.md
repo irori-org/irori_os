@@ -138,6 +138,49 @@ A service call made with a token is recorded as `origin.type = "api"` and that t
 `/api/dev/…` is gone. The same paths live at `/api/…`, with the same methods and bodies.
 `/api/health`, `/api/session`, and `/api/setup` were already there.
 
+### 3.1 Connecting a phone
+
+For Irori's own page and the Android app (`android/`), not for programs: a token gets `403`.
+
+`POST /api/phones/code`, from a signed-in page, makes a sign-in code for the person asking
+([config.md](config.md) §3.10) and says what the QR code needs:
+
+```json
+{ "code": "…64 hex…", "seconds": 300, "https": true, "fingerprint": "AB:CD:…",
+  "home": "192.168.1.20:8480", "outside": "home.example.com", "outside_unknown": false }
+```
+
+`fingerprint` is the SHA-256 of the certificate Irori serves, `null` without `--tls`. `home` and
+`outside` are suggestions, `null` when Irori doesn't know: `home` is the address the browser uses, or
+the machine's own when that one is `localhost`; `outside` is the address the browser came through a
+tunnel by, or the one the tunnel's extension reports once its device is added (until then
+`outside_unknown` is `true`). In a container, open the page by the machine's address, because Irori
+sees only the container's.
+
+`POST /api/session/code` with `{ "code": "…" }` answers as `POST /api/session` does, with the
+session's cookie. A code that expired, was used, or whose maker has signed out is `401`.
+
+Each person has one code: making another ends the last one, on whichever screen it was made.
+`DELETE /api/phones/code` ends it too, and answers `204` whether or not there was one.
+
+The page puts the QR code together, so correcting an address makes no new code. It is plain text and
+not a link, so that no other app on the phone offers to open it. One thing a line, an absent one an
+empty line:
+
+```
+Irori phone 1
+<home address>
+<outside address>
+<fingerprint>
+<code>
+```
+
+The two addresses never have the same host: cookies ignore ports, so the certificate in the code would
+vouch for a machine that also gets the outside sign-in. The app saves nothing from a code until Irori
+has accepted its sign-in code.
+
+### 3.2 Everything else
+
 `GET /api/health` is open: anyone who can reach the port may ask it. Besides the version, the
 uptime, the boot id and the database's state, it counts what Irori lost by falling behind since
 this start: `history.dropped_changes` (state changes the recorder couldn't save) and
@@ -338,6 +381,15 @@ the pages that limit what they can do (`automations.md` §B1, `access.md` §4.1)
 `POST /api/apps/<extension>/rpc` is a page's question to its engine (`automations.md` §B3). It is for
 the page, not for a token. A regular user's question is answered only by such an extension,
 as the person who asked, and is `404` for any other.
+
+`POST /api/webhooks/<extension>/<token>` is what a vendor's cloud sends an extension
+([protocols.md](protocols.md) §5.8). It needs no session and no `x-irori-ui` header: the token is the
+secret, and the extension checks it. It answers `204` when the extension took the message, `404` for
+anything else, `413` over 64 KB, and `503` when too many arrive at once.
+
+`GET /.well-known/appspecific/<name>` is the file that a running extension publishes for a vendor
+([protocols.md](protocols.md) §5.9), as plain text. It needs no session. It answers `404` when none
+does.
 
 ### The terminal
 

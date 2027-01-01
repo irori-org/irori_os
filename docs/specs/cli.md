@@ -117,10 +117,12 @@ programs, the same as a terminal. The install is sent only after a yes, or when
 `--approve-full-access` was passed. `--yes` alone does not approve it. `install-url`
 downloads the package and prints what its manifest says before anything is installed: name,
 version, author, licence, source ("not given" for one its author left out), whether its id is an official extension's, everything in its `[permissions]`, a line each, and whether that amounts to
-full access or makes Irori reachable from the internet (`expose`). On a terminal it then asks; `--yes` skips the question for a package that has neither
+full access or makes Irori reachable from the internet (`expose`). It also says when the extension can receive messages without a sign-in (`webhook`). On a terminal it then asks; `--yes` skips the question for a package that has neither
 of those two. A package that has either needs a yes on the terminal or `--approve-full-access`.
 A pipe and `--json` install a package that has neither without asking, and refuse one that has.
 `extensions uninstall` with no id is a numbered menu on a terminal. There is no `--all`.
+When an extension keeps something for the next install, for example a private key, the question says
+what. `--forget` deletes that too.
 `--json` with no id refuses, and asks for an id.
 
 `automations validate` reads a flow JSON file, or the saved flow when you pass its id and

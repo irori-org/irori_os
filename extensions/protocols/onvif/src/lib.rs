@@ -920,6 +920,8 @@ fn handle(incoming: Incoming, cams: &BTreeMap<String, Cam>, events: &mpsc::Sende
         Incoming::Ask(ask) => ask.reply(Err("cameras answer no questions".into())),
         // Never sent: its manifest doesn't say `tidies_up`.
         Incoming::Removing(removing) => removing.reply(Ok(())),
+        // Never sent: its manifest doesn't say `webhook`.
+        Incoming::Webhook(hook) => hook.reply(Err("cameras take no webhooks".into())),
         Incoming::Call(call) => {
             let extra = reolink::Part::ALL.into_iter().find_map(|part| {
                 let id = call
@@ -1339,6 +1341,13 @@ fn waiting(cams: &BTreeMap<String, Cam>) -> Vec<Waiting> {
                         placeholder: Some("admin".to_owned()),
                     }),
                 }),
+                link: None,
+                copy: None,
+                step: None,
+                action: None,
+                later: None,
+                alternative: false,
+                unavailable: None,
             })
         })
         .collect()
@@ -1380,5 +1389,12 @@ fn moved_here(cam: &Cam, doubt: &Doubt) -> Waiting {
             )),
             username: None,
         }),
+        link: None,
+        copy: None,
+        step: None,
+        action: None,
+        later: None,
+        alternative: false,
+        unavailable: None,
     }
 }

@@ -17,6 +17,8 @@ pub mod settings;
 mod wire;
 
 #[cfg(test)]
+mod demo;
+#[cfg(test)]
 mod fake;
 #[cfg(test)]
 mod tests;
@@ -193,6 +195,13 @@ impl Devices {
                     ),
                     username: None,
                 }),
+                link: None,
+                copy: None,
+                step: None,
+                action: None,
+                later: None,
+                alternative: false,
+                unavailable: None,
             });
         };
         // Heard, or given an address, and without a usable key.

@@ -12,10 +12,12 @@ const OUT: &str = "demo/dist";
 const DASHBOARD: &str = "at_a_glance";
 
 /// The scripts that run before the page, in this order.
-const SCRIPTS: [&str; 5] = [
+const SCRIPTS: [&str; 7] = [
     "demo/history.js",
     "demo/boards.js",
     "demo/helpers.js",
+    "demo/home_assistant.js",
+    "demo/engine.js",
     "demo/chat.js",
     "demo/fake.js",
 ];
@@ -23,7 +25,16 @@ const SCRIPTS: [&str; 5] = [
 /// Irori's own rules for helpers and the floorplan, for the browser. Not in the workspace, like
 /// the UI: it has the one target.
 const RULES: &str = "demo/rules/Cargo.toml";
-const TARGET: &str = "wasm32-unknown-unknown";
+const RULES_TARGET: &str = "wasm32-unknown-unknown";
+
+/// The Automations extension's own engine, for the browser. It uses files and a clock, which
+/// `demo/engine.js` gives it as WASI. Outside the workspace for the same reason.
+const ENGINE: &str = "demo/automations/Cargo.toml";
+const ENGINE_TARGET: &str = "wasm32-wasip1";
+
+/// The Automations extension's page, which `cargo xtask ui` builds too, and where Irori serves it.
+const PAGE: &str = "extensions/automations/app/dist";
+const PAGE_AT: &str = "pages/automations";
 
 /// Names the address of the assistant's relay (`demo/assistant/worker.mjs`), or its path when it is
 /// on the demo's own address. Without it the demo has no assistant.
@@ -46,8 +57,11 @@ pub fn run() -> anyhow::Result<()> {
     let root = crate::ui::workspace_root();
     let out = root.join(OUT);
     let relay = std::env::var(RELAY).ok().filter(|url| !url.is_empty());
-    let rules = rules(&root)?;
-    build(&root, &out, relay.as_deref(), &rules)?;
+    let programs = Programs {
+        rules: compile(&root, RULES, RULES_TARGET, "demo_rules.wasm")?,
+        engine: compile(&root, ENGINE, ENGINE_TARGET, "demo_automations.wasm")?,
+    };
+    build(&root, &out, relay.as_deref(), &programs)?;
     match &relay {
         Some(url) => println!("its assistant asks {url}"),
         None => println!("without an assistant ({RELAY} is not set)"),
@@ -61,29 +75,39 @@ pub fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Compiles `demo/rules` and answers where it is.
-fn rules(root: &Path) -> anyhow::Result<PathBuf> {
+/// What the demo compiles for the browser, and where it is.
+struct Programs {
+    rules: PathBuf,
+    engine: PathBuf,
+}
+
+/// Compiles one of them and answers where it is.
+fn compile(root: &Path, manifest: &str, triple: &str, file: &str) -> anyhow::Result<PathBuf> {
     let target =
         std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let status = std::process::Command::new(cargo)
-        .args(["build", "--release", "--locked", "--target", TARGET])
+        .args(["build", "--release", "--locked", "--target", triple])
         .arg("--manifest-path")
-        .arg(root.join(RULES))
+        .arg(root.join(manifest))
         .arg("--target-dir")
         .arg(&target)
         .status()
         .context("cargo did not start")?;
     if !status.success() {
-        bail!("{RULES} did not compile. It needs `rustup target add {TARGET}`");
+        bail!("{manifest} did not compile. It needs `rustup target add {triple}`");
     }
-    Ok(target.join(TARGET).join("release/demo_rules.wasm"))
+    Ok(target.join(triple).join("release").join(file))
 }
 
-fn build(root: &Path, out: &Path, relay: Option<&str>, rules: &Path) -> anyhow::Result<()> {
+fn build(root: &Path, out: &Path, relay: Option<&str>, programs: &Programs) -> anyhow::Result<()> {
     let ui = root.join("crates/irori/ui");
     let index = std::fs::read_to_string(ui.join("index.html"))
         .context("the UI isn't built: run `cargo xtask ui` first")?;
+    let page = root.join(PAGE);
+    if !page.join("index.html").is_file() {
+        bail!("the Automations page isn't built: run `cargo xtask ui` first");
+    }
     let scripts = SCRIPTS
         .map(|file| std::fs::read_to_string(root.join(file)))
         .into_iter()
@@ -120,7 +144,17 @@ fn build(root: &Path, out: &Path, relay: Option<&str>, rules: &Path) -> anyhow::
         root.join("demo/snapshot.json"),
         out.join("demo/snapshot.json"),
     )?;
-    std::fs::copy(rules, out.join("demo/rules.wasm"))?;
+    std::fs::copy(&programs.rules, out.join("demo/rules.wasm"))?;
+    std::fs::copy(&programs.engine, out.join("demo/automations.wasm"))?;
+    // An extension's page runs in a frame, without the fake. It asks the page around it.
+    let app = out.join(PAGE_AT);
+    std::fs::create_dir_all(&app)?;
+    for entry in std::fs::read_dir(&page)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            std::fs::copy(entry.path(), app.join(entry.file_name()))?;
+        }
+    }
     // What the assistant is told about writing a dashboard.
     std::fs::copy(
         root.join("crates/irori/dashboards/guide.md"),
@@ -192,7 +226,7 @@ mod tests {
     use irori_types::{Area, Device, Entity, EntityState, Floor, Floorplan, User};
     use serde_json::Value;
 
-    use super::{SCRIPTS, build, relay_address, with_fake};
+    use super::{Programs, SCRIPTS, build, relay_address, with_fake};
 
     fn snapshot() -> Value {
         serde_json::from_str(include_str!("../../demo/snapshot.json")).expect("it is JSON")
@@ -265,7 +299,11 @@ mod tests {
         write("crates/irori/dashboards/irori.js", "1")?;
         write("crates/irori/dashboards/guide.md", "1")?;
         write("rules.wasm", "1")?;
-        let rules = root.path().join("rules.wasm");
+        write("engine.wasm", "1")?;
+        let programs = Programs {
+            rules: root.path().join("rules.wasm"),
+            engine: root.path().join("engine.wasm"),
+        };
         write("extensions/demo/icon.svg", "<svg/>")?;
         write("extensions/protocols/zigbee/icon.svg", "<svg/>")?;
         write(
@@ -274,10 +312,12 @@ mod tests {
              [[extension]]\nid = \"zigbee\"\nsource = \"extensions/protocols/zigbee\"\n",
         )?;
         let out = root.path().join("demo/dist");
-        build(root.path(), &out, Some("https://relay.example/"), &rules)?;
+        assert!(build(root.path(), &out, None, &programs).is_err());
+        write("extensions/automations/app/dist/index.html", "<p>")?;
+        build(root.path(), &out, Some("https://relay.example/"), &programs)?;
         let page = std::fs::read_to_string(out.join("index.html"))?;
         assert!(page.contains("const demoRelay = \"https://relay.example/\";"));
-        build(root.path(), &out, None, &rules)?;
+        build(root.path(), &out, None, &programs)?;
         let page = std::fs::read_to_string(out.join("index.html"))?;
         assert!(page.contains("const demoRelay = null;"));
         for file in [
@@ -287,6 +327,8 @@ mod tests {
             "app.js",
             "demo/snapshot.json",
             "demo/rules.wasm",
+            "demo/automations.wasm",
+            "pages/automations/index.html",
             "demo/guide.md",
             "api/extensions/demo/icon.svg",
             "api/extensions/zigbee/icon.svg",

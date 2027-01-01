@@ -33,6 +33,10 @@ pub fn what(entry: &AuditEntry) -> String {
         "sign_in" if ok => "signed in".to_owned(),
         "sign_in" if target.is_empty() => "tried to sign in with an unknown user name".to_owned(),
         "sign_in" => format!("tried to sign in as {target}"),
+        "phone_code_made" => "created a code to connect a phone".to_owned(),
+        "phone_code_ended" => "canceled the code to connect a phone".to_owned(),
+        "phone_signed_in" if !ok => "tried to sign in on a phone with a code".to_owned(),
+        "phone_signed_in" => "signed in on a phone with a code".to_owned(),
         "sign_out" => "signed out".to_owned(),
         "owner_set_up" if ok => "set the home up".to_owned(),
         "owner_set_up" => "tried to set the home up again".to_owned(),
@@ -190,7 +194,7 @@ pub fn Section(
         spawn_local(async move {
             let asked =
                 api::fetch_audit((!who.is_empty()).then_some(who.as_str()), outcome, before).await;
-            if latest.get_value() != mine {
+            if latest.try_get_value() != Some(mine) {
                 return;
             }
             match asked {

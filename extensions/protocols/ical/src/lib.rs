@@ -16,6 +16,8 @@ pub mod settings;
 mod zones;
 
 #[cfg(test)]
+mod demo;
+#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;
@@ -377,6 +379,13 @@ fn waiting(
         unique_id,
         name: Name::try_from(name)?,
         reason,
+        link: None,
+        copy: None,
+        step: None,
+        action: None,
+        later: None,
+        alternative: false,
+        unavailable: None,
         secret: (!typed).then(|| {
             SecretRequest {
             path: vec!["links".to_owned(), name.to_owned()],

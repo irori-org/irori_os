@@ -5,6 +5,8 @@
 //! protocol brought it in, what it calls itself, what firmware it's running, and which
 //! entities belong to it.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use irori_types::{
     Area, AreaId, Availability, Capabilities, Device, Entity, EntityGroup, EntityId, EntityState,
     SensorValue, State, StateClass,
@@ -871,8 +873,12 @@ fn shown_from(helpers: &[api::ListedHelper], switch: &EntityId) -> Vec<String> {
 }
 
 /// A "?" beside a name: what the thing is, in a bubble that grows out of it on hover, focus or
-/// a tap (a touch screen has no hover), and goes on leaving, a second tap or Escape.
+/// a tap (a touch screen has no hover), and goes on leaving, a second tap or Escape. A screen
+/// reader says the text with the button, open or not.
 pub(crate) fn about(label: String, text: String) -> AnyView {
+    // Tells this bubble from the others on the page, whose names can be the same.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let id = format!("about-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let open = RwSignal::new(false);
     view! {
         <span
@@ -888,13 +894,14 @@ pub(crate) fn about(label: String, text: String) -> AnyView {
                 type="button"
                 class="about"
                 aria-label=label
+                aria-describedby=id.clone()
                 aria-expanded=move || open.get().to_string()
                 on:click=move |_| open.update(|on| *on = !*on)
                 on:blur=move |_| open.set(false)
             >
                 "?"
             </button>
-            <span class="about-pop" class:open=move || open.get() role="tooltip">
+            <span id=id class="about-pop" class:open=move || open.get() role="tooltip">
                 {text}
             </span>
         </span>
@@ -1409,7 +1416,7 @@ fn HourlyHistory(entity: Entity, window: RwSignal<Window>) -> impl IntoView {
         let id = id.clone();
         spawn_local(async move {
             let got = crate::api::entity_summary(&id, &since_iso(days)).await;
-            if ticket.get_untracked() == mine {
+            if ticket.try_get_untracked() == Some(mine) {
                 points.set(Some(got));
             }
         });
