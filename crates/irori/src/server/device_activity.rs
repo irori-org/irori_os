@@ -13,9 +13,10 @@ use axum::extract::{Extension, Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use irori_core::Reach;
+use irori_recorder::{Newest, Place};
 use irori_types::{
     AuditActor, Availability, Capabilities, ContextId, DeviceId, Entity, EntityCategory, EntityId,
-    EntityKind, EntityState, ExtensionId, Origin, SensorValueType, Timestamp, UserId,
+    EntityKind, EntityState, ExtensionId, Handover, Origin, SensorValueType, Timestamp, UserId,
 };
 use serde::Serialize;
 
@@ -233,21 +234,28 @@ struct Day {
     entity: EntityId,
     /// Which of its rows count, by when they were: all of them, unless a device stood for another.
     counts: Box<dyn Fn(Timestamp) -> bool>,
+    /// When another device's rows may be part of the same history.
+    others: Vec<Handover>,
     /// Oldest first, without the rows that say nothing the one before them didn't.
     states: Vec<EntityState>,
     /// What it was before the oldest row that was read.
     before: Option<EntityState>,
     /// Where the next page begins, going back.
-    until: Option<Timestamp>,
+    until: Option<Place>,
     /// There is more of the day to read.
     more: bool,
 }
 
 impl Day {
-    fn new(entity: EntityId, counts: impl Fn(Timestamp) -> bool + 'static) -> Self {
+    fn new(
+        entity: EntityId,
+        counts: impl Fn(Timestamp) -> bool + 'static,
+        others: Vec<Handover>,
+    ) -> Self {
         Self {
             entity,
             counts: Box::new(counts),
+            others,
             states: Vec::new(),
             before: None,
             until: None,
@@ -255,30 +263,34 @@ impl Day {
         }
     }
 
-    /// Puts an older page in front of what was read. Returns how many rows it had.
-    fn add(&mut self, kind: EntityKind, page: irori_recorder::Newest) -> usize {
-        let rows = page.changes.states.len();
-        // A page of which nothing could be read has no place to go on from.
-        self.more = page.changes.truncated && rows > 0;
-        if let Some(oldest) = page.changes.states.first() {
-            self.until = Some(oldest.last_updated);
-        }
+    /// Puts an older page in front of what was read.
+    fn add(&mut self, kind: EntityKind, page: Newest) {
+        self.more = page.older.is_some();
+        self.until = page.older;
         self.before = page
             .before
             .filter(|state| (self.counts)(state.last_updated));
         let mut states: Vec<EntityState> = Vec::new();
         for state in page.changes.states {
             if (self.counts)(state.last_updated)
-                && !states
-                    .last()
-                    .is_some_and(|before| only_repeats(kind, before, &state))
+                && !states.last().is_some_and(|before| {
+                    only_repeats(kind, before, &state)
+                        && !self.between(before.last_updated, state.last_updated)
+                })
             {
                 states.push(state);
             }
         }
         states.append(&mut self.states);
         self.states = states;
-        rows
+    }
+
+    /// Whether another device may have said something between two rows, so that the second isn't
+    /// told from the first.
+    fn between(&self, from: Timestamp, to: Timestamp) -> bool {
+        self.others
+            .iter()
+            .any(|other| other.since.is_none_or(|since| since <= to) && other.at > from)
     }
 }
 
@@ -298,50 +310,75 @@ fn changes(
     entities: &[Entity],
     readings: bool,
 ) -> (Vec<(What, EntityState)>, bool) {
-    let mut worth = Vec::new();
-    let mut truncated = false;
-    let mut days: Vec<(&Entity, Vec<Day>)> = entities
+    let days = entities
         .iter()
         .map(|entity| {
             // While another device stood for this one, what it recorded is this one's history,
             // and what this one recorded meanwhile isn't: as `entity_history` has it.
             let earlier = state.0.core.took_over_from(&entity.id);
-            let spans: Vec<_> = earlier.iter().map(|(_, span)| span.clone()).collect();
-            let own = Day::new(entity.id.clone(), move |at| {
-                !spans.iter().any(|span| span.spans(at))
-            });
-            let days = std::iter::once(own)
-                .chain(
-                    earlier
-                        .into_iter()
-                        .map(|(id, span)| Day::new(id, move |at| span.spans(at))),
-                )
-                .collect();
-            (entity, days)
+            (entity.id.clone(), days_of(&entity.id, &earlier))
         })
         .collect();
+    read_back(days, readings, |asked, each| {
+        state.0.history.newest(asked, each)
+    })
+}
+
+/// An entity's own day, and that of each entity that stood for it.
+fn days_of(entity: &EntityId, earlier: &[(EntityId, Handover)]) -> Vec<Day> {
+    let spans: Vec<Handover> = earlier.iter().map(|(_, span)| span.clone()).collect();
+    let own = {
+        let spans = spans.clone();
+        move |at| !spans.iter().any(|span| span.spans(at))
+    };
+    let mut days = vec![Day::new(entity.clone(), own, spans.clone())];
+    for (n, (id, span)) in earlier.iter().enumerate() {
+        let mut others = spans.clone();
+        others.remove(n);
+        let span = span.clone();
+        days.push(Day::new(id.clone(), move |at| span.spans(at), others));
+    }
+    days
+}
+
+/// Reads each entity back with `newest` until it has enough lines, its day is read, or
+/// [`ROWS_READ`] rows were: most rows of an entity may say nothing new.
+fn read_back(
+    mut entities: Vec<(EntityId, Vec<Day>)>,
+    readings: bool,
+    newest: impl Fn(Vec<(EntityId, Option<Place>)>, usize) -> Vec<Newest>,
+) -> (Vec<(What, EntityState)>, bool) {
+    let mut worth = Vec::new();
+    let mut truncated = false;
     let mut left = ROWS_READ;
     let mut page = FIRST_PAGE;
-    // Most rows of an entity may say nothing new, so each is read back until it has enough
-    // that do.
-    while !days.is_empty() {
-        let asked = days
+    while !entities.is_empty() {
+        let asked: Vec<_> = entities
             .iter()
             .flat_map(|(_, days)| days)
             .filter(|day| day.more)
             .map(|day| (day.entity.clone(), day.until))
             .collect();
-        let mut pages = state.0.history.newest(asked, page).into_iter();
-        for (entity, days) in &mut days {
-            for day in days.iter_mut().filter(|day| day.more) {
-                let read = day.add(entity.id.kind(), pages.next().unwrap_or_default());
-                left = left.saturating_sub(read);
+        // An equal part of what is left for each, before anything is read.
+        let each = page.min(left / asked.len().max(1));
+        if each > 0 {
+            left -= each * asked.len();
+            let mut pages = newest(asked, each).into_iter();
+            for (entity, days) in &mut entities {
+                for day in days.iter_mut().filter(|day| day.more) {
+                    let page = pages.next().unwrap_or_default();
+                    // What it had less of is there for the others.
+                    if page.older.is_none() {
+                        left += each.saturating_sub(page.changes.states.len());
+                    }
+                    day.add(entity.kind(), page);
+                }
             }
         }
-        days.retain(|(entity, days)| {
+        entities.retain(|(entity, days)| {
             let lines = lines_of(entity, days, readings);
             let more = days.iter().any(|day| day.more);
-            if more && lines.len() < MOST && left > 0 {
+            if more && lines.len() < MOST && each > 0 {
                 return true;
             }
             truncated |= more;
@@ -354,22 +391,30 @@ fn changes(
 }
 
 /// The lines of one entity, from its own day and those of the devices that stood for it.
-fn lines_of(entity: &Entity, days: &[Day], readings: bool) -> Vec<(What, EntityState)> {
+fn lines_of(entity: &EntityId, days: &[Day], readings: bool) -> Vec<(What, EntityState)> {
     let mut states: Vec<EntityState> = days
         .iter()
         .flat_map(|day| &day.states)
         .cloned()
         .map(|mut state| {
-            state.entity_id = entity.id.clone();
+            state.entity_id = entity.clone();
             state
         })
         .collect();
     states.sort_by_key(|state| state.last_updated);
-    let before = days
+    // Further back than every one of the days was read, a row of another may be missing.
+    let mut known = 0;
+    for day in days.iter().filter(|day| day.more) {
+        known = known.max(day.until.map_or(states.len(), |until| {
+            states.partition_point(|state| state.last_updated < until.at)
+        }));
+    }
+    let after = states.split_off(known);
+    let before = states
         .iter()
-        .filter_map(|day| day.before.as_ref())
+        .chain(days.iter().filter_map(|day| day.before.as_ref()))
         .max_by_key(|state| state.last_updated);
-    worth_a_line(entity.id.kind(), before, states, readings)
+    worth_a_line(entity.kind(), before, after, readings)
 }
 
 /// Of one entity's changes, oldest first, those that say something the one before didn't.
@@ -1013,5 +1058,166 @@ mod tests {
                 (What::Online, "09:00:05".to_owned()),
             ]
         );
+    }
+    /// A recorder with these rows, each list oldest first, that counts what is read from it.
+    fn kept<'a>(
+        rows: &'a HashMap<EntityId, Vec<EntityState>>,
+        read: &'a std::cell::Cell<usize>,
+    ) -> impl Fn(Vec<(EntityId, Option<Place>)>, usize) -> Vec<Newest> + 'a {
+        move |asked, each| {
+            asked
+                .into_iter()
+                .map(|(id, until)| {
+                    let all = rows.get(&id).map(Vec::as_slice).unwrap_or_default();
+                    let end = until.map_or(all.len(), |place| place.row as usize);
+                    let from = end.saturating_sub(each);
+                    read.set(read.get() + end - from);
+                    Newest {
+                        before: from.checked_sub(1).map(|n| all[n].clone()),
+                        changes: irori_recorder::Changes {
+                            states: all[from..end].to_vec(),
+                            truncated: from > 0,
+                        },
+                        older: (from > 0).then(|| Place {
+                            at: all[from].last_updated,
+                            row: from as i64,
+                        }),
+                    }
+                })
+                .collect()
+        }
+    }
+
+    fn plug(entity: &str, millisecond: i64, on: bool) -> EntityState {
+        let at =
+            Timestamp::from_jiff(at(0).as_jiff() + jiff::SignedDuration::from_millis(millisecond));
+        EntityState {
+            last_changed: at,
+            last_updated: at,
+            last_reported: at,
+            ..row(entity, 0, Some(State::Switch(SwitchState { on })))
+        }
+    }
+
+    fn stood_in(since: Option<u8>, until: u8) -> Handover {
+        Handover {
+            to: "demo_plug".parse().expect("id"),
+            at: at(until),
+            entities: BTreeMap::new(),
+            since: since.map(at),
+            unique_ids: BTreeMap::new(),
+        }
+    }
+
+    /// Off, then on while another device stood for it, then off again after it was handed back:
+    /// the last one is a change, though the device itself said "off" twice in a row.
+    #[test]
+    fn a_change_after_a_device_is_handed_back_is_a_line() {
+        let id: EntityId = "switch.plug".parse().expect("id");
+        let other: EntityId = "switch.other".parse().expect("id");
+        let rows = HashMap::from([
+            (
+                id.clone(),
+                vec![
+                    plug("switch.plug", 1_000, false),
+                    // Nothing in between: this one does say the same again.
+                    plug("switch.plug", 2_000, false),
+                    plug("switch.plug", 30_000, false),
+                ],
+            ),
+            (other.clone(), vec![plug("switch.other", 15_000, true)]),
+        ]);
+        let read = std::cell::Cell::new(0);
+        let days = days_of(&id, &[(other, stood_in(Some(10), 20))]);
+        let (lines, truncated) = read_back(vec![(id.clone(), days)], false, kept(&rows, &read));
+        let said: Vec<_> = lines
+            .iter()
+            .map(|(what, state)| (*what, state.last_updated, state.state.clone()))
+            .collect();
+        let changed = |second, on| {
+            (
+                What::Changed,
+                at(second),
+                Some(State::Switch(SwitchState { on })),
+            )
+        };
+        assert_eq!(
+            said,
+            [changed(1, false), changed(15, true), changed(30, false)]
+        );
+        assert!(lines.iter().all(|(_, state)| state.entity_id == id));
+        assert!(!truncated);
+    }
+
+    /// Devices that handed over one after the other both count from the start of the day, so what
+    /// one of them repeats may have another's change in between.
+    #[test]
+    fn a_change_between_two_devices_that_stood_in_at_once_is_a_line() {
+        let id: EntityId = "switch.plug".parse().expect("id");
+        let [one, two]: [EntityId; 2] =
+            ["switch.one", "switch.two"].map(|id| id.parse().expect("id"));
+        let rows = HashMap::from([
+            (
+                one.clone(),
+                vec![
+                    plug("switch.one", 1_000, false),
+                    plug("switch.one", 3_000, false),
+                ],
+            ),
+            (two.clone(), vec![plug("switch.two", 2_000, true)]),
+        ]);
+        let read = std::cell::Cell::new(0);
+        let days = days_of(&id, &[(one, stood_in(None, 10)), (two, stood_in(None, 20))]);
+        let (lines, _) = read_back(vec![(id, days)], false, kept(&rows, &read));
+        assert_eq!(lines.len(), 3, "{lines:?}");
+    }
+
+    /// Many entities that repeat themselves all day are read up to the limit and not past it,
+    /// and the answer says that their day had more.
+    #[test]
+    fn a_device_with_many_busy_entities_is_read_up_to_the_limit() {
+        for (count, each) in [(16, 4_400), (150, 1_000), (3, 20_000)] {
+            let ids: Vec<EntityId> = (0..count)
+                .map(|n| format!("switch.plug_{n}").parse().expect("id"))
+                .collect();
+            let rows = ids
+                .iter()
+                .map(|id| {
+                    let all = (0..each).map(|n| plug(id.as_str(), n, true)).collect();
+                    (id.clone(), all)
+                })
+                .collect();
+            let read = std::cell::Cell::new(0);
+            let days = ids.iter().map(|id| (id.clone(), days_of(id, &[])));
+            let (_, truncated) = read_back(days.collect(), false, kept(&rows, &read));
+            assert!(truncated, "{count} entities");
+            assert!(read.get() <= ROWS_READ, "{} rows", read.get());
+            // And what it may read is used, but for what can't be divided.
+            assert!(read.get() > ROWS_READ - count, "{} rows", read.get());
+        }
+    }
+
+    /// A day that was read only part of the way back says nothing about what came before that,
+    /// also where the day of a device that stood in was read further.
+    #[test]
+    fn nothing_is_said_from_before_a_day_was_read() {
+        let id: EntityId = "switch.plug".parse().expect("id");
+        let other: EntityId = "switch.other".parse().expect("id");
+        let mut days = days_of(&id, &[(other, stood_in(None, 1))]);
+        for (day, states, more) in [
+            (0, vec![plug("switch.plug", 5_000, true)], true),
+            (1, vec![plug("switch.other", 500, true)], false),
+        ] {
+            days[day].states = states;
+            days[day].more = more;
+        }
+        days[0].before = Some(plug("switch.plug", 4_000, false));
+        days[0].until = Some(Place { at: at(5), row: 7 });
+        let lines = lines_of(&id, &days, false);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].1.last_updated, at(5));
+        // Not read at all: nothing is known.
+        days[0].until = None;
+        assert!(lines_of(&id, &days, false).is_empty());
     }
 }

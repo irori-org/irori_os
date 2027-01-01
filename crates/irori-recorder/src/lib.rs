@@ -55,6 +55,16 @@ pub struct Newest {
     /// changed from. Absent when nothing older is kept.
     pub before: Option<EntityState>,
     pub changes: Changes,
+    /// Where to go on from for the older ones, when `changes` is cut.
+    pub older: Option<Place>,
+}
+
+/// A row of an entity's history. Two changes may have the same time, so the time alone doesn't
+/// say which of them was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub at: Timestamp,
+    pub row: i64,
 }
 
 /// Why nothing could be written or read once the writer has stopped.
@@ -251,9 +261,9 @@ enum Job {
         reply: std::sync::mpsc::Sender<HashMap<ContextId, AutomationCall>>,
     },
     /// The newest changes of each of these entities, at most `each` of one, older than the
-    /// time beside it.
+    /// place beside it.
     Newest {
-        entities: Vec<(EntityId, Option<Timestamp>)>,
+        entities: Vec<(EntityId, Option<Place>)>,
         since: Timestamp,
         each: usize,
         reply: std::sync::mpsc::Sender<Vec<Newest>>,
@@ -585,11 +595,11 @@ impl Recorder {
     /// The newest changes of each of `entities` since `since`, oldest first, in the order the
     /// entities were given. At most `each` of one entity, and never more than
     /// [`MAX_RETURNED`]: a device with many entities is read without a whole day of each. Each
-    /// comes with what it was before. With a time beside an entity only its changes older than
-    /// that are read, to go on from where an answer was cut.
+    /// comes with what it was before. With a place beside an entity only its changes older than
+    /// that are read, to go on from where an answer was cut ([`Newest::older`]).
     pub fn newest(
         &self,
-        entities: Vec<(EntityId, Option<Timestamp>)>,
+        entities: Vec<(EntityId, Option<Place>)>,
         since: Timestamp,
         each: usize,
     ) -> Vec<Newest> {
@@ -1091,7 +1101,7 @@ fn apply(
         } => {
             write_batch(connection, batch, last_write_ok);
             let rows = match read(connection, &entity_id, since, None, MAX_RETURNED) {
-                Ok(rows) => rows,
+                Ok((rows, _)) => rows,
                 Err(error) => {
                     tracing::warn!(%error, "history could not be read");
                     Changes::default()
@@ -1527,21 +1537,25 @@ fn read_calls(
     Ok(found)
 }
 
-/// The newest `most` changes since `since`, and before `until` when it is given, oldest first.
+/// The newest `most` changes since `since`, and before `until` when it is given, oldest first,
+/// with the place of the oldest row that was read.
 fn read(
     connection: &Connection,
     entity_id: &EntityId,
     since: Timestamp,
-    until: Option<Timestamp>,
+    until: Option<Place>,
     most: usize,
-) -> Result<Changes, String> {
+) -> Result<(Changes, Option<Place>), String> {
     let Some(since_ns) = nanos(since) else {
-        return Ok(Changes::default());
+        return Ok((Changes::default(), None));
     };
+    let (until_ns, until_row) = until
+        .and_then(|place| Some((nanos(place.at)?, place.row)))
+        .unwrap_or((i64::MAX, i64::MAX));
     let mut statement = connection
         .prepare(
-            "SELECT state FROM state_history
-             WHERE entity_id = ?1 AND updated_ns >= ?2 AND updated_ns < ?4
+            "SELECT state, updated_ns, id FROM state_history
+             WHERE entity_id = ?1 AND updated_ns >= ?2 AND (updated_ns, id) < (?4, ?5)
              ORDER BY updated_ns DESC, id DESC
              LIMIT ?3",
         )
@@ -1553,52 +1567,71 @@ fn read(
                 since_ns,
                 // One past the cap, to tell a full answer from a cut one.
                 i64::try_from(most + 1).map_err(|error| error.to_string())?,
-                until.and_then(nanos).unwrap_or(i64::MAX),
+                until_ns,
+                until_row,
             ],
-            |row| row.get::<_, String>(0),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
         )
         .map_err(|error| error.to_string())?;
     let mut states = Vec::new();
+    let mut oldest = None;
     let mut truncated = false;
     for (n, row) in rows.enumerate() {
         if n == most {
             truncated = true;
             break;
         }
-        let text = row.map_err(|error| error.to_string())?;
+        let (text, at_ns, row) = row.map_err(|error| error.to_string())?;
+        // Of every row, also one that says nothing: reading goes on past it.
+        oldest = jiff::Timestamp::from_nanosecond(i128::from(at_ns))
+            .ok()
+            .map(|at| Place {
+                at: Timestamp::from_jiff(at),
+                row,
+            });
         match serde_json::from_str::<EntityState>(&text) {
             Ok(state) => states.push(state),
             Err(error) => tracing::warn!(%error, "skipped a history row that does not parse"),
         }
     }
     states.reverse();
-    Ok(Changes { states, truncated })
+    Ok((Changes { states, truncated }, oldest))
 }
 
 fn read_newest(
     connection: &Connection,
     entity_id: &EntityId,
     since: Timestamp,
-    until: Option<Timestamp>,
+    until: Option<Place>,
     most: usize,
 ) -> Result<Newest, String> {
     use rusqlite::OptionalExtension as _;
-    let changes = read(connection, entity_id, since, until, most)?;
-    let oldest = changes
-        .states
-        .first()
-        .map_or(since, |state| state.last_updated);
-    let Some(oldest_ns) = nanos(oldest) else {
+    let (changes, place) = read(connection, entity_id, since, until, most)?;
+    let older = place.filter(|_| changes.truncated);
+    // Without a row in the window, the one before it is the newest from before `since`.
+    let oldest = place.unwrap_or(Place {
+        at: since,
+        row: i64::MIN,
+    });
+    let Some(oldest_ns) = nanos(oldest.at) else {
         return Ok(Newest {
             before: None,
             changes,
+            older,
         });
     };
     let text: Option<String> = connection
         .query_row(
-            "SELECT state FROM state_history WHERE entity_id = ?1 AND updated_ns < ?2
+            "SELECT state FROM state_history
+             WHERE entity_id = ?1 AND (updated_ns, id) < (?2, ?3)
              ORDER BY updated_ns DESC, id DESC LIMIT 1",
-            rusqlite::params![entity_id.as_str(), oldest_ns],
+            rusqlite::params![entity_id.as_str(), oldest_ns, oldest.row],
             |row| row.get(0),
         )
         .optional()
@@ -1607,6 +1640,7 @@ fn read_newest(
         // One that doesn't parse is one that isn't known.
         before: text.and_then(|text| serde_json::from_str(&text).ok()),
         changes,
+        older,
     })
 }
 
@@ -2286,12 +2320,10 @@ mod tests {
         );
         assert_eq!(found[0].before, None);
         // Going on from where the answer was cut gives the rest, once each.
-        let cut = busy.changes.states[0].last_updated;
-        let rest = recorder.newest(
-            vec![("sensor.busy".parse().expect("id"), Some(cut))],
-            since,
-            3,
-        );
+        let cut = busy.older;
+        assert!(cut.is_some());
+        assert_eq!(found[0].older, None);
+        let rest = recorder.newest(vec![("sensor.busy".parse().expect("id"), cut)], since, 3);
         assert_eq!(rest[0].changes.states.len(), 2);
         assert!(!rest[0].changes.truncated);
         assert_eq!(rest[0].before, None);
@@ -2300,6 +2332,37 @@ mod tests {
         let quiet = recorder.newest(vec![("sensor.calm".parse().expect("id"), None)], later, 3);
         assert!(quiet[0].changes.states.is_empty());
         assert!(quiet[0].before.is_some());
+    }
+
+    /// Two changes at the same instant, with the cut between them: each is read once, and the one
+    /// left out is what the other changed from.
+    #[test]
+    fn a_cut_between_two_changes_of_the_same_time_loses_neither() {
+        let dir = tempfile::tempdir().expect("dir");
+        let recorder = Recorder::open(&dir.path().join("irori.db"), 10).expect("open");
+        let start = jiff::Timestamp::now();
+        for (value, ms) in [(1.0, 0), (2.0, 0), (3.0, 1)] {
+            let at = Timestamp::from_jiff(start + jiff::Span::new().milliseconds(ms));
+            assert!(recorder.append(reading("sensor.busy", value, at)));
+        }
+        let since = Timestamp::from_jiff(start - jiff::Span::new().hours(1));
+        let values = |page: &Newest| -> Vec<Option<State>> {
+            let states = page.changes.states.iter();
+            states.map(|state| state.state.clone()).collect()
+        };
+        let said = |value| {
+            Some(State::Sensor(irori_types::SensorState {
+                value: irori_types::SensorValue::Number(value),
+            }))
+        };
+        let busy: EntityId = "sensor.busy".parse().expect("id");
+        let first = recorder.newest(vec![(busy.clone(), None)], since, 2);
+        assert_eq!(values(&first[0]), [said(2.0), said(3.0)]);
+        let before = first[0].before.as_ref().expect("one is older");
+        assert_eq!(before.state, said(1.0));
+        let rest = recorder.newest(vec![(busy, first[0].older)], since, 2);
+        assert_eq!(values(&rest[0]), [said(1.0)]);
+        assert_eq!(rest[0].older, None);
     }
 
     fn reading(name: &str, value: f64, at: Timestamp) -> EntityState {
