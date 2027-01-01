@@ -73,8 +73,8 @@ dev/pi up --barebones
 The first build compiles the dependencies and takes a while. Later builds reuse the cargo
 cache. A code change relinks the binary without fat LTO, and a change that does not touch
 the pages does not rebuild them. `--barebones` builds only `irori`, with no UI and no
-extension binaries. The wasm pages in this image are dev builds. CI still ships the
-release pages and the fat-LTO binaries; this container is not that artifact, and not a
+extension binaries. The wasm pages in this image are dev builds. Releases, and CI on `main`,
+use the release pages and the fat-LTO binaries; this container is not that artifact, and not a
 benchmark (see below).
 
 ## Run the checks on Linux arm64
