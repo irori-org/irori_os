@@ -2582,7 +2582,7 @@ dependencies = [
 name = "irori-protocol-ecoflow"
 version = "0.0.0"
 dependencies = [
- "aes",
+ "aes 0.8.4",
  "base64 0.22.1",
  "btleplug",
  "dbus",

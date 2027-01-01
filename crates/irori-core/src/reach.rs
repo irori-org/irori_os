@@ -10,14 +10,22 @@
 //! own (a helper, a computed value) is in no room.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use irori_types::{
     Area, AreaId, Device, DeviceId, Entity, EntityId, EntityState, Floor, FloorId, Floorplan,
+    Origin, TokenId, UserId,
 };
 
 use crate::Core;
 use crate::home::Home;
+
+/// Who a person with only some rooms is told a change came from, when it was a person or a
+/// program: that it was one, and not which (`docs/specs/access.md` §2).
+static SOMEONE: LazyLock<UserId> =
+    LazyLock::new(|| UserId::try_from("someone").expect("a valid id"));
+static SOME_PROGRAM: LazyLock<TokenId> =
+    LazyLock::new(|| TokenId::try_from("someone").expect("a valid id"));
 
 /// The things in some rooms.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -203,7 +211,22 @@ impl Reach {
         if !self.is_whole() {
             states.retain(|state| self.sees_entity(&state.entity_id));
         }
-        states
+        states.into_iter().map(|state| self.state(state)).collect()
+    }
+
+    /// One state as this person is told it, for a state that didn't come from [`Seen`]: a live
+    /// change, or one a command made. Whoever has the whole home gets it untouched. For anybody
+    /// else, the id of the person or the program it came from is taken out; that it came from
+    /// one stays, and so does a flow or the device itself.
+    pub fn state(&self, mut state: EntityState) -> EntityState {
+        if !self.is_whole() {
+            match &mut state.context.origin {
+                Origin::User { user_id } => *user_id = SOMEONE.clone(),
+                Origin::Api { token_id } => *token_id = SOME_PROGRAM.clone(),
+                Origin::Device { .. } | Origin::Automation { .. } | Origin::System => {}
+            }
+        }
+        state
     }
 
     pub fn areas(&self, mut areas: Vec<Area>) -> Vec<Area> {
@@ -295,6 +318,7 @@ impl Seen<'_> {
             .sees_entity(id)
             .then(|| self.core.state(id))
             .flatten()
+            .map(|state| self.reach.state(state))
     }
 
     pub fn areas(&self) -> Vec<Area> {
