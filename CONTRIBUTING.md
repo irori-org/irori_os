@@ -95,6 +95,14 @@ The second one needs `cargo install cargo-semver-checks@0.52.0 --locked`. CI run
 Rust 1.98.1. If it can't read your newer Rust's documentation format, put
 `RUSTUP_TOOLCHAIN=1.98.1` in front of the command.
 
+If you changed a dependency, check each `Cargo.lock` you touched for known vulnerabilities, with
+`cargo install cargo-deny@0.22.3 --locked`. CI does it for all of them, and [deny.toml](deny.toml)
+lists the exceptions and why:
+
+```sh
+cargo deny --manifest-path Cargo.toml --config deny.toml check advisories sources
+```
+
 If you changed the Android app, run `./gradlew build` in `android/` ([android/README.md](android/README.md)).
 
 CI runs on every pull request and every push to `main`. It also builds `x86_64` and `aarch64`

@@ -724,7 +724,7 @@ async fn entity_history(
     Json(HistoryView {
         gaps: state.0.history.holes(&entity_id),
         entity: entity_id.clone(),
-        states,
+        states: reach.states(states),
         by,
         truncated,
         borrowed,
@@ -3823,6 +3823,7 @@ async fn command(
                 return Json(seen.state(&request.entity_id)).into_response();
             }
             let settled = settled(changes, &request.entity_id, &who.id).await;
+            let settled = settled.map(|state| reach.state(state));
             Json(settled.or_else(|| seen.state(&request.entity_id))).into_response()
         }
         Err(e) => refused(status_for(&e), e.to_string()),
@@ -18923,6 +18924,157 @@ echo '{"type":"state_report","report":{"unique_id":"address","state":{"kind":"se
             owners,
             "and the owner's is left"
         );
+        Ok(())
+    }
+
+    /// Who sent a command is not in what a person with some rooms is sent, under any name for
+    /// it: a press in history, or an update the owner skipped, says that a person or a program
+    /// did it and not which. Whoever has the whole home is still told.
+    #[tokio::test]
+    async fn a_person_with_rooms_is_not_told_the_id_of_who_did_it() -> anyhow::Result<()> {
+        use futures_util::StreamExt as _;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let House {
+            server,
+            _host,
+            app,
+            owner,
+            leo,
+            rooms,
+            lamp_entities,
+            entities,
+            ..
+        } = house_with_a_vault().await?;
+
+        // History: presses as they are kept, one by a person and one by a program.
+        let light = lamp_entities[0].clone();
+        let entity: EntityId = light.parse()?;
+        let (_, states, _) = ask(&app, "GET", "/api/states", None, Some(&owner), false).await?;
+        let state = states
+            .as_array()
+            .and_then(|all| {
+                all.iter()
+                    .find(|state| state["entity_id"] == light.as_str())
+            })
+            .ok_or_else(|| anyhow::anyhow!("the lamp has a state"))?;
+        for origin in [
+            Origin::User {
+                user_id: "mia".parse()?,
+            },
+            Origin::Api {
+                token_id: "tablet".parse()?,
+            },
+        ] {
+            let mut press: EntityState = serde_json::from_value(state.clone())?;
+            press.context = server.core.new_context(origin);
+            press.last_updated = server.core.now();
+            press.last_changed = press.last_updated;
+            server.history.record(entity.clone(), press);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let origins = |cookie: String| {
+            let (app, light) = (app.clone(), light.clone());
+            async move {
+                for _ in 0..300 {
+                    let path = format!("/api/history/{light}");
+                    let (status, history, _) =
+                        ask(&app, "GET", &path, None, Some(&cookie), false).await?;
+                    assert_eq!(status, StatusCode::OK, "{history}");
+                    let origins: Vec<serde_json::Value> = history["states"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|state| state["context"]["origin"].clone())
+                        .filter(|origin| origin["type"] == "user" || origin["type"] == "api")
+                        .collect();
+                    if origins.len() == 2 {
+                        return anyhow::Ok(serde_json::Value::from(origins));
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                anyhow::bail!("history never had both presses")
+            }
+        };
+        assert_eq!(
+            origins(owner.clone()).await?,
+            serde_json::json!([
+                { "type": "user", "user_id": "mia" },
+                { "type": "api", "token_id": "tablet" },
+            ])
+        );
+        assert_eq!(
+            origins(leo.clone()).await?,
+            serde_json::json!([
+                { "type": "user", "user_id": "someone" },
+                { "type": "api", "token_id": "someone" },
+            ])
+        );
+
+        // The home as it is now, and the live feed: an update in his room that the owner skips.
+        let (update, device) = entities
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entity| Some((entity["id"].as_str()?, entity["device_id"].as_str()?)))
+            .find(|(id, _)| id.starts_with("update.") && *id != "update.irori")
+            .ok_or_else(|| anyhow::anyhow!("a demo device has firmware to update"))?;
+        let (status, why, _) = ask(
+            &app,
+            "PATCH",
+            &format!("/api/devices/{device}"),
+            Some(serde_json::json!({ "area": rooms[0] })),
+            Some(&owner),
+            true,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{why}");
+        let address = listen(app.clone()).await?;
+        let mut feed = open_live(address, &[("cookie", leo.as_str())]).await?;
+        let (status, skipped, _) = ask(
+            &app,
+            "POST",
+            "/api/command",
+            Some(serde_json::json!({ "entity_id": update, "command": "skip" })),
+            Some(&owner),
+            true,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{skipped}");
+        let told = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(frame) = feed.next().await {
+                if let Message::Text(text) = frame? {
+                    let frame: serde_json::Value = serde_json::from_str(&text)?;
+                    if frame["type"] == "state"
+                        && frame["entity_id"] == update
+                        && frame["state"]["context"]["origin"]["type"] == "user"
+                    {
+                        return anyhow::Ok(frame["state"]["context"]["origin"].clone());
+                    }
+                }
+            }
+            anyhow::bail!("the feed ended")
+        })
+        .await??;
+        let someone = serde_json::json!({ "type": "user", "user_id": "someone" });
+        assert_eq!(told, someone, "the live feed");
+        for (cookie, expected) in [
+            (&leo, someone),
+            (
+                &owner,
+                serde_json::json!({ "type": "user", "user_id": "nico" }),
+            ),
+        ] {
+            let (_, states, _) = ask(&app, "GET", "/api/states", None, Some(cookie), false).await?;
+            let (_, home, _) = ask(&app, "GET", "/api/home", None, Some(cookie), false).await?;
+            for list in [&states, &home["states"]] {
+                let origin = list
+                    .as_array()
+                    .and_then(|all| all.iter().find(|state| state["entity_id"] == update))
+                    .map(|state| state["context"]["origin"].clone());
+                assert_eq!(origin, Some(expected.clone()));
+            }
+        }
         Ok(())
     }
 
