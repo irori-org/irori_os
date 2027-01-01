@@ -246,6 +246,7 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
             } else {
                 None
             };
+            let fingerprint = tls.then(|| tls::fingerprint(&data)).transpose()?;
             server::serve_cookies_over_tls(tls);
             server::allow_terminal(store.irori().server.terminal.unwrap_or_default());
             banner::print(address, tls);
@@ -361,6 +362,7 @@ fn serve(config: PathBuf, flags: Flags) -> anyhow::Result<()> {
                 restart.clone(),
                 restarting.clone(),
             );
+            state.serving(address, fingerprint);
             state.setup_code_at_start(new_home).await;
             let stopping = state.stopping();
             let told_to_stop = async move {

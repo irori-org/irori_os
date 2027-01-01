@@ -1,7 +1,7 @@
 [extension]
 id = "met_no"
 name = "Weather (MET Norway)"
-version = "0.1.0"
+version = "0.1.1"
 irori = ">=1.10.0"
 description = "Current weather, and rain and temperatures for today and tomorrow, at the location of the home. No account needed. The location is sent to api.met.no, rounded to about 1 km. Weather data from MET Norway, licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/); daily values are calculated by Irori."
 author = "Irori contributors"

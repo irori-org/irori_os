@@ -18,6 +18,7 @@
   const SNAPSHOT_URL = "/demo/snapshot.json";
   const RULES_URL = "/demo/rules.wasm";
   const GUIDE_URL = "/demo/guide.md";
+  const ENGINE_URL = "/demo/automations.wasm";
   const REFUSED = "This is not available in the demo.";
 
   const realFetch = window.fetch.bind(window);
@@ -63,8 +64,42 @@
   /** The parts of the server that keep something of their own, over this home. */
   function demoParts(snapshot) {
     const { home } = snapshot;
+    const homeAssistant = demoHomeAssistant(() => home);
+    const automations = demoEngine(async () => {
+      const response = await realFetch(ENGINE_URL);
+      if (!response.ok) throw new Error(`${ENGINE_URL} returned ${response.status}`);
+      return { program: await response.arrayBuffer(), flows: snapshot.flows };
+    }, {
+      registry: () => ({
+        entities: home.entities,
+        timezone: !!snapshot.place.time_zone,
+        location: !!snapshot.place.location,
+        place: {
+          time_zone: snapshot.place.time_zone,
+          latitude: snapshot.place.location?.latitude,
+          longitude: snapshot.place.location?.longitude,
+        },
+      }),
+      states: () => home.states,
+      dayOf: (id) => dayOf(home, id),
+      reach: (id) => {
+        const user = [snapshot.session.user, ...snapshot.users].find((one) => one.id === id);
+        return { here: !!user, name: user?.name ?? "", owner: user?.role === "owner" };
+      },
+      call(asked, origin, parent) {
+        const { state, code, error } = perform(snapshot, asked, origin, parent);
+        if (!state) throw new Error(`${code}: ${error}`);
+        return null;
+      },
+      askExtension(extension, method, params) {
+        if (extension !== "homeassistant") throw new Error(`\`${extension}\` does not answer other extensions`);
+        return homeAssistant(method, params);
+      },
+    });
+    tellEngine = automations;
     const changed = () => {
       for (const socket of sockets) socket.say({ type: "changed" });
+      automations.homeChanged();
     };
     const helpers = demoHelpers(async () => {
       const response = await realFetch(RULES_URL);
@@ -109,6 +144,7 @@
     });
     const rooms = demoRooms(home, helpers, changed);
     const chat = demoChat(demoRelay, realFetch, {
+      automations,
       dayOf: (id) => dayOf(home, id),
       boards,
       helpers,
@@ -119,11 +155,13 @@
         return response.text();
       },
     });
-    return { helpers, boards, rooms, chat };
+    return { helpers, boards, rooms, chat, automations };
   }
 
   /** What tells the helpers that an entity changed. */
   let heard = () => {};
+  /** The Automations extension, once the home is there. */
+  let tellEngine = null;
 
   /** The rooms, the floors and the plan (`crates/irori/src/server.rs`). */
   function demoRooms(home, helpers, changed) {
@@ -600,7 +638,7 @@
 
   /** Gives an entity a new value and tells every open socket. `origin` is who changed it. With
       `again`, the same value counts as a change: a button's event. */
-  function put(home, id, value, origin, attributes = null, again = false) {
+  function put(home, id, value, origin, attributes = null, again = false, parent = null) {
     const at = home.states.findIndex((state) => state.entity_id === id);
     const before = home.states[at];
     // The page drops a state that isn't newer than the one it shows.
@@ -614,30 +652,39 @@
       last_changed: changed ? stamp : before.last_changed,
       last_updated: stamp,
       last_reported: stamp,
-      context: { id: contextId(), origin },
+      context: { id: contextId(), ...(parent && { parent_id: parent }), origin },
     };
     home.states[at] = state;
     if (changed) changes.get(id).push(state);
     for (const socket of sockets) socket.say({ type: "state", entity_id: id, state });
     if (changed) heard(id);
+    tellEngine?.changed(before, state);
     return state;
   }
 
-  /** Carries out a command and answers with the new state. */
-  function carryOut(snapshot, { entity_id: id, command, data }) {
-    const { home, session, helpers } = snapshot;
+  /** Carries out a person's command and answers with the new state. */
+  function carryOut(snapshot, asked) {
+    const { state, status, error } = perform(snapshot, asked, { type: "user", user_id: snapshot.session.user.id });
+    return state ? json(state) : refuse(status, error);
+  }
+
+  /** Carries out a command for `by`, as part of what `parent` began. Returns the new state, or what
+      is wrong: the status for the page, and the core's word for it (`crates/irori-core/src/engine.rs`)
+      for a flow. */
+  function perform(snapshot, { entity_id: id, command, data }, by, parent = null) {
+    const { home, helpers } = snapshot;
     const entity = entityOf(home, id);
     const before = stateOf(home, id);
-    if (!entity || !before) return refuse(404, `There is no entity \`${id}\`.`);
+    if (!entity || !before) return { status: 404, code: "unknown_entity", error: `There is no entity \`${id}\`.` };
     const { capabilities } = entity;
     const wrong = outOfRange(capabilities, command, data ?? {});
-    if (wrong) return refuse(400, wrong);
-    const by = { type: "user", user_id: session.user.id };
+    if (wrong) return { status: 400, code: "failed", error: wrong };
+    const set = (value) => put(home, id, value, by, null, false, parent);
     const pressed = command === "press" && BUTTONS.get(id);
     if (pressed) {
-      const state = put(home, id, before.state, by);
+      const state = set(before.state);
       pressed(home);
-      return json(state);
+      return { state };
     }
     // Irori turns this into one of the other two, from the value it has now.
     const flip = command === "toggle" && typeof before.state?.on === "boolean";
@@ -646,22 +693,22 @@
     try {
       does = helpers.told(id, told, data ?? {});
     } catch (error) {
-      return refuse(400, error.message);
+      return { status: 400, code: "failed", error: error.message };
     }
     if (does) {
       for (const [entity_id, name, words] of does.pass ?? []) {
-        carryOut(snapshot, { entity_id, command: name, data: words });
+        perform(snapshot, { entity_id, command: name, data: words }, by, parent);
       }
-      if (does.value !== undefined) put(home, id, does.value, by);
+      if (does.value !== undefined) set(does.value);
       does.then?.();
-      return json(stateOf(home, id));
+      return { state: stateOf(home, id) };
     }
     const answers = KINDS.get(before.state?.kind);
     const value = answers?.(before.state, capabilities, told, data ?? {}, memoryOf(id));
-    if (!value) return refuse(403, REFUSED);
-    const state = put(home, id, value, by);
+    if (!value) return { status: 403, code: "not_supported", error: REFUSED };
+    const state = set(value);
     carryOn(home, id, told);
-    return json(state);
+    return { state };
   }
 
   // --- HTTP -------------------------------------------------------------------------------
@@ -679,6 +726,8 @@
 
   /** The changes of an entity's last day, oldest first. */
   function dayOf(home, id) {
+    // A flow may name an entity that is gone.
+    if (!changes.has(id)) return [];
     const [opened, ...since] = changes.get(id);
     // A helper made here has no past.
     if (Date.parse(opened.last_changed) > started) return [opened, ...since];
@@ -754,10 +803,42 @@
     ["DELETE", "/api/assistant/transcript/{scope}", "conversation_cleared"],
   ].map(([method, address, action]) => [method, new RegExp(`^${address.replace(/\{\w+\}/g, "([^/]+)")}$`), action]);
 
+  /** What a question of the Automations page changes, when it does: what the log calls it, and what it
+      was about (`change_of` in `crates/irori/src/server/apps.rs`). */
+  function flowChange({ method, params }) {
+    switch (method) {
+      case "flows.save":
+        return ["flow_saved", params.flow?.id];
+      case "flows.enable":
+        return [params.enabled ? "flow_turned_on" : "flow_turned_off", params.id];
+      case "flows.delete":
+        return ["flow_deleted", params.id];
+      case "home_assistant.bring_over":
+        return ["flow_saved"];
+      case "versions.restore":
+        return ["flow_restored", params.id];
+      case "runs.cancel":
+        return ["flow_run_cancelled", params.run_id];
+      case "tests.save":
+        return ["flow_test_saved", params.id];
+      case "test":
+        return params.dry ? null : ["flow_test_run", params.id];
+      default:
+        return null;
+    }
+  }
+
   /** Writes down what a visitor changed, or tried to. `asked` is a copy of the request. */
   async function writeDown({ activity, session }, asked, path, response) {
     // What the demo doesn't have isn't something Irori refused.
     if (response.status === 403) return;
+    if (path === "/api/apps/automations/rpc") {
+      const [action, target] = flowChange(await asked.json()) ?? [];
+      if (!action) return;
+      const detail = response.ok ? undefined : (await response.clone().json()).error;
+      note({ activity, session }, response.ok, { action, target, detail });
+      return;
+    }
     const [, address, action] = ACTIONS.find(([method, pattern]) => method === asked.method && pattern.test(path)) ?? [];
     if (!action) return;
     const row = { target: address.exec(path)[1] };
@@ -766,14 +847,17 @@
       const { hours } = command ? {} : await response.clone().json();
       Object.assign(row, { target: entity_id, detail: command ?? (hours == null ? undefined : `${hours} hours`) });
     }
+    note({ activity, session }, response.ok, { action, ...row });
+  }
+
+  function note({ activity, session }, ok, row) {
     const { id, name } = session.user;
     activity.unshift({
       id: (activity[0]?.id ?? 0) + 1,
       at: new Date().toISOString(),
       actor: { kind: "person", id, name },
-      action,
       ...row,
-      outcome: response.ok ? "ok" : "failed",
+      outcome: ok ? "ok" : "failed",
     });
   }
 
@@ -833,7 +917,11 @@
       case "GET /api/place":
         return json(snapshot.place);
       case "PUT /api/place":
-        return json((snapshot.place = await request.json()));
+        snapshot.place = await request.json();
+        snapshot.automations.homeChanged();
+        return json(snapshot.place);
+      case "POST /api/apps/automations/rpc":
+        return askApp(snapshot, await request.json());
       case "GET /api/recorder":
         return json(snapshot.recorder);
       case "PUT /api/recorder":
@@ -846,6 +934,15 @@
         return carryOut(snapshot, await request.json());
       default:
         return refuse(403, REFUSED);
+    }
+  }
+
+  /** A question of the Automations page (`crates/irori/src/server/apps.rs`). */
+  async function askApp({ automations }, { method, params = null }) {
+    try {
+      return json({ value: await automations.ask(method, params) });
+    } catch (error) {
+      return refuse(error.status ?? 422, error.message);
     }
   }
 
@@ -978,4 +1075,9 @@
     document.body.append(strip);
   }
   document.addEventListener("DOMContentLoaded", banner);
+
+  // Flows run whether or not anybody looks at them, but the page itself comes first.
+  window.addEventListener("load", () => {
+    setTimeout(() => load().then(({ automations }) => automations.started()).catch((error) => console.error(error)), 1000);
+  });
 })();

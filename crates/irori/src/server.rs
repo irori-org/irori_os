@@ -41,6 +41,7 @@ pub(crate) mod dashboards;
 mod handover;
 mod live;
 mod people;
+mod phones;
 mod setup_code;
 mod terminal;
 
@@ -49,6 +50,7 @@ pub const SETUP_CODE_FILE: &str = setup_code::FILE;
 
 /// The guide for whoever writes a dashboard, served at `/irori/v1/guide.md`.
 pub const DASHBOARD_GUIDE: &str = dashboards::GUIDE;
+mod public_file;
 mod tokens;
 mod trail;
 mod webhooks;
@@ -109,6 +111,9 @@ struct Inner {
     /// Whether a model is ready, as anybody who is not an owner is told.
     #[cfg(feature = "assist")]
     readiness: crate::assistant::Readiness,
+    /// Sign-in codes for phones, and where this process is reached (`server/phones.rs`).
+    phone_codes: phones::Codes,
+    serving: std::sync::OnceLock<phones::Serving>,
     /// Tickets for the terminal, and how many are open.
     terminals: terminal::Terminals,
     /// The package by address somebody was last shown, until it's installed.
@@ -152,6 +157,8 @@ impl AppState {
             turns: crate::assistant::Turns::default(),
             #[cfg(feature = "assist")]
             readiness: crate::assistant::Readiness::default(),
+            phone_codes: phones::Codes::default(),
+            serving: std::sync::OnceLock::new(),
             terminals: terminal::Terminals::default(),
             shown: by_address::Shown::default(),
         }))
@@ -162,6 +169,14 @@ impl AppState {
     /// To be set once the server has been told to stop.
     pub fn stopping(&self) -> Arc<AtomicBool> {
         self.0.stopping.clone()
+    }
+
+    /// Says where this process is reached, and its certificate's fingerprint when it serves https.
+    pub fn serving(&self, address: std::net::SocketAddr, fingerprint: Option<String>) {
+        let _ = self.0.serving.set(phones::Serving {
+            address,
+            fingerprint,
+        });
     }
 
     /// Before anything is served: a home with no owner makes its setup code now and says it
@@ -208,6 +223,12 @@ pub fn router(state: AppState) -> Router {
             get(auth::session)
                 .post(auth::sign_in)
                 .delete(auth::sign_out),
+        )
+        // A phone signing in with the code its person scanned (`server/phones.rs`).
+        .route("/api/session/code", post(phones::sign_in))
+        .route(
+            "/api/phones/code",
+            post(phones::make).delete(phones::cancel),
         )
         .route("/api/setup", post(auth::set_up))
         .route("/api/setup/code", post(setup_code::enter))
@@ -337,6 +358,8 @@ pub fn router(state: AppState) -> Router {
             post(webhooks::receive)
                 .layer(axum::extract::DefaultBodyLimit::max(webhooks::MOST_BODY)),
         )
+        // The file an extension publishes for a vendor (`docs/specs/protocols.md` §5.9).
+        .route("/.well-known/appspecific/{name}", get(public_file::read))
         // Their files. Not under `/apps/`: those addresses are the shell's own pages that show
         // them, and must reach the shell when reloaded.
         .route("/pages/{id}/", get(apps::index))
@@ -1579,6 +1602,7 @@ async fn remove_device(
 ) -> Response {
     // For a device that didn't answer a plain unpair: drop it from its network anyway.
     let force = query.as_deref() == Some("force=true");
+
     let core = &state.0.core;
     // whole-home: removing a device is an owner's
     let in_home = core.devices().iter().any(|device| device.id == id);
@@ -3129,6 +3153,12 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
             let icon = state.0.core.has_extension_icon(&item.id)
                 || (item.official && crate::packages::official_icon(&item.id).is_some());
             let busy = work.get(&item.id).map(|work| work.as_str());
+            let keeps = match overview {
+                Some(_) => {
+                    crate::packages::kept_after_uninstall(state.0.host.packages_dir(), &item.id)
+                }
+                None => Vec::new(),
+            };
             // Secrets never come back out (§3.4). They live in `secrets.toml` and so aren't
             // in this file at all, but a hand-written one could still name a `writeOnly`
             // field, and it would be this response that leaked it.
@@ -3175,6 +3205,10 @@ async fn catalog(State(state): State<AppState>) -> Json<Vec<CatalogEntry>> {
                 webhook: overview
                     .and_then(|o| o.info.as_ref())
                     .is_some_and(|info| info.webhook),
+                public_file: overview
+                    .and_then(|o| o.info.as_ref())
+                    .and_then(|info| info.public_file.clone()),
+                keeps,
                 replacement: item.replacement,
                 installed: overview.is_some(),
                 busy,
@@ -3263,6 +3297,12 @@ struct CatalogEntry {
     /// (`/api/webhooks/<id>/…`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     webhook: bool,
+    /// The file the installed one publishes at `/.well-known/appspecific/<name>`, by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_file: Option<String>,
+    /// What the installed one keeps after an uninstall, unless the owner deletes it too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    keeps: Vec<String>,
     /// What Update would install, for an installed package that has an official extension's id
     /// without being it. The fields above are then the installed package's own, except `version`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3732,12 +3772,21 @@ pub(crate) fn unapproved_full_access(
 /// it can't, nothing is removed, and the answer says `undo_failed` with its reason, so the page
 /// can offer `?force=true`: removed anyway, leaving those changes as they are. Uninstalling
 /// never becomes impossible because the other system is gone.
+///
+/// What an official extension's manifest `keeps` stays for the next install, unless the request
+/// says `forget=true`.
 async fn uninstall(
     State(state): State<AppState>,
     Path(id): Path<ExtensionId>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let force = query.as_deref() == Some("force=true");
+    let asks = |what: &str| {
+        let query = query.as_deref().unwrap_or_default();
+        query.split('&').any(|part| part == what)
+    };
+    let force = asks("force=true");
+    let keep = !asks("forget=true")
+        && crate::packages::is_official_install(state.0.host.packages_dir(), &id);
     let claim = match state
         .0
         .host
@@ -3755,7 +3804,7 @@ async fn uninstall(
             Ok(protocol) => lent_before_leaving(&state, &protocol).await,
             Err(_) => Vec::new(),
         };
-        match state.0.host.uninstall(&id, force).await {
+        match state.0.host.uninstall(&id, force, keep).await {
             Ok(()) => {}
             Err(irori_core::NotRemoved::NotUndone(why)) => {
                 #[derive(Debug, Serialize)]
@@ -4479,7 +4528,7 @@ mod tests {
         }
 
         fn app_bare(&self, host: irori_core::ExtensionHost) -> anyhow::Result<Router> {
-            Ok(router(AppState::new(
+            let state = AppState::new(
                 crate::db::open(self.dir.path())?,
                 self.core.clone(),
                 self.config.clone(),
@@ -4489,7 +4538,12 @@ mod tests {
                 Arc::clone(&self.log),
                 self.restart.clone(),
                 self.restarting.clone(),
-            )))
+            );
+            state.serving(
+                std::net::SocketAddr::from(([192, 168, 1, 20], 8480)),
+                Some("AB:CD".to_owned()),
+            );
+            Ok(router(state))
         }
 
         /// The config directory this server writes to, for checking what landed on disk.
@@ -6281,6 +6335,52 @@ mod tests {
         Ok(())
     }
 
+    /// A package can't take an id whose table in `secrets.toml` is Irori's own: it would be given
+    /// everybody's password hashes, say. It's refused when it's looked at and when it's installed.
+    #[tokio::test]
+    async fn a_package_with_a_reserved_id_is_refused() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let server = Server::new(core())?;
+        let host = irori_core::ExtensionHost::start_with_packages(
+            &server.core,
+            Vec::new(),
+            irori_core::Timing::default(),
+            home.path().to_owned(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let app = server.app_with(host.clone())?;
+        let files = tempfile::tempdir()?;
+        let package = files.path().join("reserved.tar.gz");
+        let url = serve(package.clone()).await?;
+        for id in ExtensionId::RESERVED {
+            pack(
+                &LAMP_PACKAGE.replace("id = \"lamp\"", &format!("id = \"{id}\"")),
+                &package,
+            )?;
+            for path in ["/api/extensions/inspect", "/api/extensions/install"] {
+                let request = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "url": url, "approve_full_access": true }).to_string(),
+                    ))?;
+                let res = app.clone().oneshot(request).await?;
+                assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{path} {id}");
+                let body = res.into_body().collect().await?.to_bytes();
+                let body = String::from_utf8_lossy(&body);
+                assert!(body.contains("reserved"), "{path} {id}: {body}");
+            }
+        }
+        assert_eq!(
+            std::fs::read_dir(home.path())?.count(),
+            0,
+            "nothing is left"
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
     /// The page's words about a package that has an official extension's id are the package's own
     /// until an official install put it there: its name, its author and its access. The official
     /// one is what Update offers instead.
@@ -6504,6 +6604,89 @@ mod tests {
         .await?;
         assert_eq!(std::fs::read_to_string(&on_disk)?, manifest);
         host.shutdown().await;
+        Ok(())
+    }
+
+    /// An official extension's key outlives an uninstall, unless the owner deletes it too. A package
+    /// that only calls itself by that id keeps nothing: the next one might be somebody else's.
+    #[tokio::test]
+    async fn only_an_official_extension_keeps_its_key_through_an_uninstall() -> anyhow::Result<()> {
+        use irori_protocol::Storage as _;
+        for (official, query, kept) in [
+            (true, "", true),
+            (true, "?forget=true", false),
+            (true, "?force=true&forget=true", false),
+            (false, "", false),
+        ] {
+            let home = tempfile::tempdir()?;
+            let dir = home.path().join("tesla");
+            std::fs::create_dir(&dir)?;
+            std::fs::write(
+                dir.join("irori-extension.toml"),
+                r#"
+                    [extension]
+                    id = "tesla"
+                    name = "Tesla"
+                    version = "0.1.0"
+                    irori = ">=0.0.0"
+
+                    [[contributes.protocol]]
+                    iot_class = "cloud_polling"
+                    entity_kinds = ["switch"]
+                    run = { command = "bin/none" }
+                    keeps = [{ key = "private_key", label = "The private key" }]
+                "#,
+            )?;
+            if official {
+                std::fs::write(dir.join(".irori-official"), "tesla")?;
+            }
+            let core = core();
+            let storage = Arc::new(irori_protocol::MemoryStorage::default());
+            core.use_storage(storage.clone());
+            let id = ExtensionId::try_from("tesla")?;
+            storage
+                .store(&id, "private_key", Some(&"x".into()))
+                .map_err(anyhow::Error::msg)?;
+            let server = Server::new(core)?;
+            let host = irori_core::ExtensionHost::start_with_packages(
+                &server.core,
+                Vec::new(),
+                irori_core::Timing::default(),
+                home.path().to_owned(),
+            )
+            .map_err(anyhow::Error::msg)?;
+            let app = server.app_with(host.clone())?;
+            // It is listed as installed once its task runs.
+            let mut entry = serde_json::Value::Null;
+            for _ in 0..200 {
+                let request = Request::get("/api/catalog").body(Body::empty())?;
+                let res = app.clone().oneshot(request).await?;
+                let catalog: Vec<serde_json::Value> =
+                    serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?;
+                entry = catalog
+                    .into_iter()
+                    .find(|entry| entry["id"] == "tesla")
+                    .expect("listed");
+                if entry["installed"] == true {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(entry["installed"], true);
+            assert_eq!(entry["keeps"].is_array(), official, "{entry}");
+
+            let res = app
+                .oneshot(
+                    Request::delete(format!("/api/extensions/tesla{query}")).body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(res.status(), StatusCode::NO_CONTENT);
+            let left = storage
+                .load(&id, "private_key")
+                .map_err(anyhow::Error::msg)?;
+            assert_eq!(left.is_some(), kept, "official {official}, {query:?}");
+            host.shutdown().await;
+        }
         Ok(())
     }
 
@@ -7412,6 +7595,13 @@ mod tests {
                         hint: None,
                         username: None,
                     }),
+                    link: None,
+                    copy: None,
+                    step: None,
+                    action: None,
+                    later: None,
+                    alternative: false,
+                    unavailable: None,
                 }])
                 .await;
             }
@@ -7790,6 +7980,7 @@ mod tests {
             entity_kinds = ["switch"]
             unpairs = true
             webhook = true
+            public_file = "com.example.key.pem"
 
             [[contributes.protocol.actions]]
             id = "join"
@@ -7817,6 +8008,8 @@ mod tests {
                 )
                 .await?;
             }
+            ctx.publish_file("the public key\n").await?;
+            ctx.store("private_key", "the private key".into()).await?;
             ctx.set_available_actions(vec!["join".to_owned()]).await;
             while let Some(incoming) = ctx.next().await {
                 match incoming {
@@ -8498,6 +8691,13 @@ mod tests {
                             placeholder: Some("admin".into()),
                         }),
                     }),
+                    link: None,
+                    copy: None,
+                    step: None,
+                    action: None,
+                    later: None,
+                    alternative: false,
+                    unavailable: None,
                 }]
             };
             ctx.set_waiting(waiting).await;
@@ -10922,6 +11122,105 @@ mod tests {
         assert!(status.is_client_error(), "{status}");
         assert_eq!(held("mesh"), mesh);
 
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// Says in its health which of its entities are in the home.
+    struct Homely;
+
+    impl irori_protocol::Protocol for Homely {
+        type Config = MeshSettings;
+        const MANIFEST: &'static str = r#"
+            [extension]
+            id = "asks"
+            name = "Asks"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["switch"]
+        "#;
+        async fn run(
+            _: MeshSettings,
+            ctx: irori_protocol::ProtocolContext,
+        ) -> Result<(), irori_protocol::ProtocolError> {
+            for id in ["one", "two"] {
+                let device: irori_types::UniqueId = id.parse()?;
+                ctx.describe_device(irori_types::DeviceDescription::new(
+                    device.clone(),
+                    id.parse()?,
+                ))
+                .await?;
+                ctx.describe_entity(
+                    irori_types::EntityDescription::new(
+                        format!("{id}:relay").parse()?,
+                        irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
+                            device_class: None,
+                        }),
+                    )
+                    .with_device_unique_id(Some(device)),
+                )
+                .await?;
+            }
+            let ours = irori_types::ProtocolId::try_from("asks")?;
+            loop {
+                let home = ctx.in_home(&ours).await?;
+                let ids: Vec<String> = home.iter().map(ToString::to_string).collect();
+                let said = format!("in the home: {}", ids.join(" "));
+                ctx.set_health(irori_protocol::Health::Degraded(said)).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+
+    /// What an extension goes by to connect to a device only once a person added it: found isn't
+    /// in the home, added is, and removed no longer is.
+    #[tokio::test]
+    async fn an_extension_learns_which_of_its_devices_were_added() -> anyhow::Result<()> {
+        async fn hears(core: &Core, wanted: &str) -> anyhow::Result<()> {
+            let mut last = None;
+            for _ in 0..500 {
+                last = core
+                    .extensions()
+                    .get(&ExtensionId::try_from("asks")?)
+                    .map(|overview| overview.status.clone());
+                if let Some(irori_core::ExtensionStatus::Degraded { reason }) = &last
+                    && reason == wanted
+                {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            anyhow::bail!("never heard {wanted:?}, but {last:?}")
+        }
+        let core = core();
+        let server = Server::new(core.clone())?;
+        let host = irori_core::ExtensionHost::start(
+            &core,
+            vec![irori_protocol::builtin::<Homely>().map_err(anyhow::Error::msg)?],
+            irori_core::Timing::default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        hears(&core, "in the home: ").await?;
+        assert_eq!(core.held_devices().len(), 2, "both are found");
+
+        let (status, body) = server
+            .json(
+                "POST",
+                "/api/devices/add",
+                serde_json::json!({"protocol": "asks", "devices": ["asks_one"]}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        hears(&core, "in the home: one:relay").await?;
+
+        let (status, body) = server
+            .json("DELETE", "/api/devices/asks_one", serde_json::json!(null))
+            .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        hears(&core, "in the home: ").await?;
         host.shutdown().await;
         Ok(())
     }
@@ -15049,6 +15348,15 @@ mod tests {
     async fn exposed_home(
         server: &Server,
     ) -> anyhow::Result<(Router, String, irori_core::ExtensionHost)> {
+        exposed_home_by(server, "").await
+    }
+
+    /// The same, by an extension that does `first`, a piece of shell, once it is greeted.
+    #[cfg(unix)]
+    async fn exposed_home_by(
+        server: &Server,
+        first: &str,
+    ) -> anyhow::Result<(Router, String, irori_core::ExtensionHost)> {
         use std::os::unix::fs::PermissionsExt as _;
         let packages = server.dir.path().join("packages");
         let package = packages.join("tunnel");
@@ -15064,7 +15372,7 @@ mod tests {
 
             [[contributes.protocol]]
             iot_class = "local_push"
-            entity_kinds = ["light"]
+            entity_kinds = ["sensor"]
             run = { command = "bin/prog" }
 
             [permissions]
@@ -15072,7 +15380,10 @@ mod tests {
             "#,
         )?;
         let program = package.join("bin/prog");
-        std::fs::write(&program, "#!/bin/sh\nwhile read line; do :; done\n")?;
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\n{first}\nwhile read line; do :; done\n"),
+        )?;
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
         let host = irori_core::ExtensionHost::start_with_packages(
             &server.core,
@@ -15182,6 +15493,58 @@ mod tests {
             log.contains("owner_set_up") && !log.contains(&secret),
             "{log}"
         );
+        Ok(())
+    }
+
+    /// A vendor reads the file an extension publishes with nobody signed in, as plain text, and
+    /// reaches nothing else that extension keeps.
+    #[tokio::test]
+    async fn a_public_file_is_read_by_anyone_and_nothing_beside_it() -> anyhow::Result<()> {
+        async fn fetch(app: &Router, name: &str) -> anyhow::Result<(StatusCode, String, String)> {
+            let request = Request::get(format!("/.well-known/appspecific/{name}"))
+                .header("host", "home.example.com")
+                .header("cf-connecting-ip", "203.0.113.9")
+                .header("cf-visitor", r#"{"scheme":"https"}"#)
+                .body(Body::empty())?;
+            let response = app.clone().oneshot(request).await?;
+            let kind = response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            let status = response.status();
+            let body = response.into_body().collect().await?.to_bytes();
+            Ok((status, kind, String::from_utf8(body.to_vec())?))
+        }
+        let core = core();
+        let host = mesh_on(&core).await?;
+        let server = Server::new(core)?;
+        const FILE: &str = "com.example.key.pem";
+        // With no owner password, nothing from outside is answered, this included.
+        let open = reached_from(server.app()?, "127.0.0.1:50000")?;
+        assert_eq!(fetch(&open, FILE).await?.0, StatusCode::FORBIDDEN);
+
+        let (app, _) = locked_home(&server).await?;
+        let app = reached_from(app, "127.0.0.1:50000")?;
+        let (status, kind, body) = fetch(&app, FILE).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(kind, "text/plain; charset=utf-8");
+        assert_eq!(body, "the public key\n");
+        for other in [
+            "private_key",
+            "public_file",
+            "mesh",
+            "com.example.key",
+            "..%2Fmesh",
+        ] {
+            let (status, _, body) = fetch(&app, other).await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{other}");
+            assert_eq!(body, "not found\n", "{other}");
+        }
+        // Turned off, it publishes nothing.
+        host.shutdown().await;
+        assert_eq!(fetch(&app, FILE).await?.0, StatusCode::NOT_FOUND);
         Ok(())
     }
 
@@ -15361,6 +15724,238 @@ mod tests {
                 from_outside(&app, "POST", "/api/session", &visitor, "https", None, body).await?;
         }
         assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+        Ok(())
+    }
+
+    /// Asks for a sign-in code as `cookie`'s person, and answers it.
+    async fn phone_code(app: &Router, cookie: &str) -> anyhow::Result<String> {
+        let (status, made, _) =
+            ask(app, "POST", "/api/phones/code", None, Some(cookie), true).await?;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        Ok(made["code"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// What the app sends once it has read the code: no cookie, and not the page's header.
+    async fn scan(
+        app: &Router,
+        code: &str,
+    ) -> anyhow::Result<(StatusCode, serde_json::Value, Option<String>)> {
+        let body = Some(serde_json::json!({ "code": code }));
+        ask(app, "POST", "/api/session/code", body, None, false).await
+    }
+
+    #[tokio::test]
+    async fn a_scanned_code_signs_a_phone_in_once_as_who_made_it() -> anyhow::Result<()> {
+        let house = house_with_a_vault().await?;
+        let code = phone_code(&house.app, &house.leo).await?;
+        let (status, session, phone) = scan(&house.app, &code).await?;
+        assert_eq!(status, StatusCode::OK, "{session}");
+        assert_eq!(session["user"]["id"], "leo");
+        assert_eq!(session["owner"], false);
+        let phone = phone.expect("a session");
+        assert_ne!(phone, house.leo, "a session of its own");
+        // Leo's rooms and no more, whichever screen he uses.
+        let seen = |cookie: String| {
+            let app = house.app.clone();
+            async move { ask(&app, "GET", "/api/entities", None, Some(&cookie), false).await }
+        };
+        let (_, there, _) = seen(phone.clone()).await?;
+        assert_eq!(there, seen(house.leo.clone()).await?.1);
+        assert_ne!(there, house.entities);
+
+        let (status, _, cookie) = scan(&house.app, &code).await?;
+        assert_eq!((status, cookie), (StatusCode::UNAUTHORIZED, None), "once");
+        let (status, _, _) = scan(&house.app, "guess").await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // The owner reads that it happened, and never the code.
+        let (_, log, _) = ask(
+            &house.app,
+            "GET",
+            "/api/audit",
+            None,
+            Some(&house.owner),
+            true,
+        )
+        .await?;
+        assert!(!log.to_string().contains(&code), "{log}");
+        let rows = |action: &str, outcome: &str| {
+            log["entries"].as_array().map_or(0, |rows| {
+                rows.iter()
+                    .filter(|row| row["action"] == action && row["outcome"] == outcome)
+                    .count()
+            })
+        };
+        assert_eq!(rows("phone_code_made", "ok"), 1, "{log}");
+        assert_eq!(rows("phone_signed_in", "ok"), 1, "{log}");
+        assert_eq!(
+            rows("phone_signed_in", "denied"),
+            2,
+            "the failed tries: {log}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_code_is_only_as_good_as_the_sign_in_it_was_made_from() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, owner) = locked_home(&server).await?;
+        let refused = |code: String| {
+            let app = app.clone();
+            async move { anyhow::Ok(scan(&app, &code).await?.0 == StatusCode::UNAUTHORIZED) }
+        };
+        // Signed out.
+        let leo = person(&app, &owner, "Leo", "user").await?;
+        let code = phone_code(&app, &leo).await?;
+        ask(&app, "DELETE", "/api/session", None, Some(&leo), true).await?;
+        assert!(refused(code).await?);
+        // Put away.
+        let code = phone_code(&app, &owner).await?;
+        let (status, _, _) =
+            ask(&app, "DELETE", "/api/phones/code", None, Some(&owner), true).await?;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(refused(code).await?);
+        // Their password was changed for them.
+        let mia = person(&app, &owner, "Mia", "user").await?;
+        let code = phone_code(&app, &mia).await?;
+        let new = Some(serde_json::json!({ "password": "another one" }));
+        let (status, why, _) =
+            ask(&app, "PATCH", "/api/users/mia", new, Some(&owner), true).await?;
+        assert_eq!(status, StatusCode::OK, "{why}");
+        assert!(refused(code).await?);
+        // They changed it themselves, on the screen that made the code and stays signed in.
+        let code = phone_code(&app, &owner).await?;
+        let new = Some(serde_json::json!({
+            "password": "another one",
+            "current_password": "correct horse"
+        }));
+        let (status, why, _) =
+            ask(&app, "PATCH", "/api/users/nico", new, Some(&owner), true).await?;
+        assert_eq!(status, StatusCode::OK, "{why}");
+        assert!(refused(code).await?);
+        // Taken out of the files.
+        let code = phone_code(&app, &owner).await?;
+        forget_password_in_the_files(&server, "nico").await?;
+        assert_ne!(scan(&app, &code).await?.0, StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_a_person_who_signed_in_makes_a_phone_code() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        // A home with no owner has nobody to sign a phone in as.
+        let open = server.app()?;
+        let (status, _, _) = ask(&open, "POST", "/api/phones/code", None, None, true).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (app, owner) = locked_home(&server).await?;
+        let (status, _, _) = ask(&app, "POST", "/api/phones/code", None, None, true).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // Another site can't have the browser make one.
+        let (status, _, _) =
+            ask(&app, "POST", "/api/phones/code", None, Some(&owner), false).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // Nor can a program, whatever it may do.
+        assert_eq!(
+            auth::token_access(&axum::http::Method::POST, "/api/phones/code"),
+            auth::TokenAccess::Closed
+        );
+        assert_eq!(
+            auth::token_access(&axum::http::Method::DELETE, "/api/phones/code"),
+            auth::TokenAccess::Closed
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_phone_code_works_through_the_tunnel_with_a_secure_cookie() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, cookie, _host) = exposed_home(&server).await?;
+        let code = phone_code(&app, &cookie).await?;
+        let (status, headers) = from_outside(
+            &app,
+            "POST",
+            "/api/session/code",
+            "203.0.113.9",
+            "https",
+            None,
+            Some(serde_json::json!({ "code": code })),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        let cookie = headers["set-cookie"].to_str()?;
+        assert!(cookie.contains("; Secure"), "{cookie}");
+        Ok(())
+    }
+
+    /// The tunnel's own extension says what the public address is, once its device is added.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_outside_address_is_the_one_the_tunnel_reports() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let says = r#"read hello
+echo '{"type":"describe_device","id":1,"device":{"unique_id":"tunnel","name":"Tunnel"}}'
+read answer
+echo '{"type":"describe_entity","id":2,"entity":{"unique_id":"address","name":"Public address","device_unique_id":"tunnel","capabilities":{"kind":"sensor","value_type":"text"}}}'
+read answer
+echo '{"type":"state_report","report":{"unique_id":"address","state":{"kind":"sensor","value":"https://home.example.com, https://b.example.com"}}}'"#;
+        let (app, cookie, _host) = exposed_home_by(&server, says).await?;
+        let code = || async {
+            let (_, made, _) =
+                ask(&app, "POST", "/api/phones/code", None, Some(&cookie), true).await?;
+            anyhow::Ok(made)
+        };
+        for _ in 0..500 {
+            if !server.core.held_devices().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let held = server.core.held_devices();
+        let made = code().await?;
+        assert_eq!(held.len(), 1, "it waits to be added");
+        assert_eq!(made["outside"], serde_json::Value::Null);
+        assert_eq!(made["outside_unknown"], true);
+
+        let add = Some(serde_json::json!({ "protocol": "tunnel" }));
+        let (status, why, _) =
+            ask(&app, "POST", "/api/devices/add", add, Some(&cookie), true).await?;
+        assert_eq!(status, StatusCode::OK, "{why}");
+        let mut made = code().await?;
+        for _ in 0..500 {
+            if !made["outside"].is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            made = code().await?;
+        }
+        assert_eq!(made["outside"], "home.example.com");
+        assert_eq!(made["outside_unknown"], false);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_page_is_told_where_a_phone_can_reach_the_home() -> anyhow::Result<()> {
+        let server = Server::new(core())?;
+        let (app, cookie) = locked_home(&server).await?;
+        let (_, made, _) = ask(&app, "POST", "/api/phones/code", None, Some(&cookie), true).await?;
+        assert_eq!(made["https"], true);
+        assert_eq!(made["fingerprint"], "AB:CD");
+        assert_eq!(made["home"], "192.168.1.20:8480");
+        assert_eq!(made["outside"], serde_json::Value::Null);
+
+        // Asked for through the tunnel, the public name is the outside address.
+        let request = Request::post("/api/phones/code")
+            .header("host", "home.example.com")
+            .header("cf-ray", "1-NRT")
+            .header("cf-visitor", r#"{"scheme":"https"}"#)
+            .header("cookie", &cookie)
+            .header(UI_HEADER, "1")
+            .body(Body::empty())?;
+        let bytes = app.oneshot(request).await?.into_body().collect().await?;
+        let made: serde_json::Value = serde_json::from_slice(&bytes.to_bytes())?;
+        assert_eq!(made["outside"], "home.example.com");
+        assert_eq!(made["home"], "192.168.1.20:8480");
         Ok(())
     }
 
@@ -17497,9 +18092,11 @@ mod tests {
         /// A question to the assistant, which is answered from what they have of the home; it
         /// has a test of its own.
         Asks,
+        /// A code that signs them in on their phone, as themselves; it has a test of its own.
+        Phone,
     }
 
-    use Leak::{Asks, Filtered, Hidden, Open, Own, Run, Socket, Whole};
+    use Leak::{Asks, Filtered, Hidden, Open, Own, Phone, Run, Socket, Whole};
 
     /// Every address Irori answers under `/api/`, and what a person with rooms gets from it. A
     /// new address has to be put here, or `every_address_is_decided_for_a_person_with_rooms`
@@ -17509,6 +18106,9 @@ mod tests {
         ("GET", "/api/session", Open),
         ("POST", "/api/session", Open),
         ("DELETE", "/api/session", Open),
+        ("POST", "/api/session/code", Open),
+        ("POST", "/api/phones/code", Phone),
+        ("DELETE", "/api/phones/code", Phone),
         ("POST", "/api/setup", Open),
         ("GET", "/api/users", Filtered),
         ("POST", "/api/users", Run),
@@ -17583,6 +18183,7 @@ mod tests {
         ("GET", "/api/apps", Filtered),
         ("POST", "/api/apps/{id}/rpc", Hidden),
         ("POST", "/api/webhooks/{id}/{token}", Open),
+        ("GET", "/.well-known/appspecific/{name}", Open),
         ("GET", "/api/assistant", Filtered),
         ("PUT", "/api/assistant", Run),
         ("POST", "/api/assistant/turns", Asks),
@@ -17637,7 +18238,7 @@ mod tests {
                     continue;
                 };
                 let path = &rest[..end];
-                if !path.starts_with("/api/") {
+                if !path.starts_with("/api/") && !path.starts_with("/.well-known/") {
                     continue;
                 }
                 let (mut depth, mut word, mut in_string) = (0_u32, String::new(), false);
@@ -18057,7 +18658,7 @@ mod tests {
                 continue;
             }
             match kind {
-                Open | Socket | Asks => {}
+                Open | Socket | Asks | Phone => {}
                 Filtered => {
                     let (status, got, _) = call(method, &path, None, &leo).await?;
                     assert_eq!(status, StatusCode::OK, "{what}: {got}");

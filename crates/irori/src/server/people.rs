@@ -440,6 +440,7 @@ pub async fn edit_user(
                 // Its socket stays too. Tokens are not sessions: a password doesn't end them.
                 let kept = token_of(&headers).map(fingerprint);
                 state.0.auth.end_all(&id, token_of(&headers));
+                state.0.phone_codes.forget(&id);
                 state.0.sockets.close_user_sessions(&id, kept.as_deref());
                 tracing::info!(user = %id, "a password was changed");
             }
@@ -496,6 +497,7 @@ pub async fn remove_user(
     match removed {
         Ok(()) => {
             state.0.auth.end_all(&id, None);
+            state.0.phone_codes.forget(&id);
             state.0.sockets.close_user_sessions(&id, None);
             forget_chats(&state, &id);
             tracing::info!(user = %id, "somebody was removed from the home");

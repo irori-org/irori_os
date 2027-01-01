@@ -135,7 +135,7 @@ fn start(base: &str, home: HomeSettings, stored: Shared<Option<Value>>, now: i64
                     let _ = reply.send(Ok(()));
                 }
                 Op::Place(reply) => {
-                    drop(reply.send(Ok(place.lock().expect("a place").clone())));
+                    drop(reply.send(Ok(place.lock().expect("a place").clone().into())));
                 }
                 other => panic!("not expected: {other:?}"),
             }
@@ -304,6 +304,51 @@ async fn at_the_request_limit_it_waits_as_long_as_it_is_told() {
         })
         .await;
     assert!(!world.running.is_finished());
+}
+
+/// Forecast.Solar's real answer while its solar database was out of service, with the location of
+/// these tests. Its status is the one for wrong settings, which must not be blamed.
+#[tokio::test]
+async fn a_location_without_solar_data_is_not_blamed_on_the_settings() {
+    let (base, service) = stand_in().await;
+    let refused = |code: i64, text: &str| {
+        json!({ "result": text, "message": { "code": code, "type": "error", "text": text } })
+            .to_string()
+    };
+    answers(
+        &service,
+        422,
+        "",
+        refused(601, "No PVGIS database available for 60.1, 9.58 (776)"),
+    );
+    let world = start(&base, oslo(), Shared::default(), MORNING);
+    world
+        .until("it says so", |w| {
+            matches!(w.health(), Some(Health::Degraded(why))
+                if why.contains("no solar data") && !why.contains("settings") && !why.contains("60.1"))
+        })
+        .await;
+    world.clock.store(MORNING + 6 * HOUR - 60, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(requests(&service).len(), 1);
+
+    // Any other refusal is about what was asked.
+    answers(&service, 422, "", refused(1, "Invalid plane"));
+    world.clock.store(MORNING + 6 * HOUR, Ordering::SeqCst);
+    world
+        .until(
+            "it names the settings",
+            |w| matches!(w.health(), Some(Health::Degraded(why)) if why.contains("array settings")),
+        )
+        .await;
+
+    answers(&service, 200, "", sunny());
+    world.clock.store(MORNING + 12 * HOUR, Ordering::SeqCst);
+    world
+        .until("the forecast", |w| {
+            w.number("energy_today").is_some() && w.health() == Some(Health::Running)
+        })
+        .await;
 }
 
 #[tokio::test]

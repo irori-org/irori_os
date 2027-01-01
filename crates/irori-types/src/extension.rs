@@ -58,6 +58,10 @@ impl ExtensionManifest {
     /// Checks the rules that span fields. Deserialization runs this; call it yourself when
     /// building a manifest in code.
     pub fn validate(&self) -> Result<(), InvariantError> {
+        self.extension
+            .id
+            .check_not_reserved()
+            .map_err(InvariantError)?;
         if self.extension.entity_format == 0 {
             return Err(InvariantError(
                 "entity_format starts at 1; leave it out for the first format".into(),
@@ -144,6 +148,7 @@ impl ExtensionManifest {
 #[serde(deny_unknown_fields)]
 pub struct ExtensionInfo {
     /// Also the id of the protocol it contributes, if any (ROADMAP D25).
+    #[schemars(extend("not" = {"enum": ExtensionId::RESERVED}))]
     pub id: ExtensionId,
     pub name: Name,
     pub version: Version,
@@ -339,6 +344,20 @@ pub struct ProtocolContribution {
     /// first, and the device is gone rather than back among what was found.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unpairs: bool,
+    /// How long the core waits for its answer to a service call, in seconds: for a protocol
+    /// whose devices take a while (a car that has to wake first). Leave it out for the usual 10.
+    /// At most [`MAX_CALL_ANSWER_SECONDS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 120))]
+    pub answer_within_seconds: Option<u32>,
+    /// The steps that set the extension up, by title and in order, for a vendor whose setup takes
+    /// more than a form: "Connect your Tesla app", "Sign in to Tesla". The first is always the
+    /// settings form. The page shows them as one flow in the extension's settings, and a
+    /// [`Waiting`](crate::Waiting) with a `step` says which one is to be done. At most
+    /// [`MAX_SETUP_STEPS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 8), inner(length(min = 1, max = 100)))]
+    pub setup: Vec<String>,
     /// What to check when a device isn't found, shown on its "+ Add device" screen with a
     /// button to its settings: "A device on Wi-Fi may not answer the search. Add its IP address
     /// to Known hosts.", say.
@@ -368,7 +387,60 @@ pub struct ProtocolContribution {
     /// Irori: it has to check the token itself, and refuse one it did not make.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub webhook: bool,
+    /// The name of one small text file it publishes at `/.well-known/appspecific/{name}`, for a
+    /// vendor that reads it there (`docs/specs/protocols.md` §5.9): a public key, say. Anyone who
+    /// can reach Irori can read it. The core serves what the extension keeps in its store under
+    /// `public_file`, and nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 128),
+        pattern(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")
+    )]
+    pub public_file: Option<String>,
+    /// What it keeps in its store that outlives an uninstall, because losing it means work outside
+    /// Irori: a key that a website and a car trust, say (`docs/specs/protocols.md` §5.10). The
+    /// owner is told, and can delete it with the rest. Only for an official extension.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 8))]
+    pub keeps: Vec<Kept>,
 }
+
+/// One stored value that outlives an uninstall ([`ProtocolContribution::keeps`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Kept {
+    /// The key it is stored under.
+    #[schemars(length(min = 1))]
+    pub key: String,
+    /// What it is, for the owner: "The private key that your cars trust".
+    #[schemars(length(min = 1))]
+    pub label: String,
+}
+
+/// The most values one extension can keep through an uninstall.
+pub const MAX_KEPT: usize = 8;
+
+/// The longest name of a [`ProtocolContribution::public_file`].
+pub const MAX_PUBLIC_FILE_NAME: usize = 128;
+
+/// Whether `name` can be a [`ProtocolContribution::public_file`]: one path segment that needs no
+/// encoding, and is not hidden or a way up.
+fn public_file_name(name: &str) -> bool {
+    name.len() <= MAX_PUBLIC_FILE_NAME
+        && name.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+}
+
+/// The longest a protocol may say its service calls take. A person pressed something and waits
+/// for it: past two minutes they'd rather be told it didn't work.
+pub const MAX_CALL_ANSWER_SECONDS: u32 = 120;
+
+/// The most steps setting an extension up may take.
+pub const MAX_SETUP_STEPS: usize = 8;
 
 impl ProtocolContribution {
     fn validate(&self) -> Result<(), InvariantError> {
@@ -378,6 +450,47 @@ impl ProtocolContribution {
             ));
         }
         no_duplicates("entity_kinds", &self.entity_kinds)?;
+        if self
+            .answer_within_seconds
+            .is_some_and(|seconds| seconds == 0 || seconds > MAX_CALL_ANSWER_SECONDS)
+        {
+            return Err(InvariantError(format!(
+                "contributes.protocol.answer_within_seconds must be between 1 and \
+                 {MAX_CALL_ANSWER_SECONDS}"
+            )));
+        }
+        if self.setup.len() > MAX_SETUP_STEPS
+            || self
+                .setup
+                .iter()
+                .any(|title| title.trim().is_empty() || title.chars().count() > 100)
+        {
+            return Err(InvariantError(format!(
+                "contributes.protocol.setup is at most {MAX_SETUP_STEPS} titles of 1 to 100 \
+                 characters"
+            )));
+        }
+        if let Some(name) = &self.public_file
+            && !public_file_name(name)
+        {
+            return Err(InvariantError(format!(
+                "contributes.protocol.public_file is a file name of letters, digits, `-`, `_` and \
+                 single dots, up to {MAX_PUBLIC_FILE_NAME} characters"
+            )));
+        }
+        if self.keeps.len() > MAX_KEPT
+            || self
+                .keeps
+                .iter()
+                .any(|kept| kept.key.trim().is_empty() || kept.label.trim().is_empty())
+        {
+            return Err(InvariantError(format!(
+                "contributes.protocol.keeps lists up to {MAX_KEPT} stored values, each with a key \
+                 and a label"
+            )));
+        }
+        let kept: Vec<&str> = self.keeps.iter().map(|kept| kept.key.as_str()).collect();
+        no_duplicates("contributes.protocol.keeps keys", &kept)?;
         no_duplicates("contributes.protocol.answers", &self.answers)?;
         let action_ids: Vec<&str> = self.actions.iter().map(|a| a.id.as_str()).collect();
         no_duplicates("contributes.protocol.actions ids", &action_ids)?;
@@ -480,6 +593,9 @@ pub enum ActionPlace {
     /// At the top of the extension's settings: signing in to a vendor's account, or out of it.
     /// One with `ways` is on "+ Add device" as well, since signing in is what finds the devices.
     Account,
+    /// Inside the setup step that names it (a [`Waiting`](crate::Waiting)'s `action`), and
+    /// nowhere else.
+    Setup,
 }
 
 impl ActionPlace {
@@ -552,6 +668,13 @@ pub struct ActionField {
     /// typed, spaces included.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
+    /// It takes the address a vendor's sign-in page sends the person back to. When that address
+    /// is this Irori's own `/irori/{extension id}`, the page there fills the field in and runs the
+    /// action, so nobody copies it. The field must be the only one of its way. In the step's link,
+    /// the page adds its own address to `state` after a dot, for the page that sends the person
+    /// back (`docs/specs/protocols.md` §5).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub landing: bool,
 }
 
 /// An action's ways, each way's fields and settings: ids slugs and unique, labels said, within
@@ -594,6 +717,12 @@ fn check_ways(action: &ProtocolAction) -> Result<(), InvariantError> {
             }
         }
         for field in &way.fields {
+            if field.landing && (way.fields.len() > 1 || !way.settings.is_empty()) {
+                return refuse(format!(
+                    "way `{}`: field `{}` is a landing field, so it must be the only one",
+                    way.id, field.id
+                ));
+            }
             if let Err(error) = crate::id::check_slug("field id", &field.id) {
                 return refuse(format!("way `{}`: {error}", way.id));
             }
@@ -1750,8 +1879,105 @@ mod tests {
         assert!(rejected.to_string().contains("action id"), "{rejected}");
     }
 
+    #[test]
+    fn a_protocol_lists_its_setup_steps_by_title() {
+        let protocol = |setup: serde_json::Value| {
+            serde_json::from_value::<ExtensionManifest>(serde_json::json!({
+                "extension": { "id": "car", "name": "Car", "version": "0.1.0", "irori": ">=0.0.0" },
+                "contributes": { "protocol": [{
+                    "iot_class": "cloud_polling",
+                    "entity_kinds": ["switch"],
+                    "actions": [{ "id": "sign_in", "label": "Sign in", "place": "setup" }],
+                    "setup": setup
+                }] }
+            }))
+        };
+        let manifest = protocol(serde_json::json!(["Connect your app", "Sign in"])).expect("valid");
+        assert_eq!(manifest.contributes.protocol[0].setup.len(), 2);
+        assert!(protocol(serde_json::json!(["Connect your app", " "])).is_err());
+        assert!(protocol(serde_json::json!([])).is_ok());
+        let many = vec!["A step"; MAX_SETUP_STEPS + 1];
+        assert!(protocol(serde_json::json!(many)).is_err());
+    }
+
+    #[test]
+    fn a_public_file_is_one_plain_name_and_a_landing_field_is_alone() {
+        let protocol = |extra: serde_json::Value| {
+            let mut protocol = serde_json::json!({
+                "iot_class": "cloud_polling",
+                "entity_kinds": ["switch"],
+            });
+            for (key, value) in extra.as_object().expect("an object") {
+                protocol[key] = value.clone();
+            }
+            serde_json::from_value::<ExtensionManifest>(serde_json::json!({
+                "extension": { "id": "car", "name": "Car", "version": "0.1.0", "irori": ">=0.0.0" },
+                "contributes": { "protocol": [protocol] }
+            }))
+        };
+        let file = |name: &str| protocol(serde_json::json!({ "public_file": name }));
+        assert!(file("com.example.3p.public-key.pem").is_ok());
+        for name in [
+            "", "..", "a/b", "../x", ".hidden", "a..b", "a b", "a%2Fb", "é",
+        ] {
+            assert!(file(name).is_err(), "{name}");
+        }
+        assert!(file(&"a".repeat(MAX_PUBLIC_FILE_NAME + 1)).is_err());
+
+        let keeps = |keeps: serde_json::Value| protocol(serde_json::json!({ "keeps": keeps }));
+        let key = serde_json::json!({ "key": "private_key", "label": "The key" });
+        assert!(keeps(serde_json::json!([key])).is_ok());
+        assert!(keeps(serde_json::json!([key, key])).is_err(), "twice");
+        assert!(keeps(serde_json::json!([{ "key": "", "label": "The key" }])).is_err());
+        assert!(keeps(serde_json::json!([{ "key": "private_key", "label": " " }])).is_err());
+
+        let fields = |fields: serde_json::Value| {
+            protocol(serde_json::json!({ "actions": [{
+                "id": "sign_in", "label": "Sign in", "place": "setup",
+                "ways": [{ "id": "landed", "label": "I signed in", "fields": fields }],
+            }] }))
+        };
+        let landing = serde_json::json!({ "id": "address", "label": "Address", "landing": true });
+        let other = serde_json::json!({ "id": "name", "label": "Name" });
+        assert!(fields(serde_json::json!([landing])).is_ok());
+        assert!(fields(serde_json::json!([landing, other])).is_err());
+    }
+
     /// An action that asks for a line of text (Matter's pairing code) and takes a while to
     /// answer. A blank field label or an answer time of nothing or forever is refused.
+    #[test]
+    fn a_protocol_may_say_its_calls_take_longer_up_to_two_minutes() {
+        let protocol = |seconds: u32| {
+            serde_json::from_value::<ExtensionManifest>(serde_json::json!({
+                "extension": {
+                    "id": "car",
+                    "name": "Car",
+                    "version": "0.1.0",
+                    "irori": ">=0.0.0"
+                },
+                "contributes": {
+                    "protocol": [{
+                        "iot_class": "cloud_polling",
+                        "entity_kinds": ["switch"],
+                        "answer_within_seconds": seconds
+                    }]
+                }
+            }))
+        };
+        let manifest = protocol(90).expect("valid");
+        assert_eq!(
+            manifest.contributes.protocol[0].answer_within_seconds,
+            Some(90)
+        );
+        for seconds in [0, MAX_CALL_ANSWER_SECONDS + 1] {
+            let error = protocol(seconds).expect_err("out of range");
+            assert!(
+                error.to_string().contains("answer_within_seconds"),
+                "{error}"
+            );
+        }
+    }
+
     #[test]
     fn an_action_can_ask_for_text_and_say_how_long_it_takes() {
         let manifest = |action: serde_json::Value| {

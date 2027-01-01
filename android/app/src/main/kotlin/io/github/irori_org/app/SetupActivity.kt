@@ -1,6 +1,8 @@
 package io.github.irori_org.app
 
 import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
@@ -8,6 +10,8 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
+import androidx.core.view.isVisible
 import java.util.concurrent.Executors
 
 /** Where the person says how their home is reached. */
@@ -18,6 +22,12 @@ class SetupActivity : ComponentActivity() {
     private lateinit var outside: EditText
     private lateinit var status: TextView
     private lateinit var save: Button
+    private lateinit var scan: Button
+
+    private val scanner = registerForActivityResult(StartActivityForResult()) { result ->
+        val text = result.data?.getStringExtra(ScanActivity.TEXT)
+        if (result.resultCode == RESULT_OK && text != null) offer(Connection.parse(text))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,7 +43,13 @@ class SetupActivity : ComponentActivity() {
             inside.setText(before.inside?.shown())
             outside.setText(before.outside?.shown())
         }
+        scan = findViewById(R.id.scan)
         save.setOnClickListener { check() }
+        scan.isVisible = packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+        scan.setOnClickListener {
+            status.text = null
+            scanner.launch(Intent(this, ScanActivity::class.java))
+        }
         outside.setOnEditorActionListener { _, action, _ ->
             (action == EditorInfo.IME_ACTION_DONE).also { if (it) check() }
         }
@@ -42,6 +58,67 @@ class SetupActivity : ComponentActivity() {
     override fun onDestroy() {
         background.shutdownNow()
         super.onDestroy()
+    }
+
+    /** Says where the code leads before anything is sent: anyone can print a QR code. */
+    private fun offer(to: Connection?) {
+        if (to == null) {
+            status.setText(R.string.error_not_irori_code)
+            return
+        }
+        val where = listOfNotNull(to.inside, to.outside).joinToString("\n") { it.shown() }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.connect_title)
+            .setMessage(getString(R.string.connect_body, where))
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.connect) { _, _ -> if (replaces(to)) warn(to) else use(to) }
+            .show()
+    }
+
+    /** Whether [to] has another certificate for the home address that is already saved. */
+    private fun replaces(to: Connection) =
+        to.inside != null && before.inside == to.inside && before.pin != to.fingerprint
+
+    private fun warn(to: Connection) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.certificate_changed_title)
+            .setMessage(getString(R.string.code_certificate_changed, to.fingerprint.orEmpty()))
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.certificate_accept) { _, _ -> use(to) }
+            .show()
+    }
+
+    private fun use(to: Connection) {
+        busy(R.string.connecting)
+        background.execute {
+            val result = connect(
+                to,
+                { address, pin -> probe(address, pin, CHECK_TIMEOUT_MS) },
+                { address, pin, code -> signInWith(address, pin, code, CHECK_TIMEOUT_MS) },
+            )
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                ready()
+                when (result) {
+                    is Connected.Yes -> keep(result.home, result.at, result.cookies)
+                    Connected.Refused -> status.setText(R.string.error_code_refused)
+                    Connected.Stranger -> status.setText(R.string.error_code_certificate)
+                    Connected.Unreachable -> status.setText(R.string.error_code_no_answer)
+                }
+            }
+        }
+    }
+
+    private fun busy(why: Int) {
+        save.isEnabled = false
+        scan.isEnabled = false
+        status.setText(why)
+    }
+
+    private fun ready() {
+        save.isEnabled = true
+        scan.isEnabled = true
+        status.text = null
     }
 
     private fun check() {
@@ -72,15 +149,13 @@ class SetupActivity : ComponentActivity() {
     }
 
     private fun ask(home: Address, away: Address?) {
-        save.isEnabled = false
-        status.setText(R.string.checking)
+        busy(R.string.checking)
         val known = before.pin.takeIf { before.inside == home }
         background.execute {
             val answer = probe(home, known, CHECK_TIMEOUT_MS)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                save.isEnabled = true
-                status.text = null
+                ready()
                 // An address that is already saved needs no answer: the person may be away from home,
                 // here to add the outside one.
                 val saved = before.inside == home
@@ -114,14 +189,12 @@ class SetupActivity : ComponentActivity() {
     }
 
     private fun verify(home: Address, away: Address?, accepted: String) {
-        save.isEnabled = false
-        status.setText(R.string.checking)
+        busy(R.string.checking)
         background.execute {
             val answer = probe(home, accepted, CHECK_TIMEOUT_MS)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                save.isEnabled = true
-                status.text = null
+                ready()
                 when (answer) {
                     Answer.Irori -> keep(Home(home, accepted, away))
                     Answer.NotIrori -> status.setText(R.string.error_home_not_irori)
@@ -131,18 +204,32 @@ class SetupActivity : ComponentActivity() {
         }
     }
 
-    private fun keep(home: Home) {
-        val moved = (before.inside != null &&
-            (before.inside != home.inside || before.pin != home.pin)) ||
-            (before.outside != null && before.outside != home.outside)
-        // A sign-in must not reach whoever has an old address, or is behind a new certificate.
-        if (moved) CookieManager.getInstance().run {
-            removeAllCookies(null)
-            flush()
+    /** Saves [home], and the sign-in [cookies] of a scanned code for the addresses [at]. */
+    private fun keep(
+        home: Home,
+        at: List<Address> = emptyList(),
+        cookies: List<String> = emptyList(),
+    ) {
+        val jar = CookieManager.getInstance()
+        busy(R.string.connecting)
+        // Each step waits for the one before: removing is not done when the call returns, and
+        // would take a new sign-in along.
+        val done = {
+            jar.flush()
+            Home.save(applicationContext, home)
+            setResult(RESULT_OK)
+            finish()
         }
-        Home.save(this, home)
-        setResult(RESULT_OK)
-        finish()
+        val signIn = {
+            // One sign-in for both addresses: they are the same Irori.
+            val all = at.flatMap { address ->
+                cookies.map { address.origin to it }
+            }
+            var left = all.size
+            if (left == 0) done()
+            for ((origin, cookie) in all) jar.setCookie(origin, cookie) { if (--left == 0) done() }
+        }
+        if (before.mustForgetSignIns(home)) jar.removeAllCookies { signIn() } else signIn()
     }
 
     private fun Address.shown() = origin.removePrefix("https://")

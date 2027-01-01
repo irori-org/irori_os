@@ -9,7 +9,7 @@
 # warning in the README and pass `--allow-unauthenticated-lan` with a wider bind.
 [Unit]
 Description=Irori smart home core
-Documentation=https://github.com/nicosandller/irori_os
+Documentation=https://github.com/irori-org/irori_os
 After=network-online.target
 Wants=network-online.target
 

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>Back to Irori</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/page.js"></script>
+</head>
+<body>
+  <main>
+    <p class="brand">Irori</p>
+    <h1>Back to Irori</h1>
+    <p id="text">This page sends you back to your Irori after you sign in to a service.</p>
+    <div id="known" hidden>
+      <p id="home"></p>
+      <div class="buttons">
+        <a id="go" class="button">Continue</a>
+        <button id="change" class="button quiet" type="button">Change</button>
+      </div>
+    </div>
+    <form id="edit" hidden>
+      <label for="address">Address of your Irori</label>
+      <input id="address" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
+        spellcheck="false" placeholder="http://192.168.1.20:8480" aria-describedby="wrong">
+      <p id="wrong" role="alert"></p>
+      <button class="button" type="submit">Continue</button>
+    </form>
+    <noscript><p>This page needs JavaScript. Copy the full address of this page and paste it in Irori.</p></noscript>
+  </main>
+</body>
+</html>
