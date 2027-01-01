@@ -8,7 +8,7 @@ the [README](../README.md#install).
 Options go after `bash -s --`:
 
 ```sh
-url=https://github.com/nicosandller/irori_os/releases/latest/download/install.sh
+url=https://github.com/irori-org/irori_os/releases/latest/download/install.sh
 curl -fsSL "$url" | bash -s -- --version 0.2.0    # a specific release
 curl -fsSL "$url" | bash -s -- --system           # /usr/local/bin (needs root)
 curl -fsSL "$url" | bash -s -- --binary ./target/release/irori   # a local build

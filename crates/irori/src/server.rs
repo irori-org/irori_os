@@ -6104,6 +6104,52 @@ mod tests {
         Ok(())
     }
 
+    /// A package can't take an id whose table in `secrets.toml` is Irori's own: it would be given
+    /// everybody's password hashes, say. It's refused when it's looked at and when it's installed.
+    #[tokio::test]
+    async fn a_package_with_a_reserved_id_is_refused() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let server = Server::new(core())?;
+        let host = irori_core::ExtensionHost::start_with_packages(
+            &server.core,
+            Vec::new(),
+            irori_core::Timing::default(),
+            home.path().to_owned(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let app = server.app_with(host.clone())?;
+        let files = tempfile::tempdir()?;
+        let package = files.path().join("reserved.tar.gz");
+        let url = serve(package.clone()).await?;
+        for id in ExtensionId::RESERVED {
+            pack(
+                &LAMP_PACKAGE.replace("id = \"lamp\"", &format!("id = \"{id}\"")),
+                &package,
+            )?;
+            for path in ["/api/extensions/inspect", "/api/extensions/install"] {
+                let request = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({ "url": url, "approve_full_access": true }).to_string(),
+                    ))?;
+                let res = app.clone().oneshot(request).await?;
+                assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{path} {id}");
+                let body = res.into_body().collect().await?.to_bytes();
+                let body = String::from_utf8_lossy(&body);
+                assert!(body.contains("reserved"), "{path} {id}: {body}");
+            }
+        }
+        assert_eq!(
+            std::fs::read_dir(home.path())?.count(),
+            0,
+            "nothing is left"
+        );
+        host.shutdown().await;
+        Ok(())
+    }
+
     /// The page's words about a package that has an official extension's id are the package's own
     /// until an official install put it there: its name, its author and its access. The official
     /// one is what Update offers instead.
@@ -10604,6 +10650,105 @@ mod tests {
         assert!(status.is_client_error(), "{status}");
         assert_eq!(held("mesh"), mesh);
 
+        host.shutdown().await;
+        Ok(())
+    }
+
+    /// Says in its health which of its entities are in the home.
+    struct Homely;
+
+    impl irori_protocol::Protocol for Homely {
+        type Config = MeshSettings;
+        const MANIFEST: &'static str = r#"
+            [extension]
+            id = "asks"
+            name = "Asks"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["switch"]
+        "#;
+        async fn run(
+            _: MeshSettings,
+            ctx: irori_protocol::ProtocolContext,
+        ) -> Result<(), irori_protocol::ProtocolError> {
+            for id in ["one", "two"] {
+                let device: irori_types::UniqueId = id.parse()?;
+                ctx.describe_device(irori_types::DeviceDescription::new(
+                    device.clone(),
+                    id.parse()?,
+                ))
+                .await?;
+                ctx.describe_entity(
+                    irori_types::EntityDescription::new(
+                        format!("{id}:relay").parse()?,
+                        irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
+                            device_class: None,
+                        }),
+                    )
+                    .with_device_unique_id(Some(device)),
+                )
+                .await?;
+            }
+            let ours = irori_types::ProtocolId::try_from("asks")?;
+            loop {
+                let home = ctx.in_home(&ours).await?;
+                let ids: Vec<String> = home.iter().map(ToString::to_string).collect();
+                let said = format!("in the home: {}", ids.join(" "));
+                ctx.set_health(irori_protocol::Health::Degraded(said)).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+
+    /// What an extension goes by to connect to a device only once a person added it: found isn't
+    /// in the home, added is, and removed no longer is.
+    #[tokio::test]
+    async fn an_extension_learns_which_of_its_devices_were_added() -> anyhow::Result<()> {
+        async fn hears(core: &Core, wanted: &str) -> anyhow::Result<()> {
+            let mut last = None;
+            for _ in 0..500 {
+                last = core
+                    .extensions()
+                    .get(&ExtensionId::try_from("asks")?)
+                    .map(|overview| overview.status.clone());
+                if let Some(irori_core::ExtensionStatus::Degraded { reason }) = &last
+                    && reason == wanted
+                {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            anyhow::bail!("never heard {wanted:?}, but {last:?}")
+        }
+        let core = core();
+        let server = Server::new(core.clone())?;
+        let host = irori_core::ExtensionHost::start(
+            &core,
+            vec![irori_protocol::builtin::<Homely>().map_err(anyhow::Error::msg)?],
+            irori_core::Timing::default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        hears(&core, "in the home: ").await?;
+        assert_eq!(core.held_devices().len(), 2, "both are found");
+
+        let (status, body) = server
+            .json(
+                "POST",
+                "/api/devices/add",
+                serde_json::json!({"protocol": "asks", "devices": ["asks_one"]}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        hears(&core, "in the home: one:relay").await?;
+
+        let (status, body) = server
+            .json("DELETE", "/api/devices/asks_one", serde_json::json!(null))
+            .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        hears(&core, "in the home: ").await?;
         host.shutdown().await;
         Ok(())
     }

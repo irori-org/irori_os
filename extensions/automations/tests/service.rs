@@ -2134,9 +2134,10 @@ async fn codes_are_in_place_before_startup_and_resumed_calls_run() {
     )
     .expect("wrote startup flow");
 
+    // Not digits: the times and ids in a saved run can contain any four of those by chance.
     let codes = BTreeMap::from([
-        ("front_door".to_owned(), "4321".to_owned()),
-        ("side_door".to_owned(), "9876".to_owned()),
+        ("front_door".to_owned(), "front-code".to_owned()),
+        ("side_door".to_owned(), "side-code".to_owned()),
     ]);
     let (mut service, mut answers, mut calls) = start(codes).await;
 
@@ -2165,7 +2166,7 @@ async fn codes_are_in_place_before_startup_and_resumed_calls_run() {
     }
     assert_eq!(
         sent_codes,
-        std::collections::BTreeSet::from(["4321".to_owned(), "9876".to_owned()])
+        std::collections::BTreeSet::from(["front-code".to_owned(), "side-code".to_owned()])
     );
 
     // Finish both calls and verify neither code ever hits disk in traces or running state.
@@ -2180,8 +2181,14 @@ async fn codes_are_in_place_before_startup_and_resumed_calls_run() {
         let runs = service.store.runs(&flow_id.parse().expect("valid flow id"));
         assert_eq!(runs.len(), 1, "{flow_id} recorded one run");
         let saved = serde_json::to_string(&runs).expect("json");
-        assert!(!saved.contains("4321"), "{flow_id} leaked front_door code");
-        assert!(!saved.contains("9876"), "{flow_id} leaked side_door code");
+        assert!(
+            !saved.contains("front-code"),
+            "{flow_id} leaked front_door code"
+        );
+        assert!(
+            !saved.contains("side-code"),
+            "{flow_id} leaked side_door code"
+        );
     }
 }
 
