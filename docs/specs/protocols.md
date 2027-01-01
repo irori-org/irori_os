@@ -650,7 +650,9 @@ in touch with it, whether it's new or described again after a restart. When a de
 network, set it `unavailable` (per device, or per entity); the last value stays. Setting the same
 availability again counts as hearing from the device (it moves `last_reported`); the core marking
 entities unavailable after a crash doesn't, so "last heard from" stays true. When the
-protocol itself stops or crashes, the core marks all its entities `unavailable`.
+protocol itself stops or crashes, the core marks all its entities `unavailable`. All of this also
+holds for a device that waits to be added: once it is in the home, each entity has the availability
+the protocol last gave it.
 
 ### 6.5 Health
 
