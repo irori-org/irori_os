@@ -269,6 +269,11 @@ impl ExtensionSettings {
         Ok(())
     }
 
+    /// Takes everything kept for an extension away. Says whether there was anything.
+    pub fn forget(&mut self, extension: &ExtensionId) -> bool {
+        self.0.remove(extension).is_some()
+    }
+
     /// Takes a secret away. Tables it leaves empty go too, so the file doesn't fill up with
     /// headings that hold nothing. Says whether there was anything to remove.
     pub fn remove(&mut self, extension: &ExtensionId, path: &[String]) -> bool {

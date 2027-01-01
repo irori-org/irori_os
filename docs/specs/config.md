@@ -225,6 +225,9 @@ what an encrypted device needs to be added back.
 Uninstalling an extension removes every device it brought in the same way, including ones that
 aren't around at the time and ones kept as gone, so installing it again starts with nothing of it
 in the home. (Asking whether to keep names and history through an uninstall is not built yet.)
+Its table in `secrets.toml` goes too: a package installed under the same id later may come from
+somebody else, and would be handed those secrets. Its `extensions/<id>.toml` and what it keeps under
+`extension-data` stay.
 
 ### 3.3 `entities.toml`
 
@@ -251,6 +254,8 @@ Three tables are Irori's own and no extension's: `[assistant]` (§3.8), `[backup
 ([backup.md](backup.md)), and `[users]`, which holds the hash of each person's password under
 `[users.passwords]` (§3.10). No extension is given them, and no extension can have one of those
 ids ([extensions.md](extensions.md) §5).
+
+Updating an extension keeps its table. Uninstalling removes it (§3.2).
 
 The automations extension keeps the lock and alarm codes flows name under
 `[automations.codes]`, a name and its code on each line ([flows.md](flows.md) §2.2.1).
