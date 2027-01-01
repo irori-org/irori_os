@@ -1,0 +1,37 @@
+{
+  "id": "awning_in_wind",
+  "name": "Awning in the wind",
+  "description": "Rolls the patio awning in when the wind is strong.",
+  "nodes": {
+    "windy": {
+      "type": "trigger",
+      "trigger": {
+        "type": "state",
+        "entity": "sensor.wind_speed",
+        "above": 35,
+        "for": "1m"
+      }
+    },
+    "roll_in": {
+      "type": "call",
+      "service": "cover.close",
+      "entity": "cover.awning"
+    }
+  },
+  "wires": [
+    [
+      "windy",
+      "roll_in"
+    ]
+  ],
+  "layout": {
+    "windy": [
+      40,
+      80
+    ],
+    "roll_in": [
+      340,
+      80
+    ]
+  }
+}

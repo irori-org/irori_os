@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "bluetooth": {
+      "title": "Use this machine's Bluetooth",
+      "description": "Connect with the Bluetooth adapter of this machine. On Linux this requires BlueZ\n(`bluetoothd`). On a Mac, the app that runs Irori requires Bluetooth permission.",
+      "type": "boolean",
+      "default": true,
+      "x-irori-group": "Bluetooth"
+    },
+    "bluetooth_adapter": {
+      "title": "Bluetooth adapter",
+      "description": "The Bluetooth adapter on Linux: 0 for `hci0`. Ignored on a Mac.",
+      "type": "integer",
+      "format": "uint8",
+      "default": 0,
+      "maximum": 255,
+      "minimum": 0,
+      "x-irori-group": "Bluetooth"
+    },
+    "bluetooth_proxies": {
+      "title": "Use ESPHome Bluetooth proxies",
+      "description": "Connect through the ESPHome Bluetooth proxies listed in the ESPHome extension's settings.\nRequires the ESPHome extension 0.9.0 or later, with at least one proxy listed in its\nsettings; otherwise this setting has no effect.",
+      "type": "boolean",
+      "default": true,
+      "x-irori-group": "Bluetooth"
+    },
+    "user_id": {
+      "title": "User ID",
+      "description": "User ID of the EcoFlow account the power stations are bound to. This is a number, not the\nemail address. Not needed when you sign in: Irori then gets it from EcoFlow, and uses that\none. Only for an account that signs in with Apple or Google. The extension's README\nexplains how to find it.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UserId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "x-irori-group": "Manual setup"
+    }
+  },
+  "$defs": {
+    "UserId": {
+      "type": "string",
+      "writeOnly": true
+    }
+  }
+}

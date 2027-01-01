@@ -157,6 +157,9 @@ pub struct InspectedPackage {
     /// It takes messages from outside with nobody signed in.
     #[serde(default)]
     pub webhook: bool,
+    /// The file it publishes at `/.well-known/appspecific/<name>`, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_file: Option<String>,
     /// Given back with the install, so another package isn't installed in its place.
     pub sha256: String,
 }
@@ -181,6 +184,9 @@ pub struct CatalogEntry {
     /// being it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement: Option<Replacement>,
+    /// What it keeps after an uninstall, unless that is deleted too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keeps: Vec<String>,
     pub installed: bool,
     /// `installing`, `updating` or `uninstalling` while the server is doing that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
