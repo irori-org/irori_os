@@ -85,7 +85,7 @@ CLI, the assistant and the app bridge all ask it.
 | A command | Only to an entity in their rooms (§2.1). |
 | Talking through a camera | A command: only through a camera in their rooms, and it closes within a few seconds of the camera leaving them. |
 | Extensions, devices waiting to be added, updates waiting to install, extension pages | None. What the extensions are doing and what they have found is the owner's. |
-| Other people | A person is told about themselves only. Every answer that lists people says so, an edit of their own name or password included. They change their password; an owner changes their name, because a name that was refused as taken would say who else is in the home. |
+| Other people | A person is told about themselves only. Where a state says a person or a program caused it (`context.origin`), in history, the live feed or the home, the id reads `someone`: the kind of sender stays, and which one it was is not said, their own included. Every answer that lists people says so, an edit of their own name or password included. They change their password; an owner changes their name, because a name that was refused as taken would say who else is in the home. |
 | The assistant | Asked everywhere they can ask it (the sidebar mark, the Ask buttons on a device, an automation and the floor plan), and **answered from their rooms** (§2.4). |
 | Where the home is, what can be installed, the machine, how history is kept | 403: these describe the home as a whole, not a thing in a room (§2.3). |
 | Setup: the logs, tokens, backups, anything that writes | The owner's, as before (§2.2). |
