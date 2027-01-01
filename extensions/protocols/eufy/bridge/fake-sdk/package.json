@@ -1,0 +1,8 @@
+{
+  "name": "@mega-yfue/eufy-sdk",
+  "version": "0.7.0",
+  "description": "A stand-in for eufy-sdk, for tests. It contacts nobody.",
+  "private": true,
+  "type": "module",
+  "main": "index.mjs"
+}

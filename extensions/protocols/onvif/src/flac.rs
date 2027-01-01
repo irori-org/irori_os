@@ -361,7 +361,7 @@ mod tests {
     /// ffmpeg plays these frames in the fragmented MP4 a page gets, when it's installed.
     #[test]
     fn ffmpeg_plays_flac_in_the_live_mp4() {
-        use crate::fmp4::{self, Media, Sample, Track};
+        use irori_fmp4::{self as fmp4, Media, Sample, Track};
         let Ok(output) = std::process::Command::new("ffmpeg")
             .arg("-version")
             .output()

@@ -2185,6 +2185,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "irori-fmp4"
+version = "0.0.0"
+
+[[package]]
 name = "irori-forecast"
 version = "0.0.0"
 dependencies = [
@@ -2387,6 +2391,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "irori-protocol-eufy"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "irori-cloud",
+ "irori-fmp4",
+ "irori-node-runtime",
+ "irori-protocol",
+ "irori-types",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "irori-protocol-forecast-solar"
 version = "0.0.0"
 dependencies = [
@@ -2509,6 +2533,7 @@ dependencies = [
  "http-body-util",
  "hyper 1.11.1",
  "hyper-util",
+ "irori-fmp4",
  "irori-protocol",
  "irori-types",
  "jiff",
@@ -5843,6 +5868,7 @@ dependencies = [
  "irori-protocol-cloudflared",
  "irori-protocol-echonet",
  "irori-protocol-ecoflow",
+ "irori-protocol-eufy",
  "irori-protocol-forecast-solar",
  "irori-protocol-homeassistant",
  "irori-protocol-ical",
