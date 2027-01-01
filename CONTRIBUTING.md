@@ -126,6 +126,21 @@ Zigbee2MQTT:
 The extension's tests fail if the lockfile is for another version, or if a package in it has no
 checksum. To change the version of pnpm itself, run `corepack use pnpm@<version>` in the folder.
 
+### The install files
+
+The version in the install files needs no change after a release. The release workflow adds a
+`compose.yaml` that names the new image to each release, and the docs link to the newest one. The
+file in this repository says `latest`. If the workflow's `image` or `compose` job fails, run it
+again: until then the newest release has no `compose.yaml` and the docs' download fails. Once the
+image exists, you can also add the file by hand:
+
+```sh
+GH_REPO=irori-org/irori_os .github/scripts/attach-compose.sh v1.10.0
+```
+
+The Home Assistant app's version is set by hand, in the app's own repository
+([install/home-assistant/README.md](install/home-assistant/README.md)).
+
 ### The extension crates' version
 
 `irori-types` and `irori-protocol` share one version, separate from Irori's. If
