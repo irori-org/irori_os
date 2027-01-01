@@ -137,4 +137,7 @@ use an entity kind, a field or a manifest line that a later Irori added.
 This template is under the [BSD Zero Clause License](LICENSE) (0BSD): copy it, change it and
 publish it under any licence, with no notice to keep. This covers only the template. The program
 you build also contains `irori-protocol`, `irori-types` (both Apache-2.0) and other libraries.
-When you share it, follow their licences: include the licence texts that they ask for.
+When you share it, follow their licences: put the licence texts that they ask for in a file named
+`THIRD-PARTY-LICENSES` beside `LICENSE`. `scripts/package.sh` and the release workflow include that
+file in the package when it exists. A tool such as
+[cargo-about](https://github.com/EmbarkStudios/cargo-about) can collect the texts.

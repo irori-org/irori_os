@@ -193,8 +193,11 @@ async fn heard(
             return;
         }
         known.device = Some(described.device.unique_id.clone());
-        // Describing an entity also marks it available.
-        known.online = true;
+        // Said also here: for a device that nobody has added yet, describing it again does not
+        // change whether it is available.
+        if !std::mem::replace(&mut known.online, true) {
+            available(ctx, &described).await;
+        }
         for entity in &described.entities {
             if let Err(error) = ctx.describe_entity(entity.clone()).await {
                 tracing::warn!("Irori refused an entity of a monitor: {error}");
@@ -204,8 +207,7 @@ async fn heard(
         }
         known.described = Some(described);
     } else if !known.online {
-        let device = AvailabilityTarget::Device(described.device.unique_id.clone());
-        let _ = ctx.set_availability(device, Availability::Available).await;
+        available(ctx, &described).await;
         known.online = true;
     }
     known.refused = false;
@@ -218,6 +220,11 @@ async fn heard(
         }
         Err(error) => tracing::warn!("a reading could not be used: {error}"),
     }
+}
+
+async fn available(ctx: &ProtocolContext, described: &Described) {
+    let device = AvailabilityTarget::Device(described.device.unique_id.clone());
+    let _ = ctx.set_availability(device, Availability::Available).await;
 }
 
 /// A monitor did not answer, or its answer was not a reading.

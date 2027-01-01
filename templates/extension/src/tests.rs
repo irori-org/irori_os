@@ -27,7 +27,8 @@ const SECOND: &str = "0a1b2c3d4e60";
 struct Told {
     entities: Vec<String>,
     availability: Vec<Availability>,
-    /// Whether each device is shown as available. Describing a device also makes it available.
+    /// Whether each device is shown as available, as Irori keeps it for a device that nobody has
+    /// added yet: a new one is available, and describing it again changes nothing.
     shown: BTreeMap<String, bool>,
     health: Vec<Health>,
     states: BTreeMap<String, StateReport>,
@@ -70,7 +71,7 @@ fn start(monitors: &[&Fake]) -> Irori {
                         let answer = if log.refuse {
                             Err(Rejected("refused by the test".to_owned()))
                         } else {
-                            log.shown.insert(device.unique_id.to_string(), true);
+                            log.shown.entry(device.unique_id.to_string()).or_insert(true);
                             Ok(())
                         };
                         let _ = reply.send(answer);
@@ -230,6 +231,28 @@ async fn a_silent_monitor_is_unavailable_until_it_answers() {
             told.availability.last() == Some(&Availability::Available)
                 && told.health.last() == Some(&Health::Running)
         })
+        .await;
+}
+
+#[tokio::test]
+async fn a_monitor_that_returns_with_new_firmware_is_available() {
+    let fake = Fake::start(0).await.expect("a free port");
+    let irori = start(&[&fake]);
+    irori
+        .until("a reading", |told| told.states.contains_key(CO2))
+        .await;
+    fake.state().gone = true;
+    irori
+        .until("unavailable", |told| told.shown.get(FIRST) == Some(&false))
+        .await;
+
+    {
+        let mut state = fake.state();
+        state.measures["firmware"] = json!("9.9.9");
+        state.gone = false;
+    }
+    irori
+        .until("available", |told| told.shown.get(FIRST) == Some(&true))
         .await;
 }
 

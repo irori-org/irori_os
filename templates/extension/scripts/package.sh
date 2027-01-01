@@ -29,6 +29,9 @@ for file in irori-extension.toml LICENSE "$(named icon)" "$(named config_schema)
   install -m 644 "$file" "$stage/$file"
 done
 
+# The licence texts of the libraries in the program, when you have put them in this file.
+[[ ! -f THIRD-PARTY-LICENSES ]] || install -m 644 THIRD-PARTY-LICENSES "$stage/"
+
 # Pack `.`, not the names: Irori 1.9 keeps the program executable only when the archive's entries
 # start with `./`. COPYFILE_DISABLE keeps macOS from adding files of its own.
 package="dist/$program-$target.tar.gz"

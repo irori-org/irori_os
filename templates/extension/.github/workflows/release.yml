@@ -53,7 +53,9 @@ jobs:
             tool: build
           - label: Mac with an Apple chip
             target: aarch64-apple-darwin
-            os: macos-latest
+            # An Intel runner builds for Apple chips too. GitHub does not always have an Apple-chip
+            # runner free, and nothing is published until every build has finished.
+            os: macos-15-intel
             tool: build
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
