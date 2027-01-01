@@ -64,7 +64,7 @@ would say otherwise. Current firmware announces it.
 ## Bluetooth proxies
 
 An ESPHome board with `bluetooth_proxy:` in its YAML hears Bluetooth devices around it. Irori's
-Bluetooth extensions (SwitchBot for now) hear through the boards you name:
+Bluetooth extensions (SwitchBot and EcoFlow) use the boards you name:
 
 ```toml
 [esphome]
@@ -84,8 +84,11 @@ bluetooth_proxies = ["hall-proxy", "AA:BB:CC:DD:EE:FF"]
 - **Friendly names don't name a proxy**: ready-made proxy firmware gives every unit the same one.
 - **On the network map** the board is marked "Bluetooth proxy", and the devices it hears hang off
   it in the asking extension's map.
-- **Not yet:** connecting to a device through a proxy, which commands to a lock or a power station
-  need. The proxy's adverts are all that's passed on.
+- **Connections.** An extension allowed in this one's `answers` can connect to a Bluetooth device
+  through a board (`bluetooth.connect` and the rest, `docs/specs/protocols.md` §5.7). The board
+  must allow it: `active: true` under `bluetooth_proxy:`, ESPHome's default. A board holds 3
+  connections at a time unless its configuration says otherwise. A connection its extension
+  leaves alone for a minute is closed.
 
 ## What it doesn't do yet
 

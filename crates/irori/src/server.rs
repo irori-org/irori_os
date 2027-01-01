@@ -10637,6 +10637,105 @@ mod tests {
         Ok(())
     }
 
+    /// Says in its health which of its entities are in the home.
+    struct Homely;
+
+    impl irori_protocol::Protocol for Homely {
+        type Config = MeshSettings;
+        const MANIFEST: &'static str = r#"
+            [extension]
+            id = "asks"
+            name = "Asks"
+            version = "0.1.0"
+            irori = ">=0.0.0"
+
+            [[contributes.protocol]]
+            iot_class = "local_push"
+            entity_kinds = ["switch"]
+        "#;
+        async fn run(
+            _: MeshSettings,
+            ctx: irori_protocol::ProtocolContext,
+        ) -> Result<(), irori_protocol::ProtocolError> {
+            for id in ["one", "two"] {
+                let device: irori_types::UniqueId = id.parse()?;
+                ctx.describe_device(irori_types::DeviceDescription::new(
+                    device.clone(),
+                    id.parse()?,
+                ))
+                .await?;
+                ctx.describe_entity(
+                    irori_types::EntityDescription::new(
+                        format!("{id}:relay").parse()?,
+                        irori_types::Capabilities::Switch(irori_types::SwitchCapabilities {
+                            device_class: None,
+                        }),
+                    )
+                    .with_device_unique_id(Some(device)),
+                )
+                .await?;
+            }
+            let ours = irori_types::ProtocolId::try_from("asks")?;
+            loop {
+                let home = ctx.in_home(&ours).await?;
+                let ids: Vec<String> = home.iter().map(ToString::to_string).collect();
+                let said = format!("in the home: {}", ids.join(" "));
+                ctx.set_health(irori_protocol::Health::Degraded(said)).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+
+    /// What an extension goes by to connect to a device only once a person added it: found isn't
+    /// in the home, added is, and removed no longer is.
+    #[tokio::test]
+    async fn an_extension_learns_which_of_its_devices_were_added() -> anyhow::Result<()> {
+        async fn hears(core: &Core, wanted: &str) -> anyhow::Result<()> {
+            let mut last = None;
+            for _ in 0..500 {
+                last = core
+                    .extensions()
+                    .get(&ExtensionId::try_from("asks")?)
+                    .map(|overview| overview.status.clone());
+                if let Some(irori_core::ExtensionStatus::Degraded { reason }) = &last
+                    && reason == wanted
+                {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            anyhow::bail!("never heard {wanted:?}, but {last:?}")
+        }
+        let core = core();
+        let server = Server::new(core.clone())?;
+        let host = irori_core::ExtensionHost::start(
+            &core,
+            vec![irori_protocol::builtin::<Homely>().map_err(anyhow::Error::msg)?],
+            irori_core::Timing::default(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        hears(&core, "in the home: ").await?;
+        assert_eq!(core.held_devices().len(), 2, "both are found");
+
+        let (status, body) = server
+            .json(
+                "POST",
+                "/api/devices/add",
+                serde_json::json!({"protocol": "asks", "devices": ["asks_one"]}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        hears(&core, "in the home: one:relay").await?;
+
+        let (status, body) = server
+            .json("DELETE", "/api/devices/asks_one", serde_json::json!(null))
+            .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        hears(&core, "in the home: ").await?;
+        host.shutdown().await;
+        Ok(())
+    }
+
     /// A protocol that finds a crowd: as many devices and entities as a bridge to another home
     /// system brings, each entity with a state.
     #[derive(Debug)]

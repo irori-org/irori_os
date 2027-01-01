@@ -12,6 +12,10 @@ name = "irori-lab-esphome"
 path = "src/main.rs"
 
 [dependencies]
+# The codec of the EcoFlow extension, for the made-up River 3 (`river.rs`).
+aes = "0.8.4"
+md-5 = "0.10.6"
+num-bigint = "0.4.8"
 esphome-client = { version = "0.2.1", features = ["api-1-15"] }
 mdns-sd = "0.21"
 snow = "0.10.0"
