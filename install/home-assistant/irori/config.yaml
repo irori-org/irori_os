@@ -2,7 +2,7 @@
 # which holds this folder and ../repository.yaml at its root. `version` must name an image tag
 # that already exists on ghcr: bump it there only after the release job has published it.
 name: Irori
-version: "1.9.1"
+version: "1.10.0"
 slug: irori
 description: A local-first home platform, tried beside the Home Assistant it runs on.
 url: https://github.com/irori-org/irori_os
