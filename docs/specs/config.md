@@ -247,8 +247,10 @@ An extension receives exactly its own table, checks it against its own config ty
 restarted when that table changes ([protocols.md](protocols.md) §3). What's inside is the
 extension's business: the ESPHome extension's shape is in its README.
 
-Two tables are Irori's own and no extension's: `[assistant]` (§3.8), and `[users]`, which holds
-the hash of each person's password under `[users.passwords]` (§3.10).
+Three tables are Irori's own and no extension's: `[assistant]` (§3.8), `[backup]`
+([backup.md](backup.md)), and `[users]`, which holds the hash of each person's password under
+`[users.passwords]` (§3.10). No extension is given them, and no extension can have one of those
+ids ([extensions.md](extensions.md) §5).
 
 The automations extension keeps the lock and alarm codes flows name under
 `[automations.codes]`, a name and its code on each line ([flows.md](flows.md) §2.2.1).

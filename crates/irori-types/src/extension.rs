@@ -58,6 +58,10 @@ impl ExtensionManifest {
     /// Checks the rules that span fields. Deserialization runs this; call it yourself when
     /// building a manifest in code.
     pub fn validate(&self) -> Result<(), InvariantError> {
+        self.extension
+            .id
+            .check_not_reserved()
+            .map_err(InvariantError)?;
         if self.extension.entity_format == 0 {
             return Err(InvariantError(
                 "entity_format starts at 1; leave it out for the first format".into(),
@@ -144,6 +148,7 @@ impl ExtensionManifest {
 #[serde(deny_unknown_fields)]
 pub struct ExtensionInfo {
     /// Also the id of the protocol it contributes, if any (ROADMAP D25).
+    #[schemars(extend("not" = {"enum": ExtensionId::RESERVED}))]
     pub id: ExtensionId,
     pub name: Name,
     pub version: Version,
