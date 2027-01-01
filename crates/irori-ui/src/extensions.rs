@@ -551,7 +551,8 @@ pub fn Extensions() -> impl IntoView {
             })
         }}
 
-        // One that keeps something for the next install says what, and can delete that too.
+        // Uninstalling deletes what Irori can't show or restore, so it's asked about first. One
+        // that keeps something for the next install says what, and can delete that too.
         {move || {
             let id = confirm_uninstall.get()?;
             let entry = catalog
@@ -563,18 +564,24 @@ pub fn Extensions() -> impl IntoView {
                 >
                   <div class="confirm">
                     <p>"Irori deletes the extension and removes its devices from your home."</p>
-                    <p>"Irori keeps this for the next install:"</p>
-                    <ul>
-                        {entry.keeps.iter().map(|kept| view! { <li>{kept.clone()}</li> }).collect_view()}
-                    </ul>
-                    <label class="pick-all" style="white-space: normal">
-                        <input
-                            type="checkbox"
-                            prop:checked=move || watch.forget.get()
-                            on:change=move |event| watch.forget.set(event_target_checked(&event))
-                        />
-                        " Delete this too. You cannot get it back."
-                    </label>
+                    <p>
+                        "Irori also deletes any passwords, keys and codes you gave it. You cannot get "
+                        "them back, and have to enter them again if you reinstall it."
+                    </p>
+                    {(!entry.keeps.is_empty()).then(|| view! {
+                        <p>"Irori keeps this for the next install:"</p>
+                        <ul>
+                            {entry.keeps.iter().map(|kept| view! { <li>{kept.clone()}</li> }).collect_view()}
+                        </ul>
+                        <label class="pick-all" style="white-space: normal">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || watch.forget.get()
+                                on:change=move |event| watch.forget.set(event_target_checked(&event))
+                            />
+                            " Delete this too. You cannot get it back."
+                        </label>
+                    })}
                     <div class="confirm-actions">
                         <button type="button" on:click=move |_| confirm_uninstall.set(None)>
                             "Cancel"
@@ -684,7 +691,6 @@ fn card(
     let waiting = entry.state.as_deref() == Some("waiting");
     let waiting_for = if waiting { entry.reason.clone() } else { None };
     let schema = entry.config_schema.clone();
-    let keeps = !entry.keeps.is_empty();
     // Irori's own word that something went wrong, or an error in what the extension wrote —
     // unless that very trouble has been read and cleared.
     let reason = if waiting { None } else { entry.reason.clone() };
@@ -763,11 +769,7 @@ fn card(
                             disabled=move || is_busy.get()
                             on:click=move |_| {
                                 watch.forget.set(false);
-                                if keeps {
-                                    confirm_uninstall.set(Some(id_click.clone()));
-                                } else {
-                                    act(id_click.clone(), Do::Uninstall, busy, watch, trouble, false, updating);
-                                }
+                                confirm_uninstall.set(Some(id_click.clone()));
                             }
                         >
                             {move || doing(Do::Uninstall).then(|| view! { <span class="bar" aria-hidden="true"></span> })}
