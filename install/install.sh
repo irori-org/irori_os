@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Irori installer: detect the platform, download a prebuilt binary, verify it, and put it on PATH.
 #
-#   curl -fsSL https://github.com/nicosandller/irori_os/releases/latest/download/install.sh | bash
+#   curl -fsSL https://github.com/irori-org/irori_os/releases/latest/download/install.sh | bash
 #
 # Options (with `curl | bash`, pass them after `bash -s --`):
 #   -v, --version <tag>   install a specific release, e.g. 0.2.0 or v0.2.0
@@ -14,7 +14,7 @@
 set -euo pipefail
 
 APP=irori
-REPO="${IRORI_REPO:-nicosandller/irori_os}"
+REPO="${IRORI_REPO:-irori-org/irori_os}"
 os=""
 arch=""
 version=""

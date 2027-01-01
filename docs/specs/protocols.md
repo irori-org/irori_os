@@ -80,10 +80,18 @@ call that caused them as their parent. Each needs its scope, as an engine's requ
 
 **Where the home is.** A protocol that needs the home's location and time zone, such as a weather
 forecast, asks for `api = ["registry:read"]` and calls `ProtocolContext::place()`. From a process
-that is `get_registry` on the wire, of which the SDK keeps only `place`. Either part is absent
+that is `get_registry` on the wire, of which the SDK keeps only `place` here. Either part is absent
 until the owner sets it, and nothing says when it changes: ask again now and then. The
 coordinates are somebody's address, so a protocol never logs them, rounds what it sends to a
 service, and names that service in its `network` permission.
+
+**What a person added.** A device that is only found is not in the home (§6). Where connecting to
+one has a cost, such as an EcoFlow power station that then refuses every other app, a protocol
+describes what it finds, asks for `api = ["registry:read"]` and calls `ProtocolContext::in_home()`
+now and then: the `unique_id`s of its own entities that are in the home. It connects once a device's
+entities are there, and disconnects when they no longer are. The core forgets what a protocol
+described when that stops, so the protocol keeps which devices were in the home and describes them
+again first. From a process this is `get_registry` too.
 
 **Isolation.** Built-in protocols run in their own task, and **must never block**: no
 long computation, blocking I/O, or `std::thread::sleep`, in `run` or before it returns its
@@ -199,7 +207,6 @@ isn't the network listening for devices, so the "+ Add device" screen leaves it 
   `answer_within_seconds` (1 to 300). The core waits that long for it instead of the usual ten
   seconds. Adding a Matter device takes up to two minutes, about five over Bluetooth. While it waits, the protocol keeps
   serving everything else: it answers the action from a task of its own.
-
 - An action can answer with something to **show** (`IncomingAction::answer`): a `text` of up to 1000
   bytes in place of the page's own "Done", or a `qr`, a code to scan with a phone (up to 1000 bytes),
   with a `text` that says what to do with it. SwitchBot signs in with its own app this way.
@@ -429,9 +436,9 @@ well as through the machine's own adapter.
   by the board's name or Wi-Fi MAC address, empty by default. Not by friendly name: ready-made
   proxy firmware gives every unit the same one. Taking a proxy takes it from any other
   listener, Home Assistant included, so it's moved over one board at a time, on purpose.
-- **Who may ask** is ESPHome's manifest's `answers`. A new Bluetooth extension (EcoFlow, #134)
-  is added there.
-- **Asking is polling.** The asker asks every few seconds, and the answer holds what was heard
+- **Who may ask** is ESPHome's manifest's `answers`. A new Bluetooth extension is
+  added there.
+- **Asking for adverts is polling.** The asker asks every few seconds, and the answer holds what was heard
   since it last asked. Adverts arrive a couple of seconds late, which suits sensors; one that
   needs to react sooner uses a connection (below).
 
@@ -450,7 +457,7 @@ The answer, `{ run, cursor, proxies, adverts }`:
 |---|---|---|
 | `run` | integer | Changes when the ESPHome extension restarts. Send it back as `run` |
 | `cursor` | integer | Pass it back as `since` |
-| `proxies[]` | `{ device, name, host?, online }` | Every proxy named in the settings that ESPHome has met: `device` is its `unique_id` in ESPHome (its MAC), `host` its mDNS host as `NetworkNode::host` keeps it (`living-room-proxy.local`), for the network map |
+| `proxies[]` | `{ device, name, host?, online, connects }` | Every proxy named in the settings that ESPHome has met: `device` is its `unique_id` in ESPHome (its MAC), `host` its mDNS host as `NetworkNode::host` keeps it (`living-room-proxy.local`), for the network map, `connects` whether it can open connections |
 | `adverts[]` | `{ address, proxy, rssi, age_ms, manufacturer, service }` | One per device and proxy that heard it since `since`: the latest, with manufacturer and service data merged across its adverts and scan responses, at most 8 company ids and 8 UUIDs (past that, only the latest advert's). `age_ms` is how long ago the proxy heard it; an asker dates the advert by it. `address` is `AA:BB:CC:DD:EE:FF`; `proxy` a `device` above; `manufacturer` maps a company id (decimal) and `service` a UUID to the data in hex |
 
 ESPHome keeps the latest advert of at most 2048 devices across its proxies, forgetting the oldest
@@ -463,10 +470,30 @@ board, by the same host, as a device on Wi-Fi. The map joins the two (§6.8), so
 node with ESPHome's Wi-Fi link on one side and the asker's Bluetooth links, each with its signal,
 on the other.
 
-**Not yet: connections.** Commands to a lock (#140) and an EcoFlow (#134) need a connection
-through the proxy, not just its adverts. They will be more methods on the same path,
-`bluetooth.connect`, `bluetooth.write`, `bluetooth.read`, `bluetooth.notifications`, `bluetooth.disconnect`, with
-ESPHome holding the connection and the proxy's slots (3 by default). They aren't built yet.
+**Connections.** Commands to a lock and everything about an EcoFlow need a connection through the
+proxy, not just its adverts. ESPHome holds the connection; the asker names it in each question. A
+proxy named by its board as able to (`connects` in `proxies`) takes 3 at a time by default.
+
+| Method | Params | Answer |
+|---|---|---|
+| `bluetooth.connect` | `{ address, proxy? }` | `{ connection, proxy, address, mtu, characteristics }`. Through `proxy`, or the one that heard the device loudest. The device must have been heard in the last 5 minutes: the kind of its address comes from its advert. `characteristics[]` is `{ uuid, handle, properties }`, the UUID in full |
+| `bluetooth.write` | `{ connection, characteristic, data, response? }` | `{}`. `data` is hex, at most 512 bytes. With `response` (the default), once the device confirmed it |
+| `bluetooth.read` | `{ connection, characteristic }` | `{ data }` |
+| `bluetooth.notifications` | `{ connection, characteristic, since?, wait_ms? }` | `{ cursor, values }`. The first question subscribes. Then what came after `since`, waiting up to `wait_ms` (at most 10 000) for something. Sending the last `cursor` as `since` confirms what came before it, so a lost answer loses nothing |
+| `bluetooth.disconnect` | `{ connection }`, or `{ address, proxy }` | `{}`. The second form ends the asker's connection to that device, also one still being opened: an asker that gives up on `bluetooth.connect` has no `connection` yet |
+
+- **A connection belongs to the extension that opened it.** Nobody else can use it, and a device
+  has one connection at a time.
+- **It ends** when the device or the board drops it, when the board leaves the network, and when
+  its owner asks nothing about it for a minute. The next question about it is refused, and the
+  owner connects again. An owner that falls 512 notifications behind loses the connection rather
+  than some of them.
+- **One operation at a time** goes to the device, in the order asked; others wait their turn, at
+  most 16. A write without response is answered once it is sent, and the next operation waits until
+  the board says it is out. The device has 10 seconds to answer an operation, from when it is sent;
+  without an answer the connection is closed. One that waits more than 8 seconds for its turn fails
+  and is never sent.
+- `irori_protocol::bluetooth::Proxied` in the SDK asks these for a Rust protocol.
 
 ### 5.8 Webhooks
 

@@ -227,6 +227,9 @@ impl Store {
     /// Each extension's settings: `extensions/<id>.toml` joined with its table in `secrets.toml`
     /// (`docs/specs/config.md` §3.4). A key in both is a mistake [`Store::reload`] reports; the
     /// secret is the one used.
+    ///
+    /// Irori's own tables are left out: this is what extensions are given, and one could have
+    /// been installed under such an id before they were refused.
     pub fn extension_settings(&self) -> ExtensionSettings {
         let mut tables = self.secrets.value.tables().clone();
         for (id, part) in &self.extensions {
@@ -235,6 +238,7 @@ impl Store {
                 joined.entry(key.clone()).or_insert_with(|| value.clone());
             }
         }
+        tables.retain(|id, _| !id.is_reserved());
         ExtensionSettings::new(tables)
     }
 
@@ -1033,6 +1037,29 @@ mod tests {
         let mut fresh = Store::new(home.path());
         assert!(fresh.reload().is_empty());
         assert_eq!(fresh.extension_settings(), esphome_key("a2V5"));
+    }
+
+    /// Everybody's password hashes, the assistant's key and the backups' recovery key are in the
+    /// same file as the extensions' secrets, and never among what extensions are given.
+    #[test]
+    fn iroris_own_secrets_are_not_an_extensions_settings() {
+        let home = dir();
+        let mut text = "[esphome.keys]\n\"00:11:22:33:44:55\" = \"a2V5\"\n".to_owned();
+        std::fs::create_dir(home.path().join("extensions")).expect("made");
+        for id in ExtensionId::RESERVED {
+            text.push_str(&format!("[{id}]\nkey = \"s3cret\"\n"));
+            let file = home.path().join(format!("extensions/{id}.toml"));
+            std::fs::write(file, "plain = \"text\"\n").expect("written");
+        }
+        std::fs::write(home.path().join("secrets.toml"), text).expect("written");
+
+        let mut store = Store::new(home.path());
+        assert!(store.reload().is_empty());
+        assert_eq!(store.extension_settings(), esphome_key("a2V5"));
+        for id in ExtensionId::RESERVED {
+            let id = id.parse().expect("a valid id");
+            assert_eq!(store.secrets().of(&id)["key"], "s3cret", "Irori reads it");
+        }
     }
 
     /// A config directory is meant to be kept in git, and a `git add .` there must not take the

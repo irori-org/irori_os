@@ -7,7 +7,7 @@
 //!
 //! The other end of the context lives in the core ([`host`]); protocols never see it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -25,6 +25,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 pub use irori_types as types;
 
+pub mod bluetooth;
 pub mod engine;
 pub mod history;
 pub mod home;
@@ -948,6 +949,25 @@ impl ProtocolContext {
     /// kept; without the scope the core refuses. Nothing says when the place changes, so ask
     /// again now and then.
     pub async fn place(&self) -> Result<irori_types::HomeSettings, Rejected> {
+        Ok(self.at_home().await?.place)
+    }
+
+    /// Which of the entities of `protocol`, which is this one, are in the home: what a person
+    /// added, and not what is only found. For a device that may be connected to only once
+    /// somebody wants it. Asks for `registry:read` like [`place`](Self::place), and nothing says
+    /// when it changes, so ask again.
+    pub async fn in_home(
+        &self,
+        protocol: &irori_types::ProtocolId,
+    ) -> Result<BTreeSet<UniqueId>, Rejected> {
+        let entities = self.at_home().await?.entities;
+        Ok(entities
+            .into_iter()
+            .filter_map(|(of, id)| (of == *protocol).then_some(id))
+            .collect())
+    }
+
+    async fn at_home(&self) -> Result<host::AtHome, Rejected> {
         let (reply, answer) = oneshot::channel();
         self.ops
             .send(host::Op::Place(reply))
@@ -1504,8 +1524,25 @@ pub mod host {
             serde_json::Value,
             oneshot::Sender<Result<serde_json::Value, String>>,
         ),
-        /// Where the home is and its time zone.
-        Place(oneshot::Sender<Result<irori_types::HomeSettings, Rejected>>),
+        /// Where the home is and its time zone, and which entities are in it.
+        Place(oneshot::Sender<Result<AtHome, Rejected>>),
+    }
+
+    /// What a protocol reads of the registry.
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct AtHome {
+        pub place: irori_types::HomeSettings,
+        /// Every entity in the home, whichever protocol brings it.
+        pub entities: Vec<(irori_types::ProtocolId, UniqueId)>,
+    }
+
+    impl From<irori_types::HomeSettings> for AtHome {
+        fn from(place: irori_types::HomeSettings) -> Self {
+            Self {
+                place,
+                entities: Vec::new(),
+            }
+        }
     }
 
     /// Bounded, so a runaway protocol waits instead of growing the core's memory.

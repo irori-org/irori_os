@@ -8,7 +8,7 @@ the [README](../README.md#install).
 Options go after `bash -s --`:
 
 ```sh
-url=https://github.com/nicosandller/irori_os/releases/latest/download/install.sh
+url=https://github.com/irori-org/irori_os/releases/latest/download/install.sh
 curl -fsSL "$url" | bash -s -- --version 0.2.0    # a specific release
 curl -fsSL "$url" | bash -s -- --system           # /usr/local/bin (needs root)
 curl -fsSL "$url" | bash -s -- --binary ./target/release/irori   # a local build
@@ -83,6 +83,12 @@ Android saves a shortcut that opens in the browser.
 
 A dashboard's own full-screen page (`?kiosk`) can be added too: the shortcut opens that
 dashboard.
+
+**The Irori app for Android** uses the home address at home and the outside address elsewhere. It
+is a test build for now ([how to install it](../android/README.md)), and Irori must run with
+`--tls`. To connect it, open **Settings → Phone app** on another screen, select **Show QR code**, and
+scan the code with the app. It also signs you in, so do not share the code: it works once, for five
+minutes.
 
 ## Devices, rooms and extensions
 

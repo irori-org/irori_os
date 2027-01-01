@@ -543,7 +543,7 @@ impl Config {
         core: &Core,
         extension: &irori_types::ExtensionId,
     ) -> Result<(), EditError> {
-        if OWN_SECRETS.contains(&extension.as_str()) {
+        if extension.is_reserved() {
             return Ok(());
         }
         let mut store = self.0.lock().await;
@@ -964,10 +964,6 @@ const USERS: &str = "users";
 
 /// As a [`Problem`] names it.
 const SECRETS: &str = "secrets.toml";
-
-/// The tables of `secrets.toml` that are Irori's own and no extension's
-/// (`docs/specs/config.md` §3.4).
-const OWN_SECRETS: [&str; 3] = [USERS, "assistant", crate::backup::settings::TABLE];
 
 fn users_table() -> ExtensionId {
     ExtensionId::try_from(USERS).expect("a valid id")

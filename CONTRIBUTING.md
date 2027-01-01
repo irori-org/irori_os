@@ -175,8 +175,8 @@ crates/        irori-types, irori-core, irori-protocol, irori-rules, irori-recor
                irori (the binary), and irori-ui
                (the Leptos web UI: wasm, built by `cargo xtask ui`, outside the workspace)
 extensions/    first-party extensions: automations, demo, and protocols/{airgradient, bambu,
-               cast, cloudflared, echonet, esphome, forecast_solar, homeassistant, matter, met_no,
-               mqtt, onvif, petkit, switchbot, tesla, tplink, tuya, zigbee}
+               cast, cloudflared, echonet, ecoflow, esphome, forecast_solar, homeassistant, matter,
+               met_no, mqtt, onvif, petkit, switchbot, tesla, tplink, tuya, zigbee}
 android/       the Android app: Irori's page full screen, at home and away (Kotlin, its own build)
 demo/          the web UI with its server faked in the browser (`cargo xtask demo`)
 return-page/   the page at my.irori-os.com that sends a person back to their Irori after a vendor's sign-in
