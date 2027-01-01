@@ -44,6 +44,36 @@ fun answersOutside(address: Address, timeoutMs: Int): Boolean = within(timeoutMs
     }
 }
 
+/**
+ * Trades a scanned [code] for a sign-in at [address]. Answers the cookies that carry it, or null
+ * if it was not taken: the code ran out, or a lock in front of the home wants its own sign-in.
+ * Blocks, as [probe] does.
+ */
+fun signInWith(address: Address, pin: String?, code: String, timeoutMs: Int): List<String>? =
+    within(timeoutMs, null) {
+        val connection = HomeTrust(pin).open("${address.origin}/api/session/code")
+        connection.connectTimeout = timeoutMs
+        connection.readTimeout = timeoutMs
+        try {
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.outputStream.use { it.write("""{"code":"$code"}""".toByteArray()) }
+            if (connection.responseCode != 200) return@within null
+            connection.headerFields
+                .filterKeys { it.equals("Set-Cookie", ignoreCase = true) }
+                .values.flatten()
+                .filter { it.startsWith(SESSION) }
+                .ifEmpty { null }
+        } catch (_: IOException) {
+            null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+private const val SESSION = "irori_session="
+
 private val asking = Executors.newCachedThreadPool { work ->
     Thread(work, "probe").apply { isDaemon = true }
 }

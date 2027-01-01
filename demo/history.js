@@ -343,7 +343,12 @@ const demoHistory = (() => {
       for what isn't a number, some minutes since it became so. */
   function opening(entity, state, now) {
     const by = timed(entity);
-    if (by) return { ...state, state: by(now), last_changed: past(by, now - DAY, now).at(-1).at };
+    if (by) {
+      const changed = past(by, now - DAY, now).at(-1).at;
+      // It may have changed since the snapshot last heard of it, and then it was heard of then.
+      const since = (time) => (Date.parse(time) < Date.parse(changed) ? changed : time);
+      return { ...state, state: by(now), last_changed: changed, last_updated: since(state.last_updated), last_reported: since(state.last_reported) };
+    }
     const set = SET.has(entity.id);
     if (set) return { ...state, state: { ...state.state, value: reading(entity, state.state.value, now)(now) } };
     if (!state.state || typeof state.state.value === "number") return state;

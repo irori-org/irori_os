@@ -1,169 +1,128 @@
 #!/usr/bin/env python3
-"""Classify changed files into CI lanes for `.github/workflows/ci.yml`.
+"""Choose the jobs of `.github/workflows/ci.yml` a pull request needs, from the files it changes.
 
-Fails open: any unrecognized path or non-pull-request event enables all lanes.
-Stdlib only so it runs in under a second on ubuntu-latest.
+Only changes known to leave a job's result alone skip it. Any other path, and anything but a pull
+request, runs all of them. `test_ci_lanes.py` compares this with the crates' dependencies and the
+files they include.
+
+Standard library only, so it needs no install step.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
-import sys
 
-ALL_LANES = {"check": True, "crates": True, "ui": True, "cross": True}
-NO_LANES = {"check": False, "crates": False, "ui": False, "cross": False}
+LANES = ("check", "crates", "ui", "cross")
 
-NON_CODE_FILES = {
-    "LICENSE",
-    "LICENSE.md",
-    "LICENSE-MIT",
-    "deny.toml",
-    ".gitignore",
+# Markdown that a test, a build or `cargo xtask` reads. All other Markdown is for people.
+READ_MARKDOWN = {
+    "crates/CHANGELOG.md",
+    "crates/irori/dashboards/guide.md",
+    "docs/specs/protocols.md",
+}
+
+# Files that no job here reads.
+UNREAD_FILES = {
     ".github/CODEOWNERS",
     ".github/dependabot.yml",
-    ".github/FUNDING.yml",
-    ".github/PULL_REQUEST_TEMPLATE.md",
+    ".gitignore",
+    "LICENSE",
+    "deny.toml",
 }
-
-NON_CODE_PREFIXES = (
-    "docs/",
-    "assets/",
-    "android/",
+UNREAD_PREFIXES = (
     ".github/ISSUE_TEMPLATE/",
+    "android/",
+    "assets/",
+    "docs/",
 )
 
-ALL_LANE_FILES = {
-    "Cargo.toml",
-    "Cargo.lock",
-    "rust-toolchain.toml",
-    ".github/workflows/ci.yml",
-    ".github/scripts/ci-lanes.py",
-    ".github/scripts/test_ci_lanes.py",
-}
-
-ALL_LANE_PREFIXES = (
-    "xtask/",
-    "crates/irori-types/",
-    "schemas/",
-)
-
-CRATES_PREFIXES = (
-    "crates/irori-protocol/",
-    "fixtures/outside-extension/",
-)
-
+# The web pages and the demo, which are outside the workspace.
 UI_PREFIXES = (
-    "crates/irori-ui/",
     "crates/irori-ui-kit/",
-    "extensions/automations/app/",
+    "crates/irori-ui/",
     "demo/",
+    "extensions/automations/app/",
 )
 
-CORE_BINARY_PREFIXES = (
-    "crates/irori/",
-    "crates/irori-core/",
+# An extension is a program of its own, so a change inside one leaves `irori` and the web page
+# alone. Its icon is built into both, and the Eufy bridge's tests run in the `ui` job.
+EXTENSION = re.compile(r"extensions/protocols/[^/]+/(?!icon\.svg$|bridge/)")
+
+# Parts of `irori` that the published crates don't use. `irori-types` and `irori-protocol` are
+# left out on purpose: they need every job.
+PROGRAM_PREFIXES = (
+    "crates/irori-client/",
+    "crates/irori-cloud/",
     "crates/irori-config/",
+    "crates/irori-core/",
+    "crates/irori-flow-types/",
+    "crates/irori-flows/",
     "crates/irori-helpers/",
     "crates/irori-recorder/",
     "crates/irori-rules/",
-    "crates/irori-flow-types/",
-    "crates/irori-flows/",
-    "crates/irori-assist/",
-    "crates/irori-client/",
-    "crates/irori-cloud/",
-)
-
-CHECK_ONLY_PREFIXES = (
-    "extensions/",
-    "install/",
-    "dev/",
-    "fixtures/",
+    "crates/irori/",
+    "extensions/automations/",
+    "extras/irori-assist/",
 )
 
 
-def is_non_code(path: str) -> bool:
-    if path.endswith(".md"):
-        return True
-    if path in NON_CODE_FILES or path.startswith(NON_CODE_PREFIXES):
-        return True
+def lanes_for(path: str) -> set[str]:
+    """The jobs whose result a change to `path` can affect."""
+    if path in READ_MARKDOWN:
+        return set(LANES)
+    if path.endswith(".md") or path in UNREAD_FILES or path.startswith(UNREAD_PREFIXES):
+        return set()
     if path.startswith(".github/workflows/") and path != ".github/workflows/ci.yml":
-        return True
-    if (
-        path.startswith(".github/scripts/")
-        and not path.endswith(".sh")
-        and path not in {".github/scripts/ci-lanes.py", ".github/scripts/test_ci_lanes.py"}
-    ):
-        return True
-    return False
+        return set()
+    if path == "demo/snapshot.json":
+        return {"check", "ui"}  # a test of `xtask` reads it too
+    if path == "crates/irori-ui/index.html":
+        return {"ui", "cross"}  # the smoke test looks at the page `irori` serves
+    if path.startswith(UI_PREFIXES):
+        return {"ui"}
+    if EXTENSION.match(path):
+        return {"check"}
+    if path.startswith(PROGRAM_PREFIXES):
+        return {"check", "ui", "cross"}
+    return set(LANES)
 
 
-def classify_paths(paths: list[str]) -> dict[str, bool]:
-    lanes = dict(NO_LANES)
-    for raw in paths:
-        path = raw.strip()
-        if not path:
-            continue
-        if is_non_code(path):
-            continue
-        if path in ALL_LANE_FILES or path.startswith(ALL_LANE_PREFIXES):
-            return dict(ALL_LANES)
-        if path.startswith(CRATES_PREFIXES):
-            lanes["check"] = True
-            lanes["crates"] = True
-            continue
-        if path.startswith(UI_PREFIXES):
-            lanes["ui"] = True
-            continue
-        if path == "dev/smoke-test.sh" or path.startswith(CORE_BINARY_PREFIXES):
-            lanes["check"] = True
-            lanes["ui"] = True
-            lanes["cross"] = True
-            continue
-        if path.startswith(CHECK_ONLY_PREFIXES) or (
-            path.startswith(".github/scripts/") and path.endswith(".sh")
-        ):
-            lanes["check"] = True
-            continue
-        # Unknown path: fail open so nothing slips through unchecked.
-        return dict(ALL_LANES)
-
-    # `cross` embeds the `ui` artifact, so `ui` must run whenever `cross` runs.
-    if lanes["cross"]:
-        lanes["ui"] = True
-    return lanes
+def classify(paths: list[str]) -> dict[str, bool]:
+    wanted: set[str] = set()
+    for path in paths:
+        wanted |= lanes_for(path)
+    if "cross" in wanted:
+        wanted.add("ui")  # `cross` embeds the page `ui` builds
+    return {lane: lane in wanted for lane in LANES}
 
 
-def changed_files_for_pr() -> list[str] | None:
-    try:
-        out = subprocess.check_output(
-            ["git", "diff", "--name-only", "HEAD^1", "HEAD"],
-            text=True,
-            stderr=subprocess.PIPE,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return None
-    return [line for line in out.splitlines() if line.strip()]
+def changed_files(repo: str | None = None) -> list[str]:
+    """What the pull request changes: the checkout is its merge with the base branch."""
+    # A moved file counts at both its old and its new path, hence `--no-renames`. `-z` keeps git
+    # from quoting a name.
+    out = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"],
+        check=True,
+        cwd=repo,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout
+    return [path for path in out.split("\0") if path]
 
 
-def main() -> int:
-    event_name = os.environ.get("GITHUB_EVENT_NAME", "")
-    if event_name != "pull_request":
-        lanes = dict(ALL_LANES)
+def main() -> None:
+    if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+        lanes = classify(changed_files())
     else:
-        paths = changed_files_for_pr()
-        lanes = dict(ALL_LANES) if paths is None else classify_paths(paths)
-
-    output_path = os.environ.get("GITHUB_OUTPUT")
-    lines = [f"{key}={'true' if value else 'false'}" for key, value in lanes.items()]
-    for line in lines:
-        print(line)
-    if output_path:
-        with open(output_path, "a", encoding="utf-8") as fh:
-            for line in lines:
-                fh.write(f"{line}\n")
-    return 0
+        lanes = dict.fromkeys(LANES, True)
+    lines = "".join(f"{lane}={str(run).lower()}\n" for lane, run in lanes.items())
+    print(lines, end="")
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as file:
+            file.write(lines)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

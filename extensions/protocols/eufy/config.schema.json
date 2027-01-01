@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "country": {
+      "title": "Country",
+      "description": "Two-letter code of the country selected when the account was created, for example `JP`,\n`US` or `DE`. It selects the Eufy server. With the wrong country, no cameras are found.",
+      "type": "string",
+      "default": ""
+    },
+    "email": {
+      "title": "Email",
+      "description": "Email address of the Eufy account. Signing in may sign out the Eufy app or Home Assistant\nif they use the same account. To avoid this, use a second Eufy account that the cameras\nare shared with. To change the guard mode, that account must be an administrator of the\nhome in the Eufy app.",
+      "type": "string",
+      "default": ""
+    },
+    "live_minutes": {
+      "title": "Live video limit (minutes)",
+      "description": "Live video stops after this many minutes, to save the camera's battery. Open the video\nagain to continue.",
+      "type": "integer",
+      "format": "uint32",
+      "default": 2,
+      "maximum": 10,
+      "minimum": 1
+    },
+    "password": {
+      "title": "Password",
+      "description": "Password of the Eufy account.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Secret"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "Secret": {
+      "type": "string",
+      "writeOnly": true
+    }
+  }
+}

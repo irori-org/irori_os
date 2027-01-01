@@ -11,6 +11,9 @@ data class Address(val host: String, val port: Int) {
     /** Whether [url] is a page of this address. */
     fun owns(url: String?): Boolean = url != null && ofUrl(url) == this
 
+    /** Whether a sign-in at one of the two is sent to the other as well. */
+    fun sameHost(other: Address): Boolean = host.removeSuffix(".") == other.host.removeSuffix(".")
+
     sealed interface Parsed {
         data class Good(val address: Address) : Parsed
         data object Empty : Parsed

@@ -18,6 +18,7 @@ mod camera_talk;
 mod camera_turn;
 mod chart;
 mod choices;
+mod connect;
 mod count;
 mod dashboards;
 mod device;
@@ -34,6 +35,7 @@ mod history_offer;
 mod history_settings;
 mod icons;
 mod inline;
+mod landing;
 mod layout_offer;
 mod log_window;
 mod machine;
@@ -50,6 +52,7 @@ mod rich;
 mod segmented;
 mod settings;
 mod settings_form;
+mod setup;
 mod side;
 mod start;
 mod terminal;
@@ -434,6 +437,7 @@ fn Page(live: Live) -> impl IntoView {
                         }}
                     }
                 />
+                <Route path=path!("/irori/:id") view=landing::Landing />
                 <Route path=path!("/settings") view=settings::Settings />
                 <Route path=path!("/dashboards") view=dashboards::Dashboards />
                 <Route path=path!("/d/:id") view=dashboards::DashboardPage />

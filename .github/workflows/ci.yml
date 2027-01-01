@@ -19,10 +19,15 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # The release builds here link faster on a pull request. A push to main builds with the release
+  # profile in Cargo.toml, as `release.yml` does, so that is started and measured before a tag.
+  # Each build step passes these on: as `CARGO_*` for a whole job they would be part of the cache's
+  # key, and a pull request couldn't use the cache from main.
+  BUILD_LTO: ${{ github.event_name == 'pull_request' && 'thin' || 'fat' }}
+  BUILD_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '4' || '1' }}
 
 jobs:
-  # Decide which lanes need to run on a pull request. Push to main (and any
-  # unrecognized path) always runs every lane.
+  # Chooses which of the jobs below a pull request needs. A push to main runs all of them.
   detect:
     name: Detect changed areas
     runs-on: ubuntu-latest
@@ -32,11 +37,12 @@ jobs:
       ui: ${{ steps.lanes.outputs.ui }}
       cross: ${{ steps.lanes.outputs.cross }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The pull request's merge commit and the commit of main it merges into.
           fetch-depth: 2
           persist-credentials: false
-      - name: Check lane classifier tests
+      - name: Check that no job is skipped that a change needs
         run: python3 .github/scripts/test_ci_lanes.py
       - name: Classify changed files
         id: lanes
@@ -48,14 +54,14 @@ jobs:
     if: needs.detect.outputs.check == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Build scripts and tests from the PR run in this job; don't leave a token on disk.
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Check code formatting
         run: cargo fmt --all --check
@@ -83,15 +89,15 @@ jobs:
     if: needs.detect.outputs.crates == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Build scripts and tests from the PR run in this job; don't leave a token on disk.
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-semver-checks@0.52.0
 
@@ -114,25 +120,26 @@ jobs:
     if: needs.detect.outputs.ui == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Build scripts and tests from the PR run in this job; don't leave a token on disk.
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
-          targets: wasm32-unknown-unknown
+          # The demo runs the Automations engine in the browser, as WASI.
+          targets: wasm32-unknown-unknown, wasm32-wasip1
           # This job runs its own fmt and clippy; don't rely on the runner image carrying them.
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # The UI is outside the workspace and has its own target dir.
           workspaces: |
             .
             crates/irori-ui
             extensions/automations/app
-      - uses: taiki-e/install-action@76c2e6406e52637deed7160d77bded76bd83e06e # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
-          tool: trunk
+          tool: trunk@0.22.3
 
       # The UI, the Automations page and the kit they share are outside the workspace, so the
       # check job's fmt and clippy don't reach them.
@@ -141,23 +148,36 @@ jobs:
           cargo fmt --manifest-path crates/irori-ui/Cargo.toml --all --check
           cargo fmt --manifest-path crates/irori-ui-kit/Cargo.toml --all --check
           cargo fmt --manifest-path extensions/automations/app/Cargo.toml --all --check
+          cargo fmt --manifest-path demo/automations/Cargo.toml --check
       - name: Check the web page code for common mistakes
         run: |
           cargo clippy --locked --manifest-path crates/irori-ui/Cargo.toml \
             --target wasm32-unknown-unknown --all-targets -- -D warnings
           cargo clippy --locked --manifest-path extensions/automations/app/Cargo.toml \
             --target wasm32-unknown-unknown --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path demo/automations/Cargo.toml \
+            --target wasm32-wasip1 -- -D warnings
       # The page's own logic (what to show, and which of two states is newer) is plain Rust and
       # runs on the host; the browser is not needed to check it.
       - name: Run the web page tests
-        run: cargo test --locked --manifest-path crates/irori-ui/Cargo.toml
+        run: |
+          cargo test --locked --manifest-path crates/irori-ui/Cargo.toml
       - name: Build the web page
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ env.BUILD_LTO }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ env.BUILD_CODEGEN_UNITS }}
         run: cargo xtask ui
       - name: Build the browser demo from it
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ env.BUILD_LTO }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ env.BUILD_CODEGEN_UNITS }}
         run: cargo xtask demo
       # They ask the rules the build compiled, so they come after it.
-      - name: Run the browser demo's tests
-        run: node --test demo/fake.test.mjs demo/assistant/worker.test.mjs
+      - name: Run the browser demo's and the return page's tests
+        run: node --test demo/fake.test.mjs demo/assistant/worker.test.mjs return-page/home.test.mjs
+      # The script that talks to the Eufy library, against a stand-in for the library.
+      - name: Run the Eufy bridge's tests
+        run: node --test extensions/protocols/eufy/bridge/bridge.test.mjs
 
       - name: Check the page download is under 5 MB
         run: |
@@ -167,11 +187,18 @@ jobs:
           for file in crates/irori/ui/*.wasm crates/irori/ui/*.js crates/irori/ui/*.html \
                       extensions/automations/app/dist/*.wasm extensions/automations/app/dist/*.js \
                       extensions/automations/app/dist/*.html; do
-            size=$(brotli -q 11 -c "$file" | wc -c)
+            # `cargo xtask ui` has compressed the main page already, at the same quality.
+            if [ -f "$file.br" ]; then
+              size=$(stat -c %s "$file.br")
+            else
+              size=$(brotli -q 11 -c "$file" | wc -c)
+            fi
             echo "$(basename "$file"): $size bytes brotli"
             total=$((total + size))
           done
           echo "total: $total bytes brotli"
+          # On a pull request this is a thin LTO build, a few percent larger than what is released;
+          # on main it is the released size.
           # The UI must stay under 5 MB compressed. Raised from 500 KB (2026-09-28) to leave room
           # for motion and charts. The globs above match the originals only, not the `.gz` /
           # `.br` copies `cargo xtask ui` writes next to them; see crates/irori-ui/README.md.
@@ -179,7 +206,7 @@ jobs:
 
       # The binaries built below embed this, so a release carries the real UI, not the
       # placeholder page a UI-less `cargo build` leaves behind.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ui
           path: crates/irori/ui
@@ -200,31 +227,31 @@ jobs:
             features: ""
           - label: Linux on ARM, such as a Raspberry Pi (full build)
             target: aarch64-unknown-linux-musl
-            runner: qemu-aarch64-static
+            runner: qemu-aarch64
             features: ""
           - label: Linux on ARM, such as a Raspberry Pi (minimal build)
             target: aarch64-unknown-linux-musl
-            runner: qemu-aarch64-static
+            runner: qemu-aarch64
             features: --no-default-features
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Build scripts and tests from the PR run in this job; don't leave a token on disk.
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.target }}${{ matrix.features }}
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.14.1
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-zigbuild@0.25.1 # 0.25 or later: Rust 1.101 links ARM musl with a flag zig rejects
       # Embedded by the build below (the `ui` feature); ignored by the barebones build.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ui
           path: crates/irori/ui
@@ -243,6 +270,9 @@ jobs:
           qemu-aarch64-static --version
 
       - name: Build the program
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ env.BUILD_LTO }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ env.BUILD_CODEGEN_UNITS }}
         run: |
           rustup target add ${{ matrix.target }}
           cargo zigbuild --locked --release -p irori --target ${{ matrix.target }} ${{ matrix.features }}
@@ -273,37 +303,38 @@ jobs:
           size=$(stat -c %s target/${{ matrix.target }}/release/irori)
           echo "| ${{ matrix.target }} ${{ matrix.features }} | $(numfmt --to=iec-i --suffix=B $size) ($size bytes) |" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: irori-${{ matrix.target }}${{ matrix.features == '--no-default-features' && '-barebones' || '' }}
           path: target/${{ matrix.target }}/release/irori
           if-no-files-found: error
           retention-days: 14
 
-  # Single required status check for branch protection: succeeds when every
-  # needed lane passed (and skipped lanes are allowed), fails on any failure or
-  # cancellation.
+  # One check for branch protection to require. It fails unless every job that was chosen passed;
+  # only a job that was not chosen may be skipped.
   ci-gate:
     name: CI gate
     needs: [detect, check, crates, ui, cross]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Verify all required CI lanes passed
+      - name: Check that every job this change needs passed
         env:
           DETECT: ${{ needs.detect.result }}
-          CHECK: ${{ needs.check.result }}
-          CRATES: ${{ needs.crates.result }}
-          UI: ${{ needs.ui.result }}
-          CROSS: ${{ needs.cross.result }}
+          CHECK: ${{ needs.detect.outputs.check }}:${{ needs.check.result }}
+          CRATES: ${{ needs.detect.outputs.crates }}:${{ needs.crates.result }}
+          UI: ${{ needs.detect.outputs.ui }}:${{ needs.ui.result }}
+          CROSS: ${{ needs.detect.outputs.cross }}:${{ needs.cross.result }}
         run: |
           set -euo pipefail
-          for pair in "detect:$DETECT" "check:$CHECK" "crates:$CRATES" "ui:$UI" "cross:$CROSS"; do
-            name="${pair%%:*}"
-            result="${pair#*:}"
-            echo "$name: $result"
-            if [[ "$result" != "success" && "$result" != "skipped" ]]; then
-              echo "CI lane $name ended with $result" >&2
-              exit 1
-            fi
+          echo "detect: $DETECT"
+          [ "$DETECT" = success ] || exit 1
+          failed=0
+          for job in "check:$CHECK" "crates:$CRATES" "ui:$UI" "cross:$CROSS"; do
+            echo "$job"
+            case "${job#*:}" in
+              true:success | false:skipped) ;;
+              *) failed=1 ;;
+            esac
           done
+          exit "$failed"

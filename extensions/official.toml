@@ -24,7 +24,7 @@ id = "esphome"
 name = "ESPHome"
 category = "protocol"
 description = "Devices running ESPHome firmware, over ESPHome's native API."
-version = "0.8.1"
+version = "0.9.0"
 source = "extensions/protocols/esphome"
 crate = "irori-protocol-esphome"
 bin = "irori-ext-esphome"
@@ -158,6 +158,30 @@ bin = "irori-ext-switchbot"
 network = ["api.switch-bot.com", "*.api.switchbot.net"]
 
 [[extension]]
+id = "ecoflow"
+name = "EcoFlow"
+category = "protocol"
+description = "EcoFlow River 3 and River 3 Plus power stations over Bluetooth: battery level, input and output power, charge limits, and the AC output. Connects to EcoFlow's servers only to sign in."
+version = "0.1.0"
+source = "extensions/protocols/ecoflow"
+crate = "irori-protocol-ecoflow"
+bin = "irori-ext-ecoflow"
+# Only for the sign-in. Its manifest's `permissions.network`: the card says it uses the internet.
+network = ["api.ecoflow.com"]
+
+[[extension]]
+id = "tesla"
+name = "Tesla"
+category = "protocol"
+description = "Reads and controls Tesla cars and energy sites, and shows the monthly cost of Tesla's API."
+version = "0.1.0"
+source = "extensions/protocols/tesla"
+crate = "irori-protocol-tesla"
+bin = "irori-ext-tesla"
+# Its manifest's `permissions.network`: the card says it uses the internet.
+network = ["*.vn.cloud.tesla.com"]
+
+[[extension]]
 id = "petkit"
 name = "PetKit"
 category = "protocol"
@@ -176,6 +200,19 @@ network = [
     "api.petkit.cn",
     "api-ru.petkit.cn",
 ]
+
+[[extension]]
+id = "eufy"
+name = "Eufy Security"
+category = "protocol"
+description = "Eufy Security cameras through the Eufy cloud: motion and person events, battery, guard mode, and live video that stops by itself to save the battery."
+version = "0.1.0"
+source = "extensions/protocols/eufy"
+crate = "irori-protocol-eufy"
+bin = "irori-ext-eufy"
+# `host_shell` in the manifest: it downloads and runs Node.js and the `@mega-yfue/eufy-sdk`
+# library, the same trade as Zigbee and Matter.
+full_access = true
 
 [[extension]]
 id = "cloudflared"
@@ -231,7 +268,7 @@ id = "automations"
 name = "Automations"
 category = "automation"
 description = "Build automations as flows on a canvas, test them before use, and see why a flow did not run."
-version = "0.14.1"
+version = "0.14.2"
 source = "extensions/automations"
 crate = "irori-engine-automations"
 bin = "irori-ext-automations"

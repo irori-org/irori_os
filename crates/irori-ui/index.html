@@ -63,6 +63,8 @@
       --tone-opening: #e8a58b; /* peach: a door or window standing open */
       /* A warning: amber, quieter than the ember a failure gets. */
       --warn: #a8560a;
+      /* What went wrong, in red: apart from the ember of the buttons beside it. */
+      --bad: #b4342c;
       /* A failure, as text: the ember, deepened until it reads on the page. */
       --error: #a8431f;
       --sans: "IBM Plex Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
@@ -89,7 +91,7 @@
     }
     @media (prefers-color-scheme: dark) {
       :root { --fg: var(--paper); --bg: var(--ink); --muted: #a89e96; --line: #3a322d;
-              --card: #241e1a; --sunk: #17120f; --warn: #e8a05c;
+              --card: #241e1a; --sunk: #17120f; --warn: #e8a05c; --bad: #ff8a7d;
               --error: #e07a4d; }
     }
     * { box-sizing: border-box; }
@@ -1871,6 +1873,93 @@
     .waiting-list .inline-form input { flex: 1 1 16rem; min-width: 0; font-family: var(--mono);
                                        font-size: .85rem; }
     .why-waiting { margin: .25rem 0 0; }
+    .why-waiting p { margin: 0; }
+    .why-waiting p + p { margin-top: .4rem; }
+    .why-waiting code { font-size: .8rem; overflow-wrap: anywhere; }
+    .settings-intro { margin: 0 0 1rem; }
+    .settings-intro p { margin: 0 0 .5rem; }
+    /* A key for a website keeps its lines: whoever pastes it needs them. */
+    .waiting-copy { margin-top: .25rem; }
+    .waiting-copy code { white-space: pre-wrap; max-height: 12rem; overflow: auto; }
+    .waiting-list .waiting-link { margin-top: .5rem; }
+    .link-out { display: inline-flex; align-items: center; gap: .4rem; text-decoration: none; }
+    .link-out .icon { flex: none; width: 1em; height: 1em; }
+    /* Setting an extension up, as steps one under the other: the one to do is open, those before
+       it are ticked, those after it are only named. */
+    .setup-steps { margin: 0; padding: 0; list-style: none; }
+    .setup-step { position: relative; padding: 0 0 1.1rem 2.4rem; }
+    .setup-step:not(:last-child)::before { content: ""; position: absolute; left: .78rem;
+      top: 1.8rem; bottom: .15rem; width: 1px; background: var(--line); }
+    .setup-step-head { display: flex; align-items: center; gap: .6rem; min-height: 1.6rem; }
+    /* Three kinds of text, the same in every step. A title: bold, in the other font. What to do
+       and what to know: one size, gray. What is to be filled in or pressed: one size, dark. */
+    .setup-step-head h3, .setup-found h3 { margin: 0; flex: 1; font: 700 1rem/1.4 var(--mono);
+      color: var(--muted); }
+    .setup-found h3 { flex: none; color: var(--fg); }
+    .setup-flow :is(.why-waiting, .setup-wait, .settings-intro, .settings-help, .setup-found > p,
+      .action-form > p:not(.why), .settings-form p:not(.banner)) {
+      font: .9rem/1.5 var(--sans); color: var(--muted); }
+    .setup-flow :is(.settings-field, .settings-toggle-label, .setup-step-do > p.small, h4) {
+      font: 500 .9rem/1.5 var(--sans); color: var(--fg); }
+    .setup-flow .why { font: 500 .9rem/1.5 var(--sans); color: var(--bad); }
+    .setup-flow .settings-field input { font-weight: 400; }
+    .setup-flow :is(.settings-intro, .setup-found, .settings-help) a { color: var(--fg); text-decoration: underline; }
+    .setup-step.here .setup-step-head h3 { color: var(--fg); }
+    .setup-step-mark { position: absolute; left: 0; top: 0; width: 1.6rem; height: 1.6rem;
+      display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%;
+      font: .8rem var(--mono); color: var(--muted); background: var(--card); }
+    .setup-step-mark svg { width: .9rem; height: .9rem; }
+    .setup-step.here .setup-step-mark { color: var(--card); background: var(--ember);
+      border-color: var(--ember); }
+    .setup-step.done .setup-step-mark { color: var(--ember); border-color: var(--ember); }
+    .setup-later { font-size: .85rem; color: var(--muted); }
+    .choices.setup-ways { display: flex; margin: .8rem 0; }
+    .choices.setup-ways button { padding: .45rem .9rem; font-size: .9rem; color: var(--fg); }
+    .choices.setup-ways button[aria-disabled="true"] { color: var(--muted); opacity: .5; cursor: help;
+                 border-color: var(--line); }
+    .setup-way { position: relative; }
+    .setup-way-tip { position: absolute; top: calc(100% + .4rem); left: 0; z-index: 30;
+                 width: max-content; max-width: min(18rem, 70vw); padding: .55rem .7rem;
+                 background: var(--card); color: var(--fg); border: 1px solid var(--line);
+                 border-radius: .6rem; box-shadow: 0 .6rem 1.6rem rgba(0,0,0,.14);
+                 font-size: .8rem; line-height: 1.4; visibility: hidden; opacity: 0;
+                 transition: opacity 140ms var(--ease-out); }
+    .setup-way:hover .setup-way-tip, .setup-way:focus-within .setup-way-tip {
+                 visibility: visible; opacity: 1; }
+    .setup-step-do .qr { width: min(11rem, 100%); height: auto; border-radius: .4rem; }
+    button.setup-put-off { margin-top: .7rem; }
+    .setup-step-do { display: flex; flex-direction: column; align-items: flex-start; gap: .7rem;
+      margin-top: .5rem; }
+    .setup-step-do + .setup-step-do { margin-top: 1.2rem; }
+    .setup-step-do p, .setup-step-do h4 { margin: 0; }
+    .setup-step-do .why-waiting { overflow-wrap: anywhere; }
+    .setup-step-do .why-waiting p + p { margin-top: .4rem; }
+    .setup-step-body .settings-intro { margin-top: .5rem; }
+    .setup-step-do .waiting-copy, .setup-step-do .action-form { width: 100%; }
+    .setup-step-do .action-form { display: flex; flex-direction: column; gap: .7rem; }
+    .setup-step-do form.action-form > button.add { align-self: flex-start; margin-left: 0; }
+    .setup-by-hand { margin-top: .75rem; }
+    .setup-by-hand summary { cursor: pointer; width: fit-content; font-size: .9rem; color: var(--muted); }
+    .setup-by-hand[open] summary { margin-bottom: .5rem; }
+    .setup-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+    .setup-buttons > :is(.press, .quiet-button) { margin: 0; padding: .45rem .75rem; font-size: .9rem;
+      line-height: 1.4; }
+    .setup-step-body .settings-form { margin-top: .5rem; }
+    .setup-step-body > .why { margin: .4rem 0 .6rem; }
+    .setup-wait { display: flex; align-items: center; gap: .6rem; margin: .5rem 0 0; }
+    button.press.setup-finish, .setup-step-do .action-form > .add { align-self: flex-start;
+      padding: .45rem .9rem; font: inherit; font-size: .9rem; border: 1px solid var(--ember);
+      border-radius: .4rem; background: var(--ember); color: var(--card); cursor: pointer; }
+    button.press.setup-finish:hover:not(:disabled), .setup-step-do .action-form > .add:hover {
+      background: #ab4717; border-color: #ab4717; color: var(--card); }
+    .setup-found { display: flex; flex-direction: column; align-items: flex-start; gap: .7rem;
+      padding: .9rem 0 0; border-top: 1px solid var(--line); }
+    .setup-found h3, .setup-found p { margin: 0; }
+    .setup-flow .settings-account { margin: 1rem 0 0; padding: .9rem 0 0; border-bottom: none;
+      border-top: 1px solid var(--line); }
+    .setup-hint { display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+      flex-wrap: wrap; margin-bottom: 1rem; }
+    .setup-hint p { margin: 0; }
     .waiting-list p { margin: .25rem 0 0; }
     .nudge { margin: 0 0 1.25rem; padding: .6rem .8rem; border: 1px dashed var(--ember);
              border-radius: .4rem; font-size: .9rem; }
@@ -4108,6 +4197,14 @@
                        transition: stroke-dashoffset var(--dur-base) var(--ease-spring); }
     .scope-pick.on .scope-tick rect { stroke: var(--ember); fill: var(--ember); }
     .scope-pick.on .scope-tick path { stroke-dashoffset: 0; }
+    /* The Phone app row: the code to scan, and the addresses in it beside it. */
+    .phone-connect { display: flex; flex-wrap: wrap; gap: 1.25rem; align-items: flex-start; }
+    .phone-connect-code { flex: 0 1 17rem; }
+    .phone-connect-code .qr { display: block; width: 100%; height: auto; border-radius: .4rem; }
+    .phone-connect-code p { margin: .4rem 0 0; text-align: center; }
+    .phone-connect-about { flex: 1 1 16rem; display: grid; gap: .8rem; justify-items: start; }
+    .phone-connect-about p { margin: 0; }
+    .phone-connect-about .settings-field { width: 100%; max-width: 24rem; }
     .token-secret { display: grid; gap: .6rem; padding: .8rem .9rem; border-radius: .7rem;
                     border: 1px solid color-mix(in srgb, #3f8f6b 45%, var(--line));
                     background: var(--card); max-width: 34rem;

@@ -85,7 +85,7 @@ CLI, the assistant and the app bridge all ask it.
 | A command | Only to an entity in their rooms (§2.1). |
 | Talking through a camera | A command: only through a camera in their rooms, and it closes within a few seconds of the camera leaving them. |
 | Extensions, devices waiting to be added, updates waiting to install, extension pages | None. What the extensions are doing and what they have found is the owner's. |
-| Other people | A person is told about themselves only. Every answer that lists people says so, an edit of their own name or password included. They change their password; an owner changes their name, because a name that was refused as taken would say who else is in the home. |
+| Other people | A person is told about themselves only. Where a state says a person or a program caused it (`context.origin`), in history, the live feed or the home, the id reads `someone`: the kind of sender stays, and which one it was is not said, their own included. Every answer that lists people says so, an edit of their own name or password included. They change their password; an owner changes their name, because a name that was refused as taken would say who else is in the home. |
 | The assistant | Asked everywhere they can ask it (the sidebar mark, the Ask buttons on a device, an automation and the floor plan), and **answered from their rooms** (§2.4). |
 | Where the home is, what can be installed, the machine, how history is kept | 403: these describe the home as a whole, not a thing in a room (§2.3). |
 | Setup: the logs, tokens, backups, anything that writes | The owner's, as before (§2.2). |
@@ -180,6 +180,9 @@ something: `POST /api/webhooks/<extension>/<token>`, for a vendor's cloud, which
 token in it is a secret the extension made and checks, and the address reaches nothing but that
 extension ([protocols.md](protocols.md) §5.8).
 
+`GET /.well-known/appspecific/<name>` only reads: the one file that a running extension publishes
+for a vendor, a public key for example ([protocols.md](protocols.md) §5.9).
+
 ### 2.6 Nothing is let through by being forgotten
 
 Every address under `/api/` is listed, with what a person who has only some rooms gets from it, in
@@ -210,7 +213,7 @@ on what, **whether it was allowed** (`ok`, `denied`, `failed`), and a few words 
 
 | Recorded | Not recorded |
 |---|---|
-| Sign-in, wrong password, locked out, sign-out | Reading anything |
+| Sign-in, wrong password, locked out, sign-out, a code made to connect a phone or canceled, a phone signed in with one | Reading anything |
 | A person added, removed, renamed, given another role, other rooms, a new password | The password, key, code or secret itself, ever |
 | An access token made or revoked | Calls made by an automation (the trace has them) |
 | A command sent by a person or a token, and one refused; talking through a camera | State changes (history has them) |
@@ -233,7 +236,7 @@ home is set up"). The person is told what a thing that is out of their rooms alw
 it is not there (§2); the owner reading the log is told what it was.
 
 A person who is **nobody** (a wrong password, a request with no sign-in) leaves a row only for
-signing in and for setting the home up, and at most 30 of them a minute: anyone who can reach Irori
+signing in (a phone's code that is no good included) and for setting the home up, and at most 30 of them a minute: anyone who can reach Irori
 can make those, and a log that wrote them all would be a way to push out what matters. The ones
 over are counted and said once (`tries_unwritten`). A wrong password for a name that is somebody
 names them; a name that is nobody's is written as "a name nobody has" and never as what was
