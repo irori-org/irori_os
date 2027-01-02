@@ -93,8 +93,9 @@ minutes.
 ## Devices, rooms and extensions
 
 The web page has Floorplan, Devices, Extensions and Settings pages, plus the assistant once a
-model is set; `/` opens Settings. No extension is built into the binary: install the ones you
-want on the **Extensions** page.
+model is set; `/` opens Settings. Dashboards you can open are listed above these in the sidebar,
+and extensions with a page of their own, such as Automations, below them. No extension is built
+into the binary: install the ones you want on the **Extensions** page.
 
 **Adding devices.** Nothing joins the home on its own. Open **+ Add device**, pick the extension,
 and it lists what it has found and what each device would bring, with **Add** on each or
@@ -118,6 +119,12 @@ starts as the firmware's; once you rename it, yours is the only name. Make floor
 the Settings page, and name, describe, place or remove a device on its own page. A device that
 reports a room of its own (ESPHome's `area:`) never creates that room, but making a room by that
 name collects every device asking for it.
+
+**What happened on a device.** The **Activity** card on a device's page lists its changes in the
+last 24 hours, newest first. It says which person, program, flow or extension caused a change, if
+Irori knows. Select a line to open that entity's history. Values that change often, such as
+temperature and power, are hidden until you select **Show measurements**, except on a device that
+only measures.
 
 **Helpers** are switches Irori keeps itself, such as "guests are over". Make them on the Devices
 page's **Helpers** tab; they keep their state through restarts.
