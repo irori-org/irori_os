@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use irori_core::{Core, ExtensionHost, ExtensionStatus};
 use irori_types::dashboard::{self, DESCRIPTION, Dashboard};
-use irori_types::{DashboardId, EntityId, ExtensionId, ExtensionManifest, UserId};
+use irori_types::{DashboardId, EntityId, ExtensionId, ExtensionManifest, UserId, Version};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -32,6 +32,7 @@ const DEEPEST: usize = 16;
 pub struct Packaged {
     pub id: DashboardId,
     pub extension: ExtensionId,
+    pub version: Version,
     /// With the people the owner chose, and the entities chosen in the extension's settings.
     pub dashboard: Dashboard,
     /// The settings its page may read.
@@ -93,6 +94,7 @@ pub fn all(core: &Core, packages: &FsPath, config: &FsPath) -> Vec<Packaged> {
             Some(Packaged {
                 id,
                 extension,
+                version: info.version,
                 dashboard,
                 settings,
                 folder,

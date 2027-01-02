@@ -962,6 +962,7 @@ async fn supervise(
             history: contribution.history,
             app: None,
             dashboard: None,
+            has_program: true,
             engine: false,
             answer_within_seconds: contribution.answer_within_seconds,
             answers: contribution.answers.clone(),
@@ -1624,6 +1625,7 @@ async fn supervise_package(
             history: contribution.is_some_and(|contribution| contribution.history),
             app: app.clone(),
             dashboard: dashboard.clone(),
+            has_program,
             engine: manifest.is_engine(),
             answer_within_seconds: contribution
                 .and_then(|contribution| contribution.answer_within_seconds),

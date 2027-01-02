@@ -280,6 +280,7 @@ fn Card(
     let saved = entry.saved;
     let open = open_address(&entry);
     let badge = match (saved, entry.version) {
+        _ if entry.extension.is_some() => "extension".to_owned(),
         (false, _) => "draft".to_owned(),
         // Put in its folder by hand: Irori has kept no version of it yet.
         (true, 0) => "saved".to_owned(),
@@ -350,6 +351,9 @@ fn More(
     owner: bool,
     reload: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
+    if let Some(extension) = entry.extension.clone() {
+        return view! { <FromExtension entry extension owner reload /> }.into_any();
+    }
     let trouble = RwSignal::new(None::<String>);
     let id = entry.id.clone();
     let saved = entry.saved;
@@ -419,6 +423,114 @@ fn More(
             })}
         </div>
     }
+    .into_any()
+}
+
+/// The same for a dashboard that comes with an extension: its settings are the extension's, it has
+/// no versions, and the owner says who may open it here.
+#[component]
+fn FromExtension(
+    entry: DashboardEntry,
+    extension: irori_types::ExtensionId,
+    owner: bool,
+    reload: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let crate::users::People(everyone) = expect_context::<crate::users::People>();
+    let Session(session) = expect_context::<Session>();
+    if owner {
+        crate::users::refresh(everyone, session);
+    }
+    let chosen = RwSignal::new(entry.people.clone());
+    let before = entry.people.clone();
+    let busy = RwSignal::new(false);
+    let trouble = RwSignal::new(None::<String>);
+    let save = {
+        let id = entry.id.clone();
+        move |_| {
+            let id = id.clone();
+            busy.set(true);
+            spawn_local(async move {
+                let done = api::share_dashboard(&id, &chosen.get_untracked()).await;
+                busy.set(false);
+                match done {
+                    Ok(()) => reload(),
+                    Err(why) => trouble.set(Some(why)),
+                }
+            });
+        }
+    };
+    let changed = move || chosen.with(|chosen| *chosen != before);
+    let people = move || {
+        everyone
+            .get()
+            .into_iter()
+            .filter(|person| person.role != irori_types::Role::Owner)
+            .map(|person| {
+                let (shown, flipped) = (person.id.clone(), person.id.clone());
+                view! {
+                    <button
+                        type="button"
+                        aria-pressed=move || {
+                            chosen.with(|chosen| chosen.contains(&shown)).to_string()
+                        }
+                        on:click=move |_| chosen.update(|chosen| {
+                            if chosen.contains(&flipped) {
+                                chosen.retain(|id| *id != flipped);
+                            } else {
+                                chosen.push(flipped.clone());
+                            }
+                        })
+                    >
+                        {person.name.to_string()}
+                    </button>
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    view! {
+        <div class="ext-more">
+            <p class="muted small">"From an extension"{owner.then(|| format!(" · {}", shared_words(&entry)))}</p>
+            <p>{described(&entry)}</p>
+            <p class="muted small">{reach_words(&entry.entities, &entry.control)}</p>
+            {owner.then(|| view! {
+                <p class="muted small">
+                    "To choose what it shows, change the extension's settings. An update of the "
+                    "extension replaces the dashboard, and uninstalling the extension removes it."
+                </p>
+                <p><A href=settings_address(&extension) attr:class="quiet-button">"Settings"</A></p>
+                <h3>"Who may open it"</h3>
+                <p class="muted small">
+                    "Owners always may. A regular user sees only the sensors in their rooms. \
+                     Anyone who may open it can also read the sensors and values chosen in its \
+                     settings."
+                </p>
+                {move || {
+                    let people = people();
+                    if people.is_empty() {
+                        view! { <p class="muted small">"There are no regular users."</p> }.into_any()
+                    } else {
+                        view! {
+                            <div class="choices" role="group" aria-label="Who may open it">{people}</div>
+                        }
+                        .into_any()
+                    }
+                }}
+                {move || trouble.get().map(|why| view! { <p class="why" role="alert">{why}</p> })}
+                {move || changed().then(|| view! {
+                    <p>
+                        <button type="button" class="add" disabled=busy on:click=save.clone()>
+                            "Save"
+                        </button>
+                    </p>
+                })}
+            })}
+        </div>
+    }
+}
+
+/// Where an extension's settings open.
+fn settings_address(extension: &irori_types::ExtensionId) -> String {
+    format!("/extensions?settings={extension}")
 }
 
 /// What a dashboard may read and control, in words: "Shows sensors and cameras. Controls
@@ -769,8 +881,38 @@ pub fn DashboardPage() -> impl IntoView {
         (scope, answering)
     });
     let centered = Memo::new(move |_| blank.get() && !chat().started());
+    // A dashboard that comes with an extension is not changed by the assistant, so it has no chat.
+    let extension = Memo::new(move |_| {
+        entry.with(|found| match found {
+            Some(Ok(Some(found))) => found.extension.clone(),
+            _ => None,
+        })
+    });
+    // Its settings changed, or it was updated: it starts again, and the page is read again with
+    // them. Only an owner is told how extensions are doing; others have it the next time they open
+    // the dashboard.
+    let live = expect_context::<Live>();
+    let starts = Memo::new(move |_| {
+        let extension = extension.get()?;
+        live.home
+            .with(|home| home.extensions.get(&extension).map(|found| found.starts))
+    });
+    Effect::new(move |before: Option<Option<u64>>| {
+        let now = starts.get();
+        if before
+            .flatten()
+            .is_some_and(|before| now.is_some_and(|now| now != before))
+        {
+            reload.update(|n| *n += 1);
+        }
+        now
+    });
     let docked = Memo::new(move |_| {
-        !kiosk.get() && owner.get() && !centered.get() && (chat_open.get() || blank.get())
+        extension.with(Option::is_none)
+            && !kiosk.get()
+            && owner.get()
+            && !centered.get()
+            && (chat_open.get() || blank.get())
     });
     let chat_shown = Memo::new(move |_| centered.get() || docked.get());
     // How far the chat travels to its place on the right, for its move to be drawn: from the
@@ -961,8 +1103,20 @@ pub fn DashboardPage() -> impl IntoView {
                         </div>
                     })}
                     {move || trouble.get().map(|why| view! { <p class="banner" role="alert">{why}</p> })}
+                    {move || extension.get().filter(|_| owner.get()).map(|extension| view! {
+                        <div class="studio-from-extension">
+                            <A href=settings_address(&extension) attr:class="quiet-button">
+                                "Settings"
+                            </A>
+                            <button type="button" class="quiet-button"
+                                on:click=move |_| details.set(true)>
+                                "Details"
+                            </button>
+                        </div>
+                    })}
                     // A page with no button of its own to ask for changes gets this one.
-                    {move || (owner.get() && !docked.get() && !own_button.get()).then(|| view! {
+                    {move || (owner.get() && !docked.get() && !own_button.get()
+                        && extension.with(Option::is_none)).then(|| view! {
                         <button
                             type="button"
                             class="ask studio-ask"
@@ -1029,7 +1183,7 @@ pub fn DashboardPage() -> impl IntoView {
             // Gone: the assistant's page is shown instead (below).
             Some(Ok(None)) => ().into_any(),
             Some(Ok(Some(found))) => {
-                let may_ask = owner.get().then_some(on_ask);
+                let may_ask = (owner.get() && found.extension.is_none()).then_some(on_ask);
                 view! {
                     <Board entry=found theme=theme.get() on_ask=may_ask own_button=own_button />
                 }
@@ -1687,6 +1841,8 @@ fn drafted(
         version: saved.as_ref().map_or(0, |saved| saved.version),
         saved: saved.is_some(),
         people: saved.map(|saved| saved.people).unwrap_or_default(),
+        extension: None,
+        settings: None,
         // Each draft is a new address, so the frame loads it again.
         src: format!("{}?draft={}", draft.src, draft.n),
         draft: Some(draft.n),
@@ -1805,6 +1961,11 @@ fn Board(
 
     let id = entry.id.clone();
     let name = entry.name.clone();
+    let settings = entry.settings.clone();
+    // Whether the person looking can change those: the page says so where a sensor is missing.
+    let Session(session) = expect_context::<Session>();
+    let may_set =
+        settings.is_some() && session.with_untracked(|s| s.as_ref().is_some_and(|s| s.owner));
     let listening = window_event_listener(ev::message, move |message: web_sys::MessageEvent| {
         let ours = match (message.source(), frame.get_untracked()) {
             (Some(source), Some(frame)) => frame.content_window().is_some_and(|window| {
@@ -1829,11 +1990,26 @@ fn Board(
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        let entities: Vec<String> = request.args["entity_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|id| id.as_str().unwrap_or_default().to_owned())
+            .collect();
         let refusal = match needs(&request.op) {
             Needs::Unknown => Some(format!("bridge 1 has no `{}`", request.op)),
             Needs::Read if !board.with_value(|b| b.may_read(&entity)) => Some(format!(
                 "this dashboard may not read `{entity}`: add it to `entities` in dashboard.toml"
             )),
+            Needs::ReadEach => entities
+                .iter()
+                .find(|entity| !board.with_value(|b| b.may_read(entity)))
+                .map(|entity| {
+                    format!(
+                        "this dashboard may not read `{entity}`: add it to `entities` in \
+                         dashboard.toml"
+                    )
+                }),
             Needs::Control if !board.with_value(|b| b.may_control(&entity)) => Some(format!(
                 "this dashboard may not control `{entity}`: add it to `control` in dashboard.toml"
             )),
@@ -1863,6 +2039,7 @@ fn Board(
                         "entities": b.entities,
                         "control": b.control,
                         "ask": on_ask.is_some(),
+                        "settings": may_set,
                     })
                 });
                 post(&Reply::answer(
@@ -1943,6 +2120,28 @@ fn Board(
                         };
                     post(&Reply::answer(request.id, result));
                 });
+            }
+            "totals" => {
+                let text = |key: &str| request.args[key].as_str().unwrap_or_default().to_owned();
+                let (since, until, per) = (text("since"), text("until"), text("per"));
+                spawn_local(async move {
+                    let ids: Result<Vec<EntityId>, _> =
+                        entities.iter().map(|id| id.parse::<EntityId>()).collect();
+                    let result = match ids {
+                        Ok(ids) => api::history_totals(&ids, &since, &until, &per).await,
+                        Err(why) => Err(why.to_string()),
+                    };
+                    post(&Reply::answer(request.id, result));
+                });
+            }
+            "settings" => {
+                let result = settings
+                    .clone()
+                    .map(serde_json::Value::Object)
+                    .ok_or_else(|| {
+                        "only a dashboard that comes with an extension has settings".to_owned()
+                    });
+                post(&Reply::answer(request.id, result));
             }
             "picture" => spawn_local(async move {
                 let result = match entity_id {

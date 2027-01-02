@@ -10,6 +10,8 @@ pub enum Needs {
     Read,
     /// The entity named in `args.entity_id` must be one the page may control.
     Control,
+    /// To be allowed to read every entity in the message's list, `entity_ids`.
+    ReadEach,
     /// Not an op of bridge 1.
     Unknown,
 }
@@ -17,8 +19,9 @@ pub enum Needs {
 /// What `op` needs.
 pub fn needs(op: &str) -> Needs {
     match op {
-        "hello" | "button" | "home" | "log" | "ask" => Needs::Nothing,
+        "hello" | "button" | "home" | "log" | "ask" | "settings" => Needs::Nothing,
         "history" | "summary" | "picture" => Needs::Read,
+        "totals" => Needs::ReadEach,
         "command" => Needs::Control,
         _ => Needs::Unknown,
     }
@@ -56,7 +59,8 @@ mod tests {
         for read in ["history", "summary", "picture"] {
             assert_eq!(needs(read), Needs::Read, "{read}");
         }
-        for free in ["hello", "home", "log"] {
+        assert_eq!(needs("totals"), Needs::ReadEach);
+        for free in ["hello", "home", "log", "settings"] {
             assert_eq!(needs(free), Needs::Nothing, "{free}");
         }
         // An extension page's ops are not a dashboard's.

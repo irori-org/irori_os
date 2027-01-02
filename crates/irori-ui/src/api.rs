@@ -3186,6 +3186,12 @@ pub struct DashboardEntry {
     /// Whether it is saved, rather than only a draft of the assistant's.
     #[serde(default)]
     pub saved: bool,
+    /// The extension it comes with. Such a dashboard is changed in the extension's settings.
+    #[serde(default)]
+    pub extension: Option<irori_types::ExtensionId>,
+    /// What its page may read of that extension's settings.
+    #[serde(default)]
+    pub settings: Option<serde_json::Map<String, serde_json::Value>>,
     /// Where its page is framed.
     pub src: String,
     /// Which draft of it the assistant has waiting, if any. Only an owner is told.
@@ -3360,6 +3366,57 @@ pub async fn rename_dashboard(
             .map_err(unreachable)?,
     )
     .await
+}
+
+pub async fn share_dashboard(
+    id: &irori_types::DashboardId,
+    people: &[irori_types::UserId],
+) -> Result<(), String> {
+    checked(
+        put(&format!("/api/dashboards/{id}/people"))
+            .json(&serde_json::json!({ "people": people }))
+            .map_err(|error| error.to_string())?
+            .send()
+            .await
+            .map_err(unreachable)?,
+    )
+    .await
+}
+
+/// How much some counters went up in each hour, day or month of a period, as the server says it.
+pub async fn history_totals(
+    entities: &[EntityId],
+    since: &str,
+    until: &str,
+    per: &str,
+) -> Result<serde_json::Value, String> {
+    let encoded = |text: &str| {
+        web_sys::js_sys::encode_uri_component(text)
+            .as_string()
+            .unwrap_or_else(|| text.to_owned())
+    };
+    let entities: Vec<&str> = entities.iter().map(EntityId::as_str).collect();
+    let response = Request::get(&format!(
+        "{HISTORY_URL}/totals?entities={}&since={}&until={}&per={}",
+        encoded(&entities.join(",")),
+        encoded(since),
+        encoded(until),
+        encoded(per),
+    ))
+    .send()
+    .await
+    .map_err(unreachable)?;
+    if !response.ok() {
+        let status = response.status();
+        return Err(match response.json::<Refused>().await {
+            Ok(refused) => refused.error,
+            Err(_) => format!("Irori refused that ({status})"),
+        });
+    }
+    response
+        .json()
+        .await
+        .map_err(|error| format!("The response from Irori could not be read: {error}"))
 }
 
 pub async fn save_dashboard_draft(

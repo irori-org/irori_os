@@ -43,6 +43,7 @@ mod handover;
 mod live;
 mod people;
 mod phones;
+mod settings_check;
 mod setup_code;
 mod terminal;
 mod totals;
@@ -2386,6 +2387,23 @@ async fn save_extension_settings(
             secret_fields.push((key, value));
         } else {
             non_secret.insert(key, value);
+        }
+    }
+
+    // An extension with a program checks its own settings when it starts, and says what is wrong
+    // in its status. One without has nobody else to do it.
+    if overview.info.as_ref().is_some_and(|info| !info.has_program) {
+        let mut after = state
+            .0
+            .core
+            .extension_settings_of(id)
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        write_non_secrets(&mut after, &non_secret);
+        after.extend(secret_fields.iter().cloned());
+        if let Err(why) = settings_check::check(schema, &after) {
+            return Err(Box::new(refused(StatusCode::UNPROCESSABLE_ENTITY, why)));
         }
     }
 
@@ -6283,6 +6301,10 @@ mod tests {
                 "properties": {
                     "solar": {"type": "string", "format": "entity", "x-irori-dashboard": true},
                     "account": {"type": "string"},
+                    "prices": {"type": "array", "x-irori-dashboard": true, "items": {
+                        "type": "object", "required": ["price"],
+                        "properties": {"price": {"type": "number"}, "from": {"type": "string"}},
+                    }},
                 },
             })
             .to_string(),
@@ -6350,6 +6372,22 @@ mod tests {
             serde_json::json!({"solar": "sensor.roof"})
         );
         assert_eq!(list[0]["entities"], serde_json::json!(["sensor.roof"]));
+
+        // A value its schema doesn't allow is refused, rows are kept as they are, and a setting
+        // can be cleared again.
+        let save = |settings| ask("POST", "/api/extensions/energy/settings", settings);
+        let (status, body) = save(serde_json::json!({"prices": [{"price": "much"}]})).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let prices = serde_json::json!([{"price": 36.5, "from": "2026-01-01"}, {"price": 20.0}]);
+        let (status, body) = save(serde_json::json!({ "prices": prices })).await?;
+        assert!(status.is_success(), "{status} {body}");
+        let (_, list) = ask("GET", "/api/dashboards", none.clone()).await?;
+        assert_eq!(list[0]["settings"]["prices"], prices, "{list}");
+        let (status, body) = save(serde_json::json!({"prices": null, "solar": null})).await?;
+        assert!(status.is_success(), "{status} {body}");
+        let (_, list) = ask("GET", "/api/dashboards", none.clone()).await?;
+        assert_eq!(list[0]["settings"], serde_json::json!({}), "{list}");
+        assert_eq!(list[0]["entities"], serde_json::json!([]));
         let src = list[0]["src"].as_str().unwrap_or_default().to_owned();
         let (status, page) = ask("GET", &src, none.clone()).await?;
         assert_eq!(

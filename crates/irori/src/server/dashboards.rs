@@ -572,7 +572,12 @@ async fn list(
         .collect();
     for packaged in packaged::all(&state.0.core, state.0.host.packages_dir(), &config) {
         if may_open(&who, &packaged.dashboard) {
-            let src = format!("/boards/{}/", boards.key_for(&packaged.id));
+            // With its version, so an update of the extension loads the page again.
+            let src = format!(
+                "/boards/{}/?v={}",
+                boards.key_for(&packaged.id),
+                packaged.version
+            );
             let mut entry = Entry::of(packaged.id, packaged.dashboard, 0, src, who.owner);
             entry.extension = Some(packaged.extension);
             entry.settings = Some(packaged.settings);

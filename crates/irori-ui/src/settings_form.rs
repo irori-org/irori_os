@@ -7,24 +7,28 @@
 //! exception: they never travel back from the server, so a password field always opens blank and,
 //! left alone, keeps whatever it already had. Only fields the user actually touched are sent on submit — a field left exactly as it
 //! started (blank, or at its schema default) is omitted, so saving one field never resets the
-//! others back to their defaults; a touched field left blank is also omitted, so this form still
-//! has no way to explicitly clear a field back to blank.
+//! others back to their defaults. A saved field that was emptied is sent as `null`, which takes it
+//! out of the settings again.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::api;
+use crate::settings_entity::{EntityList, EntitySelect, RowsField, Wanted};
 
-#[derive(Debug, Clone, PartialEq)]
-struct Field {
-    key: String,
-    label: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    pub key: String,
+    pub label: String,
     /// The schema's own `description` — for a Rust extension, the doc comment on the settings
     /// field, which is where the person who wrote it already explained what it's for.
     help: Option<String>,
-    kind: FieldKind,
+    pub kind: FieldKind,
     default: Option<String>,
     required: bool,
+    /// Its place among the others: the schema's `x-irori-order`, lowest first. Those without one
+    /// come after, by their key.
+    order: u64,
     /// Whether this belongs under "Advanced" rather than in the form's own body; see `advanced`.
     advanced: bool,
     /// The section it's drawn in with the others that name the same one: the schema's
@@ -45,7 +49,7 @@ struct Field {
     secret_for: Option<String>,
     /// Shown in an empty text box: the schema's first `examples` entry, or for a list how to
     /// separate its entries.
-    placeholder: Option<String>,
+    pub placeholder: Option<String>,
 }
 
 /// What a secret tied to a setting needs saying, if anything: the setting's label, what it opened
@@ -76,6 +80,12 @@ fn tied_secret_notice(
 /// blank means "keep it".
 fn blank_blocks_save(required: bool, is_secret: bool, saved: bool, text: &str) -> bool {
     required && text.trim().is_empty() && !(is_secret && saved)
+}
+
+/// Whether emptying a field takes its saved value out. A secret left blank keeps what was saved,
+/// and so does a choice put back to "Leave as it is".
+fn clears(kind: &FieldKind, saved: bool) -> bool {
+    saved && !matches!(kind, FieldKind::Secret | FieldKind::Choice(_))
 }
 
 /// A plain warning beside a text field, shown only while its value starts with `starts_with`
@@ -116,7 +126,7 @@ impl Warning {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum FieldKind {
+pub enum FieldKind {
     Bool,
     /// Schema `type: "integer"` — parsed and sent as a whole number, not `Number`'s `f64`: a
     /// port or channel field's Rust type (`u16`, `u8`, …) refuses a JSON float, even one with a
@@ -131,10 +141,20 @@ enum FieldKind {
     /// A list of strings (`type: "array"` of strings), such as `known_hosts`: one text box,
     /// entries separated by commas, sent as a JSON array.
     List,
+    /// `"format": "date"`: a day, as `2027-01-31`.
+    Date,
+    /// `"format": "entity"`: one entity of the home, chosen from a list.
+    Entity(Wanted),
+    /// A list of those. Its text is a JSON array of entity ids.
+    Entities(Wanted),
+    /// A list of flat objects: rows, each with these fields. Its text is a JSON array with each
+    /// cell as text.
+    Rows(Vec<Field>),
 }
 
 /// The schema keyword that puts a field in a section with others: `"x-irori-group": "Wi-Fi"`.
 const GROUP: &str = "x-irori-group";
+const ORDER: &str = "x-irori-order";
 const WARN: &str = "x-irori-warn";
 const SECRET_FOR: &str = "x-irori-secret-for";
 
@@ -227,11 +247,14 @@ fn rows_view(rows: &[Row], opening: Opening) -> impl IntoView + use<> {
 /// One section: what to turn on first, then what to type, then its secrets ("Wi-Fi network",
 /// then its password). Folded, it says in a word what it holds.
 fn group_view(name: String, mut members: Vec<Row>, opening: Opening) -> impl IntoView {
-    members.sort_by_key(|row| match row.field.kind {
-        FieldKind::Bool => 0,
-        FieldKind::Secret => 2,
-        _ => 1,
-    });
+    // An order the schema gives stands.
+    if members.iter().all(|row| row.field.order == u64::MAX) {
+        members.sort_by_key(|row| match row.field.kind {
+            FieldKind::Bool => 0,
+            FieldKind::Secret => 2,
+            _ => 1,
+        });
+    }
     let set = members.iter().any(|row| row.saved.get_untracked());
     let open = RwSignal::new(opening == Opening::UntilSaved && !set);
     let status = {
@@ -267,7 +290,18 @@ fn group_view(name: String, mut members: Vec<Row>, opening: Opening) -> impl Int
 /// A section's state in a word, as its rows now stand: a switch says On or Off, otherwise the
 /// first thing typed in it, else that a secret is saved.
 fn group_status(members: &[Row]) -> String {
-    if let Some(switch) = members.iter().find(|row| row.field.kind == FieldKind::Bool) {
+    // A switch among chosen entities is a detail of one of them, not what the section is about.
+    let chosen = |row: &Row| {
+        matches!(
+            row.field.kind,
+            FieldKind::Entity(_) | FieldKind::Entities(_) | FieldKind::Rows(_)
+        )
+    };
+    let switch = members
+        .iter()
+        .find(|row| row.field.kind == FieldKind::Bool)
+        .filter(|_| !members.iter().any(chosen));
+    if let Some(switch) = switch {
         return if switch.value.get() == "true" {
             "On"
         } else {
@@ -280,7 +314,21 @@ fn group_status(members: &[Row]) -> String {
         (row.field.kind != FieldKind::Secret && !text.trim().is_empty()).then_some(text)
     });
     if let Some(text) = typed {
-        return text;
+        // An entity's id or a list of them says little in a word.
+        let several = members.iter().any(|row| {
+            matches!(
+                row.field.kind,
+                FieldKind::Entity(_) | FieldKind::Entities(_)
+            )
+        });
+        let rows = members
+            .iter()
+            .any(|row| matches!(row.field.kind, FieldKind::Rows(_)));
+        return if several || rows {
+            "Set".to_owned()
+        } else {
+            text
+        };
     }
     let secrets = || {
         members
@@ -296,8 +344,13 @@ fn group_status(members: &[Row]) -> String {
     "Not set".to_owned()
 }
 
-/// One field per schema property, required ones first, alphabetical within each group.
+/// One field per schema property, required ones first, then in the order the schema gives.
 fn fields_from_schema(schema: &serde_json::Value) -> Vec<Field> {
+    fields_from_schema_in(schema, schema)
+}
+
+/// The same for an object inside `root`, which is where a `$ref` in it is looked up.
+fn fields_from_schema_in(schema: &serde_json::Value, root: &serde_json::Value) -> Vec<Field> {
     let Some(properties) = schema
         .get("properties")
         .and_then(serde_json::Value::as_object)
@@ -312,7 +365,7 @@ fn fields_from_schema(schema: &serde_json::Value) -> Vec<Field> {
     let mut fields: Vec<Field> = properties
         .iter()
         .map(|(key, field_schema)| {
-            let kind = classify(field_schema, schema);
+            let kind = classify(field_schema, root);
             Field {
                 // The schema's own `title` when it has one ("Wi-Fi network"), else the key.
                 label: field_schema
@@ -334,6 +387,10 @@ fn fields_from_schema(schema: &serde_json::Value) -> Vec<Field> {
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned),
                 required: required.contains(&key.as_str()),
+                order: field_schema
+                    .get(ORDER)
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(u64::MAX),
                 placeholder: placeholder(field_schema, &kind),
                 serial_port: field_schema
                     .get("format")
@@ -348,7 +405,7 @@ fn fields_from_schema(schema: &serde_json::Value) -> Vec<Field> {
             }
         })
         .collect();
-    fields.sort_by(|a, b| (!a.required, &a.key).cmp(&(!b.required, &b.key)));
+    fields.sort_by(|a, b| (!a.required, a.order, &a.key).cmp(&(!b.required, b.order, &b.key)));
     fields
 }
 
@@ -505,6 +562,38 @@ fn classify(field_schema: &serde_json::Value, root: &serde_json::Value) -> Field
             }
         }
     }
+    let format = |schema: &serde_json::Value, name: &str| {
+        schema.get("format").and_then(serde_json::Value::as_str) == Some(name)
+    };
+    if format(field_schema, "entity") {
+        return FieldKind::Entity(Wanted::of(field_schema));
+    }
+    if format(field_schema, "date") {
+        return FieldKind::Date;
+    }
+    if let Some(items) = field_schema.get("items") {
+        let items = resolve_ref(items, root).unwrap_or(items);
+        if format(items, "entity") {
+            return FieldKind::Entities(Wanted::of(items));
+        }
+        // Rows of plain values. Anything deeper has no form here, as before.
+        if items.get("properties").is_some() {
+            let mut columns = fields_from_schema_in(items, root);
+            columns.sort_by(|a, b| (a.order, &a.key).cmp(&(b.order, &b.key)));
+            let flat = columns.iter().all(|column| {
+                !matches!(
+                    column.kind,
+                    FieldKind::List
+                        | FieldKind::Entities(_)
+                        | FieldKind::Rows(_)
+                        | FieldKind::Secret
+                )
+            });
+            if flat {
+                return FieldKind::Rows(columns);
+            }
+        }
+    }
     if is_string_list(field_schema) {
         return FieldKind::List;
     }
@@ -608,9 +697,15 @@ fn parse_field(kind: &FieldKind, text: &str) -> Result<serde_json::Value, String
             .parse::<f64>()
             .map(|n| serde_json::json!(n))
             .map_err(|_| "needs a number".to_owned()),
-        FieldKind::Text | FieldKind::Secret | FieldKind::Choice(_) => {
-            Ok(serde_json::Value::String(text.to_owned()))
+        FieldKind::Text
+        | FieldKind::Secret
+        | FieldKind::Choice(_)
+        | FieldKind::Date
+        | FieldKind::Entity(_) => Ok(serde_json::Value::String(text.to_owned())),
+        FieldKind::Entities(_) => {
+            serde_json::from_str(text).map_err(|_| "could not be read".to_owned())
         }
+        FieldKind::Rows(columns) => parse_rows(columns, text),
         // Commas or line breaks separate entries; blanks between them are dropped.
         FieldKind::List => Ok(serde_json::Value::Array(
             text.split([',', '\n'])
@@ -620,6 +715,33 @@ fn parse_field(kind: &FieldKind, text: &str) -> Result<serde_json::Value, String
                 .collect(),
         )),
     }
+}
+
+/// Rows as they are sent: each cell as its column's type, and a blank one left out. A row with
+/// nothing in it is dropped.
+fn parse_rows(columns: &[Field], text: &str) -> Result<serde_json::Value, String> {
+    let mut rows = Vec::new();
+    for (n, cells) in crate::settings_entity::rows_in(text).iter().enumerate() {
+        if cells.is_empty() {
+            continue;
+        }
+        let mut row = serde_json::Map::new();
+        for column in columns {
+            match cells.get(&column.key) {
+                Some(text) => {
+                    let value = parse_row(column, text)
+                        .map_err(|why| format!("row {}: \"{}\" {why}", n + 1, column.label))?;
+                    row.insert(column.key.clone(), value);
+                }
+                None if column.required => {
+                    return Err(format!("row {}: \"{}\" is required", n + 1, column.label));
+                }
+                None => {}
+            }
+        }
+        rows.push(serde_json::Value::Object(row));
+    }
+    Ok(serde_json::Value::Array(rows))
 }
 
 fn default_value(field_schema: &serde_json::Value) -> Option<String> {
@@ -647,7 +769,12 @@ fn current_value(
         serde_json::Value::String(s) => Some(s.clone()),
         serde_json::Value::Bool(b) => Some(b.to_string()),
         serde_json::Value::Number(n) => Some(n.to_string()),
-        serde_json::Value::Array(items) if field.kind == FieldKind::List => Some(join_list(items)),
+        serde_json::Value::Array(items) => match &field.kind {
+            FieldKind::List => Some(join_list(items)),
+            FieldKind::Entities(_) if !items.is_empty() => serde_json::to_string(items).ok(),
+            FieldKind::Rows(_) => Some(crate::settings_entity::rows_as_text(items)),
+            _ => None,
+        },
         // Null is how a setting says "unset"; anything else has no text box shape.
         _ => None,
     }
@@ -814,6 +941,7 @@ pub fn SettingsForm(
                 field,
                 value,
                 touched,
+                saved,
                 ..
             } in &rows
             {
@@ -822,6 +950,9 @@ pub fn SettingsForm(
                 }
                 let text = value.get_untracked();
                 if text.trim().is_empty() {
+                    if clears(&field.kind, saved.get_untracked()) {
+                        body.insert(field.key.clone(), serde_json::Value::Null);
+                    }
                     continue;
                 }
                 let parsed = match parse_row(field, &text) {
@@ -1013,6 +1144,7 @@ fn field_row(
                 <span>{label}{required}</span>
                 <input
                     type="number"
+                    step="any"
                     prop:value=value
                     on:input:target=move |ev| {
                         value.set(ev.target().value());
@@ -1059,6 +1191,53 @@ fn field_row(
             }
             .into_any()
         }
+        FieldKind::Date => view! {
+            <label class="settings-field">
+                <span>{label}{required}</span>
+                <input
+                    type="date"
+                    prop:value=value
+                    on:input:target=move |ev| {
+                        value.set(ev.target().value());
+                        touched.set(true);
+                    }
+                />
+                {note}
+            </label>
+        }
+        .into_any(),
+        FieldKind::Entity(wanted) => view! {
+            <label class="settings-field">
+                <span>{label.clone()}{required}</span>
+                <EntitySelect
+                    wanted=wanted
+                    name=label
+                    value=value
+                    on_pick=move |picked| {
+                        value.set(picked);
+                        touched.set(true);
+                    }
+                />
+                {note}
+            </label>
+        }
+        .into_any(),
+        FieldKind::Entities(wanted) => view! {
+            <div class="settings-field">
+                <span>{label.clone()}{required}</span>
+                <EntityList name=label wanted=wanted value=value touched=touched />
+                {note}
+            </div>
+        }
+        .into_any(),
+        FieldKind::Rows(columns) => view! {
+            <div class="settings-field">
+                <span>{label.clone()}{required}</span>
+                {note}
+                <RowsField name=label columns=columns value=value touched=touched />
+            </div>
+        }
+        .into_any(),
         FieldKind::Text if field.serial_port => view! {
             <SerialPortField label=label required=required value=value touched=touched note=note key=field.key.clone() />
         }
@@ -1159,6 +1338,71 @@ fn SerialPortField(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Entities, a list of them, a date and rows each get a field of their own, in the schema's
+    /// order, and what is saved comes back as it was sent.
+    #[test]
+    fn entities_and_rows_are_read_shown_and_sent() {
+        let schema = serde_json::json!({
+            "$defs": {"Price": {
+                "type": "object", "required": ["kind", "price"],
+                "properties": {
+                    "price": {"type": "number", "x-irori-order": 2},
+                    "kind": {"enum": ["import", "export"], "x-irori-order": 1},
+                    "from": {"type": "string", "format": "date", "x-irori-order": 3},
+                    "start": {"type": "integer", "x-irori-order": 4},
+                },
+            }},
+            "properties": {
+                "a_list": {"type": "array", "x-irori-order": 3,
+                    "items": {"type": "string", "format": "entity"}},
+                "b_one": {"type": "string", "format": "entity", "x-irori-order": 2},
+                "c_rows": {"type": "array", "x-irori-order": 1, "items": {"$ref": "#/$defs/Price"}},
+                "deep": {"type": "array", "items": {"properties": {"x": {"type": "array",
+                    "items": {"type": "string"}}}}},
+            },
+        });
+        let fields = fields_from_schema(&schema);
+        let keys: Vec<&str> = fields.iter().map(|field| field.key.as_str()).collect();
+        assert_eq!(keys, ["c_rows", "b_one", "a_list", "deep"]);
+        assert!(matches!(fields[1].kind, FieldKind::Entity(_)));
+        assert!(matches!(fields[2].kind, FieldKind::Entities(_)));
+        assert_eq!(fields[3].kind, FieldKind::Text, "no form for lists in rows");
+        let FieldKind::Rows(columns) = &fields[0].kind else {
+            panic!("rows, not {:?}", fields[0].kind);
+        };
+        let keys: Vec<&str> = columns.iter().map(|column| column.key.as_str()).collect();
+        assert_eq!(keys, ["kind", "price", "from", "start"]);
+
+        let saved = serde_json::json!({
+            "a_list": ["sensor.a", "sensor.b"],
+            "c_rows": [{"kind": "import", "price": 36.5, "from": "2026-01-01", "start": 23},
+                       {"kind": "export", "price": 16.0}],
+        });
+        let current = saved.as_object().cloned().unwrap_or_default();
+        for field in [&fields[0], &fields[2]] {
+            let text = current_value(&current, field).expect("it is saved");
+            assert_eq!(parse_row(field, &text).as_ref(), Ok(&saved[&field.key]));
+        }
+        let wrong = |text: &str| parse_row(&fields[0], text).expect_err("refused");
+        assert_eq!(
+            wrong(r#"[{"kind": "import"}]"#),
+            "row 1: \"Price\" is required"
+        );
+        assert_eq!(
+            wrong(r#"[{}, {"kind": "import", "price": "x"}]"#),
+            "row 2: \"Price\" needs a number"
+        );
+    }
+
+    #[test]
+    fn emptying_a_saved_field_clears_it_but_not_a_secret_or_a_choice() {
+        assert!(clears(&FieldKind::Text, true));
+        assert!(clears(&FieldKind::Entity(Wanted::default()), true));
+        assert!(!clears(&FieldKind::Text, false));
+        assert!(!clears(&FieldKind::Secret, true));
+        assert!(!clears(&FieldKind::Choice(Vec::new()), true));
+    }
 
     #[test]
     fn the_schemas_description_is_the_forms_guide_and_only_marked_addresses_are_links() {
