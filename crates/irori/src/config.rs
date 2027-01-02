@@ -347,17 +347,7 @@ impl Config {
             .filter_map(|entity| Some((entity.id, entity.device_id?)))
             .filter(|(_, device)| adopted.contains(device))
             .collect();
-        for placed in settings
-            .floorplan
-            .floors
-            .values_mut()
-            .flat_map(|level| &mut level.devices)
-        {
-            if let Some(device) = placed.entity.as_ref().and_then(|entity| on.get(entity)) {
-                placed.device = Some(device.clone());
-                placed.entity = None;
-            }
-        }
+        place_as_devices(&mut settings.floorplan, &on);
         if let Err(error) = store.save(&settings) {
             tracing::warn!(%error, "could not write down devices of entities already in the home; trying again within the hour");
             return;
@@ -990,6 +980,27 @@ impl Config {
 
 /// The people, as the core is told of them (`docs/specs/access.md` §4): who they are, whether
 /// they run the home, and their rooms.
+/// Makes the spots of the entities in `on` those of their devices. A device is on the plan once, so
+/// any other spot of it is a copy.
+fn place_as_devices(plan: &mut irori_types::Floorplan, on: &BTreeMap<EntityId, DeviceId>) {
+    let spots = || plan.floors.values().flat_map(|level| &level.devices);
+    let mut placed: BTreeSet<DeviceId> = spots()
+        .filter(|spot| !spot.copy && spot.entity.is_none())
+        .filter_map(|spot| spot.device.clone())
+        .collect();
+    for spot in plan
+        .floors
+        .values_mut()
+        .flat_map(|level| &mut level.devices)
+    {
+        if let Some(device) = spot.entity.as_ref().and_then(|entity| on.get(entity)) {
+            spot.device = Some(device.clone());
+            spot.entity = None;
+            spot.copy = spot.copy || !placed.insert(device.clone());
+        }
+    }
+}
+
 fn people_of(users: &[User]) -> Vec<irori_core::Person> {
     users
         .iter()
@@ -1397,6 +1408,42 @@ mod tests {
 
         host.shutdown().await;
         Ok(())
+    }
+
+    /// Two entities on the plan that turn out to be on one device: it is drawn once, and its other
+    /// spot is a copy. Otherwise the plan would be refused, and nothing written down.
+    #[test]
+    fn two_spots_that_become_one_device_are_it_and_a_copy() {
+        let device: DeviceId = "demo_box".parse().expect("valid");
+        let spot = |entity: &str| {
+            let point = irori_types::Point { x: 10, y: 20 };
+            let mut spot = irori_types::PlacedDevice::new(device.clone(), point);
+            spot.device = None;
+            spot.entity = Some(entity.parse().expect("valid"));
+            spot
+        };
+        let level = |entity| irori_types::Level {
+            devices: vec![spot(entity)],
+            ..Default::default()
+        };
+        let mut plan = irori_types::Floorplan {
+            floors: [
+                ("ground".parse().expect("valid"), level("light.a")),
+                ("upstairs".parse().expect("valid"), level("light.b")),
+            ]
+            .into(),
+        };
+        let on = ["light.a", "light.b"]
+            .map(|entity| (entity.parse().expect("valid"), device.clone()))
+            .into();
+        place_as_devices(&mut plan, &on);
+        plan.check().expect("a plan that can be saved");
+        let copies: Vec<bool> = plan
+            .floors
+            .values()
+            .flat_map(|level| level.devices.iter().map(|spot| spot.copy))
+            .collect();
+        assert_eq!(copies, [false, true]);
     }
 
     /// Hands its context to the test that started it.

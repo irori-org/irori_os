@@ -24,6 +24,10 @@ fn err(error: irori_client::Error) -> String {
     output::explain(&error)
 }
 
+/// How long Irori may say nothing at all: it restarts in seconds, and a big change to its
+/// database can take a minute or two.
+const SILENT_FOR: Duration = Duration::from_secs(3 * 60);
+
 /// An update entity with what it last said.
 struct Update<'a> {
     entity: &'a Entity,
@@ -129,12 +133,27 @@ async fn look(client: &Client) -> Result<Home, String> {
 }
 
 /// Waits for the new version to answer, or for the reason that it does not.
-async fn installed(client: &Client, before: &EntityState, was: &Health) -> Result<Health, String> {
+async fn installed(
+    client: &Client,
+    before: &EntityState,
+    was: &Health,
+    silent_for: Duration,
+) -> Result<Health, String> {
     let asked = Instant::now();
+    let mut heard = asked;
     loop {
         tokio::time::sleep(ASK_EVERY).await;
         // No answer is part of it: Irori restarts.
+        if heard.elapsed() > silent_for {
+            return Err(
+                "Irori stopped to restart and does not answer. Look at its log, and start it \
+                 again if it is not running. The version from before the update is next to its \
+                 binary, as `irori.previous`."
+                    .to_owned(),
+            );
+        }
         if let Ok(health) = client.get::<Health>("/api/health").await {
+            heard = Instant::now();
             if health.version != was.version {
                 return Ok(health);
             }
@@ -232,7 +251,7 @@ pub async fn update(args: UpdateArgs) -> Result<(), String> {
     let was: Health = link.client.get("/api/health").await.map_err(err)?;
     call(&link.client, found.entity, "install").await?;
     say("Installing. This can take a few minutes...");
-    let now = installed(&link.client, found.state, &was).await?;
+    let now = installed(&link.client, found.state, &was, SILENT_FOR).await?;
     finish(
         true,
         &now.version,
@@ -292,6 +311,26 @@ mod tests {
         assert_eq!(why(irori(1, failed.clone(), json!({}))), None);
         assert_eq!(why(irori(2, running, json!({}))), None);
         assert_eq!(why(irori(3, failed, json!({}))), Some("No room.".into()));
+    }
+
+    #[tokio::test]
+    async fn an_irori_that_does_not_come_back_is_said_soon() {
+        // Bound and dropped: nothing listens there.
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback");
+        let at = socket.local_addr().expect("an address");
+        drop(socket);
+        let client = irori_client::Builder::new(format!("http://{at}"))
+            .and_then(irori_client::Builder::build)
+            .expect("a client");
+        let first = irori(1, json!({ "kind": "update", "available": true }), json!({}));
+        let before = own(&first).expect("an update").state;
+        let was: Health = serde_json::from_value(json!({
+            "status": "ok", "version": "1.10.0", "commit": "c", "built_at": "b", "boot_id": "i",
+            "uptime_ms": 1, "features": [], "sqlite": { "version": "3", "journal_mode": "wal", "ok": true },
+        }))
+        .expect("a health");
+        let why = installed(&client, before, &was, Duration::from_millis(600)).await;
+        assert!(why.is_err_and(|why| why.contains("does not answer")));
     }
 
     #[test]

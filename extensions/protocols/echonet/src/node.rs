@@ -99,6 +99,8 @@ struct Known {
     objects: Vec<Object>,
     /// Objects it lists that haven't answered yet.
     waiting: Vec<Eoj>,
+    /// A command cut a question to one of them short, so it wasn't given its time.
+    interrupted: bool,
 }
 
 /// Why an object's setup failed: it is left out, or it is asked again later.
@@ -222,8 +224,19 @@ impl Node {
         };
         // Each object is asked once and briefly first, and is a device as soon as it has answered:
         // one that is slow or asleep doesn't hold the others back.
+        //
+        // The devices' ids are made of the node's number. One without a number goes by that of the
+        // first object that answers, so each is given its time: the same one is first every time.
+        let asking = if known.id.is_some() {
+            Asking::Briefly
+        } else {
+            Asking::Patiently
+        };
         for eoj in std::mem::take(&mut known.waiting) {
-            if !self.set_up(&mut known, eoj, Asking::Briefly).await {
+            if !self
+                .set_up_or_obey(&mut known, eoj, asking, &mut commands)
+                .await
+            {
                 return;
             }
         }
@@ -311,22 +324,26 @@ impl Node {
                 }
                 () = tokio::time::sleep_until(ask_again), if !known.waiting.is_empty() => {
                     // Patiently the first time, for a device that takes long over a question.
-                    // Then briefly, so that a command to the node's other objects isn't kept
-                    // waiting, unless it has none.
+                    // Then briefly, so that the node's other objects are still read, unless it
+                    // has none.
                     let asking = if patient || known.objects.is_empty() {
                         Asking::Patiently
                     } else {
                         Asking::Briefly
                     };
-                    patient = false;
+                    known.interrupted = false;
                     for eoj in std::mem::take(&mut known.waiting) {
-                        if !self.set_up(&mut known, eoj, asking).await {
+                        if !self
+                            .set_up_or_obey(&mut known, eoj, asking, &mut commands)
+                            .await
+                        {
                             return;
                         }
                     }
                     if !self.say_waiting(&known).await {
                         return;
                     }
+                    patient = asking == Asking::Patiently && known.interrupted;
                     // What is new is read now rather than at the next poll.
                     ticks.reset_immediately();
                     ask_again = Instant::now() + pause;
@@ -391,7 +408,36 @@ impl Node {
                 .filter(|eoj| !classes::is_skipped(eoj.class))
                 .take(MAX_OBJECTS)
                 .collect(),
+            interrupted: false,
         })
+    }
+
+    /// [`Self::set_up`], unless a command for another of the node's objects comes: somebody waits
+    /// for that one, so it goes first, and this object is asked again later.
+    async fn set_up_or_obey(
+        &mut self,
+        known: &mut Known,
+        eoj: Eoj,
+        asking: Asking,
+        commands: &mut mpsc::Receiver<Command>,
+    ) -> bool {
+        let before = known.objects.len();
+        let command = tokio::select! {
+            biased;
+            command = commands.recv() => command,
+            running = self.set_up(known, eoj, asking) => return running,
+        };
+        let Some(command) = command else { return false };
+        if known.objects.len() > before {
+            // It had just answered, and that may not have been said.
+            if !self.ready(known).await {
+                return false;
+            }
+        } else if !known.waiting.contains(&eoj) {
+            known.waiting.push(eoj);
+            known.interrupted = true;
+        }
+        self.set(command).await
     }
 
     /// Asks one object what it can do. One that answers becomes part of the node at once; one

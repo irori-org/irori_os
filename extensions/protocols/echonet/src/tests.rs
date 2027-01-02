@@ -81,6 +81,17 @@ async fn world_kept(
     search_every: Duration,
     kept: Kept,
 ) -> World {
+    world_timed(search, poll, anyone, search_every, kept, FAST).await
+}
+
+async fn world_timed(
+    search: Vec<SocketAddr>,
+    poll: Duration,
+    anyone: bool,
+    search_every: Duration,
+    kept: Kept,
+    timing: Timing,
+) -> World {
     let (ctx, host) = irori_protocol::host::connect();
     let log = Arc::new(Mutex::new(Log::default()));
     let recorded = Arc::clone(&log);
@@ -140,7 +151,7 @@ async fn world_kept(
     let address = socket.local_addr().expect("address");
     let options = Options {
         poll,
-        timing: FAST,
+        timing,
         search_every,
         known: search.clone(),
         search,
@@ -579,6 +590,47 @@ async fn an_object_that_is_asleep_doesnt_hold_back_the_others_and_is_found_when_
     world
         .until("running", |log| log.health.last() == Some(&Health::Running))
         .await;
+    world.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_command_doesnt_wait_for_an_object_that_is_asleep() {
+    let id = fake::identification(0x06, 0x33);
+    let objects = home::heater().into_iter().chain(home::solar()).collect();
+    let node = fake::start(id.clone(), objects).await;
+    node.state.lock().expect("state").asleep.insert(home::SOLAR);
+    // Each question to the sleeping one takes far longer than a command is given.
+    let slow = Duration::from_secs(30);
+    let timing = Timing {
+        brief: slow,
+        setup: slow,
+        ..FAST
+    };
+    let world = world_timed(
+        vec![node.address],
+        Duration::from_millis(200),
+        true,
+        Duration::from_secs(60),
+        Kept::default(),
+        timing,
+    )
+    .await;
+    let entity = key(&id, home::HEATER, "water_heater");
+    world
+        .until("the heater found", |log| !log.devices.is_empty())
+        .await;
+    for mode in ["manual_heating", "auto"] {
+        let (answer, _) = world.ask(&entity, heating(mode)).await;
+        assert_eq!(answer.await.expect("answered"), Ok(()), "{mode}");
+    }
+    assert_eq!(node.sets().len(), 2);
+
+    // It isn't forgotten for having been interrupted.
+    node.state.lock().expect("state").asleep.clear();
+    let (answer, _) = world.ask(&entity, heating("manual_heating")).await;
+    assert_eq!(answer.await.expect("answered"), Ok(()));
+    let generating = key(&id, home::SOLAR, "generating");
+    world.states(std::slice::from_ref(&generating)).await;
     world.shutdown().await;
 }
 
