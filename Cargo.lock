@@ -2388,6 +2388,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "irori-engine-files"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "irori-flow-types",
+ "irori-protocol",
+ "irori-types",
+ "jiff",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "toml 1.1.6+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "irori-flow-types"
 version = "0.0.0"
 dependencies = [

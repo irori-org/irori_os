@@ -55,13 +55,14 @@ class Downloads(private val context: Context) {
     }
 }
 
-class DataUrl(val mime: String, val bytes: ByteArray) {
+class DataUrl(val mime: String, val bytes: ByteArray, private val name: String? = null) {
     /**
-     * WebView does not pass on the name the page gives a file. The recovery key is told by its
-     * first line (`backups.rs` in `irori-ui`), because people must find it again years later.
+     * WebView does not pass on the name the page gives a file. An extension's file has it in its
+     * address, as `name=` (`app_frame.rs` in `irori-ui`). The recovery key is told by its first
+     * line (`backups.rs` there), because people must find it again years later.
      */
     val fileName: String
-        get() = if (String(bytes).startsWith(RECOVERY_KEY)) "irori-recovery-key.txt" else "irori.txt"
+        get() = name ?: if (String(bytes).startsWith(RECOVERY_KEY)) "irori-recovery-key.txt" else "irori.txt"
 
     companion object {
         private const val RECOVERY_KEY = "Irori backup recovery key\n"
@@ -81,7 +82,12 @@ class DataUrl(val mime: String, val bytes: ByteArray) {
             } else {
                 percentDecode(body)
             }
-            return DataUrl(about.first().ifEmpty { "text/plain" }, bytes)
+            val name = about.firstOrNull { it.startsWith("name=") }
+                ?.let { String(percentDecode(it.removePrefix("name="))) }
+                ?.replace(Regex("[/\\\\\\p{Cntrl}]"), "_")
+                ?.trimStart('.')
+                ?.ifBlank { null }
+            return DataUrl(about.first().ifEmpty { "text/plain" }, bytes, name)
         }
     }
 }

@@ -178,6 +178,7 @@ pub fn official_icon(id: &ExtensionId) -> Option<&'static str> {
         "ical" => include_str!("../../../extensions/protocols/ical/icon.svg"),
         "homeassistant" => include_str!("../../../extensions/protocols/homeassistant/icon.svg"),
         "automations" => include_str!("../../../extensions/automations/icon.svg"),
+        "files" => include_str!("../../../extensions/files/icon.svg"),
         _ => return None,
     })
 }
@@ -678,7 +679,7 @@ fn build_from_checkout(item: &Official, root: &Path, dest: &Path) -> Result<(), 
     // showing an empty frame (`docs/specs/automations.md` §B3).
     if let Some(page) = page_dir(&source)? {
         let dir = source.join(page.as_str());
-        if !dir.join("dist/index.html").is_file() {
+        if page_files(&dir) != dir && !dir.join("dist/index.html").is_file() {
             match Command::new("trunk")
                 .arg("build")
                 .current_dir(&dir)
@@ -708,6 +709,17 @@ fn page_dir(source: &Path) -> Result<Option<irori_types::PackagePath>, String> {
             .rsplit_once('/')
             .and_then(|(dir, _)| irori_types::PackagePath::try_from(dir.to_owned()).ok())
     }))
+}
+
+/// Where a page's files are, in its folder in the source: `dist/` for one that `trunk` builds,
+/// which its `Trunk.toml` says, and the folder itself for one that needs no build.
+/// `xtask/src/package.rs` does the same.
+fn page_files(page: &Path) -> PathBuf {
+    if page.join("Trunk.toml").is_file() {
+        page.join("dist")
+    } else {
+        page.to_path_buf()
+    }
 }
 
 /// `hint` explains, for this call, why a source build wasn't tried (or that one was and isn't
@@ -776,11 +788,11 @@ fn stage_package(source: &Path, binary: &Path, dest: &Path, bin_name: &str) -> R
         fs::copy(&from, &to).map_err(|e| e.to_string())?;
     }
     fs::copy(binary, dest.join("bin").join(bin_name)).map_err(|e| e.to_string())?;
-    // A page built in the source (`<page>/dist/`) goes where its entry says, `<page>/`.
+    // A page's files go where its entry says, `<page>/`.
     if let Some(page) = page_dir(source)? {
-        let dist = source.join(page.as_str()).join("dist");
-        if dist.join("index.html").is_file() {
-            copy_dir(&dist, &dest.join(page.as_str()))?;
+        let files = page_files(&source.join(page.as_str()));
+        if files.join("index.html").is_file() {
+            copy_dir(&files, &dest.join(page.as_str()))?;
         }
     }
     Ok(())

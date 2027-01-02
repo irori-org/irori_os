@@ -1,0 +1,104 @@
+/* The shell hands over its colours and type (`theme`); these are the same values, for the moment
+   before it does. */
+:root {
+  color-scheme: light dark;
+  --fg: #1c1714; --bg: #faf7f4; --ember: #c4552b; --muted: #6b625b; --line: #e6dfd8;
+  --card: #fffdfb; --sunk: #efe9e3; --warn: #a8560a; --error: #a8431f;
+  --sans: "IBM Plex Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --dur-fast: 120ms;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --fg: #faf7f4; --bg: #1c1714; --muted: #a89e96; --line: #3a322d; --card: #241e1a;
+          --sunk: #17120f; --warn: #e8a05c; --error: #e07a4d; }
+}
+html[data-theme="light"] { color-scheme: light; }
+html[data-theme="dark"] { color-scheme: dark; }
+html[data-motion="off"] * { transition: none !important; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+body { display: grid; grid-template-columns: 17rem minmax(0, 1fr); background: var(--bg);
+       color: var(--fg); font: 15px/1.45 var(--sans); }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+h1 { margin: 0; flex: 1; font-size: 1.25rem; font-weight: 500; }
+h2 { margin: 0; font-size: 1rem; font-weight: 500; overflow-wrap: anywhere; }
+p { margin: 0; }
+.muted { color: var(--muted); font-size: .85rem; }
+:focus-visible { outline: 2px solid var(--ember); outline-offset: -2px; }
+
+.btn { border: 1px solid var(--line); background: var(--card); border-radius: .5rem;
+       padding: .4rem .8rem; transition: border-color var(--dur-fast); }
+.btn:hover { border-color: var(--muted); }
+.btn.small { padding: .25rem .6rem; font-size: .85rem; }
+.btn.primary { background: var(--ember); border-color: var(--ember); color: #fff; }
+.btn.danger { color: var(--error); }
+.btn:disabled { opacity: .5; cursor: default; }
+
+#side { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+#side header { display: flex; align-items: center; gap: .4rem; padding: 1rem .8rem .7rem; }
+#tree { flex: 1; overflow-y: auto; padding: 0 .4rem 1rem; }
+#tree.dropping { outline: 2px dashed var(--ember); outline-offset: -4px; }
+.row { display: flex; align-items: center; gap: .5rem; width: 100%; border: 0; background: none;
+       text-align: left; border-radius: .45rem; min-height: 2.1rem;
+       padding: .3rem .6rem .3rem calc(.6rem + var(--depth, 0) * 1.1rem); }
+.row:hover { background: var(--sunk); }
+.row[aria-current="true"] { background: var(--sunk); font-weight: 500; }
+.row svg { flex: none; width: 1.05rem; height: 1.05rem; color: var(--muted); }
+.row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .note { flex: none; font-size: .75rem; font-weight: 400; color: var(--muted); }
+#bin { border-top: 1px solid var(--line); border-radius: 0; padding: .7rem 1rem; }
+
+main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+main > header { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem;
+                padding: .8rem 1rem; border-bottom: 1px solid var(--line); }
+main > header h2 { flex: 1 1 10rem; }
+.page { padding: 1.2rem; overflow: auto; display: flex; flex-direction: column; gap: 1rem;
+        align-items: flex-start; }
+.page img { max-width: 100%; border: 1px solid var(--line); border-radius: .5rem; }
+.list { width: 100%; max-width: 46rem; }
+.bar { padding: .6rem 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: .6rem;
+       border-bottom: 1px solid var(--line); background: var(--sunk); font-size: .9rem; }
+.bar.wrong { color: var(--error); }
+.bar span { flex: 1 1 14rem; }
+.editor { flex: 1; min-height: 0; display: flex; background: var(--card); }
+.editor pre, .editor textarea { margin: 0; padding: .8rem 0; border: 0; font: .85rem/1.6 var(--mono);
+                                tab-size: 4; }
+.editor pre { overflow: hidden; text-align: right; color: var(--muted); padding: .8rem .6rem;
+              min-width: 3rem; user-select: none; }
+.editor textarea { flex: 1; min-width: 0; resize: none; background: none; color: inherit;
+                   padding-right: 1rem; white-space: pre; overflow: auto; outline: none; }
+.kept { width: 100%; max-width: 46rem; list-style: none; margin: 0; padding: 0; }
+.kept li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .6rem 0;
+           border-bottom: 1px solid var(--line); }
+.kept .what { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.preview { width: 100%; overflow: auto; margin: 0; padding: .8rem; font: .85rem/1.6 var(--mono);
+           background: var(--card); border: 1px solid var(--line); border-radius: .5rem; }
+#back, #new-folder { display: none; }
+
+dialog { border: 1px solid var(--line); border-radius: .7rem; background: var(--card); color: var(--fg);
+         padding: 1.2rem; width: min(26rem, calc(100vw - 2rem)); }
+dialog::backdrop { background: rgb(0 0 0 / .4); }
+dialog p { margin: .5rem 0 1rem; overflow-wrap: anywhere; }
+dialog input { width: 100%; margin-bottom: 1rem; padding: .55rem .7rem; border: 1px solid var(--line);
+               border-radius: .5rem; background: var(--bg); }
+dialog .buttons { display: flex; justify-content: flex-end; gap: .5rem; flex-wrap: wrap; }
+#said { position: fixed; bottom: 1rem; left: 50%; translate: -50% 0; max-width: calc(100vw - 2rem);
+        background: var(--fg); color: var(--bg); border-radius: .5rem; padding: .5rem .9rem;
+        font-size: .9rem; }
+#said:empty { display: none; }
+
+/* On a phone: the list or the file, one at a time. */
+@media (max-width: 700px) {
+  body { grid-template-columns: minmax(0, 1fr); }
+  #side { border-right: 0; }
+  #side header { flex-wrap: wrap; }
+  body.reading #side, body:not(.reading) main { display: none; }
+  #back, #new-folder { display: inline-block; }
+  .row { min-height: 2.75rem; }
+  .editor textarea { font-size: 16px; }
+  .editor pre { font-size: 16px; }
+}

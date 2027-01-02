@@ -222,6 +222,7 @@ on what, **whether it was allowed** (`ok`, `denied`, `failed`), and a few words 
 | An update installed or skipped | |
 | A backup made, uploaded, deleted, fetched; the recovery key looked at or changed; a backup downloaded (the two reads that take something out of the house); a restore asked for, and, after the restart, applied | |
 | A flow saved, turned on or off, deleted, brought back to an older version, or tested for real, by a person (a dry run only imagines, and is not written); a flow turned off because of a change in rooms; a removed person's flow handed over | |
+| A file or folder saved, uploaded, renamed, deleted, added or restored on the Files page ([files.md](files.md)), by its path, and the new path after a rename | What is in the file |
 
 Every request that changes something is recorded at the one place all requests pass through
 (the guard), with who, the address and the answer; the part that knows more (the entity a command

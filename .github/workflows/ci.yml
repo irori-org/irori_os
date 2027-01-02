@@ -182,8 +182,8 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ env.BUILD_CODEGEN_UNITS }}
         run: cargo xtask demo
       # They ask the rules the build compiled, so they come after it.
-      - name: Run the browser demo's and the return page's tests
-        run: node --test demo/fake.test.mjs demo/assistant/worker.test.mjs return-page/home.test.mjs
+      - name: Run the tests of the browser demo, the return page and the Files page
+        run: node --test demo/fake.test.mjs demo/assistant/worker.test.mjs return-page/home.test.mjs extensions/files/tests/logic.test.mjs
       # The script that talks to the Eufy library, against a stand-in for the library.
       - name: Run the Eufy bridge's tests
         run: node --test extensions/protocols/eufy/bridge/bridge.test.mjs

@@ -141,15 +141,20 @@ fn package(
         fs::copy(&from, &to)?;
     }
     if let Some(page) = page_dir(&manifest)? {
-        let dist = source.join(page.as_str()).join("dist");
-        if !dist.join("index.html").is_file() {
+        let page_source = source.join(page.as_str());
+        let files = if needs_build(&page_source) {
+            page_source.join("dist")
+        } else {
+            page_source
+        };
+        if !files.join("index.html").is_file() {
             bail!(
                 "{} brings a page, but {} isn't built; run `cargo xtask ui` first",
                 item.bin,
-                dist.display()
+                files.display()
             );
         }
-        copy_dir(&dist, &stage.join(page.as_str()))?;
+        copy_dir(&files, &stage.join(page.as_str()))?;
     }
     let exe = stage.join("bin").join(&item.bin);
     fs::copy(&binary, &exe)?;
@@ -220,13 +225,22 @@ pub fn page_dir(manifest: &Path) -> anyhow::Result<Option<PackagePath>> {
     Ok(Some(PackagePath::try_from(dir.to_owned())?))
 }
 
+/// Whether the page in this folder is built by `trunk`. One without a `Trunk.toml` is plain HTML
+/// and JavaScript, packed as it is; `crates/irori`'s `page_files` does the same.
+pub fn needs_build(page: &Path) -> bool {
+    page.join("Trunk.toml").is_file()
+}
+
 /// The page crates of every official extension that brings one, for `cargo xtask ui`.
 pub fn page_dirs(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let mut dirs = Vec::new();
     for item in &catalog(root)? {
         let source = root.join(&item.source);
         if let Some(page) = page_dir(&source.join("irori-extension.toml"))? {
-            dirs.push(source.join(page.as_str()));
+            let dir = source.join(page.as_str());
+            if needs_build(&dir) {
+                dirs.push(dir);
+            }
         }
     }
     Ok(dirs)

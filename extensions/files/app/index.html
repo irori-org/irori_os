@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Files</title>
+  <link rel="stylesheet" href="./files.css">
+  <script type="module" src="./files.js"></script>
+</head>
+<body>
+  <aside id="side" aria-label="Files">
+    <header>
+      <h1>Files</h1>
+      <button class="btn small" id="new-file">New file</button>
+      <button class="btn small" id="new-folder">New folder</button>
+      <button class="btn small" id="upload">Upload</button>
+      <input type="file" id="chosen" multiple hidden>
+    </header>
+    <div id="tree"></div>
+    <button class="row" id="bin"></button>
+  </aside>
+  <main id="main"></main>
+  <div id="said" role="status"></div>
+  <dialog id="dialog"></dialog>
+</body>
+</html>

@@ -119,6 +119,16 @@ pub fn what(entry: &AuditEntry) -> String {
         "flow_restored" => named("restored an earlier version of the automation"),
         "flow_test_run" => named("ran a test of the automation"),
         "flow_handed_over" => format!("{}: {detail}", named("handed over the automation")),
+        "file_saved" => named("saved the file"),
+        "file_uploaded" => named("uploaded the file"),
+        "file_renamed" if ok && !detail.is_empty() => {
+            format!("{} to {detail}", named("renamed the file or folder"))
+        }
+        "file_renamed" => named("renamed the file or folder"),
+        "file_deleted" => named("deleted the file or folder"),
+        "folder_added" => named("added the folder"),
+        "file_restored" => named("restored the file"),
+        "kept_file_removed" => named("permanently deleted a kept version of"),
         "restore_cancelled" => "cancelled a restore".to_owned(),
         "restore_asked" => named("asked for a restore from"),
         "restore_applied" => named("applied the restore of"),
@@ -321,6 +331,22 @@ mod tests {
         assert_eq!(chip(row.outcome), Some("Refused"));
         assert_eq!(sentence(&row), "Leo sent turn_on to light.hall");
         assert_eq!(why(&row).as_deref(), Some("turn_on: not in their rooms"));
+    }
+
+    #[test]
+    fn a_renamed_file_is_said_with_both_names() {
+        let mut row = entry(leo(), "file_renamed", Outcome::Ok);
+        row.target = Some("notes/a.txt".to_owned());
+        row.detail = Some("notes/b.txt".to_owned());
+        assert_eq!(
+            sentence(&row),
+            "Leo renamed the file or folder notes/a.txt to notes/b.txt"
+        );
+        // One that failed has the reason there.
+        row.outcome = Outcome::Failed;
+        row.detail = Some("the disk is full".to_owned());
+        assert_eq!(sentence(&row), "Leo renamed the file or folder notes/a.txt");
+        assert_eq!(why(&row).as_deref(), Some("the disk is full"));
     }
 
     #[test]

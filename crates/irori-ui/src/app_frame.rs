@@ -12,6 +12,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_location, use_navigate, use_params_map};
 use web_sys::wasm_bindgen::JsCast;
+use web_sys::wasm_bindgen::closure::Closure;
 
 use crate::{Live, Motion, api};
 
@@ -163,17 +164,35 @@ fn Frame(id: String) -> impl IntoView {
         }
     });
 
-    // Back and forward inside the page.
+    // Back and forward inside the page. The router says when a link leads elsewhere in it, but
+    // doesn't know where the page moved to by itself (`navigate` below): going back to the
+    // address it still holds is no change to it. The browser says that one.
+    let moved = move |path: String| {
+        if greeted.get_untracked() && path != said_path.get_untracked() {
+            said_path.set(path.clone());
+            post(&Reply::event("path", serde_json::Value::String(path)));
+        }
+    };
     {
         let id = id.clone();
-        Effect::new(move |_| {
-            let path = rest_of(&location.pathname.get(), &id);
-            if greeted.get_untracked() && path != said_path.get_untracked() {
-                said_path.set(path.clone());
-                post(&Reply::event("path", serde_json::Value::String(path)));
+        Effect::new(move |_| moved(rest_of(&location.pathname.get(), &id)));
+    }
+    {
+        let id = id.clone();
+        let back = window_event_listener(ev::popstate, move |_| {
+            // Going back may also have left the page.
+            let address = window().location().pathname().unwrap_or_default();
+            if inside(&address, &id) {
+                moved(rest_of(&address, &id));
             }
         });
+        on_cleanup(move || back.remove());
     }
+
+    // Whether the page has text that isn't saved (`unsaved` below). The page can't tell that the
+    // person is leaving it for another one, so the shell asks.
+    let unsaved = RwSignal::new(false);
+    ask_before_leaving(id.clone(), unsaved);
 
     // The home changed. A page reads the shell's picture through the bridge, and may hear
     // this. The first run is before hello, so it doesn't announce a picture the page hasn't
@@ -418,6 +437,25 @@ fn Frame(id: String) -> impl IntoView {
                         }
                     });
                 }
+                // A file for the person to keep. The page's own frame may not save files, and stays
+                // that way: the owner's shell does it, under a plain name.
+                "download" => {
+                    let owner = session.with_untracked(|s| s.as_ref().is_none_or(|s| s.owner));
+                    let result = if owner {
+                        save_file(
+                            request.args["name"].as_str().unwrap_or_default(),
+                            request.args["data"].as_str().unwrap_or_default(),
+                        )
+                        .map(|()| serde_json::Value::Null)
+                    } else {
+                        Err("only the home's owner can download files".to_owned())
+                    };
+                    post(&Reply::answer(request.id, result));
+                }
+                "unsaved" => {
+                    unsaved.set(request.args["unsaved"].as_bool().unwrap_or_default());
+                    post(&Reply::answer(request.id, Ok(serde_json::Value::Null)));
+                }
                 // What went wrong inside the page, where its own console is out of sight.
                 "log" => leptos::logging::error!("{id}'s page: {}", request.args),
                 other => post(&Reply::answer(
@@ -480,6 +518,150 @@ fn Frame(id: String) -> impl IntoView {
             allow="clipboard-write"
         ></iframe>
     }
+}
+
+/// While `unsaved`, asks before a link leads out of extension `id`'s page, and has the browser ask
+/// before the tab is closed or loaded again.
+fn ask_before_leaving(id: String, unsaved: RwSignal<bool>) {
+    let closing = window_event_listener(ev::beforeunload, move |event| {
+        if unsaved.get_untracked() {
+            event.prevent_default();
+        }
+    });
+    let clicked = Closure::<dyn Fn(web_sys::MouseEvent)>::new(move |event: web_sys::MouseEvent| {
+        let elsewhere = event
+            .target()
+            .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+            .and_then(|target| target.closest("a[href]").ok().flatten())
+            .and_then(|link| link.dyn_into::<web_sys::HtmlAnchorElement>().ok())
+            // A saved file's link, or one that opens a tab of its own, leaves this page as it is.
+            .is_some_and(|link| {
+                !link.has_attribute("download")
+                    && link.target() != "_blank"
+                    && !inside(&link.pathname(), &id)
+            });
+        let new_tab = event.meta_key() || event.ctrl_key() || event.shift_key();
+        if !unsaved.get_untracked() || !elsewhere || new_tab {
+            return;
+        }
+        let leave = window()
+            .confirm_with_message("Leave this page? Your changes are not saved.")
+            .unwrap_or(true);
+        if leave {
+            unsaved.set(false);
+        } else {
+            event.prevent_default();
+            event.stop_propagation();
+        }
+    });
+    // On the way down to the link: the router, which follows it, listens on the way up.
+    let listen = clicked
+        .as_ref()
+        .unchecked_ref::<web_sys::js_sys::Function>();
+    let _ = document().add_event_listener_with_callback_and_bool("click", listen, true);
+    let clicked = StoredValue::new_local(clicked);
+    on_cleanup(move || {
+        closing.remove();
+        clicked.with_value(|clicked| {
+            let listen = clicked.as_ref().unchecked_ref();
+            let _ = document().remove_event_listener_with_callback_and_bool("click", listen, true);
+        });
+    });
+}
+
+/// Whether `pathname` is in extension `id`'s page.
+fn inside(pathname: &str, id: &str) -> bool {
+    pathname
+        .strip_prefix(&format!("/apps/{id}"))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The longest address Android's WebView passes on whole.
+const LONGEST_ADDRESS: usize = 2 * 1024 * 1024;
+
+/// The longest base64 text of a file to save: 50 MB of it.
+const LARGEST_SAVED: usize = 50 * 1024 * 1024 / 3 * 4;
+
+/// A file's name as an extension's page gave it, made safe to offer: no folders, and nothing that
+/// can't be seen or that turns the text around, which could make a program look like a picture.
+fn plain_name(name: &str) -> String {
+    let unseen = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    let name: String = name
+        .chars()
+        .filter(|c| !unseen(*c))
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(200)
+        .collect();
+    let name = name.trim().trim_start_matches('.');
+    if name.is_empty() {
+        "file".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Has the browser save `data`, a file in base64, as `name`. It is only ever saved, never opened
+/// here: the browser gives it no type to open it as.
+fn save_file(name: &str, data: &str) -> Result<(), String> {
+    const FAILED: &str = "the browser could not save the file";
+    if data.len() > LARGEST_SAVED {
+        return Err("the file is too large to save from here".to_owned());
+    }
+    let name = plain_name(name);
+    let agent = window().navigator().user_agent().unwrap_or_default();
+    // Irori's Android app. A WebView hands a download over by its address, so the file has to be
+    // in it, and its name as well.
+    if agent.contains("; wv)") {
+        let name: String = web_sys::js_sys::encode_uri_component(&name).into();
+        let address = format!("data:application/octet-stream;name={name};base64,{data}");
+        if address.len() > LONGEST_ADDRESS {
+            return Err(
+                "the app can save files of up to 1.5 MB; open Irori in the phone's browser for \
+                 larger ones"
+                    .to_owned(),
+            );
+        }
+        return offer(&address, "").ok_or_else(|| FAILED.to_owned());
+    }
+    let failed = |_| FAILED.to_owned();
+    // `atob` answers one character for each byte.
+    let bytes: Vec<u8> = window()
+        .atob(data)
+        .map_err(|_| "the file did not arrive whole".to_owned())?
+        .chars()
+        .map(|c| c as u8)
+        .collect();
+    let bytes = web_sys::js_sys::Uint8Array::from(bytes.as_slice());
+    let blob = web_sys::Blob::new_with_u8_array_sequence(&web_sys::js_sys::Array::of1(&bytes))
+        .map_err(failed)?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(failed)?;
+    let offered = offer(&url, &name);
+    // The browser reads it after this turn; a minute is ample.
+    set_timeout(
+        move || {
+            let _ = web_sys::Url::revoke_object_url(&url);
+        },
+        std::time::Duration::from_secs(60),
+    );
+    offered.ok_or_else(|| FAILED.to_owned())
+}
+
+/// Presses a link that has the browser save what is at `address` as `name`.
+fn offer(address: &str, name: &str) -> Option<()> {
+    let link: web_sys::HtmlAnchorElement = document().create_element("a").ok()?.dyn_into().ok()?;
+    link.set_href(address);
+    link.set_download(name);
+    link.click();
+    Some(())
 }
 
 fn js_sys_is(a: &web_sys::js_sys::Object, b: &web_sys::Window) -> bool {
@@ -600,5 +782,37 @@ fn AddDevices(asked: Adding, answered: Callback<(u64, Result<usize, String>)>) -
                 </div>
             </div>
         </crate::modal::Modal>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_stays_in_the_page_only_under_its_own_address() {
+        for path in ["/apps/files", "/apps/files/", "/apps/files/areas.toml"] {
+            assert!(inside(path, "files"), "{path}");
+        }
+        for path in ["/", "/devices", "/apps/files2", "/apps/automations"] {
+            assert!(!inside(path, "files"), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_saved_file_gets_a_plain_name() {
+        for (given, plain) in [
+            ("areas.toml", "areas.toml"),
+            ("Floor plan (2).png", "Floor plan (2).png"),
+            ("../../.zshrc", "_.._.zshrc"),
+            ("a/b\\c:d", "a_b_c_d"),
+            ("photo\u{202e}gnp.exe", "photognp.exe"),
+            ("a\nb\0", "ab"),
+            (" . ", "file"),
+            ("", "file"),
+        ] {
+            assert_eq!(plain_name(given), plain, "{given:?}");
+        }
+        assert_eq!(plain_name(&"x".repeat(5_000)).len(), 200);
     }
 }

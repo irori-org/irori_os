@@ -4379,6 +4379,13 @@ mod ui {
         if path == "api" || path.starts_with("api/") {
             return (StatusCode::NOT_FOUND, "no such endpoint\n").into_response();
         }
+        // An extension's page chooses the rest of its own address, and may name a file there
+        // (`/apps/files/areas.toml`). No file of the UI is under it, so it is always the app.
+        let path = if path.starts_with("apps/") {
+            INDEX
+        } else {
+            path
+        };
         // The compressed copies are only ever sent in place of their original, labelled as
         // such. Asked for by name, one would arrive as an unlabelled blob. This also turns away
         // a real file whose own name ends in `.gz` or `.br`; the UI has none.
@@ -5154,6 +5161,16 @@ mod tests {
             let (_, headers, body) = fetch(&path, &[]).await?;
             assert_eq!(body, b"the wasm, as built");
             assert_eq!(header(&headers, "content-encoding"), None);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn an_extensions_page_may_name_a_file_in_its_address() -> anyhow::Result<()> {
+            for path in ["/apps/files/areas.toml", "/apps/files/notes/old.gz"] {
+                let (status, _, body) = fetch(path, &[]).await?;
+                assert_eq!(status, StatusCode::OK, "{path}");
+                assert_eq!(body, b"<html>the app</html>", "{path}");
+            }
             Ok(())
         }
 

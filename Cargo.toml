@@ -19,6 +19,7 @@ members = [
     "crates/irori",
     "extensions/demo",
     "extensions/automations",
+    "extensions/files",
     "extensions/protocols/onvif",
     "extensions/protocols/bambu",
     "extensions/protocols/cast",
