@@ -90,7 +90,9 @@ const SEARCH: Duration = Duration::from_secs(300);
 const SEARCH_ACTION: &str = "search";
 /// The waits after the first searches, before `SEARCH` takes over: a gateway can ignore the search
 /// for some minutes after Irori restarts, and a multicast datagram is easily lost on Wi-Fi.
-const EARLY_SEARCHES: [Duration; 5] = [
+const EARLY_SEARCHES: [Duration; 7] = [
+    Duration::from_secs(3),
+    Duration::from_secs(7),
     Duration::from_secs(10),
     Duration::from_secs(20),
     Duration::from_secs(30),
@@ -219,9 +221,9 @@ impl Nodes {
                 "{n} ECHONET Lite devices were found but have not responded yet; Irori asks them again"
             )),
         }
-        // Said once the search has gone out four times (a minute), so a slow first answer isn't
-        // reported as a problem.
-        if self.searches >= 4 {
+        // Said once the search has gone out six times (over a minute), so a slow first answer
+        // isn't reported as a problem.
+        if self.searches >= 6 {
             let silent = known
                 .iter()
                 .filter(|addr| !self.heard.contains(&addr.ip()))
@@ -261,7 +263,7 @@ pub(crate) async fn drive(
     }
     let mut health = nodes.health(&options.known);
     ctx.set_health(health.clone()).await;
-    // The first searches come quickly (now, and five more in four minutes), so a lost answer or a
+    // The first searches come quickly (now, and seven more in about four minutes), so a lost answer or a
     // device still starting doesn't mean a five-minute wait; then every `search_every`.
     let mut next_search = tokio::time::Instant::now();
     // A gateway ignores a search whose transaction ID it saw recently, and a restart counting

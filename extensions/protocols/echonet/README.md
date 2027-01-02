@@ -13,10 +13,11 @@ and tested against fake nodes in the test code.
 ## What it does
 
 - **Finds devices** by sending ECHONET Lite's search (a Get of the node profile's instance
-  list) to the multicast group `224.0.23.0` when it starts, again after 10 seconds and several
-  more times in the first four minutes, then every five minutes, and to each address in `known_hosts`. Each node found is kept, and is asked
-  directly after a restart as well: a gateway can ignore the multicast search for some minutes
-  after Irori restarts. A device that announces itself is found too.
+  list) to the multicast group `224.0.23.0` when it starts, again after 3 seconds, after 10, and
+  five more times in the next four minutes, then every five minutes, and to each address in
+  `known_hosts`. Each node found is kept, and is asked directly after a restart as well: a gateway
+  can ignore the multicast search for some minutes after Irori restarts. A device that announces
+  itself is found too.
 - **Asks each device what it has** before reading anything: its identification number, its
   objects, and each object's property maps (what it answers, what it takes a Set for, what it
   announces). Only properties in an object's Get map are ever asked.
