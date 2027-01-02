@@ -2,9 +2,9 @@
 id = "files"
 name = "Files"
 version = "0.1.0"
-# 1.10.0 is the first whose page can save a file for an extension (`download`), and that writes
-# changes to files in the activity log.
-irori = ">=1.10.0"
+# 1.11.0 is the first whose page can save a file for an extension (`download`) and asks before
+# leaving unsaved text (`unsaved`), and that writes changes to files in the activity log.
+irori = ">=1.11.0"
 description = "Browse, edit, upload and download the files in Irori's config folder, with earlier versions and a bin for deleted files."
 author = "Irori contributors"
 license = "Apache-2.0"
