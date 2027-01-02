@@ -675,6 +675,7 @@ mod tests {
             (Method::PUT, "/api/floorplan"),
             (Method::POST, "/api/areas"),
             (Method::GET, "/api/system"),
+            (Method::GET, "/api/devices/lamp/replacement?to=bulb"),
             (Method::GET, "/api/extensions/demo/log"),
             // Who did what is for the person it is about, not for a program.
             (Method::GET, "/api/audit"),

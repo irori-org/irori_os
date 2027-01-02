@@ -267,6 +267,30 @@ devices or to what is behind a bridge: Home Assistant is never written to. It is
 activity log as `device_handed_over`, with the device as its target and the one it went to as its
 detail.
 
+`GET /api/devices/<id>/replacement?to=<device id>`, for an owner, says what replacing that device
+with a different one would involve. It is only a preview: it changes nothing, and nothing carries
+a replacement out yet. `to` must be a device in the home. The device being replaced may also be one
+that is gone but still kept ([config.md](config.md) §3.2); the answer then has `expires`, when it is
+forgotten. Without a usable `to`, or with the same device twice, it is `400`; a device that isn't
+there is `404`; two ways of reaching the same hardware are `409`, because those are handed over.
+The answer is `{ "from": side, "to": side, "expires"?, "matched": [{ "from", "to", "name",
+"to_name", "differs" }], "ambiguous": [{ "id", "name", "candidates": [{ "id", "name" }] }],
+"unmatched": [{ "id", "name" }], "only_new": [{ "id", "name" }], "automations": [uses],
+"automations_unread"?, "helpers": [uses], "floorplan": { "markers", "openings": ["<entity id>"] } }`,
+with `side` and `uses` as in a handover.
+
+- Entities are alike by the same rules as in a handover. They are `matched` when they are the only
+  ones alike on their devices, or the only ones alike with that name. Anything else alike is
+  `ambiguous`, even when one candidate is left: the two devices may measure different places.
+- `differs` says that the matched entities' capabilities aren't the same in full, such as a lamp
+  without the other's colours.
+- Only the ids of a gone device's entities are kept, so none of them is `matched`: the candidates
+  are the new device's entities of the same kind, whatever their class or unit.
+- `automations_unread` says why the automations couldn't be read. Without it, an empty
+  `automations` means that none names the old device.
+- Dashboards and the settings of extensions other than Automations and Helpers aren't looked
+  through.
+
 An extension that proposes floors and rooms ([protocols.md](protocols.md) §6.9) carries them in
 `GET /api/home` as `suggested_layout`: `{ "floors"?: [{ "name", "level"? }], "areas"?: [{ "name",
 "floor"? }] }`, holding only the ones the home doesn't have by those names (trimmed, ignoring
