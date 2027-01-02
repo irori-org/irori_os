@@ -894,19 +894,24 @@ pub fn DashboardPage() -> impl IntoView {
     let live = expect_context::<Live>();
     let starts = Memo::new(move |_| {
         let extension = extension.get()?;
-        live.home
-            .with(|home| home.extensions.get(&extension).map(|found| found.starts))
+        let starts = live
+            .home
+            .with(|home| home.extensions.get(&extension).map(|found| found.starts));
+        Some((extension, starts))
     });
-    Effect::new(move |before: Option<Option<u64>>| {
-        let now = starts.get();
-        if before
-            .flatten()
-            .is_some_and(|before| now.is_some_and(|now| now != before))
-        {
-            reload.update(|n| *n += 1);
-        }
-        now
-    });
+    Effect::new(
+        move |before: Option<Option<(irori_types::ExtensionId, Option<u64>)>>| {
+            let now = starts.get();
+            // No count after there was one: it was uninstalled, and its dashboard is gone too.
+            if let (Some(Some((was, Some(before)))), Some((is, now))) = (&before, &now)
+                && was == is
+                && *now != Some(*before)
+            {
+                reload.update(|n| *n += 1);
+            }
+            now
+        },
+    );
     let docked = Memo::new(move |_| {
         extension.with(Option::is_none)
             && !kiosk.get()
