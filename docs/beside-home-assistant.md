@@ -136,10 +136,10 @@ answers there, or something other than Home Assistant does, the extension's page
 Irori's image, `ghcr.io/irori-org/irori` (from 1.9.1), holds the same program and the official extensions,
 for Intel/AMD and ARM machines. [`install/docker/compose.yaml`](../install/docker/compose.yaml)
 runs it with host networking, the way Home Assistant Container itself runs, and keeps the home in
-a Docker volume:
+a Docker volume. Each release has a copy that names its own version:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/irori-org/irori_os/main/install/docker/compose.yaml
+curl -fsSLO https://github.com/irori-org/irori_os/releases/latest/download/compose.yaml
 docker compose up -d
 ```
 

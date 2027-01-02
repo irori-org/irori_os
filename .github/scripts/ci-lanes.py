@@ -14,11 +14,13 @@ import os
 import re
 import subprocess
 
-LANES = ("check", "crates", "ui", "cross")
+LANES = ("check", "template", "crates", "ui", "cross")
 
 # Markdown that a test, a build or `cargo xtask` reads. All other Markdown is for people.
 READ_MARKDOWN = {
     "crates/CHANGELOG.md",
+    "crates/irori-protocol/README.md",
+    "crates/irori-types/README.md",
     "crates/irori/dashboards/guide.md",
     "docs/specs/protocols.md",
 }
@@ -28,7 +30,6 @@ UNREAD_FILES = {
     ".github/CODEOWNERS",
     ".github/dependabot.yml",
     ".gitignore",
-    "LICENSE",
     "deny.toml",
 }
 UNREAD_PREFIXES = (
@@ -85,7 +86,7 @@ def lanes_for(path: str) -> set[str]:
     if EXTENSION.match(path):
         return {"check"}
     if path.startswith(PROGRAM_PREFIXES):
-        return {"check", "ui", "cross"}
+        return {"check", "template", "ui", "cross"}
     return set(LANES)
 
 

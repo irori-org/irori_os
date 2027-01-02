@@ -18,6 +18,7 @@ ALL = set(ci_lanes.LANES)
 
 # What each job compiles, apart from `check`, which takes the whole workspace.
 BUILDS = {
+    "template": ["crates/irori", "crates/irori-types", "crates/irori-protocol"],
     "crates": ["crates/irori-types", "crates/irori-protocol"],
     "ui": [
         "crates/irori-ui",
@@ -72,6 +73,19 @@ def built_from(folders: list[str]) -> set[str]:
 
 
 class LanesMatchTheRepository(unittest.TestCase):
+    def test_every_job_is_classified_and_required_by_the_gate(self) -> None:
+        workflow = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        jobs = workflow.split("\njobs:\n", 1)[1]
+        names = set(re.findall(r"^  ([\w-]+):", jobs, re.MULTILINE))
+        self.assertEqual(names, ALL | {"detect", "ci-gate"})
+        gate = jobs.split("  ci-gate:\n", 1)[1]
+        needs = re.search(r"^    needs: \[([^\]]+)\]", gate, re.MULTILINE)
+        self.assertIsNotNone(needs)
+        self.assertEqual(set(map(str.strip, needs[1].split(","))), ALL | {"detect"})
+        for lane in ALL:
+            self.assertIn(f"needs.{lane}.result", gate)
+            self.assertIn(f'"{lane}:${lane.upper()}"', gate)
+
     def test_a_crate_runs_every_job_that_compiles_it(self) -> None:
         for lane, folders in BUILDS.items():
             for folder in sorted(built_from(folders)):
@@ -152,10 +166,14 @@ class Lanes(unittest.TestCase):
 
     def test_the_program_leaves_out_the_published_crates(self) -> None:
         for path in ["crates/irori/src/server.rs", "extensions/automations/src/lib.rs"]:
-            self.assert_lanes([path], {"check", "ui", "cross"})
+            self.assert_lanes([path], {"check", "template", "ui", "cross"})
 
     def test_shared_and_unknown_files_run_all(self) -> None:
         for path in [
+            "LICENSE",
+            "crates/irori-types/README.md",
+            "crates/irori-protocol/README.md",
+            "templates/extension/src/lib.rs",
             ".github/scripts/ci-lanes.py",
             ".github/workflows/ci.yml",
             "Cargo.lock",

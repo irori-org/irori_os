@@ -19,7 +19,9 @@ use rusqlite::Connection;
 /// The timeout belongs to the connection that is waiting, not the one holding the lock. History
 /// batches are the usual holder, so a session, a token, or a protocol value that arrives during
 /// one waits this long instead of failing the write.
-pub const BUSY: Duration = Duration::from_secs(5);
+///
+/// Shorter in this crate's tests: some hold the lock on purpose, and wait it out many times.
+pub const BUSY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
 pub fn wait_when_busy(conn: &Connection) -> rusqlite::Result<()> {
     conn.busy_timeout(BUSY)

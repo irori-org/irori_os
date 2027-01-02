@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "monitors": {
+      "description": "The local IPv4 address of each monitor, such as `192.168.1.40`. At most 32. A port can\nfollow, as in `192.168.1.40:8080`; without one it is 80.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 32
+    },
+    "poll_seconds": {
+      "description": "Seconds between readings, 10 to 3600. Default: 60.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "default": null,
+      "maximum": 3600,
+      "minimum": 10
+    }
+  },
+  "additionalProperties": false
+}

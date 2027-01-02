@@ -1147,10 +1147,21 @@ struct SecretGiven<'a> {
     username: Option<&'a str>,
 }
 
-/// The official extension that Update puts in the place of an installed package that isn't it.
+/// What Update puts in the place of an installed package that has its id without being it: the
+/// official extension, or the reviewed one from the list of extensions from other authors.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Replacement {
     pub name: String,
+    /// From the list, and so from another author too.
+    #[serde(default)]
+    pub listed: bool,
+    #[serde(default)]
+    pub releases: Option<String>,
+    #[serde(default)]
+    pub permissions: Option<irori_types::Permissions>,
+    /// What it opens to people who have not signed in, when it isn't official.
+    #[serde(default)]
+    pub without_sign_in: Option<irori_types::WithoutSignIn>,
     #[serde(default)]
     pub author: Option<String>,
     #[serde(default)]
@@ -1174,6 +1185,25 @@ pub struct CatalogEntry {
     /// Whether this is the catalog's extension, rather than a package installed by its address
     /// or by an Irori from before 1.5.0.
     pub official: bool,
+    /// On the reviewed list of extensions from other authors, and not another package that has
+    /// the id of one.
+    #[serde(default)]
+    pub listed: bool,
+    /// It was installed from that list, which no longer has it.
+    #[serde(default)]
+    pub taken_off: bool,
+    /// The page that lists the releases of one from the list.
+    #[serde(default)]
+    pub releases: Option<String>,
+    /// Why this Irori can't install it, when it can't.
+    #[serde(default)]
+    pub unavailable: Option<String>,
+    /// Everything one that isn't official asks for.
+    #[serde(default)]
+    pub permissions: Option<irori_types::Permissions>,
+    /// What it opens to people who have not signed in, when it isn't official.
+    #[serde(default)]
+    pub without_sign_in: Option<irori_types::WithoutSignIn>,
     /// Who wrote it, its licence (an SPDX expression) and the https address of its source: its
     /// author's own words. The core checks their form and leaves out what isn't given.
     #[serde(default)]
@@ -1405,17 +1435,21 @@ async fn package_checked(response: gloo_net::http::Response) -> Result<(), Packa
     })
 }
 
+/// `version` and `asks` are what the person was shown of it.
 pub async fn install_extension(
     id: &str,
     approve_full_access: bool,
     update: bool,
     version: Option<&str>,
+    asks: Option<&Replacement>,
 ) -> Result<(), PackageRefused> {
     let response = post(&format!("/api/extensions/{id}/install"))
         .json(&serde_json::json!({
             "approve_full_access": approve_full_access,
             "update": update,
             "version": version,
+            "permissions": asks.and_then(|asks| asks.permissions.as_ref()),
+            "without_sign_in": asks.and_then(|asks| asks.without_sign_in.as_ref()),
         }))
         .map_err(|e| e.to_string())?
         .send()
