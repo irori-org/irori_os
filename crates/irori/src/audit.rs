@@ -342,7 +342,9 @@ impl Audit {
     }
 
     /// Who sent the commands whose calls had these contexts, for history to say who turned
-    /// something on. Only commands a person or a program sent are in the log.
+    /// something on. Only commands a person or a program sent are in the log. One that failed
+    /// counts: a group whose one member did not answer still turned on the others, and a device
+    /// may do what it is told after Irori stopped waiting. One that was refused did nothing.
     pub fn who_for(&self, contexts: &[ContextId]) -> HashMap<ContextId, AuditActor> {
         let mut found = HashMap::new();
         if contexts.is_empty() {
@@ -359,7 +361,7 @@ impl Audit {
                 "SELECT id, at_ns, actor_kind, actor_id, actor_name, actor_person_id, \
                  actor_person_name, action, target, outcome, detail, context_id, client \
                  FROM audit WHERE context_id IN ({marks}) AND action = 'command' \
-                 AND outcome = 'ok'"
+                 AND outcome <> 'denied'"
             )) else {
                 continue;
             };
@@ -907,7 +909,16 @@ mod tests {
         let other = ContextId::try_from("01K5B2Q9A1B2C3D4E5F6G7H8JA").expect("valid");
         denied.context_id = Some(other.clone());
         audit.record_and_wait(denied).await;
-        let found = audit.who_for(&[context.clone(), other.clone()]);
+        let mut failed = Row::new(person("ana", "Ana"), "command", Outcome::Failed);
+        let partly = ContextId::try_from("01K5B2Q9A1B2C3D4E5F6G7H8JB").expect("valid");
+        failed.context_id = Some(partly.clone());
+        audit.record_and_wait(failed).await;
+        let found = audit.who_for(&[context.clone(), other.clone(), partly.clone()]);
+        assert_eq!(
+            found.get(&partly).map(ToString::to_string).as_deref(),
+            Some("Ana"),
+            "a command to a group that failed for one member did change the others"
+        );
         assert_eq!(
             found.get(&context).map(ToString::to_string).as_deref(),
             Some("Leo")

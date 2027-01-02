@@ -86,7 +86,8 @@
         const user = [snapshot.session.user, ...snapshot.users].find((one) => one.id === id);
         return { here: !!user, name: user?.name ?? "", owner: user?.role === "owner" };
       },
-      call(asked, origin, parent) {
+      call(asked, origin, parent, flow) {
+        if (flow) flowOf.set(origin.run_id, flow);
         const { state, code, error } = perform(snapshot, asked, origin, parent);
         if (!state) throw new Error(`${code}: ${error}`);
         return null;
@@ -746,6 +747,45 @@
     return json({ entity: id, points: demoHistory.hours(entity, changes.get(id)[0], from, started) });
   }
 
+  /** Whether an entity only measures: a number that moves by itself, or how the device is doing. */
+  function isReading({ capabilities, entity_category }) {
+    return entity_category === "diagnostic" || capabilities.kind === "weather" ||
+      (capabilities.kind === "sensor" && capabilities.value_type === "number");
+  }
+
+  /** The name of the flow each run that sent a command was of. */
+  const flowOf = new Map();
+
+  /** Who or what gave an entity a value, for its device's activity. */
+  function causeOf({ context: { origin } }, session) {
+    if (origin.type === "user") return { kind: "person", name: session.user.name };
+    return flowOf.has(origin.run_id) ? { kind: "flow", name: flowOf.get(origin.run_id), extension: { id: "automations", name: "Automations" } } : undefined;
+  }
+
+  /** What happened on a device in the last day, newest first. What the visitor did is theirs, what
+      a flow did has its name, and nothing is known about who did the made-up rest. */
+  function activity({ home, session }, id, readings) {
+    if (!home.devices.some((device) => device.id === id)) return refuse(404, `there is no device \`${id}\``);
+    const drifting = ["current_temperature", "current_humidity", "position", "duration", "progress", "next_change", "next"];
+    const gist = ({ state }) => JSON.stringify(state, (key, value) => (drifting.includes(key) ? undefined : value));
+    const said = home.entities
+      .filter((entity) => entity.device_id === id && changes.has(entity.id) && (readings || !isReading(entity)))
+      .flatMap((entity) => {
+        const day = dayOf(home, entity.id).filter(({ state }) => state);
+        return day.filter((state, at) =>
+          Date.now() - Date.parse(state.last_changed) < 86_400_000 &&
+          (entity.capabilities.kind === "event" || at === 0 || gist(state) !== gist(day[at - 1])));
+      })
+      .map((state) => ({
+        what: "changed",
+        state,
+        by: causeOf(state, session),
+      }))
+      .sort((a, b) => Date.parse(b.state.last_updated) - Date.parse(a.state.last_updated));
+    const most = 200;
+    return json({ device: id, changes: said.slice(0, most), ...(said.length > most && { truncated: true }) });
+  }
+
   // --- What Home Assistant kept from before Irori -------------------------------------------
 
   const HOUR = 3_600_000;
@@ -874,6 +914,8 @@
     const snapshot = await load();
     const past = request.method === "GET" && /^\/api\/history\/([a-z0-9_.]+?)(\/summary)?$/.exec(path);
     if (past) return lastDay(snapshot, past[1], past[2], searchParams);
+    const happened = request.method === "GET" && /^\/api\/devices\/([^/]+)\/activity$/.exec(path);
+    if (happened) return activity(snapshot, happened[1], searchParams.get("readings") === "true");
     if (path.startsWith("/api/assistant")) {
       return (await snapshot.chat.answer(request, path, snapshot)) ?? refuse(403, REFUSED);
     }

@@ -631,11 +631,12 @@ impl Service {
                 Effect::Call {
                     call_id,
                     run_id,
+                    run_name,
                     parent_id,
                     entity,
                     service,
                     data,
-                } => calls.push((call_id, run_id, parent_id, entity, service, data)),
+                } => calls.push((call_id, run_id, run_name, parent_id, entity, service, data)),
                 Effect::Finished(record) => {
                     tracing::info!(
                         flow = %record.flow_id,
@@ -701,13 +702,13 @@ impl Service {
                 now(),
             );
         }
-        for (call_id, run_id, parent_id, entity, service, data) in calls {
+        for (call_id, run_id, run_name, parent_id, entity, service, data) in calls {
             let client = self.client.clone();
             let answers = self.calls.clone();
             let (command, data) = command(service, data.as_ref());
             tokio::spawn(async move {
                 let result = client
-                    .call_service(entity, command, data, run_id, parent_id)
+                    .call_service(entity, command, data, run_id, Some(run_name), parent_id)
                     .await
                     .map_err(|e| e.to_string());
                 let _ = answers.send((call_id, result));

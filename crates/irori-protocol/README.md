@@ -6,7 +6,7 @@ extension is a program that Irori starts; this crate has the `Protocol` trait to
 
 ```toml
 [dependencies]
-irori-protocol = "0.1"
+irori-protocol = "0.2"
 ```
 
 - [A complete small extension](https://github.com/irori-org/irori_os/tree/main/fixtures/outside-extension)

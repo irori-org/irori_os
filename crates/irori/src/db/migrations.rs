@@ -31,11 +31,18 @@ pub struct Migration {
 }
 
 /// Every version `irori.db` has had, in order.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    what: "the tables as they were before the file had a version",
-    apply: |tx| tx.execute_batch(V1),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        what: "the tables as they were before the file had a version",
+        apply: |tx| tx.execute_batch(V1),
+    },
+    Migration {
+        version: 2,
+        what: "which flow sent a command, for the change it caused to say",
+        apply: |tx| tx.execute_batch(V2),
+    },
+];
 
 /// The version this build writes, and the newest it opens.
 pub const LATEST: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -143,6 +150,20 @@ CREATE TABLE IF NOT EXISTS statistics (
     last REAL,
     PRIMARY KEY (entity_id, start_ns)
 );
+";
+
+/// The commands extensions sent (`irori_recorder::AutomationCall`), kept as long as the changes
+/// they caused.
+const V2: &str = "
+CREATE TABLE IF NOT EXISTS automation_calls (
+    context_id TEXT PRIMARY KEY,
+    at_ns INTEGER NOT NULL,
+    extension TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    run_name TEXT,
+    parent_id TEXT
+);
+CREATE INDEX IF NOT EXISTS automation_calls_at ON automation_calls (at_ns);
 ";
 
 /// Why a file wasn't brought up to date.

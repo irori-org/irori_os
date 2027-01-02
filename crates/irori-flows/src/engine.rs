@@ -88,6 +88,10 @@ pub enum Effect {
     Call {
         call_id: u64,
         run_id: ContextId,
+        /// The name of the flow the run is of: for a flow another one called, its own. Said
+        /// here because the run may have ended by the time the call is made: a stop on another
+        /// path ends it in the same step.
+        run_name: String,
         parent_id: Option<ContextId>,
         entity: EntityId,
         service: RuleService,
@@ -2094,13 +2098,15 @@ impl Engine {
                 if dry {
                     self.answer_call(run_id, token_id, Ok(()), now);
                 } else {
-                    let parent_id = self
+                    let (run_name, parent_id) = self
                         .runs
                         .get(run_id)
-                        .and_then(|run| run.record.cause.clone());
+                        .map(|run| (run.flow.name.to_string(), run.record.cause.clone()))
+                        .unwrap_or_default();
                     self.effects.push(Effect::Call {
                         call_id,
                         run_id: run_id.clone(),
+                        run_name,
                         parent_id,
                         entity,
                         service,

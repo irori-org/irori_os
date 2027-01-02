@@ -2,7 +2,7 @@
 name = "irori-protocol"
 description = "The Irori extension SDK: the Protocol trait, and the messages an extension exchanges with Irori."
 # Its own version, not Irori's: see `crates/CHANGELOG.md`.
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 publish = ["crates-io"]
 repository = "https://github.com/irori-org/irori_os"

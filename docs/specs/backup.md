@@ -230,6 +230,7 @@ home's file is made at the latest version.
 - **Version 1** is the tables as they were before versions began (Irori 1.5). A file from then
   has `user_version` 0 and is taken as version 1 as it is: its rows stay, and a table a part of
   Irori it never used would have made is added.
+- **Version 2** adds `automation_calls`: which flow sent a command (`access.md` §3.1).
 - **A file newer than the build is refused.** Irori won't start on it, and writes nothing to it
   first. Opening it could hide what the newer release wrote (history rows that don't parse are
   skipped) or lose it. The message gives both versions and the two ways out: run the newer Irori

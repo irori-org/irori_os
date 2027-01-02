@@ -11,6 +11,7 @@ Put the line for your crate version in `[extension]` of `irori-extension.toml`:
 | Crates | Works with Irori | In the manifest |
 |---|---|---|
 | 0.1.x | 1.10.0 and later | `irori = ">=1.10.0"` |
+| 0.2.x | 1.10.0 and later | `irori = ">=1.10.0"` |
 
 The lower bound is the Irori release the crates were made with. An older Irori refuses messages
 and manifest fields it does not know, so an extension that uses one would fail there. A later
@@ -34,6 +35,12 @@ row is true for every version in it.
 
 `irori-protocol` re-exports `irori-types` as `irori_protocol::types`, so a breaking change to one
 is a breaking change to both. That is why they share a version.
+
+## 0.2.0 (not yet published)
+
+- **Breaking:** `EngineClient::call_service` takes a `run_name` between `run_id` and `parent_id`,
+  and `FromExt::CallService` has a field for it: what people know the run by, such as the name of
+  a flow. Pass `None` if there is no name. Irori 1.10.0 ignores the name.
 
 ## 0.1.0 (not yet published)
 
