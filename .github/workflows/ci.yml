@@ -27,8 +27,32 @@ env:
   BUILD_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '4' || '1' }}
 
 jobs:
+  # Chooses which of the jobs below a pull request needs. A push to main runs all of them.
+  detect:
+    name: Detect changed areas
+    runs-on: ubuntu-latest
+    outputs:
+      check: ${{ steps.lanes.outputs.check }}
+      template: ${{ steps.lanes.outputs.template }}
+      crates: ${{ steps.lanes.outputs.crates }}
+      ui: ${{ steps.lanes.outputs.ui }}
+      cross: ${{ steps.lanes.outputs.cross }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request's merge commit and the commit of main it merges into.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check that no job is skipped that a change needs
+        run: python3 .github/scripts/test_ci_lanes.py
+      - name: Classify changed files
+        id: lanes
+        run: python3 .github/scripts/ci-lanes.py
+
   check:
     name: Code quality and tests
+    needs: detect
+    if: needs.detect.outputs.check == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,6 +89,8 @@ jobs:
   # does not run from a subfolder, use the same scripts.
   template:
     name: An extension from another repository still builds and installs
+    needs: detect
+    if: needs.detect.outputs.template == 'true'
     runs-on: ubuntu-latest
     env:
       IRORI_SOURCE: ${{ github.workspace }}
@@ -98,6 +124,8 @@ jobs:
   # `irori-types` and `irori-protocol` are what extensions outside this repository build against.
   crates:
     name: Extensions outside this repository still build
+    needs: detect
+    if: needs.detect.outputs.crates == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,6 +155,8 @@ jobs:
   # compiles it into the browser bundle, which is the point of keeping those types portable.
   ui:
     name: Web page builds and stays small to download
+    needs: detect
+    if: needs.detect.outputs.ui == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -224,7 +254,8 @@ jobs:
   cross:
     name: Build for ${{ matrix.label }}
     runs-on: ubuntu-latest
-    needs: ui
+    needs: [detect, ui]
+    if: needs.detect.outputs.cross == 'true' && needs.ui.result == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -317,3 +348,33 @@ jobs:
           path: target/${{ matrix.target }}/release/irori
           if-no-files-found: error
           retention-days: 14
+
+  # One check for branch protection to require. It fails unless every job that was chosen passed;
+  # only a job that was not chosen may be skipped.
+  ci-gate:
+    name: CI gate
+    needs: [detect, check, template, crates, ui, cross]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that every job this change needs passed
+        env:
+          DETECT: ${{ needs.detect.result }}
+          CHECK: ${{ needs.detect.outputs.check }}:${{ needs.check.result }}
+          TEMPLATE: ${{ needs.detect.outputs.template }}:${{ needs.template.result }}
+          CRATES: ${{ needs.detect.outputs.crates }}:${{ needs.crates.result }}
+          UI: ${{ needs.detect.outputs.ui }}:${{ needs.ui.result }}
+          CROSS: ${{ needs.detect.outputs.cross }}:${{ needs.cross.result }}
+        run: |
+          set -euo pipefail
+          echo "detect: $DETECT"
+          [ "$DETECT" = success ] || exit 1
+          failed=0
+          for job in "check:$CHECK" "template:$TEMPLATE" "crates:$CRATES" "ui:$UI" "cross:$CROSS"; do
+            echo "$job"
+            case "${job#*:}" in
+              true:success | false:skipped) ;;
+              *) failed=1 ;;
+            esac
+          done
+          exit "$failed"

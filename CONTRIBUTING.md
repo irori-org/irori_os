@@ -116,7 +116,8 @@ cargo deny --manifest-path Cargo.toml --config deny.toml check advisories source
 
 If you changed the Android app, run `./gradlew build` in `android/` ([android/README.md](android/README.md)).
 
-CI runs on every pull request and every push to `main`. It also builds `x86_64` and `aarch64`
+CI runs on every pull request and every push to `main`. A pull request skips the jobs its files
+can't affect (`.github/scripts/ci-lanes.py`). CI also builds `x86_64` and `aarch64`
 musl binaries, smoke-tests the `aarch64` one under QEMU, and uploads them as workflow artifacts.
 
 ### Changing a locked version
